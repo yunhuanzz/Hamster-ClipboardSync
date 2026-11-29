@@ -450,6 +450,17 @@ public extension RimeContext {
       Logger.statistics.error("RIME deploy fuzzy pinyin cleanup error \(error.localizedDescription)")
     }
 
+    // t9 两条缩短音节 derive 规则清理 (2026-11-29, 方向 3): 删掉已部署的
+    // t9.schema.yaml 里的 hou→ho / ong→on 两行 (沙盒 + App Group),
+    // 变了就删 t9.prism.bin 强制重编。构建脚本里同款删除已覆盖新包,
+    // 这里覆盖已装设备的旧文件 (zip 只在首次运行/重置时才解压, 老用户
+    // 升级收不到新 zip)。失败不阻断部署, 只记日志, 下次部署再试。
+    do {
+      try T9DeriveRulesCleanup.apply()
+    } catch {
+      Logger.statistics.error("RIME deploy t9 derive rules cleanup error \(error.localizedDescription)")
+    }
+
     // 每布局词库 (第 10 轮第 7 条): 按绑定把 translator/dictionary
     // 补丁打进 rime_ice.custom.yaml / t9.custom.yaml (部署时重打,
     // 文件丢了也能恢复)。
@@ -737,6 +748,15 @@ public extension RimeContext {
       Logger.statistics.error("RIME sync fuzzy pinyin cleanup error \(error.localizedDescription)")
     }
 
+    // t9 两条缩短音节 derive 规则清理 (2026-11-29, 方向 3, 理由同
+    // deployment)。同步本身不编译词库, 改动到下次「重新部署」才生效。
+    // 失败不阻断同步, 只记日志, 下次部署再试。
+    do {
+      try T9DeriveRulesCleanup.apply()
+    } catch {
+      Logger.statistics.error("RIME sync t9 derive rules cleanup error \(error.localizedDescription)")
+    }
+
     // 每布局词库 (第 10 轮第 7 条): 按绑定重打补丁 (部署时重打)。
     // 同步本身不编译词库, 换词库仍要点「重新部署」才生效。
     do {
@@ -824,6 +844,17 @@ public extension RimeContext {
     } catch {
       Logger.statistics.error("rime init file directory error: \(error.localizedDescription)")
       throw error
+    }
+
+    // t9 两条缩短音节 derive 规则清理 (2026-11-29, 方向 3): 位置必须在
+    // 引擎启动之前——重置刚解压了新的 t9.schema.yaml (上游原样, 带两条
+    // 规则), 要在本次编译前删掉, 否则本次编译仍用旧 algebra, 改动要等
+    // 下次部署才生效。App Group 那份也在这里一起删 (下面沙盒 -> App
+    // Group 的同步会把它带过去)。失败不阻断重置, 只记日志。
+    do {
+      try T9DeriveRulesCleanup.apply()
+    } catch {
+      Logger.statistics.error("RIME reset t9 derive rules cleanup error \(error.localizedDescription)")
     }
 
     Rime.shared.shutdown()
