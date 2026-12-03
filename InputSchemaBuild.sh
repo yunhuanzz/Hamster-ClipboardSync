@@ -105,6 +105,51 @@ rm -rf $OUTPUT/.$input_scheme_name && \
     # 提前编译
     # export DYLD_FALLBACK_LIBRARY_PATH=$DYLD_FALLBACK_LIBRARY_PATH:$WORK/.deps/dist/lib
     # $WORK/.deps/dist/bin/rime_deployer --build .
+    # 把 t9 方案里两条“缩短音节”的 derive 规则换成永不匹配的占位规则
+    # (2026-11-29, 方向 3):
+    # hou→ho / dong→do 与 ong→on 会让“最后的记忆”这类长词靠派生拼写
+    # 挤进九宫格候选 (见 candidate-quality-r18 调查报告 §6 实验 2)。
+    # 为什么是替换不是删除: 删行会把 speller/algebra 从 20 条减到 18 条,
+    # t9.custom.yaml 里 @before 12..87 的首字母规则插入点跟着错位,
+    # 落在 [abc]→2、[def]→3 之后, 先把音节绞坏 (hao→h2o), 首字母规则
+    # 再也匹配不上 (模糊音删除后暴露, #64; 联合验证报告见
+    # candidate-quality-r18/joint-verify-and-patch.md)。占位规则
+    # (zzz/qqq 不是合法音节, 永不匹配) 保持 algebra 20 条, 插入点不错位。
+    # 只换这两行, 其余 abbrev/derive 规则不动; 上游改了规则文本时这里
+    # 只警告不失败 (免得上游一改就断构建), 但替换失效或 algebra 条数
+    # 不对时直接失败, 免得脏包出厂。已装设备的旧文件由运行时的
+    # T9DeriveRulesCleanup 在部署时换 (zip 只在首次运行/重置时才解压,
+    # 老用户升级收不到)。
+    _t9_replace_rule() {
+      # $1=旧规则 (不含 "- " 前缀) $2=占位规则 (不含 "- " 前缀)。
+      # 整行精确匹配 (去前导空格后比对), 替换后保留原缩进。
+      local _old="$1" _new="$2"
+      if ! grep -q -F -- "$_old" t9.schema.yaml; then
+        echo "WARNING: t9.schema.yaml 里找不到 $_old, 上游可能改了规则, 跳过" >&2
+        return 0
+      fi
+      awk -v old="- $_old" -v new="- $_new" '
+        { t = $0; sub(/^ +/, "", t)
+          if (t == old) { print substr($0, 1, length($0) - length(t)) new; next }
+          print }' t9.schema.yaml > t9.schema.yaml.tmp && mv t9.schema.yaml.tmp t9.schema.yaml
+      if grep -q -F -- "$_old" t9.schema.yaml; then
+        echo "ERROR: t9.schema.yaml 里 $_old 没有替换干净" >&2
+        return 1
+      fi
+      if ! grep -q -F -- "$_new" t9.schema.yaml; then
+        echo "ERROR: t9.schema.yaml 里占位规则 $_new 没有写进去" >&2
+        return 1
+      fi
+    }
+    _t9_replace_rule 'derive/([dtngkhrzcs])o(u|ng)$/$1o/' 'derive/^zzz$/zzz/'
+    _t9_replace_rule 'derive/ong$/on/' 'derive/^qqq$/qqq/'
+    # algebra 条数校验: 必须是 20 条, 否则 @before 12..87 首字母规则
+    # 插入点错位 (见上)。上游增删规则时这里会失败, 届时须重新核对插入点。
+    _algebra_count=$(awk '/^  algebra:/{f=1;next} f&&/^  [a-z_]/{f=0} f&&/^    - /{n++} END{print n+0}' t9.schema.yaml)
+    if [[ "$_algebra_count" != "20" ]]; then
+      echo "ERROR: t9.schema.yaml 的 speller/algebra 应为 20 条 (当前 $_algebra_count 条)" >&2
+      exit 1
+    fi
     zip -r $input_scheme_name.zip ./*
   ) && \
   cp -R $OUTPUT/.$input_scheme_name/*.zip $CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/

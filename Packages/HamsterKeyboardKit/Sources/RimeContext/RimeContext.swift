@@ -450,6 +450,17 @@ public extension RimeContext {
       Logger.statistics.error("RIME deploy fuzzy pinyin cleanup error \(error.localizedDescription)")
     }
 
+    // t9 两条缩短音节 derive 规则清理 (2026-11-29, 方向 3): 删掉已部署的
+    // t9.schema.yaml 里的 hou→ho / ong→on 两行 (沙盒 + App Group),
+    // 变了就删 t9.prism.bin 强制重编。构建脚本里同款删除已覆盖新包,
+    // 这里覆盖已装设备的旧文件 (zip 只在首次运行/重置时才解压, 老用户
+    // 升级收不到新 zip)。失败不阻断部署, 只记日志, 下次部署再试。
+    do {
+      try T9DeriveRulesCleanup.apply()
+    } catch {
+      Logger.statistics.error("RIME deploy t9 derive rules cleanup error \(error.localizedDescription)")
+    }
+
     // 每布局词库 (第 10 轮第 7 条): 按绑定把 translator/dictionary
     // 补丁打进 rime_ice.custom.yaml / t9.custom.yaml (部署时重打,
     // 文件丢了也能恢复)。
@@ -737,6 +748,15 @@ public extension RimeContext {
       Logger.statistics.error("RIME sync fuzzy pinyin cleanup error \(error.localizedDescription)")
     }
 
+    // t9 两条缩短音节 derive 规则清理 (2026-11-29, 方向 3, 理由同
+    // deployment)。同步本身不编译词库, 改动到下次「重新部署」才生效。
+    // 失败不阻断同步, 只记日志, 下次部署再试。
+    do {
+      try T9DeriveRulesCleanup.apply()
+    } catch {
+      Logger.statistics.error("RIME sync t9 derive rules cleanup error \(error.localizedDescription)")
+    }
+
     // 每布局词库 (第 10 轮第 7 条): 按绑定重打补丁 (部署时重打)。
     // 同步本身不编译词库, 换词库仍要点「重新部署」才生效。
     do {
@@ -824,6 +844,17 @@ public extension RimeContext {
     } catch {
       Logger.statistics.error("rime init file directory error: \(error.localizedDescription)")
       throw error
+    }
+
+    // t9 两条缩短音节 derive 规则清理 (2026-11-29, 方向 3): 位置必须在
+    // 引擎启动之前——重置刚解压了新的 t9.schema.yaml (上游原样, 带两条
+    // 规则), 要在本次编译前删掉, 否则本次编译仍用旧 algebra, 改动要等
+    // 下次部署才生效。App Group 那份也在这里一起删 (下面沙盒 -> App
+    // Group 的同步会把它带过去)。失败不阻断重置, 只记日志。
+    do {
+      try T9DeriveRulesCleanup.apply()
+    } catch {
+      Logger.statistics.error("RIME reset t9 derive rules cleanup error \(error.localizedDescription)")
     }
 
     Rime.shared.shutdown()
@@ -1297,6 +1328,7 @@ public extension RimeContext {
       return false
     }
     Logger.statistics.warning("sidebar tap replace remaining='\(remaining)' -> '\(newRemaining)' (text='\(text)', startPos=\(startPos), count=\(count))")
+
     // (Bug A) 先把已选定的词落到文档里, 再 reset: 部分选词不产生引擎
     // commit, 选定的词只在 preedit 里, reset() 会把它和组字一起清掉,
     // 而重敲的只是剩余输入 —— 不先落盘, 点一次边栏就丢一段已选的词
@@ -1309,8 +1341,13 @@ public extension RimeContext {
       onFlushCommittedTextBeforeSidebarReplace?(committedPrefix)
     }
     reset()  // 清掉组字与 selectCandidatePinyin; 已选的词上面已落盘
-    for key in newRemaining {
-      _ = Rime.shared.inputKey(String(key))
+    // (Round 18c) 一次性替换: 新 API 一次设进整串输入、只跑一次翻译,
+    // 不再逐键重敲 (9 键 10 音节 rig 4030ms -> 360ms)。
+    // 不可用时 (旧框架) 回退到逐键重敲, 行为与原来一致。
+    if !Rime.shared.replaceInput(newRemaining) {
+      for key in newRemaining {
+        _ = Rime.shared.inputKey(String(key))
+      }
     }
     self.selectCandidatePinyin = (text, startPos, count)  // 剩余输入内的相对坐标, reset 之后再记
     self.syncContext()

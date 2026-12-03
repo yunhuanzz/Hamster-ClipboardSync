@@ -33,6 +33,10 @@ class CandidateWordCell: UICollectionViewCell {
     let label = UILabel(frame: .zero)
     label.textAlignment = .center
     label.translatesAutoresizingMaskIntoConstraints = false
+    // Round 19: clip glyphs to the cell so fallback-font text wider
+    // than the measured cell width cannot paint into the next cell.
+    label.clipsToBounds = true
+    label.lineBreakMode = .byClipping
     return label
   }()
 
