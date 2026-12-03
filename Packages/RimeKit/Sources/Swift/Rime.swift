@@ -163,6 +163,30 @@ public class Rime {
     return rimeAPI.replaceInput(input, andSession: session)
   }
 
+  /// 替换输入码的一段并保留已选段 (fork round 20, RimeReplaceInputSpan)。
+  /// 与 replaceInput 的区别: 不丢弃组字——结束位置在替换段之前的已选段
+  /// 保留选择, 只重译剩余部分; 之后整句提交时引擎能把拼好的整句学进
+  /// 用户词典, 剩余段翻译也能拿到已选前缀作上文。旧框架没有这个 API
+  /// 时返回 false，调用方回退到落盘+清组字+整段重敲的旧路径。
+  public func replaceInputSpan(_ text: String, startPos: Int, count: Int) -> Bool {
+    return rimeAPI.replaceInputSpan(text, withStartPos: Int32(startPos), andCount: Int32(count), andSession: session)
+  }
+
+  /// 替换输入码的一段并把这段锁定为一个确切音节 (fork round 20,
+  /// RimeLockInputSpan)。边栏点选音节用: 锁定的字母 (如 "ba") 不会
+  /// 再被引擎按缩写重新切成 b+a。退格改动锁定段文字时锁定自动解除。
+  /// 旧框架没有这个 API 时返回 false，调用方回退到区间替换。
+  public func lockInputSpan(_ text: String, startPos: Int, count: Int) -> Bool {
+    return rimeAPI.lockInputSpan(text, withStartPos: Int32(startPos), andCount: Int32(count), andSession: session)
+  }
+
+  /// 提交当前组字 (RimeCommitComposition): 触发引擎的提交通知,
+  /// 用户词典学习整段提交文字并记入提交历史 (后续组字的上文)。
+  /// 组字已完成但引擎没有自动提交时 (如 fluid_editor 方案) 用它兜底;
+  /// 没有组字或提交文字为空时返回 false, 无副作用。
+  public func commitComposition() -> Bool {
+    return rimeAPI.commitComposition(session)
+  }
 
   public func candidateList() -> [CandidateWord] {
     let candidates = rimeAPI.getCandidateList(session)

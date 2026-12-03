@@ -57,6 +57,8 @@ typedef uintptr_t RimeSessionId;
 - (BOOL)processKeyCode:(int)code modifier:(int)modifier andSession:(RimeSessionId)session;
 - (BOOL)replaceInputKeys:(NSString *)keys withStartPos:(int)pos AndCount:(int)length AndSession:(RimeSessionId)session;
 - (BOOL)replaceInput:(NSString *)input andSession:(RimeSessionId)session;
+- (BOOL)replaceInputSpan:(NSString *)text withStartPos:(int)pos AndCount:(int)length AndSession:(RimeSessionId)session;
+- (BOOL)lockInputSpan:(NSString *)text withStartPos:(int)pos AndCount:(int)length AndSession:(RimeSessionId)session;
 - (NSArray<IRimeCandidate *> *)getCandidateList:(RimeSessionId)session;
 - (NSArray<IRimeCandidate *> *)getCandidateWithIndex:(int)index
                                             andCount:(int)limit

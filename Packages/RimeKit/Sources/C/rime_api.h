@@ -392,7 +392,15 @@ RIME_API Bool RimeSimulateKeySequence(RimeSessionId session_id,
 // RimeReplaceInput(session, input) replaces the whole composition
 // input in one shot and translates once (9-key tap lag fix).
 RIME_API Bool RimeReplaceInput(RimeSessionId session_id, const char* input);
-
+// Round 20 (fork): replace input[pos, pos+count) with text, preserving
+// selected segments that end at or before pos (unlike RimeReplaceInput,
+// which discards the composition). One Compose pass; commits nothing.
+RIME_API Bool RimeReplaceInputSpan(RimeSessionId session_id, size_t pos,
+                                   size_t count, const char* text);
+// Round 20 (fork): like RimeReplaceInputSpan, plus the replaced span
+// is pinned as one exact syllable (no abbreviation re-parse).
+RIME_API Bool RimeLockInputSpan(RimeSessionId session_id, size_t pos,
+                                size_t count, const char* text);
 // Module
 
 /*!
@@ -659,6 +667,22 @@ typedef struct rime_api_t {
    *  documents get_state_label_abbreviated as absent: do not call).
    */
   Bool (*replace_input)(RimeSessionId session_id, const char* input);
+
+  //! Replace an input span, preserving selected segments.
+  /*!
+   *  See RimeReplaceInputSpan(). Added in fork (round 20); appended
+   *  at the end of the struct to preserve ABI layout.
+   */
+  Bool (*replace_input_span)(RimeSessionId session_id, size_t pos,
+                             size_t count, const char* text);
+
+  //! Replace an input span and pin it as one exact syllable.
+  /*!
+   *  See RimeLockInputSpan(). Added in fork (round 20); appended
+   *  at the end of the struct to preserve ABI layout.
+   */
+  Bool (*lock_input_span)(RimeSessionId session_id, size_t pos,
+                          size_t count, const char* text);
 } RimeApi;
 
 //! API entry

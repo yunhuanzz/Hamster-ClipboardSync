@@ -377,6 +377,34 @@ public extension RimeContext {
     isFlushingUserDictionary = false
   }
 
+  /// (Round 20) 组字已全部选定但引擎没有自动提交时, 兜底调一次
+  /// 引擎 Commit (RimeCommitComposition)。
+  ///
+  /// express_editor 下选词即自动提交, 这里恒为无操作; 不自动提交
+  /// 的方案 (fluid_editor 等) 下选词只关闭段、不触发 Commit,
+  /// 用户词典学不到拼好的整句, 后续组字也拿不到上文。判定条件
+  /// 全部满足才提交: 引擎仍在组字、没有待上屏的 commitText、
+  /// 候选已空、commitTextPreview 非空 (组字已全部选定)。任何
+  /// 一条不满足就直接返回, 不碰引擎。提交失败只计数, 连续失败
+  /// 3 次后自禁用——兜底绝不能影响打字本身。
+  private var commitFallbackFailures = 0
+
+  @MainActor
+  func commitFinishedCompositionIfNeeded() {
+    guard isRunning, commitFallbackFailures < 3 else { return }
+    guard commitText.isEmpty else { return }
+    guard Rime.shared.status().isComposing else { return }
+    guard suggestions.isEmpty else { return }
+    guard let preview = rimeContext?.commitTextPreview, !preview.isEmpty else { return }
+    if Rime.shared.commitComposition() {
+      commitFallbackFailures = 0
+      syncContext()
+    } else {
+      commitFallbackFailures += 1
+      Logger.statistics.warning("commit fallback failed (\(commitFallbackFailures)/3)")
+    }
+  }
+
   /// RIME 部署
   /// 注意：仅可用于主 App 调用
   func deployment(configuration: inout HamsterConfiguration) throws {
@@ -1082,6 +1110,11 @@ public extension RimeContext {
       selectCandidatePinyin = nil
       _ = Rime.shared.selectCandidate(index: engineIndex)
       syncContext()
+      // (Round 20) 不自动提交的方案下前缀选词只关闭段不提交:
+      // 先兜底提交前缀 (与 express_editor 的自动提交等价, 提交
+      // 历史记下前缀, 后面尾巴组字才有上文、整句才学得回来),
+      // 再敲尾巴。自动提交的方案下这是无操作。
+      commitFinishedCompositionIfNeeded()
       for digit in tail {
         _ = Rime.shared.inputKey(String(digit))
       }
@@ -1090,6 +1123,9 @@ public extension RimeContext {
     }
     _ = Rime.shared.selectCandidate(index: engineIndex)
     syncContext()
+    // (Round 20) 组字已全部选定但引擎未自动提交时兜底提交,
+    // 让用户词典学到整句 (自动提交的方案下恒为无操作)。
+    commitFinishedCompositionIfNeeded()
   }
 
   // 同步中文简繁状态
@@ -1308,7 +1344,8 @@ public extension RimeContext {
   @MainActor
   func tryHandleReplaceRemainingInputTexts(_ text: String, startPos: Int, count: Int) -> Bool {
     // 剩余输入优先用边栏快照 (#43), 不要在点选时刻重读可能已失效的 preedit。
-    let remaining = sidebarRemainder().remainingKeys
+    let remainderInfo = sidebarRemainder()
+    let remaining = remainderInfo.remainingKeys
     guard startPos >= 0, startPos <= remaining.count else { return false }
     let end = min(startPos + count, remaining.count)
     var newRemaining = remaining
@@ -1328,7 +1365,31 @@ public extension RimeContext {
       return false
     }
     Logger.statistics.warning("sidebar tap replace remaining='\(remaining)' -> '\(newRemaining)' (text='\(text)', startPos=\(startPos), count=\(count))")
-
+    // (Round 20) 先试保组字的区间替换: 已选前缀留在引擎组字里,
+    // 只换剩余段的一段输入码。旧路径先落盘再清组字, 前缀不经引擎
+    // 提交, 用户词典学不到它, 拼好的整句也学不回来 (rig 实测:
+    // 清组字拼句后重打整句仍找不到; 保组字拼句后重打直接第一)。
+    // 坐标: 剩余段在全量输入码中的偏移 + 段内 startPos。替换后
+    // 剩余段坐标不变, selectCandidatePinyin 仍按剩余段相对坐标记。
+    let spanPos = remainderInfo.offset + startPos
+    // (Round 20 分段锁定) 边栏点选 = 锁定这个音节: 用带锁定的区间
+    // 替换, 把换上的字母钉成一个确切音节。只换字母不锁定会被引擎
+    // 按缩写重新切分 (锁 ba 后字母 "ba" 被切成 b+a, 也不高吧被
+    // 也不高不矮顶掉, 设备实测)。旧框架没有锁定 API 时退到普通
+    // 区间替换 (保组字但不钉音节), 再不行走下面的旧路径。
+    if Rime.shared.lockInputSpan(text, startPos: spanPos, count: count) {
+      Logger.statistics.warning("sidebar tap lock-span pos=\(spanPos) count=\(count) text='\(text)'")
+      self.selectCandidatePinyin = (text, startPos, count)
+      self.syncContext()
+      return true
+    }
+    if Rime.shared.replaceInputSpan(text, startPos: spanPos, count: count) {
+      Logger.statistics.warning("sidebar tap span-replace pos=\(spanPos) count=\(count) text='\(text)'")
+      self.selectCandidatePinyin = (text, startPos, count)
+      self.syncContext()
+      return true
+    }
+    // 旧框架没有区间替换 API 或替换失败: 回退下面的旧路径。
     // (Bug A) 先把已选定的词落到文档里, 再 reset: 部分选词不产生引擎
     // commit, 选定的词只在 preedit 里, reset() 会把它和组字一起清掉,
     // 而重敲的只是剩余输入 —— 不先落盘, 点一次边栏就丢一段已选的词

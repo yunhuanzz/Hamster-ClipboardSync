@@ -454,6 +454,44 @@ static RimeLeversApi *get_levers() {
   return api->replace_input(session, [input UTF8String]);
 }
 
+- (BOOL)replaceInputSpan:(NSString *)text withStartPos:(int)pos AndCount:(int)length AndSession:(RimeSessionId)session {
+  // (Round 20) fork span replacement preserving selected segments:
+  // RimeReplaceInputSpan swaps input[pos, pos+length) and runs one
+  // Compose pass; segments ending at or before pos keep their
+  // selection, so a partially selected composition retains its
+  // selected prefix (the eventual commit then covers the whole
+  // assembled text and user-dictionary learning sees it whole).
+  // Guarded like replaceInput: on an older framework without the
+  // member, return NO and let the caller fall back.
+  if (pos < 0 || length < 0) {
+    return NO;
+  }
+  RimeApi *api = rime_get_api();
+  if (!RIME_API_AVAILABLE(api, replace_input_span)) {
+    return NO;
+  }
+  return api->replace_input_span(session, (size_t)pos, (size_t)length,
+                                 [text UTF8String]);
+}
+
+- (BOOL)lockInputSpan:(NSString *)text withStartPos:(int)pos AndCount:(int)length AndSession:(RimeSessionId)session {
+  // (Round 20) fork syllable lock: RimeLockInputSpan swaps
+  // input[pos, pos+length) like replaceInputSpan and additionally
+  // pins the span as one exact syllable, so locked letters (e.g.
+  // "ba") cannot be re-parsed into abbreviation syllables (b+a).
+  // Guarded like replaceInputSpan: on an older framework without
+  // the member, return NO and let the caller fall back.
+  if (pos < 0 || length < 0) {
+    return NO;
+  }
+  RimeApi *api = rime_get_api();
+  if (!RIME_API_AVAILABLE(api, lock_input_span)) {
+    return NO;
+  }
+  return api->lock_input_span(session, (size_t)pos, (size_t)length,
+                              [text UTF8String]);
+}
+
 - (NSArray<IRimeCandidate *> *)getCandidateList:(RimeSessionId)session {
   @autoreleasepool {
     RimeCandidateListIterator iterator = {0};
