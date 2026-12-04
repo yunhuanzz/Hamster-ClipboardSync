@@ -49,6 +49,11 @@
 		1BFEF7EB3587428ABE1CC929 /* qwen14b-zh-hans.gram in Copy Rime SharedSupport */ = {isa = PBXBuildFile; fileRef = ABE73908B07046AB99087579 /* qwen14b-zh-hans.gram */; };
 		C0D856CC2B026FF6003DB275 /* rime-ice.zip in Copy Rime SharedSupport */ = {isa = PBXBuildFile; fileRef = C0D856CA2B026FDA003DB275 /* rime-ice.zip */; };
 		4321BA86393C4D7C9EADA3B7 /* hamster_supplemental.dict.yaml in Copy Rime SharedSupport */ = {isa = PBXBuildFile; fileRef = EF928075720F4626B9D9052D /* hamster_supplemental.dict.yaml */; };
+		D3C70000B000000000000 /* 8105.dict.yaml in Copy Rime SharedSupport */ = {isa = PBXBuildFile; fileRef = D3C70000F000000000000 /* 8105.dict.yaml */; };
+		D3C70001B000000000000 /* base.dict.yaml in Copy Rime SharedSupport */ = {isa = PBXBuildFile; fileRef = D3C70001F000000000000 /* base.dict.yaml */; };
+		D3C70002B000000000000 /* ext.dict.yaml in Copy Rime SharedSupport */ = {isa = PBXBuildFile; fileRef = D3C70002F000000000000 /* ext.dict.yaml */; };
+		D3C70003B000000000000 /* others.dict.yaml in Copy Rime SharedSupport */ = {isa = PBXBuildFile; fileRef = D3C70003F000000000000 /* others.dict.yaml */; };
+		D3C70004B000000000000 /* tencent.dict.yaml in Copy Rime SharedSupport */ = {isa = PBXBuildFile; fileRef = D3C70004F000000000000 /* tencent.dict.yaml */; };
 		50253AA1C45B4A23851C0420 /* hamster_supplemental.schema.yaml in Copy Rime SharedSupport */ = {isa = PBXBuildFile; fileRef = 9F9ED26A4DAC4D1DB06CC908 /* hamster_supplemental.schema.yaml */; };
 /* End PBXBuildFile section */
 
@@ -84,6 +89,11 @@
 				C0D672B429F1E0E7002D0439 /* SharedSupport.zip in Copy Rime SharedSupport */,
 				1BFEF7EB3587428ABE1CC929 /* qwen14b-zh-hans.gram in Copy Rime SharedSupport */,
 				4321BA86393C4D7C9EADA3B7 /* hamster_supplemental.dict.yaml in Copy Rime SharedSupport */,
+				D3C70000B000000000000 /* 8105.dict.yaml in Copy Rime SharedSupport */,
+				D3C70001B000000000000 /* base.dict.yaml in Copy Rime SharedSupport */,
+				D3C70002B000000000000 /* ext.dict.yaml in Copy Rime SharedSupport */,
+				D3C70003B000000000000 /* others.dict.yaml in Copy Rime SharedSupport */,
+				D3C70004B000000000000 /* tencent.dict.yaml in Copy Rime SharedSupport */,
 				50253AA1C45B4A23851C0420 /* hamster_supplemental.schema.yaml in Copy Rime SharedSupport */,
 			);
 			name = "Copy Rime SharedSupport";
@@ -147,6 +157,11 @@
 		C0D856C92B0213E5003DB275 /* HamsterDebug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HamsterDebug.entitlements; sourceTree = "<group>"; };
 		C0D856CA2B026FDA003DB275 /* rime-ice.zip */ = {isa = PBXFileReference; lastKnownFileType = archive.zip; path = "rime-ice.zip"; sourceTree = "<group>"; };
 		EF928075720F4626B9D9052D /* hamster_supplemental.dict.yaml */ = {isa = PBXFileReference; lastKnownFileType = text.yaml; path = hamster_supplemental.dict.yaml; sourceTree = "<group>"; };
+		D3C70000F000000000000 /* 8105.dict.yaml */ = {isa = PBXFileReference; lastKnownFileType = text.yaml; path = 8105.dict.yaml; sourceTree = "<group>"; };
+		D3C70001F000000000000 /* base.dict.yaml */ = {isa = PBXFileReference; lastKnownFileType = text.yaml; path = base.dict.yaml; sourceTree = "<group>"; };
+		D3C70002F000000000000 /* ext.dict.yaml */ = {isa = PBXFileReference; lastKnownFileType = text.yaml; path = ext.dict.yaml; sourceTree = "<group>"; };
+		D3C70003F000000000000 /* others.dict.yaml */ = {isa = PBXFileReference; lastKnownFileType = text.yaml; path = others.dict.yaml; sourceTree = "<group>"; };
+		D3C70004F000000000000 /* tencent.dict.yaml */ = {isa = PBXFileReference; lastKnownFileType = text.yaml; path = tencent.dict.yaml; sourceTree = "<group>"; };
 		9F9ED26A4DAC4D1DB06CC908 /* hamster_supplemental.schema.yaml */ = {isa = PBXFileReference; lastKnownFileType = text.yaml; path = hamster_supplemental.schema.yaml; sourceTree = "<group>"; };
 		C0DA3F412AFB5AE9003E74DA /* RimeDeployBackgroundIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RimeDeployBackgroundIntent.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -339,6 +354,11 @@
 				C0D672B329F1E066002D0439 /* SharedSupport.zip */,
 				ABE73908B07046AB99087579 /* qwen14b-zh-hans.gram */,
 				EF928075720F4626B9D9052D /* hamster_supplemental.dict.yaml */,
+				D3C70000F000000000000 /* 8105.dict.yaml */,
+				D3C70001F000000000000 /* base.dict.yaml */,
+				D3C70002F000000000000 /* ext.dict.yaml */,
+				D3C70003F000000000000 /* others.dict.yaml */,
+				D3C70004F000000000000 /* tencent.dict.yaml */,
 				9F9ED26A4DAC4D1DB06CC908 /* hamster_supplemental.schema.yaml */,
 			);
 			path = SharedSupport;

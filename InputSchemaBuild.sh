@@ -150,13 +150,27 @@ rm -rf $OUTPUT/.$input_scheme_name && \
       echo "ERROR: t9.schema.yaml 的 speller/algebra 应为 20 条 (当前 $_algebra_count 条)" >&2
       exit 1
     fi
+    # Step 3 词典权重重校准: 用随仓库 vendored 的重校准版 cn_dicts
+    # 覆盖上游原表 (整表按对话语料词频同一公式重算, 不是逐词打补丁)。
+    # 已装设备的旧文件由运行时的 DictRecalibrationCleanup 在部署时
+    # 覆盖 (zip 只在首次运行/重置时才解压, 老用户升级收不到)。
+    # 源文件缺失时直接失败, 免得脏包出厂。
+    for _dict in 8105 base ext others tencent; do
+      _src="$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/${_dict}.dict.yaml"
+      if [[ ! -f "$_src" ]]; then
+        echo "ERROR: 缺少重校准词典表 $_src" >&2
+        exit 1
+      fi
+      cp "$_src" "cn_dicts/${_dict}.dict.yaml"
+    done
     zip -r $input_scheme_name.zip ./*
   ) && \
   cp -R $OUTPUT/.$input_scheme_name/*.zip $CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/
 
 
-# 本地语言模型 (Step 2 语料计数版): hamster-chat-zh-hans.gram
-# (LCCC + OpenSubtitles 对话语料计数, 30,041,132 字节约 28.6MiB)。
+# 本地语言模型 (Step 3 版): hamster-chat-zh-hans.gram
+# (Step 2 语料计数 gram 按重校准词典重打分 + BOS 句首先验键 +
+# bare "!" 内聚键, 35,304,492 字节约 33.7MiB)。
 # .gz 随仓库 vendored 在 Resources/SharedSupport/ (进 git), 构建时优先
 # 用 vendored .gz 解压校验; 缺失时才从 Release 下载同名资产。
 # 解压后的 .gram 不进 git (见 .gitignore), 以散文件放进
@@ -164,9 +178,9 @@ rm -rf $OUTPUT/.$input_scheme_name && \
 # 只在首次运行/重置时才解压)。
 # 运行时 deployment()/syncRime() 会把它拷进沙盒 SharedSupport, 再同步到 App Group。
 gram_file="hamster-chat-zh-hans.gram"
-gram_sha256="dca42e33c7f88d4164264070e935cbde4d9e3d50e873b6e159e5299e9ad97fed"
+gram_sha256="2c49667bbce7079cc6bb1d204a69ad1d47c3bfb57f85b09597c45d8f8fe8cd45"
 gram_gz_url="https://github.com/yunhuanzz/Hamster-ClipboardSync/releases/download/gram-v1/hamster-chat-zh-hans.gram.gz"
-gram_gz_sha256="fa3cd23608079ae6570cb71028552e8e78eb33cbeacc63eeb11cdbfda0ce2236"
+gram_gz_sha256="93da0fb5bc9290c1a623870f3db7b168faf36ba870551a80e0d995d59964bd18"
 gram_dst="$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/${gram_file}"
 gram_actual_sha256=""
 if [[ -f "$gram_dst" ]]; then

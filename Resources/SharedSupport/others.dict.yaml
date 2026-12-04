@@ -1,0 +1,942 @@
+# Rime dictionary
+# encoding: utf-8
+#
+#
+# https://github.com/iDvel/rime-ice
+# ------- 一些杂项，按需选择 -------
+#
+#
+---
+name: others
+version: "2026-08-08"
+sort: by_weight
+...
+##### 容错词
+# 一些口语读音
+空落落	kong luo luo	338
+空落落	kong lao lao	338
+空落落的	kong luo luo de	498
+空落落的	kong lao lao de	498
+# 「阿房宫」的注音争议比较大
+阿房宫	e pang gong	373
+阿房宫	a pang gong	373
+阿房宫	e fang gong	373
+阿房宫	a fang gong	373
+阿房宫赋	e pang gong fu	119
+阿房宫赋	a pang gong fu	119
+阿房宫赋	e fang gong fu	119
+阿房宫赋	a fang gong fu	119
+# 「伯伯」方言
+伯伯	bo bo	8547
+伯伯	bai bai	8547
+# 「还」的旧读
+欲就还推	yu jiu hai tui	7
+欲就还推	yu jiu huan tui	7
+欲拒还迎	yu ju hai ying	432
+欲拒还迎	yu ju huan ying	432
+欲说还休	yu shuo hai xiu	478
+欲说还休	yu shuo huan xiu	478
+欲说还休梦已阑	yu shuo hai xiu meng yi lan	1
+欲说还休梦已阑	yu shuo huan xiu meng yi lan	1
+欲言还止	yu yan hai zhi	1
+欲言还止	yu yan huan zhi	1
+欲迎还拒	yu ying hai ju	76
+欲迎还拒	yu ying huan ju	76
+欲语还休	yu yu hai xiu	171
+欲语还休	yu yu huan xiu	171
+欲语还羞	yu yu hai xiu	35
+欲语还羞	yu yu huan xiu	35
+欲走还留	yu zou hai liu	45
+欲走还留	yu zou huan liu	45
+# 「斜」的协音读法
+远上寒山石径斜	yuan shang han shan shi jing xie	125
+远上寒山石径斜	yuan shang han shan shi jing xia	125
+# 「骑」目前统读 qi
+坐骑	zuo qi	4282
+坐骑	zuo ji	4282
+铁骑	tie qi	1519
+铁骑	tie ji	1519
+铁骑突出刀枪鸣	tie qi tu chu dao qiang ming	7
+铁骑突出刀枪鸣	tie ji tu chu dao qiang ming	7
+一骑绝尘	yi qi jue chen	288
+一骑绝尘	yi ji jue chen	288
+一骑当千	yi qi dang qian
+一骑当千	yi ji dang qian
+一骑红尘妃子笑	yi qi hong chen fei zi xiao	111
+一骑红尘妃子笑	yi ji hong chen fei zi xiao	111
+走单骑	zou dan qi	47
+走单骑	zou dan ji	47
+千里走单骑	qian li zou dan qi	522
+千里走单骑	qian li zou dan ji	522
+# 「齐」表示合金时读作jì，然而今多读qí
+汞齐	gong ji	55
+汞齐	gong qi	55
+汞齐电极	gong ji dian ji	1
+汞齐电极	gong qi dian ji	1
+金汞齐	jin gong ji	1
+金汞齐	jin gong qi	1
+# 「蔚山」读音混乱，说法不一
+蔚山	yu shan	242
+蔚山	wei shan	242
+蔚山市	yu shan shi	14
+蔚山市	wei shan shi	14
+蔚山广域市	yu shan guang yu shi	7
+蔚山广域市	wei shan guang yu shi	7
+韩国蔚山	han guo yu shan	7
+韩国蔚山	han guo wei shan	7
+蔚山工厂	yu shan gong chang	10
+蔚山工厂	wei shan gong chang	10
+蔚山现代	yu shan xian dai	10
+蔚山现代	wei shan xian dai	10
+# 「街」的粤语和东北话读音及常见的两种写法
+仆街	pu jie	885
+仆街	pu gai	885
+扑街	pu jie	3955
+扑街	pu gai	3955
+扑街仔	pu jie zai	311
+扑街仔	pu gai zai	311
+仆街仔	pu jie zai	269
+仆街仔	pu gai zai	269
+街溜子	jie liu zi	42
+街溜子	gai liu zi	42
+# 「錤」这个字念 ji，但是台湾媒体都会念成 qi，他的英文名 Ming-Chi Kuo 也是接近 qi
+郭明錤	guo ming ji	7
+郭明錤	guo ming qi	7
+# 「镐 gao hao」的发音，多为韩国人名，不知道 🤷‍♂️，词库里为 gao，这里额外加上 hao 音
+李昌镐	li chang hao	9
+曹世镐	cao shi hao	14
+张镐哲	zhang gao zhe	7
+姜成镐	jiang cheng hao	7
+姜镐童	jiang hao tong	35
+张镐濂	zhang hao lian	7
+李敏镐	li min hao	692
+李陈镐	li chen hao	7
+赵亮镐	zhao liang hao	7
+郑俊镐	zheng jun hao	7
+
+
+##### 错音错字提示。与 corrector.lua 配合，上面的是正确的，下面是错误的
+### 错音
+馄饨	hun tun	10951
+馄饨	hun dun	10951
+主角	zhu jue	35429
+主角	zhu jiao	35429
+角色	jue se	60376
+角色	jiao se	60376
+比萨饼	bi sa bing	2067
+比萨饼	pi sa bing	2067
+吃比萨	chi bi sa	449
+吃比萨	chi pi sa	449
+说服	shuo fu	41449
+说服	shui fu	41449
+道行	dao heng	3014
+道行	dao hang	3014
+模样	mu yang	25174
+模样	mo yang	25174
+有模有样	you mu you yang	1031
+有模有样	you mo you yang	1031
+一模一样	yi mu yi yang	27861
+一模一样	yi mo yi yang	27861
+装模作样	zhuang mu zuo yang	3880
+装模作样	zhuang mo zuo yang	3880
+人模狗样	ren mu gou yang	671
+人模狗样	ren mo gou yang	671
+模板	mu ban	25906
+模板	mo ban	25906
+阿弥陀佛	e mi tuo fo	10915
+阿弥陀佛	a mi tuo fo	10915
+南无阿弥陀佛	na mo e mi tuo fo	2822
+南无阿弥陀佛	na mo a mi tuo fo	2822
+南无阿弥陀佛	nan wu e mi tuo fo	2822
+南无阿弥陀佛	nan wu a mi tuo fo	2822
+刹帝利	cha di li	144
+刹帝利	sha di li	144
+给予	ji yu	50378
+给予	gei yu	50378
+槟榔	bing lang	2013
+槟榔	bin lang	2013
+张柏芝	zhang bo zhi	3403
+张柏芝	zhang bai zhi	3403
+藤蔓	teng wan	1899
+藤蔓	teng man	1899
+弄堂	long tang	847
+弄堂	nong tang	847
+心宽体胖	xin kuan ti pan	1571
+心宽体胖	xin kuan ti pang	1571
+埋怨	man yuan	8508
+埋怨	mai yuan	8508
+虚与委蛇	xu yu wei yi	155
+虚与委蛇	xu yu wei she	155
+木讷	mu ne	1420
+木讷	mu na	1420
+龟裂	jun lie	740
+龟裂	gui lie	740
+独乐乐	du yue le	279
+独乐乐	du le le	279
+众乐乐	zhong yue le	300
+众乐乐	zhong le le	300
+荨麻	qian ma	586
+荨麻	xun ma	586
+荨麻疹	xun ma zhen	1865
+荨麻疹	qian ma zhen	1865
+模具	mu ju	24420
+模具	mo ju	24420
+草薙	cao ti	304
+草薙	cao zhi	304
+草薙京	cao ti jing	705
+草薙京	cao zhi jing	705
+草薙剑	cao ti jian	705
+草薙剑	cao zhi jian	705
+贾平凹	jia ping wa	233
+贾平凹	jia ping ao	233
+雪佛兰	xue fu lan	3288
+雪佛兰	xue fo lan	3288
+强劲	qiang jing	16452
+强劲	qiang jin	16452
+胴体	dong ti	1353
+胴体	tong ti	1353
+力能扛鼎	li neng gang ding	42
+力能扛鼎	li neng kang ding	42
+鸭绿江	ya lu jiang	1338
+鸭绿江	ya lv jiang	1338
+大腹便便	da fu pian pian	694
+大腹便便	da fu bian bian	694
+卡脖子	qia bo zi	311
+卡脖子	ka bo zi	311
+吱声	zi sheng	1545
+吱声	zhi sheng	1545
+掺和	chan huo	3374
+掺和	chan he	3374
+掺和	can huo	3374
+掺和	can he	3374
+称职	chen zhi	2485
+称职	cheng zhi	2485
+螺蛳粉	luo si fen	279
+螺蛳粉	luo shi fen	279
+调换	diao huan	6043
+调换	tiao huan	6043
+太行山	tai hang shan	1285
+太行山	tai xing shan	1285
+歇斯底里	xie si di li	5850
+歇斯底里	jie si di li	5850
+发酵	fa jiao	12608
+发酵	fa xiao	12608
+酵母菌	jiao mu jun	706
+酵母菌	xiao mu jun	706
+酵母	jiao mu	2793
+酵母	xiao mu	2793
+殷红	yan hong	865
+殷红	yin hong	865
+暖和	nuan huo	42042
+暖和	nuan he	42042
+模棱两可	mo leng liang ke	2350
+模棱两可	mo ling liang ke	2350
+鄱阳湖	po yang hu	1211
+鄱阳湖	pan yang hu	1211
+鄱阳湖	bo yang hu	1211
+脖颈	bo geng	1421
+脖颈	bo jing	1421
+脖颈儿	bo geng er	705
+脖颈儿	bo jing er	705
+牛皮癣	niu pi xuan	1271
+牛皮癣	niu pi xian	1271
+花斑癣	hua ban xuan	60
+花斑癣	hua ban xian	60
+体癣	ti xuan	119
+体癣	ti xian	119
+股癣	gu xuan	328
+股癣	gu xian	328
+脚癣	jiao xuan	822
+脚癣	jiao xian	822
+足癣	zu xuan	61
+足癣	zu xian	61
+结扎	jie za	1633
+结扎	jie zha	1633
+海参崴	hai shen wai	677
+海参崴	hai shen wei	677
+厚朴	hou po	33
+厚朴	hou pu	33
+大宛马	da yuan ma	1
+大宛马	da wan ma	1
+龇牙	zi ya	1023
+龇牙	ci ya	1023
+龇着牙	zi zhe ya	99
+龇着牙	ci zhe ya	99
+龇牙咧嘴	zi ya lie zui	708
+龇牙咧嘴	ci ya lie zui	708
+头皮屑	tou pi xie	853
+头皮屑	tou pi xue	853
+六安	lu an	2158
+六安	liu an	2158
+六安县	lu an xian	20
+六安县	liu an xian	20
+六安市	lu an shi	1099
+六安市	liu an shi	1099
+六合区	lu he qu	32
+六合区	liu he qu	32
+安徽六安	an hui lu an	70
+安徽六安	an hui liu an	70
+安徽六安市	an hui lu an shi	8
+安徽六安市	an hui liu an shi	8
+安徽省六安市	an hui sheng lu an shi	7
+安徽省六安市	an hui sheng liu an shi	7
+南京六合	nan jing lu he	46
+南京六合	nan jing liu he	46
+南京六合区	nan jing lu he qu	39
+南京六合区	nan jing liu he qu	39
+南京市六合区	nan jing shi lu he qu	32
+南京市六合区	nan jing shi liu he qu	32
+偌大	ruo da	1900
+偌大	nuo da	1900
+饮鸩止渴	yin zhen zhi ke	338
+饮鸩止渴	yin jiu zhi ke	338
+饮鸩解渴	yin zhen jie ke	1
+饮鸩解渴	yin jiu jie ke	1
+宫商角徵羽	gong shang jue zhi yu	26
+宫商角徵羽	gong shang jiao zhi yu	26
+氙气灯	xian qi deng	553
+氙气灯	shan qi deng	553
+氙气大灯	xian qi da deng	7
+氙气大灯	shan qi da deng	7
+氙气手电筒	xian qi shou dian tong	7
+氙气手电筒	shan qi shou dian tong	7
+应该	ying gai	484007
+应该	yin gai	484007
+粘贴	zhan tie	9095
+粘贴	nian tie	9095
+粘一粘	zhan yi zhan	106
+粘一粘	nian yi nian	106
+神荼	shen shu	35
+神荼	shen tu	35
+郁垒	yu lv	1
+郁垒	yu lei	1
+神荼郁垒	shen shu yu lv	28
+神荼郁垒	shen tu yu lei	28
+郁垒神荼	yu lv shen shu	35
+郁垒神荼	yu lei shen tu	35
+吐蕃	tu bo	2218
+吐蕃	tu fan	2218
+吐谷浑	tu yu hun	373
+吐谷浑	tu gu hun	373
+高句丽	gao gou li	1072
+高句丽	gao ju li	1072
+角斗士	jue dou shi	2735
+角斗士	jiao dou shi	2735
+缩砂密	su sha mi	705
+缩砂密	suo sha mi	705
+迫击炮	pai ji pao	2103
+迫击炮	po ji pao	2103
+封禅	feng shan	486
+封禅	feng chan	486
+芫荽	yan sui	252
+芫荽	yuan sui	252
+榅桲	wen po	55
+榅桲	wen bo	55
+荸荠	bi qi	593
+荸荠	bi ji	593
+柔荑	rou ti	42
+柔荑	rou yi	42
+柔荑花序	rou ti hua xu	1
+柔荑花序	rou yi hua xu	1
+手如柔荑	shou ru rou ti	118
+手如柔荑	shou ru rou yi	118
+温庭筠	wen ting yun	12
+温庭筠	wen ting jun	12
+朱祐樘	zhu you cheng	1
+朱祐樘	zhu you tang	1
+关卡	guan qia	5582
+关卡	guan ka	5582
+三昧真火	san mei zhen huo	160
+三昧真火	san wei zhen huo	160
+青𬞟之末	qing pin zhi mo
+青𬞟之末	qing ping zhi mo
+起于青𬞟之末	qi yu qing pin zhi mo
+起于青𬞟之末	qi yu qing ping zhi mo
+风起于青𬞟之末	feng qi yu qing pin zhi mo
+风起于青𬞟之末	feng qi yu qing ping zhi mo
+优惠券	you hui quan	2954
+优惠券	you hui juan	2954
+拱券	gong xuan	1
+拱券	gong quan	1
+哺乳	bu ru	4096
+哺乳	pu ru	4096
+脑卒中	nao cu zhong	754
+脑卒中	nao zu zhong	754
+阈值	yu zhi	2006
+阈值	fa zhi	2006
+潟湖	xi hu	252
+潟湖	xie hu	252
+果脯	guo fu	394
+果脯	guo pu	394
+肉脯	rou fu	724
+肉脯	rou pu	724
+饸饹	he le	89
+饸饹	huo luo	89
+脯氨酸	fu an suan	130
+脯氨酸	pu an suan	130
+酪氨酸	lao an suan	565
+酪氨酸	luo an suan	565
+没食子	mo shi zi	21
+没食子	mei shi zi	21
+裳凤蝶	chang feng die	7
+裳凤蝶	shang feng die	7
+白𬶨豚	bai ji tun
+白𬶨豚	bai qi tun
+桡骨	rao gu	368
+桡骨	nao gu	368
+百折不挠	bai zhe bu nao	1161
+百折不挠	bai zhe bu rao	1161
+椎心泣血	chui xin qi xie	28
+椎心泣血	zhui xin qi xie	28
+椎心泣血	chui xin qi xue	28
+椎心泣血	zhui xin qi xue	28
+挟持	xie chi	3483
+挟持	xia chi	3483
+亳州	bo zhou	818
+亳州	hao zhou	818
+牛丼	niu dan	98
+牛丼	niu jing	98
+牛丼饭	niu dan fan	84
+牛丼饭	niu jing fan	84
+安瓿	an bu	467
+安瓿	an pou	467
+安瓿瓶	an bu ping	32
+安瓿瓶	an pou ping	32
+解剖	jie pou	8995
+解剖	jie pao	8995
+剖分	pou fen	96
+剖分	pao fen	96
+剖腹产	pou fu chan	3674
+剖腹产	pao fu chan	3674
+剖宫产	pou gong chan	837
+剖宫产	pao gong chan	837
+金匮	jin gui	32
+金匮	jin kui	32
+清平乐	qing ping yue	414
+清平乐	qing ping le	414
+踏莎行	ta suo xing	90
+踏莎行	ta sha xing	90
+莎草	suo cao	760
+莎草	sha cao	760
+杉木	sha mu	104
+杉木	shan mu	104
+苣荬菜	qu mai cai	8
+苣荬菜	ju mai cai	8
+李悝	li kui	1
+李悝	li li	1
+跬步	kui bu	184
+跬步	gui bu	184
+道在屎溺	dao zai shi niao	18
+道在屎溺	dao zai shi ni	18
+暴殄天物	bao tian tian wu	885
+暴殄天物	bao lian tian wu	885
+以己度人	yi ji duo ren	251
+以己度人	yi ji du ren	251
+一语成谶	yi yu cheng chen	368
+一语成谶	yi yu cheng zhen	368
+甑糕	zeng gao	118
+甑糕	jing gao	118
+着想	zhuo xiang	19339
+着想	zhao xiang	19339
+胳肢窝	ga zhi wo	996
+胳肢窝	ge zhi wo	996
+潏河	jue he	8
+潏河	yu he	8
+校正	jiao zheng	5806
+校正	xiao zheng	5806
+校对	jiao dui	9945
+校对	xiao dui	9945
+结束	jie shu	118521
+结束	jie su	118521
+自怨自艾	zi yuan zi yi	1692
+自怨自艾	zi yuan zi ai	1692
+呱呱坠地	gu gu zhui di	400
+呱呱坠地	gua gua zhui di	400
+拗口	ao kou	1206
+拗口	niu kou	1206
+蚌埠	beng bu	5776
+蚌埠	bang bu	5776
+秘鲁	bi lu	4726
+秘鲁	mi lu	4726
+炽热	chi re	2894
+炽热	zhi re	2894
+裨益	bi yi	968
+裨益	pi yi	968
+刚愎自用	gang bi zi yong	461
+刚愎自用	gang fu zi yong	461
+戛然而止	jia ran er zhi	1085
+戛然而止	ga ran er zhi	1085
+一叶扁舟	yi ye pian zhou	312
+一叶扁舟	yi ye bian zhou	312
+博闻强识	bo wen qiang zhi	53
+博闻强识	bo wen qiang shi	53
+贲临	bi lin	4
+贲临	ben lin	4
+倾轧	qing ya	301
+倾轧	qing zha	301
+妊娠	ren shen	10112
+妊娠	ren chen	10112
+莘莘学子	shen shen xue zi	1111
+莘莘学子	xin xin xue zi	1111
+拓本	ta ben	417
+拓本	tuo ben	417
+唾手可得	tuo shou ke de	1274
+唾手可得	chui shou ke de	1274
+吸吮	xi shun	2216
+吸吮	xi yun	2216
+心广体胖	xin guang ti pan	732
+心广体胖	xin guang ti pang	732
+星宿	xing xiu	495
+星宿	xing su	495
+赝品	yan pin	4226
+赝品	ying pin	4226
+一曝十寒	yi pu shi han	54
+一曝十寒	yi bao shi han	54
+粗犷	cu guang	4078
+粗犷	cu kuang	4078
+巷道	hang dao	181
+巷道	xiang dao	181
+恫吓	dong he	563
+恫吓	tong xia	563
+诡谲	gui jue	646
+诡谲	gui ju	646
+游说	you shui	3970
+游说	you shuo	3970
+阴霾	yin mai	3673
+阴霾	yin li	3673
+噱头	xue tou	4000
+噱头	ju tou	4000
+商贾	shang gu	1324
+商贾	shang jia	1324
+剽悍	piao han	861
+剽悍	biao han	861
+淙淙	cong cong	662
+淙淙	zong zong	662
+整饬	zheng chi	253
+整饬	zheng shang	253
+捯饬	dao chi	1058
+捯饬	dao shang	1058
+谬论	miu lun	1761
+谬论	miao lun	1761
+面面相觑	mian mian xiang qu	1548
+面面相觑	mian mian xiang xu	1548
+恪守	ke shou	3794
+恪守	ge shou	3794
+角逐	jue zhu	5694
+角逐	jiao zhu	5694
+蛤蜊	ge li	1906
+蛤蜊	ga li	1906
+饿殍	e piao	98
+饿殍	e fu	98
+堤岸	di an	905
+堤岸	ti an	905
+粗糙	cu cao	10324
+粗糙	cu zao	10324
+肄业	yi ye	575
+肄业	si ye	575
+瞠目结舌	cheng mu jie she	1143
+瞠目结舌	tang mu jie she	1143
+谄媚	chan mei	1510
+谄媚	xian mei	1510
+不啻	bu chi	863
+不啻	bu di	863
+鞭挞	bian ta	797
+鞭挞	bian da	797
+鞭笞	bian chi	1444
+鞭笞	bian tai	1444
+附骨之疽	fu gu zhi ju	14
+附骨之疽	fu gu zhi qu	14
+### 错字
+曾经	ceng jing	101712
+曾今	ceng jin
+按捺	an na	576
+按耐	an nai
+按捺不住	an na bu zhu	1835
+按耐不住	an nai bu zhu
+别价	bie jie	205
+别介	bie jie
+甭价	beng jie	705
+甭介	beng jie
+血脉贲张	xue mai ben zhang	97
+血脉偾张	xue mai fen zhang	49
+血脉喷张	xue mai pen zhang
+契诃夫	qi he fu	629
+契科夫	qi ke fu
+凑合	cou he	8200
+凑活	cou huo
+巨惠	ju hui	235
+钜惠	ju hui
+摩羯座	mo jie zuo	5659
+魔蝎座	mo xie zuo
+比萨	bi sa	8765
+披萨	pi sa
+㹴犬	geng quan	15
+梗犬	geng quan
+莜麦菜	you mai cai	712
+油麦菜	you mai cai
+
+
+##### 叠字
+# 数据来源： https://zh.wikipedia.org/zh-cn/%E4%BA%8C%E5%8F%A0%E5%AD%97 https://zh.wikipedia.org/wiki/%E4%B8%89%E5%8F%A0%E5%AD%97 https://zh.wikipedia.org/wiki/%E5%9B%9B%E5%8F%A0%E5%AD%97
+# 二叠字
+两个火
+两个土
+两个一
+两个二
+两个山
+两个口
+两个田
+两个九
+两个人
+两个飞
+两个戈
+两个厶	liang ge si
+两个厶	liang ge mou
+两个又
+两个香
+两个面
+两个兀
+两个女
+两个𡥦	liang ge ni
+两个臣
+两个巾
+两个左
+两个母
+两个来
+两个凡
+两个夕
+两个彐	liang ge ji
+两个𢎘	liang ge han
+两个魚	liang ge yu
+两个明
+两个朿	liang ge ci
+两个乂
+两个曰
+两个尸
+两个户
+两个大
+两个八
+两个而
+两个羊
+两个吉
+两个马
+两个卅
+两个巛	liang ge chuan
+两个止
+两个比
+两个言
+两个申
+两个牛
+两个余
+两个束
+两个罒	liang ge mu
+两个㐅	liang ge wu
+两个金
+两个木
+两个水
+两个火
+两个風	liang ge feng
+两个石
+两个口
+两个日
+两个月
+两个目
+两个白
+两个百
+两个耳
+两个山
+两个屮	liang ge che
+两个屮	liang ge cao
+两个廿
+两个卄	liang ge nian
+两个虫
+两个虎
+两个龍	liang ge long
+两个馬	liang ge ma
+两个犬
+两个人
+两个入
+两个习
+两个卪	liang ge jie
+两个㔾	liang ge jie
+两个几
+两个乙
+两个大
+两个夫
+两个禾
+两个干
+两个井
+两个斤
+两个片
+两个牙
+两个炎
+两个弓
+两个永
+两个亦
+两个手
+两个毛
+两个王
+两个男
+两个女
+两个又
+两个支
+两个隻	liang ge zhi
+两个古
+两个吉
+两个舌
+两个言
+两个户
+两个启
+两个來	liang ge lai
+两个桼	liang ge qi
+两个旡	liang ge ji
+两个夕
+两个歹
+两个匕
+两个幺
+两个玄
+两个心
+两个力
+两个欠
+两个子
+两个予
+两个享
+两个立
+两个音
+两个竟
+两个竞
+两个兄
+两个見	liang ge jian
+两个貝	liang ge bei
+两个辛
+两个瓜
+两个呆
+两个果
+两个鸟
+两个巢
+两个禺	liang ge yu
+两个巿	liang ge fu
+两个句
+两个奇
+两个真
+两个尹
+两个昔
+两个易
+两个臣
+两个面
+两个先
+两个老
+两个示
+两个至
+两个生
+两个車	liang ge che
+两个車	liang ge ju
+两个足
+两个區	liang ge qu
+两个香
+两个隹	liang ge zhui
+两个牟
+两个豕
+两个𠂢	liang ge pai
+两个畐	liang ge fu
+两个㣇	liang ge yi
+两个邑
+两个堯	liang ge yao
+两个秉
+两个倉	liang ge cang
+两个東	liang ge dong
+两个善
+两个僉	liang ge qian
+两个齒	liang ge chi
+两个喜
+两个走
+两个止
+两个昌
+两个串
+两个米
+两个束
+两个隶
+两个不
+两个龙
+两个乞
+两个夋	liang ge qun
+两个天
+# 三叠字
+三个生
+三个秦
+三个若
+三个雲	san ge yun
+三个人
+三个刀
+三个十
+三个力
+三个原
+三个厶	san ge si
+三个厶	san ge mou
+三个又
+三个口
+三个七
+三个吉
+三个土
+三个士
+三个女
+三个子
+三个小
+三个心
+三个手
+三个日
+三个木
+三个止
+三个毛
+三个水
+三个泉
+三个火
+三个牛
+三个犬
+三个田
+三个白
+三个目
+三个直
+三个石
+三个羊
+三个耳
+三个舌
+三个屮	san ge che
+三个屮	san ge cao
+三个虫
+三个言
+三个贝
+三个車	san ge che
+三个金
+三个隹	san ge zhui
+三个雷
+三个風	san ge feng
+三个飛	san ge fei
+三个香
+三个马
+三个魚	san ge yu
+三个鹿
+三个龍	san ge long
+三个个
+三个丶	san ge zhu
+三个丶	san ge dian
+三个了
+三个介
+三个企
+三个舍
+三个圥	san ge lu
+三个光
+三个兔
+三个全
+三个𠙽	san ge kuai
+三个𠧪	san ge tiao
+三个𠧪	san ge you
+三个㔾	san ge jie
+三个厡	san ge yuan
+三个可
+三个因
+三个夏
+三个大
+三个天
+三个太
+三个𦉼	san ge ku
+三个宝
+三个宜
+三个客
+三个寒
+三个少
+三个山
+三个市
+三个文
+三个斗
+三个朿	san ge ci
+三个束
+三个林
+三个果
+三个欠
+三个𣥚	san ge zou
+三个爪
+三个妥
+三个用
+三个甲
+三个百
+三个盖
+三个県	san ge xian
+三个空
+三个亇	san ge ge
+三个竹
+三个罒	san ge mu
+三个羗	san ge qiang
+三个老
+三个月
+三个至
+三个興	san ge xing
+三个足
+三个㖖	san ge nie
+三个門	san ge men
+三个面
+三个頁	san ge ye
+三个鳥	san ge niao
+三个男
+三个立
+三个九
+三个也
+三个加
+三个動	san ge dong
+三个千
+三个方
+三个朔
+三个玉
+三个申
+三个𡿨	san ge quan
+三个去
+三个弓
+三个䖝	san ge chong
+三个丿	san ge pie
+三个户
+三个瓜
+三个鸟
+三个米
+# 四叠字
+四个乂	si ge yi
+四个人
+四个厶	si ge si
+四个厶	si ge mou
+四个又
+四个匕
+四个工
+四个口
+四个天
+四个小
+四个屮	si ge che
+四个屮	si ge cao
+四个火
+四个牛
+四个魚	si ge yu
+四个月
+四个日
+四个林
+四个水
+四个石
+四个田
+四个甲
+四个且
+四个囚
+四个困
+四个竹
+四个老
+四个朿	si ge ci
+四个先
+四个金
+四个泉
+四个言
+四个門	si ge men
+四个果
+四个春
+四个車	si ge che
+四个風	si ge feng
+四个雷
+四个雲	si ge yun
+四个興	si ge xing
+四个龍	si ge long
+四个土

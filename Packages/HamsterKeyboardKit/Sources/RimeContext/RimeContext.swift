@@ -489,6 +489,17 @@ public extension RimeContext {
       Logger.statistics.error("RIME deploy t9 derive rules cleanup error \(error.localizedDescription)")
     }
 
+    // Step 3 词典权重重校准迁移: 把 cn_dicts 五张表换成按语料词频
+    // 全局重算的版本 (沙盒 + App Group), 拷过就删 table.bin 强制
+    // 重编。构建脚本里同款覆盖已覆盖新包, 这里覆盖已装设备的旧
+    // 文件 (zip 只在首次运行/重置时才解压, 老用户升级收不到)。
+    // 失败不阻断部署, 只记日志, 下次部署再试。
+    do {
+      try DictRecalibrationCleanup.apply()
+    } catch {
+      Logger.statistics.error("RIME deploy dict recalibration cleanup error \(error.localizedDescription)")
+    }
+
     // 每布局词库 (第 10 轮第 7 条): 按绑定把 translator/dictionary
     // 补丁打进 rime_ice.custom.yaml / t9.custom.yaml (部署时重打,
     // 文件丢了也能恢复)。
@@ -785,6 +796,13 @@ public extension RimeContext {
       Logger.statistics.error("RIME sync t9 derive rules cleanup error \(error.localizedDescription)")
     }
 
+    // Step 3 词典权重重校准迁移 (理由同 deployment)。
+    do {
+      try DictRecalibrationCleanup.apply()
+    } catch {
+      Logger.statistics.error("RIME sync dict recalibration cleanup error \(error.localizedDescription)")
+    }
+
     // 每布局词库 (第 10 轮第 7 条): 按绑定重打补丁 (部署时重打)。
     // 同步本身不编译词库, 换词库仍要点「重新部署」才生效。
     do {
@@ -883,6 +901,13 @@ public extension RimeContext {
       try T9DeriveRulesCleanup.apply()
     } catch {
       Logger.statistics.error("RIME reset t9 derive rules cleanup error \(error.localizedDescription)")
+    }
+
+    // Step 3 词典权重重校准迁移 (理由同 deployment)。
+    do {
+      try DictRecalibrationCleanup.apply()
+    } catch {
+      Logger.statistics.error("RIME reset dict recalibration cleanup error \(error.localizedDescription)")
     }
 
     Rime.shared.shutdown()

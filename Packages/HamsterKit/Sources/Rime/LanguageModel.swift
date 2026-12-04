@@ -57,12 +57,13 @@ public enum LanguageModel {
   /// 模型文件名 (安装包 SharedSupport/ 里的散文件, 也是共享数据目录里的文件名)。
   public static let gramFileName = "hamster-chat-zh-hans.gram"
 
-  /// 模型文件实测大小 (字节, Step 2 语料计数版 v16)。
-  public static let gramByteSize = 30041132
+  /// 模型文件实测大小 (字节, Step 3 版: Step 2 语料计数 gram 按
+  /// 重校准词典重打分 + BOS 句首先验键 + bare "!" 内聚键)。
+  public static let gramByteSize = 35304492
 
-  /// 模型文件 SHA256 (Step 2 v16; InputSchemaBuild.sh 解压时校验,
+  /// 模型文件 SHA256 (Step 3 版; InputSchemaBuild.sh 解压时校验,
   /// 这里只留作核对, 拷文件时以大小为准)。
-  public static let gramSHA256 = "dca42e33c7f88d4164264070e935cbde4d9e3d50e873b6e159e5299e9ad97fed"
+  public static let gramSHA256 = "2c49667bbce7079cc6bb1d204a69ad1d47c3bfb57f85b09597c45d8f8fe8cd45"
 
   /// 补丁行 (除 grammar/language 一行外照 lotem/rime-octagram-data
   /// grammar.yaml 的 hans: 段原样抄; 语言名改为语料计数版
@@ -73,7 +74,30 @@ public enum LanguageModel {
     "translator/contextual_suggestions: true",
     "translator/max_homophones: 3",
     "translator/max_homographs: 7",
+    // Step 3: BOS 句首先验 (gram 里的 "^词" 键; alpha 0.9) 与
+    // 词内聚回退 (bare "!" 键; alpha 1.5, min/cap 用引擎默认 4/8)。
+    // 806 例评测: 失败 71 -> 42, 垃圾候选消失, R18 三件套全过。
+    "grammar/bos_alpha: 0.9",
+    "grammar/cohesion_alpha: 1.5",
   ]
+
+  /// 只写进 t9.custom.yaml 的补丁行 (Step 3, 九宫格专属):
+  /// - ambiguous_joint_penalty 0: 关掉音节重叠惩罚 (-23.03)。该惩罚
+  ///   按词条跨度命中共享拼写, 九宫格上命中近乎任意 (体验被 dui
+  ///   重叠连带罚 23 分是 E001 类失败的根因, 与词典权重无关)。
+  ///   26 键不关 (精确拼写下命中确定, 且评测 26 键保持默认更优)。
+  /// - word_penalty 7: 每词惩罚从引擎默认 10 降到 7 (词典权重已按
+  ///   语料重校准到 log P(w) 尺度, 旧 10 会过度惩罚多词路径;
+  ///   7 是垃圾门与失败数之间的实测平衡点)。26 键保持 10。
+  public static let t9PatchLines: [String] = [
+    "speller/ambiguous_joint_penalty: 0",
+    "translator/word_penalty: 7",
+  ]
+
+  /// 某个方案文件的完整补丁行 (t9 多两行专属补丁)。
+  static func patchLines(for fileName: String) -> [String] {
+    fileName == "t9.custom.yaml" ? patchLines + t9PatchLines : patchLines
+  }
 
   /// 要打补丁的方案文件 (26 键雾凇拼音 + 九宫格 t9, 两边都要)。
   public static let schemaFileNames = ["rime_ice.custom.yaml", "t9.custom.yaml"]
@@ -83,14 +107,14 @@ public enum LanguageModel {
   static let endMarker = "# END hamster-language-model"
 
   /// 完整补丁块 (文件里没有 patch: 键时追加用)。
-  static var fullBlock: String {
-    ([beginMarker, "patch:"] + patchLines.map { "  " + $0 } + [endMarker])
+  static func fullBlock(for fileName: String) -> String {
+    ([beginMarker, "patch:"] + patchLines(for: fileName).map { "  " + $0 } + [endMarker])
       .joined(separator: "\n")
   }
 
   /// 挂在已有 patch: 键下面的补丁块 (2 空格缩进)。
-  static var nestedBlock: String {
-    ([("  " + beginMarker)] + patchLines.map { "  " + $0 } + [("  " + endMarker)])
+  static func nestedBlock(for fileName: String) -> String {
+    ([("  " + beginMarker)] + patchLines(for: fileName).map { "  " + $0 } + [("  " + endMarker)])
       .joined(separator: "\n")
   }
 
@@ -110,7 +134,7 @@ public enum LanguageModel {
   static func apply(to fileURL: URL) throws {
     var content = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
     content = removingLanguageModelBlock(from: content)
-    content = insertingLanguageModelBlock(into: content)
+    content = insertingLanguageModelBlock(into: content, for: fileURL.lastPathComponent)
     try content.write(to: fileURL, atomically: true, encoding: .utf8)
   }
 
@@ -126,19 +150,19 @@ public enum LanguageModel {
 
   /// 插入标记块: 文件里已有 patch: 顶级键时挂在它下面,
   /// 否则在文件末尾追加完整的 patch: 块。
-  static func insertingLanguageModelBlock(into content: String) -> String {
+  static func insertingLanguageModelBlock(into content: String, for fileName: String) -> String {
     if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      return fullBlock + "\n"
+      return fullBlock(for: fileName) + "\n"
     }
     var lines = content.components(separatedBy: .newlines)
     // 顶级 patch: 键 (行首无缩进; 带行内注释的也算, flow 写法除外, 这里不会出现)。
     if let patchIndex = lines.firstIndex(where: { $0 == "patch:" || $0.hasPrefix("patch: ") || $0.hasPrefix("patch:\t") }) {
-      lines.insert(contentsOf: nestedBlock.components(separatedBy: "\n"), at: patchIndex + 1)
+      lines.insert(contentsOf: nestedBlock(for: fileName).components(separatedBy: "\n"), at: patchIndex + 1)
       return lines.joined(separator: "\n")
     }
     var result = content
     if !result.hasSuffix("\n") { result += "\n" }
-    result += "\n" + fullBlock + "\n"
+    result += "\n" + fullBlock(for: fileName) + "\n"
     return result
   }
 
