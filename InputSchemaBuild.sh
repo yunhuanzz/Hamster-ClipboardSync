@@ -155,16 +155,18 @@ rm -rf $OUTPUT/.$input_scheme_name && \
   cp -R $OUTPUT/.$input_scheme_name/*.zip $CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/
 
 
-# 本地语言模型 (变体 B, 蒸馏版): mizorewww/rime-qwen-freq v0.4.0 的
-# qwen14b-zh-hans.gram (Qwen3-14B 离线蒸馏, 实测 11,935,788 字节约 11.4MB)。
-# Release 只提供 .gz, 先下载校验再解压 (见下); IPA 约 69MB -> 约 41MB。
-# 文件不进 git (见 .gitignore), 以散文件放进 Resources/SharedSupport/ (不在
-# SharedSupport.zip 里, 原因同上: zip 只在首次运行/重置时才解压)。
+# 本地语言模型 (Step 2 语料计数版): hamster-chat-zh-hans.gram
+# (LCCC + OpenSubtitles 对话语料计数, 30,041,132 字节约 28.6MiB)。
+# .gz 随仓库 vendored 在 Resources/SharedSupport/ (进 git), 构建时优先
+# 用 vendored .gz 解压校验; 缺失时才从 Release 下载同名资产。
+# 解压后的 .gram 不进 git (见 .gitignore), 以散文件放进
+# Resources/SharedSupport/ (不在 SharedSupport.zip 里, 原因同上: zip
+# 只在首次运行/重置时才解压)。
 # 运行时 deployment()/syncRime() 会把它拷进沙盒 SharedSupport, 再同步到 App Group。
-gram_file="qwen14b-zh-hans.gram"
-gram_sha256="b655cc8d4bf0097cc06c46c37238f3880db6e19b7cd996637ed1cb253336e8ce"
-gram_gz_url="https://github.com/mizorewww/rime-qwen-freq/releases/download/v0.4.0/qwen14b-zh-hans.gram.gz"
-gram_gz_sha256="e1be79d20ea469efef8336d4952d27e7b9a0c676df973fea3f8f65428fdf5b75"
+gram_file="hamster-chat-zh-hans.gram"
+gram_sha256="dca42e33c7f88d4164264070e935cbde4d9e3d50e873b6e159e5299e9ad97fed"
+gram_gz_url="https://github.com/yunhuanzz/Hamster-ClipboardSync/releases/download/gram-v1/hamster-chat-zh-hans.gram.gz"
+gram_gz_sha256="fa3cd23608079ae6570cb71028552e8e78eb33cbeacc63eeb11cdbfda0ce2236"
 gram_dst="$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/${gram_file}"
 gram_actual_sha256=""
 if [[ -f "$gram_dst" ]]; then
@@ -172,14 +174,15 @@ if [[ -f "$gram_dst" ]]; then
 fi
 if [[ "$gram_actual_sha256" != "$gram_sha256" ]]; then
   gram_gz_dst="${gram_dst}.gz"
-  [ -z "${no_download}" ] && curl -L -o "$gram_gz_dst" "$gram_gz_url"
+  if [[ ! -f "$gram_gz_dst" ]]; then
+    [ -z "${no_download}" ] && curl -L -o "$gram_gz_dst" "$gram_gz_url"
+  fi
   gram_gz_actual_sha256="$(shasum -a 256 "$gram_gz_dst" 2>/dev/null | awk '{print $1}')" || gram_gz_actual_sha256=""
   if [[ "$gram_gz_actual_sha256" != "$gram_gz_sha256" ]]; then
     echo "ERROR: ${gram_file}.gz SHA256 mismatch (got $gram_gz_actual_sha256, want $gram_gz_sha256)" >&2
     exit 1
   fi
   gunzip -c "$gram_gz_dst" > "$gram_dst"
-  rm -f "$gram_gz_dst"
   gram_actual_sha256="$(shasum -a 256 "$gram_dst" 2>/dev/null | awk '{print $1}')" || gram_actual_sha256=""
 fi
 if [[ "$gram_actual_sha256" != "$gram_sha256" ]]; then

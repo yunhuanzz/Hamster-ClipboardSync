@@ -55,19 +55,21 @@ import Foundation
 /// 本地语言模型 (octagram) 补丁 + .gram 文件投递 (常开, 两方案都写)。
 public enum LanguageModel {
   /// 模型文件名 (安装包 SharedSupport/ 里的散文件, 也是共享数据目录里的文件名)。
-  public static let gramFileName = "qwen14b-zh-hans.gram"
+  public static let gramFileName = "hamster-chat-zh-hans.gram"
 
-  /// 模型文件实测大小 (字节, 2026-11-26 下载实测)。
-  public static let gramByteSize = 11935788
+  /// 模型文件实测大小 (字节, Step 2 语料计数版 v16)。
+  public static let gramByteSize = 30041132
 
-  /// 模型文件 SHA256 (2026-11-26 下载实测; InputSchemaBuild.sh 下载时校验,
+  /// 模型文件 SHA256 (Step 2 v16; InputSchemaBuild.sh 解压时校验,
   /// 这里只留作核对, 拷文件时以大小为准)。
-  public static let gramSHA256 = "b655cc8d4bf0097cc06c46c37238f3880db6e19b7cd996637ed1cb253336e8ce"
+  public static let gramSHA256 = "dca42e33c7f88d4164264070e935cbde4d9e3d50e873b6e159e5299e9ad97fed"
 
   /// 补丁行 (除 grammar/language 一行外照 lotem/rime-octagram-data
-  /// grammar.yaml 的 hans: 段原样抄; 语言名改为蒸馏版 qwen14b-zh-hans)。
+  /// grammar.yaml 的 hans: 段原样抄; 语言名改为语料计数版
+  /// hamster-chat-zh-hans。回滚: 语言名与文件名改回 qwen14b-zh-hans
+  /// 并恢复 qwen 的 SHA/大小即可)。
   public static let patchLines: [String] = [
-    "grammar/language: qwen14b-zh-hans",
+    "grammar/language: hamster-chat-zh-hans",
     "translator/contextual_suggestions: true",
     "translator/max_homophones: 3",
     "translator/max_homographs: 7",
