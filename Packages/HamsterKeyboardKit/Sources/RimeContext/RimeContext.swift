@@ -96,6 +96,11 @@ public class RimeContext {
   /// 为空, 重敲只剩被点音节, 天气整个丢了。仅当列表非空时更新。
   var lastSidebarRemainder: (offset: Int, remainingKeys: String)?
 
+  /// commitFinishedCompositionIfNeeded 兜底提交的连续失败计数,
+  /// 满 3 次自禁用 (见该函数注释)。存储属性必须放类本体,
+  /// extension 里不允许。
+  private var commitFallbackFailures = 0
+
   /// 字母模式
   @MainActor
   public lazy var asciiMode: Bool = false
@@ -387,7 +392,7 @@ public extension RimeContext {
   /// 候选已空、commitTextPreview 非空 (组字已全部选定)。任何
   /// 一条不满足就直接返回, 不碰引擎。提交失败只计数, 连续失败
   /// 3 次后自禁用——兜底绝不能影响打字本身。
-  private var commitFallbackFailures = 0
+  /// (失败计数 commitFallbackFailures 在类本体里声明。)
 
   @MainActor
   func commitFinishedCompositionIfNeeded() {
@@ -401,7 +406,7 @@ public extension RimeContext {
       syncContext()
     } else {
       commitFallbackFailures += 1
-      Logger.statistics.warning("commit fallback failed (\(commitFallbackFailures)/3)")
+      Logger.statistics.warning("commit fallback failed (\(self.commitFallbackFailures)/3)")
     }
   }
 
