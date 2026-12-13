@@ -57,13 +57,13 @@ public enum LanguageModel {
   /// 模型文件名 (安装包 SharedSupport/ 里的散文件, 也是共享数据目录里的文件名)。
   public static let gramFileName = "hamster-chat-zh-hans.gram"
 
-  /// 模型文件实测大小 (字节, Step 3 版: Step 2 语料计数 gram 按
-  /// 重校准词典重打分 + BOS 句首先验键 + bare "!" 内聚键)。
-  public static let gramByteSize = 35304492
+  /// 模型文件实测大小 (字节, h7 版 Step 5: shipped gram 条目不动 +
+  /// 覆盖填充 600k full + 80k len2, 36.68 MiB)。
+  public static let gramByteSize = 38461484
 
-  /// 模型文件 SHA256 (Step 3 版; InputSchemaBuild.sh 解压时校验,
+  /// 模型文件 SHA256 (h7 版; InputSchemaBuild.sh 解压时校验,
   /// 这里只留作核对, 拷文件时以大小为准)。
-  public static let gramSHA256 = "2c49667bbce7079cc6bb1d204a69ad1d47c3bfb57f85b09597c45d8f8fe8cd45"
+  public static let gramSHA256 = "e9cfa86e5862af2634b17992bcd43301d36f320d4bf9202ed0278569f7840b5a"
 
   /// 补丁行 (除 grammar/language 一行外照 lotem/rime-octagram-data
   /// grammar.yaml 的 hans: 段原样抄; 语言名改为语料计数版
@@ -77,8 +77,18 @@ public enum LanguageModel {
     // Step 3: BOS 句首先验 (gram 里的 "^词" 键; alpha 0.9) 与
     // 词内聚回退 (bare "!" 键; alpha 1.5, min/cap 用引擎默认 4/8)。
     // 806 例评测: 失败 71 -> 42, 垃圾候选消失, R18 三件套全过。
-    "grammar/bos_alpha: 0.9",
+    "grammar/bos_alpha: 0.8",
     "grammar/cohesion_alpha: 1.5",
+    // build-73 (Step 4/4b/4c) + h7 gram (Step 5 coverage rebuild):
+    // BOS 句首词长上限 8 (4 字以上句首词拿回句首先验), 发射前缀/字头
+    // 上限 3/5 (尾变体/同字头家族不刷屏), 学过的缩写词组不压正读
+    // (F1), 学过的词组按音节收费 (F2)。813 例: 失败 40 -> 30,
+    // 零破坏 (h7 gram; build-73 参数)。
+    "grammar/bos_max_word_length: 8",
+    "grammar/prefix_cap: 3",
+    "grammar/head_cap: 5",
+    "translator/user_abbrev_demote: true",
+    "translator/user_edge_lambda_factor: 1.0",
   ]
 
   /// 只写进 t9.custom.yaml 的补丁行 (Step 3, 九宫格专属):

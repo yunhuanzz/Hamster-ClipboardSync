@@ -168,9 +168,9 @@ rm -rf $OUTPUT/.$input_scheme_name && \
   cp -R $OUTPUT/.$input_scheme_name/*.zip $CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/
 
 
-# 本地语言模型 (Step 3 版): hamster-chat-zh-hans.gram
-# (Step 2 语料计数 gram 按重校准词典重打分 + BOS 句首先验键 +
-# bare "!" 内聚键, 35,304,492 字节约 33.7MiB)。
+# 本地语言模型 (h7 版, Step 5 覆盖重建): hamster-chat-zh-hans.gram
+# (shipped 条目不动 + 覆盖填充, 38,461,484 字节约 36.7MiB;
+# build-73 参数下 813 例失败 30, 零破坏)。
 # .gz 随仓库 vendored 在 Resources/SharedSupport/ (进 git), 构建时优先
 # 用 vendored .gz 解压校验; 缺失时才从 Release 下载同名资产。
 # 解压后的 .gram 不进 git (见 .gitignore), 以散文件放进
@@ -178,9 +178,9 @@ rm -rf $OUTPUT/.$input_scheme_name && \
 # 只在首次运行/重置时才解压)。
 # 运行时 deployment()/syncRime() 会把它拷进沙盒 SharedSupport, 再同步到 App Group。
 gram_file="hamster-chat-zh-hans.gram"
-gram_sha256="2c49667bbce7079cc6bb1d204a69ad1d47c3bfb57f85b09597c45d8f8fe8cd45"
+gram_sha256="e9cfa86e5862af2634b17992bcd43301d36f320d4bf9202ed0278569f7840b5a"
 gram_gz_url="https://github.com/yunhuanzz/Hamster-ClipboardSync/releases/download/gram-v1/hamster-chat-zh-hans.gram.gz"
-gram_gz_sha256="93da0fb5bc9290c1a623870f3db7b168faf36ba870551a80e0d995d59964bd18"
+gram_gz_sha256="6a2a32c767dac26762df9e7b570d5d49ce67e6d63494c2b4d16032b7587041f0"
 gram_dst="$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/${gram_file}"
 gram_actual_sha256=""
 if [[ -f "$gram_dst" ]]; then
