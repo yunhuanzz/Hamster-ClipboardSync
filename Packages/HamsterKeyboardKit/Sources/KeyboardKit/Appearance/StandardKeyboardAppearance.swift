@@ -85,7 +85,7 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
         foregroundColor: hamsterColor.buttonFrontColor,
         pressedForegroundColor: foregroundColor,
         borderColor: hamsterColor.borderColor,
-        shadowColor: hamsterUIColor.standardButtonShadow,
+        shadowColor: .clear, // 栖字 v4 扁平无阴影
         cornerRadius: hamsterColor.cornerRadius,
         // 符号格白键: 自定义配色用方案自己的按键底色/按下底色。
         keyBackgroundColor: hamsterColor.buttonBackColor,

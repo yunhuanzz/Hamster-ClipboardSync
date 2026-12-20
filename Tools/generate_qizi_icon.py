@@ -135,5 +135,11 @@ def main():
 
 
 
+    imageset = os.path.join(REPO, "Hamster/Assets/Assets.xcassets/Hamster.imageset")
+    render(1024, INK, WHITE).save(os.path.join(imageset, "Hamster.png"))
+    render(1024, WHITE, INK).save(os.path.join(imageset, "HamsterWhite.png"))
+    print("Hamster.imageset: launch-screen logo regenerated as Qizi mark")
+
+
 if __name__ == "__main__":
     main()

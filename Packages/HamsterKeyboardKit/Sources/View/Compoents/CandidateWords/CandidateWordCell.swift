@@ -119,6 +119,8 @@ public extension CandidateSuggestion {
     let result = NSMutableAttributedString()
 
     let label = label.trimmingCharacters(in: .whitespaces)
+    // 栖字 v4: 候选不要序号 (用户已定), 无视旧配置 displayIndexOfCandidateWord
+    let showIndex = false
     if showIndex, !label.isEmpty {
       let labelColor = isAutocomplete ? style.preferredCandidateLabelColor : style.candidateLabelColor
       let labelAttributeString = NSAttributedString(string: label, attributes: [.foregroundColor: labelColor, .font: style.candidateLabelFont])
