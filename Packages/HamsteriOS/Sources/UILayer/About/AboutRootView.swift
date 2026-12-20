@@ -6,6 +6,7 @@
 //
 
 import Combine
+import HamsterKeyboardKit
 import HamsterKit
 import HamsterUIKit
 import ProgressHUD
@@ -18,7 +19,8 @@ class AboutRootView: NibLessView {
     let imageView = UIImageView(frame: .zero)
     imageView.contentMode = .scaleAspectFit
     imageView.clipsToBounds = true
-    imageView.image = UIImage(named: "Hamster", in: .main, with: .none)
+    imageView.image = QiziMark.image(size: 60)
+    imageView.tintColor = .label
     return imageView
   }()
 
@@ -36,7 +38,7 @@ class AboutRootView: NibLessView {
 
   lazy var titleLabel: UILabel = {
     let titleLabel = UILabel(frame: .zero)
-    titleLabel.text = "仓输入法"
+    titleLabel.text = "栖字"
     titleLabel.font = UIFont.preferredFont(forTextStyle: .title2)
     return titleLabel
   }()

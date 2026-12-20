@@ -16,6 +16,7 @@
 //
 
 import Combine
+import HamsterKeyboardKit
 import HamsterUIKit
 import UIKit
 
@@ -26,11 +27,11 @@ public class SettingsRootView: NibLessView {
   let rimeViewModel: RimeViewModel
   let backupViewModel: BackupViewModel
 
-  /// 浅绿底 (仿微信设置首页): 浅色模式淡绿, 深色模式用系统背景。
+  /// 栖字 v4 冷灰底 (与键盘画布同语言), 深色跟随系统。
   private static let homeBackgroundColor = UIColor { trait in
     trait.userInterfaceStyle == .dark
-      ? UIColor.systemBackground
-      : UIColor(red: 0.92, green: 0.96, blue: 0.93, alpha: 1)
+      ? UIColor(red: 0x1C / 255, green: 0x1C / 255, blue: 0x21 / 255, alpha: 1)
+      : UIColor(red: 0xF2 / 255, green: 0xF2 / 255, blue: 0xF5 / 255, alpha: 1)
   }
 
   /// 卡片底色: 浅色白、深色用二级系统背景 (卡片按钮类也用, 所以是 internal)。
@@ -97,17 +98,33 @@ public class SettingsRootView: NibLessView {
     }
 
     var result: [(icon: UIImage?, tint: UIColor, title: String, subtitle: String, action: () -> Void)] = []
-    // 首页卡片 (只留最常用的 7 张 + 更多; 其余在"更多"页)。
-    result.append((icon: UIImage(systemName: "keyboard"), tint: .systemGreen, title: "键盘管理", subtitle: "九宫格、全键盘", action: { [unowned self] in settingsViewModel.navigate(to: .keyboardManagement) }))
-    result.append((icon: UIImage(systemName: "textformat.size"), tint: .systemBlue, title: "布局和显示", subtitle: "候选字大小、拼音显示等", action: { [unowned self] in settingsViewModel.navigate(to: .layoutDisplay) }))
-    // 已有入口的卡片 (图标与跳转复用 sections)。
-    if let c = card("按键效果", tint: .systemOrange, subtitle: "按键音、触感、按键气泡") { result.append(c) }
-    result.append((icon: UIImage(systemName: "slider.horizontal.3"), tint: .systemPurple, title: "定制工具栏", subtitle: "工具显示、排序、菜单格子", action: { [unowned self] in settingsViewModel.navigate(to: .toolbarSettings) }))
-    result.append((icon: UIImage(systemName: "doc.on.clipboard"), tint: .systemTeal, title: "跨设备粘贴传送", subtitle: "剪贴板同步到电脑", action: { [unowned self] in settingsViewModel.navigate(to: .clipboardSync) }))
-    if let c = card("常用语", tint: .systemPink, subtitle: "管理常用语") { result.append(c) }
-    if let c = card("我的词组", tint: .systemIndigo, subtitle: "自定义词组") { result.append(c) }
+    // 栖字 v4 设置首页 10 卡 (rebrand-plan §5): 图标墨色, 绿色只给剪贴板同步;
+    // 未建成功能 (语音/辅助/单机) 点按明示敬请期待, 不假装可用。
+    let ink = UIColor.label
+    let green = UIColor(red: 0x07 / 255, green: 0xC1 / 255, blue: 0x60 / 255, alpha: 1)
+    func soon(_ title: String, _ note: String) -> () -> Void {
+      { [unowned self] in
+        let alert = UIAlertController(title: title, message: note, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "知道了", style: .default))
+        window?.rootViewController?.present(alert, animated: true)
+      }
+    }
+    result.append((icon: UIImage(systemName: "keyboard"), tint: ink, title: "打字与拼音", subtitle: "九宫格、26 键、词库与符号", action: { [unowned self] in settingsViewModel.navigate(to: .keyboardManagement) }))
+    result.append((icon: UIImage(systemName: "mic"), tint: ink, title: "语音输入", subtitle: "长按空格说话，离线与豆包", action: soon("语音输入", "敬请期待：长按空格语音正在原型验证阶段。")))
+    if let c = card("我的词组", tint: ink, subtitle: "个人词库、记忆词与常用语") {
+      result.append((icon: UIImage(systemName: "text.bubble"), tint: ink, title: "词库与常用语", subtitle: c.subtitle, action: c.action))
+    }
+    result.append((icon: UIImage(systemName: "doc.on.clipboard"), tint: green, title: "剪贴板与跨设备", subtitle: "局域网同步到电脑，不上云", action: { [unowned self] in settingsViewModel.navigate(to: .clipboardSync) }))
+    result.append((icon: UIImage(systemName: "textformat.size"), tint: ink, title: "布局和显示", subtitle: "候选字大小、拼音显示等", action: { [unowned self] in settingsViewModel.navigate(to: .layoutDisplay) }))
+    if let c = card("按键效果", tint: ink, subtitle: "按键音、触感、按键气泡") { result.append(c) }
+    result.append((icon: UIImage(systemName: "slider.horizontal.3"), tint: ink, title: "定制工具栏", subtitle: "工具显示、排序、菜单格子", action: { [unowned self] in settingsViewModel.navigate(to: .toolbarSettings) }))
+    result.append((icon: UIImage(systemName: "wand.and.stars"), tint: ink, title: "辅助输入", subtitle: "模糊拼音、智能空格", action: soon("辅助输入", "敬请期待：模糊拼音等辅助输入在后续阶段。")))
+    result.append((icon: UIImage(systemName: "airplane"), tint: ink, title: "单机模式", subtitle: "无需联网，纯本地使用", action: soon("单机模式", "敬请期待：一键断网模式在后续阶段；当前打字与词库本就全本地。")))
+    if let c = card("软件备份", tint: ink, subtitle: "备份、导出与换机") {
+      result.append((icon: UIImage(systemName: "arrow.triangle.2.circlepath"), tint: ink, title: "备份与换机", subtitle: c.subtitle, action: c.action))
+    }
     // 更多: 其余设置都在这里 (原有列表, 不删功能)。
-    result.append((icon: UIImage(systemName: "ellipsis.circle"), tint: .systemGray, title: "更多", subtitle: "输入方案、键盘设置等", action: { [unowned self] in settingsViewModel.navigate(to: .more) }))
+    result.append((icon: UIImage(systemName: "ellipsis.circle"), tint: ink, title: "更多", subtitle: "输入方案、RIME、关于等", action: { [unowned self] in settingsViewModel.navigate(to: .more) }))
     return result
   }
 
@@ -138,6 +155,7 @@ public class SettingsRootView: NibLessView {
   override public func constructViewHierarchy() {
     addSubview(scrollView)
     scrollView.addSubview(contentStackView)
+    contentStackView.addArrangedSubview(makeBrandHeader())
     contentStackView.addArrangedSubview(quickRowLabel)
     contentStackView.addArrangedSubview(quickRowScrollView)
     quickRowScrollView.addSubview(quickRowStackView)
@@ -163,6 +181,32 @@ public class SettingsRootView: NibLessView {
       quickRowStackView.trailingAnchor.constraint(equalTo: quickRowScrollView.contentLayoutGuide.trailingAnchor),
       quickRowStackView.heightAnchor.constraint(equalTo: quickRowScrollView.frameLayoutGuide.heightAnchor),
     ])
+  }
+
+  /// 栖字品牌头: 标记 + 名字 + 一句话定位。
+  private func makeBrandHeader() -> UIView {
+    let mark = UIImageView(image: QiziMark.image(size: 34))
+    mark.tintColor = .label
+    mark.contentMode = .scaleAspectFit
+    mark.translatesAutoresizingMaskIntoConstraints = false
+    mark.widthAnchor.constraint(equalToConstant: 34).isActive = true
+    mark.heightAnchor.constraint(equalToConstant: 34).isActive = true
+    let title = UILabel()
+    title.text = "栖字"
+    title.font = .systemFont(ofSize: 28, weight: .semibold)
+    title.textColor = .label
+    let subtitle = UILabel()
+    subtitle.text = "字有栖处 · 本地打字，局域网同步"
+    subtitle.font = .systemFont(ofSize: 13)
+    subtitle.textColor = .secondaryLabel
+    let textStack = UIStackView(arrangedSubviews: [title, subtitle])
+    textStack.axis = .vertical
+    textStack.spacing = 2
+    let row = UIStackView(arrangedSubviews: [mark, textStack])
+    row.axis = .horizontal
+    row.spacing = 12
+    row.alignment = .center
+    return row
   }
 
   /// 按两列搭卡片宫格 (每行两个卡片, 不满两个时补空白占位)。
@@ -202,7 +246,7 @@ public class SettingsRootView: NibLessView {
     let button = SettingsHomeCardButton()
     button.configure(icon: card.icon, tint: card.tint, title: card.title, subtitle: card.subtitle)
     button.onTap = card.action
-    button.heightAnchor.constraint(equalToConstant: 100).isActive = true
+    button.heightAnchor.constraint(equalToConstant: 104).isActive = true
     return button
   }
 
@@ -310,7 +354,7 @@ private class SettingsHomeCardButton: UIControl {
   private let titleLabel: UILabel = {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 15, weight: .semibold)
+    label.font = .systemFont(ofSize: 17, weight: .semibold)
     label.textColor = .label
     return label
   }()
@@ -320,13 +364,13 @@ private class SettingsHomeCardButton: UIControl {
     label.translatesAutoresizingMaskIntoConstraints = false
     label.font = .systemFont(ofSize: 12)
     label.textColor = .secondaryLabel
-    label.numberOfLines = 1
+    label.numberOfLines = 2
     return label
   }()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    layer.cornerRadius = 12
+    layer.cornerRadius = 20
     clipsToBounds = true
     backgroundColor = SettingsRootView.cardBackgroundColor
     let stack = UIStackView(arrangedSubviews: [iconImageView, titleLabel, subtitleLabel])

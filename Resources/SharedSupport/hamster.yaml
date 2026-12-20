@@ -27,7 +27,7 @@ toolbar:
   # 候选文字索引字体大小
   candidateLabelFontSize: 12
   # 候选文字字体大小
-  candidateWordFontSize: 18
+  candidateWordFontSize: 17
   # 候选文字备注信息字体大小。
   # 对应 rime 候选字的 comment 信息
   candidateCommentFontSize: 12
@@ -169,7 +169,7 @@ keyboard:
   showUppercasedCharacterOnChineseKeyboard: true
 
   # 按键下方边框
-  enableButtonUnderBorder: true
+  enableButtonUnderBorder: false # 栖字 v4: 扁平无下边框
 
   # 配色方案
   # 来源: https://github.com/rime/squirrel/blob/master/data/squirrel.yaml
@@ -667,7 +667,7 @@ keyboards:
           - action: space
             width: available
             label:
-              loadingText: "仓输入法"
+              loadingText: "栖字"
               text: "空格"
           - action: character(,)
             label: "，"
@@ -834,7 +834,7 @@ keyboards:
           - action: space
             width: available
             label:
-              loadingText: "仓输入法"
+              loadingText: "栖字"
               text: "空格"
           - action: character(，)
             label: "，"

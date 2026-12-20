@@ -617,7 +617,7 @@ public class KeyboardContext: ObservableObject {
   }
 
   var enableButtonUnderBorder: Bool {
-    hamsterConfiguration?.keyboard?.enableButtonUnderBorder ?? true
+    hamsterConfiguration?.keyboard?.enableButtonUnderBorder ?? false // 栖字 v4 默认扁平
   }
 }
 

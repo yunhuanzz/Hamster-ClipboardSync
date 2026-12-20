@@ -73,7 +73,8 @@ class CandidateWordCell: UICollectionViewCell {
 
     var backgroundConfiguration = UIBackgroundConfiguration.clear()
     if (state.candidateSuggestion?.isAutocomplete ?? false) || state.isSelected || state.isHighlighted {
-      backgroundConfiguration.cornerRadius = 5
+      // 栖字 v4: 仅首位候选胶囊 (全圆角), 候选栏本身无背景
+      backgroundConfiguration.cornerRadius = bounds.height / 2
       backgroundConfiguration.backgroundColor = style?.preferredCandidateBackgroundColor
     }
 
@@ -125,7 +126,11 @@ public extension CandidateSuggestion {
     }
 
     let textColor = isAutocomplete ? style.preferredCandidateTextColor : style.candidateTextColor
-    let textAttributeString = NSAttributedString(string: (showIndex && !label.isEmpty) ? " \(title)" : title, attributes: [.foregroundColor: textColor, .font: style.candidateTextFont])
+    // 栖字 v4: 首选 semibold, 其余 regular; 无序号由配置 displayIndexOfCandidateWord=false 控制
+    let textFont = isAutocomplete
+      ? UIFont.systemFont(ofSize: style.candidateTextFont.pointSize, weight: .semibold)
+      : style.candidateTextFont
+    let textAttributeString = NSAttributedString(string: (showIndex && !label.isEmpty) ? " \(title)" : title, attributes: [.foregroundColor: textColor, .font: textFont])
     result.append(textAttributeString)
 
     if showComment, let comment = subtitle {

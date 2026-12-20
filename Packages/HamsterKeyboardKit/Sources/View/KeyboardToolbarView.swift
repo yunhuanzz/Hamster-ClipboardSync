@@ -63,7 +63,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var iconButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: "square.grid.2x2"), for: .normal)
+    button.setImage(QiziMark.image(size: 21), for: .normal) // 栖字标记菜单钮
     button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
@@ -108,7 +108,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var phrasesButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: "quote.bubble"), for: .normal)
+    button.setImage(UIImage(systemName: "text.bubble"), for: .normal)
     button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
@@ -153,7 +153,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var settingsButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: "gear"), for: .normal)
+    button.setImage(UIImage(systemName: "gearshape"), for: .normal)
     button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
@@ -672,6 +672,24 @@ class KeyboardToolbarView: NibLessView {
     dismissKeyboardButton.tintColor = style.toolbarButtonFrontColor
     clipboardButton.tintColor = style.toolbarButtonFrontColor
     phrasesButton.tintColor = style.toolbarButtonFrontColor
+    applyQiziToolCircleStyle()
+  }
+
+  /// 栖字 v4: 工具栏白色圆形钮 (40pt, 深色深灰圆), 图标 SF Symbols 线条。
+  private var qiziToolCircleConstraintsInstalled = false
+  private func applyQiziToolCircleStyle() {
+    let buttons = [iconButton, dismissKeyboardButton, clipboardButton, phrasesButton,
+                   switchLayoutButton, syncNowButton, settingsButton, managePhrasesButton]
+    for button in buttons {
+      button.backgroundColor = style.toolbarButtonBackgroundColor
+      button.layer.cornerRadius = 20
+      button.clipsToBounds = true
+      if !qiziToolCircleConstraintsInstalled {
+        button.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 40).isActive = true
+      }
+    }
+    qiziToolCircleConstraintsInstalled = true
   }
 
   /// 覆盖式面板用的不透明键盘底色: 有配色方案时用方案的 backColor

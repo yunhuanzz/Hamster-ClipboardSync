@@ -134,7 +134,7 @@ public class SettingsViewModel: ObservableObject {
   public lazy var clipboardSyncSettings: [SettingSectionModel] = [
     SettingSectionModel(
       title: "剪贴板同步",
-      footer: "键盘每次弹出时同步一次: 上传本机剪贴板, 再下载服务器最新内容。需在系统设置中为仓输入法开启「允许完全访问」, 否则无法读取剪贴板与联网。注意: iOS 14 起每次读取剪贴板都会在屏幕顶部弹出提示横幅, 这是系统行为。",
+      footer: "键盘每次弹出时同步一次: 上传本机剪贴板, 再下载服务器最新内容。需在系统设置中为栖字开启「允许完全访问」, 否则无法读取剪贴板与联网。注意: iOS 14 起每次读取剪贴板都会在屏幕顶部弹出提示横幅, 这是系统行为。",
       items: [
         .init(
           icon: UIImage(systemName: "doc.on.clipboard")!,
