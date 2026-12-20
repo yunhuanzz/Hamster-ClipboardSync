@@ -675,8 +675,11 @@ class KeyboardToolbarView: NibLessView {
     applyQiziToolCircleStyle()
   }
 
-  /// 栖字 v4: 工具栏白色圆形钮 (40pt, 深色深灰圆), 图标 SF Symbols 线条。
+  /// 栖字 v4: 工具栏圆形钮 (40pt), 图标 SF Symbols 线条。
+  /// iOS 26 垫一层液态玻璃 (小面积, 见 QiziGlass), 底色保留作
+  /// 玻璃的衬底与按下态反馈; 无玻璃时即原来的浅灰圆。
   private var qiziToolCircleConstraintsInstalled = false
+  private var qiziGlassInstalledButtons = Set<ObjectIdentifier>()
   private func applyQiziToolCircleStyle() {
     let buttons = [iconButton, dismissKeyboardButton, clipboardButton, phrasesButton,
                    switchLayoutButton, syncNowButton, settingsButton, managePhrasesButton]
@@ -684,6 +687,18 @@ class KeyboardToolbarView: NibLessView {
       button.backgroundColor = style.toolbarButtonBackgroundColor
       button.layer.cornerRadius = 20
       button.clipsToBounds = true
+      if !qiziGlassInstalledButtons.contains(ObjectIdentifier(button)),
+         let glassView = QiziGlass.makeEffectView(cornerRadius: 20) {
+        qiziGlassInstalledButtons.insert(ObjectIdentifier(button))
+        glassView.translatesAutoresizingMaskIntoConstraints = false
+        button.insertSubview(glassView, at: 0)
+        NSLayoutConstraint.activate([
+          glassView.topAnchor.constraint(equalTo: button.topAnchor),
+          glassView.bottomAnchor.constraint(equalTo: button.bottomAnchor),
+          glassView.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+          glassView.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+        ])
+      }
       if !qiziToolCircleConstraintsInstalled {
         button.widthAnchor.constraint(equalToConstant: 40).isActive = true
         button.heightAnchor.constraint(equalToConstant: 40).isActive = true
@@ -1185,7 +1200,9 @@ class KeyboardToolbarView: NibLessView {
     imageTrailingToTempCopyConstraint = tempImageButton.trailingAnchor.constraint(equalTo: tempCopyButton.leadingAnchor, constant: -12)
     imageTrailingToRightStackConstraint = tempImageButton.trailingAnchor.constraint(equalTo: rightToolsStackView.leadingAnchor, constant: -12)
     NSLayoutConstraint.activate([
-      iconButton.leadingAnchor.constraint(equalTo: commonFunctionBar.leadingAnchor),
+      // 左右各内缩 12pt: 圆钮原贴边 (0), 被系统面板圆角/屏幕边缘
+      // 裁掉半个 (2026-12-20 截图); 参考截图首圆左距约 14pt。
+      iconButton.leadingAnchor.constraint(equalTo: commonFunctionBar.leadingAnchor, constant: 12),
       iconButton.centerYAnchor.constraint(equalTo: commonFunctionBar.centerYAnchor),
       iconButton.heightAnchor.constraint(equalTo: iconButton.widthAnchor),
       iconButton.topAnchor.constraint(lessThanOrEqualTo: commonFunctionBar.topAnchor),
@@ -1204,7 +1221,7 @@ class KeyboardToolbarView: NibLessView {
       // 临时复制图标钉在右侧工具组左侧 (2026-11-26 用户要求: 临时复制排在固定工具左侧)。
       tempCopyButton.trailingAnchor.constraint(equalTo: rightToolsStackView.leadingAnchor, constant: -12),
 
-      dismissKeyboardButton.trailingAnchor.constraint(equalTo: commonFunctionBar.trailingAnchor),
+      dismissKeyboardButton.trailingAnchor.constraint(equalTo: commonFunctionBar.trailingAnchor, constant: -12),
       dismissKeyboardButton.centerYAnchor.constraint(equalTo: commonFunctionBar.centerYAnchor),
       dismissKeyboardButton.heightAnchor.constraint(equalTo: dismissKeyboardButton.widthAnchor),
       dismissKeyboardButton.topAnchor.constraint(lessThanOrEqualTo: commonFunctionBar.topAnchor),

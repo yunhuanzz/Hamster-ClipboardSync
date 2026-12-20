@@ -95,7 +95,9 @@ class SymbolCell: UICollectionViewListCell {
       contentView.bottomAnchor.constraint(equalToSystemSpacingBelow: symbolLabel.bottomAnchor, multiplier: 1.0),
       symbolLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
       symbolLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-      separatorLayoutGuide.leadingAnchor.constraint(equalTo: leadingAnchor)
+      // 分隔线左右内缩 12pt, 不顶到列边缘 (参考截图)
+      separatorLayoutGuide.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+      separatorLayoutGuide.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12)
     ])
   }
 

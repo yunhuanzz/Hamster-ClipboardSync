@@ -17,6 +17,9 @@ class CandidateWordCell: UICollectionViewCell {
   private var showComment: Bool = false
   private var style: CandidateBarStyle? = nil
 
+  /// 首位候选液态玻璃底 (iOS 26, 按需创建; 无玻璃时用背景配置的浅灰胶囊)
+  private var glassView: UIVisualEffectView?
+
   override init(frame: CGRect) {
     super.init(frame: frame)
 
@@ -72,11 +75,32 @@ class CandidateWordCell: UICollectionViewCell {
     }
 
     var backgroundConfiguration = UIBackgroundConfiguration.clear()
-    if (state.candidateSuggestion?.isAutocomplete ?? false) || state.isSelected || state.isHighlighted {
-      // 栖字 v4: 仅首位候选胶囊 (全圆角), 候选栏本身无背景
-      backgroundConfiguration.cornerRadius = bounds.height / 2
-      backgroundConfiguration.backgroundColor = style?.preferredCandidateBackgroundColor
+    let isPreferred = (state.candidateSuggestion?.isAutocomplete ?? false) || state.isSelected || state.isHighlighted
+    if isPreferred {
+      // 首位候选胶囊收紧 (2026-12-20 用户: 胶囊不好看): 不再占满
+      // 整格高度的纯白大胶囊, 上下内缩 5pt、左右 1pt, 圆角 11,
+      // 底色与键帽同档浅灰 (见 QiziTheme.firstCandidateCapsule)。
+      // iOS 26 有液态玻璃时改用玻璃底, 背景配置保持透明。
+      if glassView == nil {
+        glassView = QiziGlass.makeEffectView(cornerRadius: 11)
+        if let glassView {
+          contentView.insertSubview(glassView, belowSubview: candidateLabel)
+          glassView.translatesAutoresizingMaskIntoConstraints = false
+          NSLayoutConstraint.activate([
+            glassView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+            glassView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
+            glassView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 1),
+            glassView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -1),
+          ])
+        }
+      }
+      if glassView == nil {
+        backgroundConfiguration.cornerRadius = 11
+        backgroundConfiguration.backgroundInsets = NSDirectionalEdgeInsets(top: 5, leading: 1, bottom: 5, trailing: 1)
+        backgroundConfiguration.backgroundColor = style?.preferredCandidateBackgroundColor
+      }
     }
+    glassView?.isHidden = !isPreferred
 
     self.backgroundConfiguration = backgroundConfiguration
   }
@@ -91,6 +115,7 @@ class CandidateWordCell: UICollectionViewCell {
   override func prepareForReuse() {
     super.prepareForReuse()
 
+    glassView?.isHidden = true
     candidateLabel.attributedText = nil
     contentConfiguration = nil
     backgroundConfiguration = nil

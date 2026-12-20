@@ -53,7 +53,11 @@ public class RimeViewController: NibLessViewController {
 public extension RimeViewController {
   override func loadView() {
     title = "RIME"
-    view = RimeRootView(rimeViewModel: rimeViewModel)
+    view = SettingsListRootView(
+      reloadPublisher: rimeViewModel.reloadTablePublished
+    ) { [unowned self] in
+      rimeViewModel.settings
+    }
   }
 
   func presentRimeLogger() {

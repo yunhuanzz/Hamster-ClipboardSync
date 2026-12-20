@@ -75,8 +75,8 @@ class KeyboardColorViewModel {
     segmentActionSubject.eraseToAnyPublisher()
   }
 
-  @objc func segmentChangeAction(sender: UISegmentedControl) {
-    switch sender.selectedSegmentIndex {
+  @objc func segmentChangeAction(sender: QiziSegmentedControl) {
+    switch sender.selectedIndex {
     case 0:
       segmentActionSubject.send(.light)
     case 1:

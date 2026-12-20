@@ -22,8 +22,8 @@ class KeyboardColorTableViewCell: NibLessTableViewCell {
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
 
-    // 选中态强调色统一微信绿 (round 16 item 3)。
-    tintColor = SettingsAppearance.weChatGreen
+    // 选中态强调色: 墨色。
+    applyQiziSettingsCellStyle()
 
     setupSubview()
   }
@@ -42,7 +42,7 @@ class KeyboardColorTableViewCell: NibLessTableViewCell {
   func updateCellState(_ selected: Bool) {
     if selected {
       accessoryType = .checkmark
-      layer.borderColor = SettingsAppearance.weChatGreen.cgColor
+      layer.borderColor = SettingsAppearance.ink.cgColor
       layer.borderWidth = 1
     } else {
       accessoryType = .none

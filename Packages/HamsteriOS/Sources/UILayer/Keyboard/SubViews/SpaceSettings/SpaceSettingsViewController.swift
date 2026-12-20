@@ -1,25 +1,27 @@
 //
 //  SpaceSettingsViewController.swift
+//  Hamster
 //
-//
-//  Created by morse on 2023/10/12.
+//  空格键文字页 (从布局和显示进入): 长显/加载文字折叠组。
 //
 
 import HamsterUIKit
 import UIKit
 
-/// 空格设置 ViewController
 public class SpaceSettingsViewController: NibLessViewController {
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
 
   init(keyboardSettingsViewModel: KeyboardSettingsViewModel) {
     self.keyboardSettingsViewModel = keyboardSettingsViewModel
-
     super.init()
   }
 
   override public func loadView() {
-    view = SpaceSettingsRootView(keyboardSettingsViewModel: keyboardSettingsViewModel)
-    title = "空格设置"
+    title = "空格键文字"
+    view = SettingsListRootView(
+      reloadPublisher: keyboardSettingsViewModel.reloadSettingsListPublished
+    ) { [unowned self] in
+      keyboardSettingsViewModel.spaceSettings
+    }
   }
 }

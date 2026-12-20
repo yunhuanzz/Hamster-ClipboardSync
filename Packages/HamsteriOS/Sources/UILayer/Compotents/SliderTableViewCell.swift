@@ -2,9 +2,8 @@
 //  SliderTableViewCell.swift
 //  Hamster
 //
-//  round 16 item 3: 扁平化滑块行, 替代旧的 StepperTableViewCell (+/- 步进器)。
-//  布局: 第一行标题 + 绿色数值, 第二行全宽滑块
-//  (微信绿 #07C160 轨道/滑块, 浅灰未走完轨道)。
+//  滑块行, 替代旧的 StepperTableViewCell (+/- 步进器)。
+//  布局: 第一行标题 + 数值, 第二行全宽滑块 (墨色轨道/滑块)。
 //  取值逻辑与旧步进器完全一致: min/max/step 全部取自 SettingItemModel,
 //  拖动时按 step 取整后回调 valueChangeHandled, 显示值与旧 cell 一样是 Int。
 //  不改任何设置键、范围与默认值。
@@ -31,27 +30,32 @@ class SliderTableViewCell: NibLessTableViewCell {
   private let titleLabel: UILabel = {
     let label = UILabel(frame: .zero)
     label.font = SettingsAppearance.rowTitleFont
-    label.textColor = .label
+    label.textColor = SettingsAppearance.ink
     label.setContentHuggingPriority(.defaultLow, for: .horizontal)
     label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     return label
   }()
 
+  private let subtitleLabel: UILabel = {
+    let label = UILabel()
+    label.font = SettingsAppearance.sectionFont
+    label.textColor = SettingsAppearance.ink3
+    label.numberOfLines = 0
+    return label
+  }()
+
   private let valueLabel: UILabel = {
     let label = UILabel(frame: .zero)
-    label.font = .systemFont(ofSize: 17, weight: .semibold)
-    label.textColor = SettingsAppearance.weChatGreen
+    label.font = SettingsAppearance.rowSecondaryFont
+    label.textColor = SettingsAppearance.ink4
     label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
     label.setContentCompressionResistancePriority(.required, for: .horizontal)
     return label
   }()
 
-  private lazy var slider: UISlider = {
-    let slider = UISlider()
-    slider.minimumTrackTintColor = SettingsAppearance.weChatGreen
-    slider.maximumTrackTintColor = .systemFill
-    slider.thumbTintColor = SettingsAppearance.weChatGreen
-    slider.isContinuous = true
+  /// 自绘墨色滑块 (QiziSlider: 拖动放大滑块, 点按弹簧滑动)。
+  private lazy var slider: QiziSlider = {
+    let slider = QiziSlider()
     slider.addTarget(
       self,
       action: #selector(sliderChanged(_:)),
@@ -60,8 +64,16 @@ class SliderTableViewCell: NibLessTableViewCell {
     return slider
   }()
 
+  private lazy var titleTextStack: UIStackView = {
+    let stackView = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+    stackView.axis = .vertical
+    stackView.alignment = .leading
+    stackView.spacing = 2
+    return stackView
+  }()
+
   private lazy var titleRowView: UIStackView = {
-    let stackView = UIStackView(arrangedSubviews: [titleLabel, valueLabel])
+    let stackView = UIStackView(arrangedSubviews: [titleTextStack, valueLabel])
     stackView.axis = .horizontal
     stackView.alignment = .center
     stackView.distribution = .fill
@@ -84,6 +96,7 @@ class SliderTableViewCell: NibLessTableViewCell {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
 
     selectionStyle = .none
+    applyQiziSettingsCellStyle()
     setupSliderView()
   }
 
@@ -91,20 +104,26 @@ class SliderTableViewCell: NibLessTableViewCell {
     contentView.addSubview(containerView)
     containerView.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
-      containerView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
-      contentView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: 10),
-      containerView.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
-      containerView.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+      containerView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
+      contentView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: 12),
+      containerView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+      containerView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
       slider.heightAnchor.constraint(equalToConstant: 31),
     ])
   }
 
   /// 与旧步进器同一语义: 按 step 取整后写回, 显示 Int 值。
-  @objc func sliderChanged(_ sender: UISlider) {
+  @objc func sliderChanged(_ sender: QiziSlider) {
     guard let item = settingItem else { return }
     let snapped = Self.snappedValue(Double(sender.value), for: item)
-    sender.value = Float(snapped)
-    valueLabel.text = String(Int(snapped))
+    // 拖动中只回写取整值不做动画, 免得与手指位置打架。
+    sender.setValue(Float(snapped), animated: false)
+    // 与 updateConfiguration 同格式: textValue 带单位时保留单位。
+    if let text = item.textValue?(), text.contains(" ") {
+      valueLabel.text = "\(Int(snapped)) \(text.split(separator: " ").last ?? "")"
+    } else {
+      valueLabel.text = String(Int(snapped))
+    }
     item.valueChangeHandled?(snapped)
   }
 
@@ -127,6 +146,7 @@ class SliderTableViewCell: NibLessTableViewCell {
     super.prepareForReuse()
 
     titleLabel.text = ""
+    subtitleLabel.text = nil
     valueLabel.text = ""
   }
 
@@ -135,6 +155,8 @@ class SliderTableViewCell: NibLessTableViewCell {
 
     guard let item = state.settingItemModel else { return }
     titleLabel.text = item.text
+    subtitleLabel.text = item.secondaryText
+    subtitleLabel.isHidden = item.secondaryText?.isEmpty ?? true
     slider.accessibilityLabel = item.text
 
     let min = item.minValue
@@ -142,12 +164,13 @@ class SliderTableViewCell: NibLessTableViewCell {
     slider.minimumValue = Float(min)
     slider.maximumValue = Float(max)
 
-    if let text = item.textValue?(), let value = Double(text) {
+    if let text = item.textValue?(), let value = Double(text.split(separator: " ").first ?? "") {
       let clamped = Swift.min(Swift.max(value, min), max)
-      slider.value = Float(clamped)
-      valueLabel.text = String(Int(clamped))
+      slider.setValue(Float(clamped), animated: false)
+      // textValue 带单位 (如 "350 ms") 时原样显示, 拖动时按同一格式刷新。
+      valueLabel.text = text.contains(" ") ? "\(Int(clamped)) \(text.split(separator: " ").last ?? "")" : String(Int(clamped))
     } else {
-      slider.value = Float(min)
+      slider.setValue(Float(min), animated: false)
       valueLabel.text = String(Int(min))
     }
   }

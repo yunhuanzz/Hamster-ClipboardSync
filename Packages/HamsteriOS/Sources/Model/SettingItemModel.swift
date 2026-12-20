@@ -27,9 +27,12 @@ public struct SettingItemModel: Hashable, Identifiable {
   public var textHandled: ((String) -> Void)?
   public var shouldBeginEditing: ((UITextField) -> Bool)?
   public var buttonAction: (() async throws -> Void)?
-  public var favoriteButton: FavoriteButton?
-  public var favoriteButtonHandler: (() -> Void)?
   public var pullDownMenuActionsBuilder: (() -> [UIAction])?
+
+  // 分段选择属性 (type == .segmented 时用)
+  public var segmentedTitles: [String]
+  public var segmentedIndex: (() -> Int)?
+  public var segmentedHandled: ((Int) -> Void)?
 
   // step属性
   // step 当前 value 显示，请使用 textValue 设置
@@ -56,9 +59,10 @@ public struct SettingItemModel: Hashable, Identifiable {
     textHandled: ((String) -> Void)? = nil,
     shouldBeginEditing: ((UITextField) -> Bool)? = nil,
     buttonAction: (() async throws -> Void)? = nil,
-    favoriteButton: FavoriteButton? = nil,
-    favoriteButtonHandler: (() -> Void)? = nil,
     pullDownMenuActionsBuilder: (() -> [UIAction])? = nil,
+    segmentedTitles: [String] = [],
+    segmentedIndex: (() -> Int)? = nil,
+    segmentedHandled: ((Int) -> Void)? = nil,
     minValue: Double = 0,
     maxValue: Double = 0,
     stepValue: Double = 1,
@@ -72,7 +76,6 @@ public struct SettingItemModel: Hashable, Identifiable {
     self.secondaryText = secondaryText
     self.accessoryType = accessoryType
     self.type = type
-    self.favoriteButton = favoriteButton
     self.toggleValue = toggleValue
     self.toggleHandled = toggleHandled
     self.navigationLinkLabel = navigationLinkLabel
@@ -82,9 +85,10 @@ public struct SettingItemModel: Hashable, Identifiable {
     self.textHandled = textHandled
     self.shouldBeginEditing = shouldBeginEditing
     self.buttonAction = buttonAction
-    self.favoriteButton = favoriteButton
-    self.favoriteButtonHandler = favoriteButtonHandler
     self.pullDownMenuActionsBuilder = pullDownMenuActionsBuilder
+    self.segmentedTitles = segmentedTitles
+    self.segmentedIndex = segmentedIndex
+    self.segmentedHandled = segmentedHandled
     self.minValue = minValue
     self.maxValue = maxValue
     self.stepValue = stepValue

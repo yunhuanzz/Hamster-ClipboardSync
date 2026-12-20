@@ -105,6 +105,13 @@ public class RimeContext {
   @MainActor
   public lazy var asciiMode: Bool = false
 
+  /// 英文标点 (ascii_punct, 栖字标点样式 english 时 true)。
+  /// 键盘启动前由 VC 按配置写入 (setAsciiPunct), 之后每次切方案
+  /// 重打到引擎 (方案加载会把 switch 选项重置回方案默认值,
+  /// 见 setupRimeInputSchema / switchLatestInputSchema /
+  /// onLoadingSchema 里的 applyAsciiPunctOption)。
+  public var asciiPunct: Bool = false
+
   /// 候选字
   @MainActor @Published
   public var suggestions: [CandidateSuggestion] = []
@@ -345,6 +352,10 @@ public extension RimeContext {
     // 设置初始输入方案
     setupRimeInputSchema()
 
+    // 英文标点 (栖字标点样式): setupRimeInputSchema 里已打过一次,
+    // 这里兜底 (方案列表为空时它提前返回, 没打上)。
+    applyAsciiPunctOption()
+
     // 中英状态同步
     await setAsciiMode(Rime.shared.isAsciiMode())
   }
@@ -474,14 +485,9 @@ public extension RimeContext {
     try FileManager.createDirectory(override: false, dst: FileManager.sandboxSharedSupportDirectory)
     try FileManager.createDirectory(override: false, dst: FileManager.sandboxUserDataDirectory)
 
-    // 模糊音已删除 (2026-11-28): 只做一次性清理, 删掉设备上残留的
-    // 模糊音标记块 (rime_ice.custom.yaml / t9.custom.yaml, 沙盒 +
-    // App Group)。失败不阻断部署, 只记日志, 下次部署再试。
-    do {
-      try FuzzyPinyinCleanup.removeFromUserData()
-    } catch {
-      Logger.statistics.error("RIME deploy fuzzy pinyin cleanup error \(error.localizedDescription)")
-    }
+    // 模糊音 (栖字按组 opt-in): 不在这里写——LayoutDictionary /
+    // T9SyllableInitials 写补丁时会先删模糊音块, 必须等它们写完
+    // 再按选中组重打, 见下面 LanguageModel 之后。
 
     // t9 两条缩短音节 derive 规则清理 (2026-11-29, 方向 3): 删掉已部署的
     // t9.schema.yaml 里的 hou→ho / ong→on 两行 (沙盒 + App Group),
@@ -589,6 +595,19 @@ public extension RimeContext {
       try LanguageModel.ensureGramFile()
     } catch {
       Logger.statistics.error("RIME deploy language model gram file error \(error.localizedDescription)")
+    }
+
+    // 模糊音 (栖字按组 opt-in, 默认全关): 按选中组把规则打进
+    // rime_ice.custom.yaml / t9.custom.yaml。必须在
+    // LayoutDictionary/T9SyllableInitials 之后——它们写补丁时会先
+    // 删模糊音块 (removingStaleBlock), 放前面会被它们删掉;
+    // 放这里是最后一个补丁写入者, 且在引擎启动编译之前。
+    // 一组没选时只清残留块 (与旧版一次性清理行为一致)。
+    // 失败不阻断部署, 只记日志, 下次部署再试。
+    do {
+      try FuzzyPinyin.apply(groups: FuzzyPinyin.selectedGroups)
+    } catch {
+      Logger.statistics.error("RIME deploy fuzzy pinyin patch error \(error.localizedDescription)")
     }
 
     if !isRunning {
@@ -784,13 +803,8 @@ public extension RimeContext {
       }
     }
 
-    // 模糊音已删除 (2026-11-28): 只做一次性清理, 删掉残留的模糊音
-    // 标记块 (理由同 deployment)。失败不阻断同步, 只记日志, 下次部署再试。
-    do {
-      try FuzzyPinyinCleanup.removeFromUserData()
-    } catch {
-      Logger.statistics.error("RIME sync fuzzy pinyin cleanup error \(error.localizedDescription)")
-    }
+    // 模糊音 (栖字按组 opt-in): 位置理由同 deployment,
+    // 在 LanguageModel 之后按选中组重打。
 
     // t9 两条缩短音节 derive 规则清理 (2026-11-29, 方向 3, 理由同
     // deployment)。同步本身不编译词库, 改动到下次「重新部署」才生效。
@@ -854,6 +868,16 @@ public extension RimeContext {
       try LanguageModel.ensureGramFile()
     } catch {
       Logger.statistics.error("RIME sync language model gram file error \(error.localizedDescription)")
+    }
+
+    // 模糊音 (栖字按组 opt-in, 理由同 deployment): 在
+    // LayoutDictionary/T9SyllableInitials 之后按选中组重打。
+    // 同步本身不编译词库, 改动到下次「重新部署」才生效。
+    // 失败不阻断同步, 只记日志, 下次部署再试。
+    do {
+      try FuzzyPinyin.apply(groups: FuzzyPinyin.selectedGroups)
+    } catch {
+      Logger.statistics.error("RIME sync fuzzy pinyin patch error \(error.localizedDescription)")
     }
 
     if !isRunning {
@@ -954,14 +978,11 @@ public extension RimeContext {
     // 键盘重新同步文件标志
     UserDefaults.hamster.overrideRimeDirectory = true
 
-    // 模糊音已删除 (2026-11-28): 重置清空了沙盒用户数据目录,
-    // 这里顺手删掉 App Group 里残留的模糊音标记块, 免得它残留下来。
+    // 模糊音 (栖字按组 opt-in): 位置理由同 deployment,
+    // 在 SupplementalDictionary 之后、同步到 App Group 之前
+    // 按选中组重打 (选中组存在 UserDefaults, 重置丢不掉;
+    // 一组没选时只清残留块)。
     // (重置本身是有意的: 用户词典学习成果这次会被清空, 从下次部署起重新学习。)
-    do {
-      try FuzzyPinyinCleanup.removeFromUserData()
-    } catch {
-      Logger.statistics.error("RIME reset fuzzy pinyin cleanup error \(error.localizedDescription)")
-    }
 
     // 每布局词库 (第 10 轮第 7 条): 重置清空了沙盒用户数据目录,
     // 按绑定把补丁打回来 (绑定存在 UserDefaults, 重置丢不掉),
@@ -999,6 +1020,17 @@ public extension RimeContext {
       Logger.statistics.error("RIME reset supplemental dictionary error \(error.localizedDescription)")
     }
 
+    // 模糊音 (栖字按组 opt-in, 理由同 deployment): 重置清空了
+    // 沙盒用户数据目录, 在 LayoutDictionary/T9SyllableInitials
+    // 之后、同步到 App Group 之前按选中组把补丁打回来,
+    // 否则同步会把 App Group 里的补丁也删掉。
+    // 失败不阻断重置, 只记日志, 下次部署再试。
+    do {
+      try FuzzyPinyin.apply(groups: FuzzyPinyin.selectedGroups)
+    } catch {
+      Logger.statistics.error("RIME reset fuzzy pinyin patch error \(error.localizedDescription)")
+    }
+
     // 部署后将方案copy至AppGroup下供keyboard使用
     // (第 14 轮第 1 项: 重置是显式清空学习的操作, 传 includeUserDB: true
     // 保留“重置清空学习”的语义; deployment/syncRime 走默认 false。)
@@ -1028,6 +1060,8 @@ public extension RimeContext {
     }
     let handle = Rime.shared.setSchema(schema.schemaId)
     Logger.statistics.info("self.rimeEngine set schema: \(schema.schemaName), handle = \(handle)")
+    // 切方案后重打英文标点 (方案加载重置 switch 选项, 见 asciiPunct)。
+    applyAsciiPunctOption()
   }
 
   /// 切换最近一次输入方案
@@ -1047,6 +1081,8 @@ public extension RimeContext {
     }
     let handle = Rime.shared.setSchema(latestSchema.schemaId)
     Logger.statistics.info("self.rimeEngine set latest schema: \(latestSchema.schemaName), handle = \(handle)")
+    // 切方案后重打英文标点 (方案加载重置 switch 选项, 见 asciiPunct)。
+    applyAsciiPunctOption()
     if handle {
       self.latestSchema = self.currentSchema
       self.currentSchema = latestSchema
@@ -1208,6 +1244,21 @@ public extension RimeContext {
     asciiMode = false
     Rime.shared.asciiMode(false)
   }
+
+  /// 写入英文标点设置并立即打到引擎 (引擎没启动时只记值,
+  /// start() 里 setupRimeInputSchema 后会重打)。
+  func setAsciiPunct(_ value: Bool) {
+    asciiPunct = value
+    applyAsciiPunctOption()
+  }
+
+  /// 把 asciiPunct 打到引擎的 ascii_punct 选项。
+  /// 切方案后必须重打: 方案加载会把 switch 选项重置回方案
+  /// 默认值 (ascii_punct 默认关), 不重打英文标点就悄悄失效。
+  func applyAsciiPunctOption() {
+    guard isRunning else { return }
+    Rime.shared.asciiPunct(asciiPunct)
+  }
 }
 
 // MARK: implementation IRimeNotificationDelegate
@@ -1251,6 +1302,9 @@ extension RimeContext: IRimeNotificationDelegate {
   @MainActor
   public func onLoadingSchema(_ loadSchema: String) {
     Logger.statistics.info("HamsterRimeNotification: onLoadingSchema, schema: \(loadSchema)")
+    // 引擎内部切方案 (switcher 热键等) 同样重置 switch 选项,
+    // 英文标点重打一次 (见 asciiPunct)。
+    applyAsciiPunctOption()
     Task {
       let currentSchema = self.currentSchema
       let schemaID = loadSchema.split(separator: "/").map { String($0) }[0]

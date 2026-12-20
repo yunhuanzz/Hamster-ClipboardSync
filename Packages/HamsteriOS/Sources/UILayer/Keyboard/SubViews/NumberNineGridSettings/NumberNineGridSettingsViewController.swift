@@ -15,15 +15,13 @@ public class NumberNineGridSettingsViewController: NibLessViewController {
 
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
 
-  lazy var segmentedView: UISegmentedControl = {
-    let segmentedControl = UISegmentedControl(items: ["设置", "符号列表"])
-    segmentedControl.selectedSegmentIndex = 0
+  lazy var segmentedView: QiziSegmentedControl = {
+    let segmentedControl = QiziSegmentedControl(titles: ["设置", "符号列表"])
     segmentedControl.addTarget(
       keyboardSettingsViewModel,
       action: #selector(keyboardSettingsViewModel.numberNineGridSegmentedControlChange(_:)),
       for: .valueChanged
     )
-    SettingsAppearance.tint(segmentedControl)
     return segmentedControl
   }()
 

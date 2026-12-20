@@ -17,20 +17,18 @@ class FinderRootView: NibLessView {
 
   private var subscriptions = Set<AnyCancellable>()
 
-  lazy var segmentedControl: UISegmentedControl = {
+  lazy var segmentedControl: QiziSegmentedControl = {
     let tags: [String]
     if finderViewModel.enableAppleCloud {
       tags = ["通用", "应用文件", "键盘文件", "iCloud文件"]
     } else {
       tags = ["通用", "应用文件", "键盘文件"]
     }
-    let segmentedControl = UISegmentedControl(items: tags)
-    segmentedControl.selectedSegmentIndex = 0
+    let segmentedControl = QiziSegmentedControl(titles: tags)
     segmentedControl.addTarget(
       finderViewModel,
       action: #selector(finderViewModel.segmentChangeAction(sender:)),
       for: .valueChanged)
-    SettingsAppearance.tint(segmentedControl)
     return segmentedControl
   }()
 
@@ -39,9 +37,10 @@ class FinderRootView: NibLessView {
     return view
   }()
 
-  lazy var settingTableView: FinderSettingsView = {
-    let view = FinderSettingsView(finderViewModel: finderViewModel)
-    return view
+  lazy var settingTableView: SettingsListRootView = {
+    SettingsListRootView { [unowned self] in
+      finderViewModel.settingSections
+    }
   }()
 
   lazy var appDocumentFileBrowseView: FileBrowserView = {
@@ -96,9 +95,10 @@ class FinderRootView: NibLessView {
     segmentedControl.translatesAutoresizingMaskIntoConstraints = false
     contentView.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
-      segmentedControl.topAnchor.constraint(equalTo: layoutMarginsGuide.topAnchor),
-      segmentedControl.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
-      segmentedControl.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
+      segmentedControl.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 12),
+      segmentedControl.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+      segmentedControl.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+      segmentedControl.heightAnchor.constraint(equalToConstant: 36),
 
       contentView.topAnchor.constraint(equalToSystemSpacingBelow: segmentedControl.bottomAnchor, multiplier: 1.0),
       contentView.bottomAnchor.constraint(equalTo: bottomAnchor),

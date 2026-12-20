@@ -47,10 +47,6 @@ public class FinderViewModel: ObservableObject {
     configuration.general?.enableAppleCloud ?? false
   }
 
-  var regexOnCopyAppGroupDictFile: [String] {
-    configuration.rime?.regexOnCopyAppGroupDictFile ?? ["^.*[.]userdb.*$", "^.*[.]txt$"]
-  }
-
   public var textEditorLineWrappingEnabled: Bool {
     get {
       HamsterAppDependencyContainer.shared.configuration.general?.textEditorLineWrappingEnabled ?? true
@@ -61,41 +57,31 @@ public class FinderViewModel: ObservableObject {
     }
   }
 
-  lazy var settingItems: [SettingItemModel] = [
+  /// 文件管理通用页只留编辑器换行开关。原"拷贝键盘词库文件至应用"/
+  /// "使用键盘文件覆盖应用文件"两行已删 (开发者词库搬运, 与备份/同步
+  /// 重叠且覆盖是破坏性的); 文件浏览与文本编辑在另外几个分段里。
+  lazy var settingSections: [SettingSectionModel] = [
     .init(
-      text: "文本编辑器: 自动换行",
-      type: .toggle,
-      toggleValue: { [unowned self] in textEditorLineWrappingEnabled },
-      toggleHandled: { [unowned self] in
-        textEditorLineWrappingEnabled = $0
-      }
-    ),
-    .init(
-      text: "拷贝键盘词库文件至应用",
-      buttonAction: { [unowned self] in
-        Task {
-          try await copyAppGroupDictFileToAppDocument()
-        }
-      }
-    ),
-    .init(
-      text: "使用键盘文件覆盖应用文件",
-      buttonAction: { [unowned self] in
-        overrideDirectoryConform { [unowned self] in
-          Task {
-            try await overrideAppDocument()
+      footer: "应用文件/键盘文件/iCloud 文件在上方分段里浏览, 点文本文件可直接编辑 (改 yaml 的 App 内通道), 改完记得重新部署。",
+      items: [
+        .init(
+          text: "文本编辑器: 自动换行",
+          type: .toggle,
+          toggleValue: { [unowned self] in textEditorLineWrappingEnabled },
+          toggleHandled: { [unowned self] in
+            textEditorLineWrappingEnabled = $0
           }
-        }
-      }
-    )
+        ),
+      ]
+    ),
   ]
 
   // MARK: methods
 
   init() {}
 
-  @objc func segmentChangeAction(sender: UISegmentedControl) {
-    switch sender.selectedSegmentIndex {
+  @objc func segmentChangeAction(sender: QiziSegmentedControl) {
+    switch sender.selectedIndex {
     case 0:
       segmentActionSubject.send(.settings)
     case 1:
@@ -117,31 +103,4 @@ public class FinderViewModel: ObservableObject {
     conformSubject.send(Conform(title: "是否删除？", message: "文件删除后无法恢复，确认删除？", okAction: completion))
   }
 
-  public func overrideDirectoryConform(completion: @escaping () -> Void) {
-    conformSubject.send(Conform(title: "是否覆盖？", message: "覆盖后应用文件无法恢复，确认覆盖？", okAction: completion))
-  }
-
-  /// 拷贝 AppGroup 下词库文件至应用沙盒目录
-  public func copyAppGroupDictFileToAppDocument() async throws {
-    await ProgressHUD.animate("拷贝中……", interaction: true)
-    do {
-      try FileManager.copyAppGroupUserDict(regexOnCopyAppGroupDictFile)
-    } catch {
-      throw error
-    }
-    await ProgressHUD.success("拷贝词库成功", delay: 1.5)
-  }
-
-  /// 使用键盘文件覆盖应用沙盒文件
-  public func overrideAppDocument() async throws {
-    await ProgressHUD.animate("覆盖中……", interaction: true)
-    do {
-      // 使用AppGroup下文件覆盖应用Sandbox下文件
-      try FileManager.syncAppGroupSharedSupportDirectoryToSandbox(override: true)
-      try FileManager.syncAppGroupUserDataDirectoryToSandbox(override: true)
-    } catch {
-      throw error
-    }
-    await ProgressHUD.success("完成", delay: 1.5)
-  }
 }

@@ -21,7 +21,11 @@ class UploadInputSchemaRootView: NibLessView {
     let tableView = UITableView(frame: .zero, style: .insetGrouped)
     tableView.dataSource = self
     tableView.delegate = self
-    tableView.backgroundColor = SettingsAppearance.pageBackgroundColor
+    SettingsAppearance.apply(to: tableView)
+    tableView.sectionHeaderHeight = UITableView.automaticDimension
+    tableView.estimatedSectionHeaderHeight = 38
+    tableView.sectionFooterHeight = UITableView.automaticDimension
+    tableView.estimatedSectionFooterHeight = 30
     return tableView
   }()
 
@@ -64,6 +68,9 @@ class UploadInputSchemaRootView: NibLessView {
 
   func localIPCell() -> UITableViewCell {
     var valueCellConfig = UIListContentConfiguration.cell()
+    valueCellConfig.textProperties.font = SettingsAppearance.rowTitleFont
+    valueCellConfig.textProperties.color = SettingsAppearance.ink
+    valueCellConfig.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20)
     if let ip = UIDevice.current.getAddress() {
       valueCellConfig.text = "http://\(ip)"
     } else {
@@ -71,12 +78,17 @@ class UploadInputSchemaRootView: NibLessView {
     }
 
     let cell = UITableViewCell()
+    cell.applyQiziSettingsCellStyle()
     cell.contentConfiguration = valueCellConfig
     return cell
   }
 
   func buttonCell() -> UITableViewCell {
     let cell = UITableViewCell()
+    cell.applyQiziSettingsCellStyle()
+    cell.selectionStyle = .none
+    buttonView.titleLabel?.font = .systemFont(ofSize: 16, weight: .medium)
+    buttonView.setTitleColor(SettingsAppearance.ink, for: .normal)
     cell.contentView.addSubview(buttonView)
     buttonView.fillSuperviewOnMarginsGuide()
     return cell
@@ -99,16 +111,16 @@ extension UploadInputSchemaRootView: UITableViewDataSource {
     return buttonCell()
   }
 
-  func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+  func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
     if section == 0 {
-      return "局域网访问地址(点击复制)"
+      return SettingsAppearance.headerView(title: "局域网访问地址 (点击复制)")
     }
     return nil
   }
 
   func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
     if section == 0 {
-      return TableFooterView(footer: Self.remark)
+      return SettingsAppearance.footerView(text: Self.remark)
     }
 
     return nil

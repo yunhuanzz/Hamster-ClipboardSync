@@ -2,7 +2,10 @@
 //  SettingCellTableViewCell.swift
 //  Hamster
 //
-//  Created by morse on 2023/6/12.
+//  导航/数值行: 左侧图标 + 标题 + 灰色副标题, 右侧数值 + 箭头。
+//  .navigation 的数值取 navigationLinkLabel, 副标题取 secondaryText;
+//  .settings (关于页版本/许可证) 的 secondaryText 是右侧数值本身,
+//  不再重复显示为副标题。
 //
 
 import HamsterUIKit
@@ -19,34 +22,62 @@ public class SettingTableViewCell: NibLessTableViewCell {
     return state
   }
 
+  private lazy var titleView = SettingRowTitleView()
+
+  private lazy var valueLabel: UILabel = {
+    let label = UILabel()
+    label.font = SettingsAppearance.rowSecondaryFont
+    label.textColor = SettingsAppearance.ink4
+    label.textAlignment = .right
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+    label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+    return label
+  }()
+
   override public init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
+    applyQiziSettingsCellStyle()
+
+    titleView.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(titleView)
+    contentView.addSubview(valueLabel)
+    NSLayoutConstraint.activate([
+      titleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+      contentView.bottomAnchor.constraint(equalTo: titleView.bottomAnchor, constant: 12),
+      titleView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+
+      valueLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleView.trailingAnchor, constant: 12),
+      valueLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      // 无箭头时贴右边距 20, 有箭头时系统会把 contentView 收窄,
+      // 这里的 20 变成与箭头的间距, 与旧 valueCell 观感接近。
+      contentView.trailingAnchor.constraint(equalTo: valueLabel.trailingAnchor, constant: 20),
+    ])
   }
 
   func updateWithSettingItem(_ item: SettingItemModel) {
-    guard setting != item else { return }
     self.setting = item
     setNeedsUpdateConfiguration()
   }
 
+  override public func prepareForReuse() {
+    super.prepareForReuse()
+    titleView.configure(icon: nil, title: nil, subtitle: nil)
+    valueLabel.text = nil
+  }
+
   override public func updateConfiguration(using state: UICellConfigurationState) {
     super.updateConfiguration(using: state)
+    guard let item = state.settingItemModel else { return }
 
-    var config = UIListContentConfiguration.valueCell()
-    config.text = state.settingItemModel?.text
-    config.textProperties.font = SettingsAppearance.rowTitleFont
-    if state.settingItemModel?.type == .navigation {
-      config.secondaryText = state.settingItemModel?.navigationLinkLabel()
-    } else {
-      config.secondaryText = state.settingItemModel?.secondaryText
-    }
-    // 副标题统一 15 号灰字 (扁平化, round 16 item 3)。
-    config.secondaryTextProperties.font = SettingsAppearance.rowSecondaryFont
-    config.secondaryTextProperties.color = .secondaryLabel
-    config.image = state.settingItemModel?.icon
-    if let type = state.settingItemModel?.accessoryType {
-      accessoryType = type
-    }
-    contentConfiguration = config
+    let isSettingsValueRow = item.type == .settings
+    titleView.configure(
+      icon: item.icon,
+      iconTintColor: item.iconBackgroundColor,
+      title: item.text,
+      subtitle: isSettingsValueRow ? nil : item.secondaryText,
+      titleColor: item.textTintColor)
+    valueLabel.text = isSettingsValueRow ? item.secondaryText : item.navigationLinkLabel()
+    accessoryType = item.accessoryType
   }
 }

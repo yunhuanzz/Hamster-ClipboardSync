@@ -171,6 +171,17 @@ keyboard:
   # 按键下方边框
   enableButtonUnderBorder: false # 栖字 v4: 扁平无下边框
 
+  # 显示表情按键 (栖字设置: 键盘页)
+  displayEmojiButton: true
+  # 启用上划快捷输入 (关闭后上划不触发, 下滑/左滑/右滑不受影响)
+  enableSwipeUpQuickInput: true
+  # 标点样式: chinese 中文标点 / english 英文标点
+  punctuationStyle: chinese
+  # 中英文之间自动加空格
+  autoSpaceBetweenChineseAndEnglish: false
+  # 中文与数字之间自动加空格
+  autoSpaceBetweenChineseAndNumber: false
+
   # 配色方案
   # 来源: https://github.com/rime/squirrel/blob/master/data/squirrel.yaml
   colorSchemas:

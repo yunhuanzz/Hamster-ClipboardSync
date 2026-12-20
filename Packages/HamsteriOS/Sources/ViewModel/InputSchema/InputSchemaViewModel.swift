@@ -15,6 +15,9 @@ import RimeKit
 import UIKit
 
 public class InputSchemaViewModel {
+  // 上传方案文件大小上限 (byte); 云上传入口已删, 函数保留未用。
+  static let maxFileSize = 50 * 1024 * 1024
+
   // MARK: properties
 
   public enum PresentType {
@@ -239,28 +242,14 @@ extension InputSchemaViewModel {
 // MARK: - 本地方案管理
 
 extension InputSchemaViewModel {
+  /// 导入方案菜单。云端方案下载/上传入口已删 (上游社区分发渠道,
+  /// 与栖字单机/本地定位冲突); 方案只从本机 zip 导入。
   func inputSchemaMenus() -> UIMenu {
     let barButtonMenu = UIMenu(title: "", children: [
       UIAction(
         title: "导入方案",
         image: UIImage(systemName: "square.and.arrow.down"),
         handler: { [unowned self] _ in self.presentDocumentPickerSubject.send(.documentPicker) }
-      ),
-      UIAction(
-        title: "方案下载",
-        image: UIImage(systemName: "icloud.and.arrow.down"),
-        handler: { [unowned self] _ in self.presentDocumentPickerSubject.send(.downloadCloudInputSchema) }
-      ),
-    ])
-    return barButtonMenu
-  }
-
-  func uploadInputSchemaMenus() -> UIMenu {
-    let barButtonMenu = UIMenu(title: "", children: [
-      UIAction(
-        title: "开源方案上传",
-        image: UIImage(systemName: "icloud.and.arrow.up"),
-        handler: { [unowned self] _ in self.presentDocumentPickerSubject.send(.uploadCloudInputSchema) }
       ),
     ])
     return barButtonMenu
@@ -306,11 +295,4 @@ extension InputSchemaViewModel {
     }
     try? FileManager.default.removeItem(at: fileURL)
   }
-}
-
-public extension InputSchemaViewModel {
-  // static let copyright = "云端存储内容均为仓输入法用户自主上传，内容立场与仓输入法无关，版权归原作者所有，如有侵权，请联系我(morse.hsiao@gmail.com)删除。"
-  static let copyright = "开源输入方案均来自：https://github.com/imfuxiao/HamsterInputSchemas 项目，希望将输入方案内置到仓输入法的作者，可以提交 PR，或者联系我（morse.hsiao@gmail.com）。"
-  // 单位： byte
-  static let maxFileSize = 50 * 1024 * 1024
 }

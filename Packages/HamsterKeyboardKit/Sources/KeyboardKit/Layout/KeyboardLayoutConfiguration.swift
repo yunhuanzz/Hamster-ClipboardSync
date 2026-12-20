@@ -235,7 +235,8 @@ public extension KeyboardLayoutConfiguration
 
    标准的 iPhone 纵向行高。
    */
-  static var standardPhoneRowHeight = 54.0
+  // 2026-12-20: +2/行 (四行共 +8pt), 对参考截图行距 58pt/键高 50pt。
+  static var standardPhoneRowHeight = 56.0
 
   /**
    The standard config for an iPhone in landscape.
@@ -277,7 +278,8 @@ public extension KeyboardLayoutConfiguration
 
    标准 iPhone Pro Max 纵向行高
    */
-  static var standardPhoneProMaxRowHeight = 56.0
+  // 同上: Pro Max 行距 56 -> 58, 与参考截图实测一致。
+  static var standardPhoneProMaxRowHeight = 58.0
 
   /**
    The standard config for an iPhone Pro Max in landscape.

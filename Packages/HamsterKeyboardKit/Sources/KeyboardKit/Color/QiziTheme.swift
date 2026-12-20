@@ -15,19 +15,38 @@ public enum QiziTheme {
       alpha: 1)
   }
 
-  /// 键盘画布
-  public static func canvas(dark: Bool) -> UIColor { rgb(dark ? 0x1C1C21 : 0xE9E9EC) }
-  /// 键帽（功能键同底，靠字色退后）
-  public static func key(dark: Bool) -> UIColor { rgb(dark ? 0x2C2C33 : 0xFFFFFF) }
+  /// 键盘画布。浅色 #E1E2E6: 2026-12-20 对 GistFlow 截图与系统键盘
+  /// 底区 (地球/麦克风一带) 逐像素采样, 两处同为 #E1E2E6; 旧值
+  /// #E9E9EC 比系统底区浅一档, 面板上下边缘有一道可见色差缝。
+  /// 深色对齐系统深色键盘底 #1C1C1E。
+  public static func canvas(dark: Bool) -> UIColor { rgb(dark ? 0x1C1C1E : 0xE1E2E6) }
+  /// 键帽（功能键同底，靠字色退后）。浅色 #F5F5F7 为参考截图键面
+  /// 采样值 (非纯白, 与画布的明度差比纯白柔和); 深色 #2C2C2E。
+  public static func key(dark: Bool) -> UIColor { rgb(dark ? 0x2C2C2E : 0xF5F5F7) }
   /// 按下态
-  public static func keyPressed(dark: Bool) -> UIColor { rgb(dark ? 0x45454F : 0xD8D8DE) }
+  public static func keyPressed(dark: Bool) -> UIColor { rgb(dark ? 0x3A3A3C : 0xD8D9DE) }
   /// 主文字
   public static func ink(dark: Bool) -> UIColor { rgb(dark ? 0xF2F2F4 : 0x1A1A1C) }
   /// 次文字（功能键/次选）
   public static func ink2(dark: Bool) -> UIColor { rgb(dark ? 0xC9C9D1 : 0x3C3C42) }
-  /// 首位候选胶囊（候选栏本身无背景）
-  public static func firstCandidateCapsule(dark: Bool) -> UIColor { rgb(dark ? 0x3A3A42 : 0xFFFFFF) }
-  /// 发送/换行键底（黑底白字，深色反转）
+  /// 提示文字（空格键字/设置副标题/分组标题）
+  public static func ink3(dark: Bool) -> UIColor { rgb(0x8A8A92) }
+  /// meta/禁用文字（设置行数值）
+  public static func ink4(dark: Bool) -> UIColor { rgb(dark ? 0x6E6E76 : 0xA6A6AE) }
+  /// 强调绿：仅同步成功/剪贴板同步，不作通用强调色
+  public static func accent(dark: Bool) -> UIColor { rgb(dark ? 0x0A9D52 : 0x07C160) }
+  /// 发丝分隔线
+  public static func hairline(dark: Bool) -> UIColor {
+    dark
+      ? UIColor(red: 1, green: 1, blue: 1, alpha: 0.07)
+      : UIColor(red: 26 / 255, green: 26 / 255, blue: 28 / 255, alpha: 0.06)
+  }
+  /// 浅灰胶囊/分段控件轨道（候选首位浅色同此，深色见 firstCandidateCapsule）
+  public static func capsule(dark: Bool) -> UIColor { rgb(dark ? 0x3A3A3C : 0xEFEFF2) }
+  /// 首位候选胶囊（候选栏本身无背景）: 与键帽同色, 在画布上只浮起
+  /// 一档, 不再用纯白大胶囊 (用户 2026-12-20: 胶囊不好看)。
+  public static func firstCandidateCapsule(dark: Bool) -> UIColor { key(dark: dark) }
+  /// 发送/前往键底（黑底白字，深色反转; 换行等普通 primary 用白键）
   public static func sendKey(dark: Bool) -> UIColor { rgb(dark ? 0xF2F2F4 : 0x1A1A1C) }
   public static func sendKeyText(dark: Bool) -> UIColor { rgb(dark ? 0x1A1A1C : 0xFFFFFF) }
   /// 工具栏圆形钮底
@@ -67,5 +86,37 @@ public enum QiziMark {
       cg.strokePath()
     }
     return image.withRenderingMode(.alwaysTemplate)
+  }
+}
+
+/// 液态玻璃 (iOS 26 UIGlassEffect) 小面积适配: 只给工具栏圆钮与
+/// 首位候选胶囊用, 不做整面板模糊 (键盘扩展内存上限低)。
+/// CI 的 SDK 版本不确定, 故不直接引用 UIGlassEffect 符号 (老 SDK
+/// 编译不过), 改运行时按类名查找 + perform 调用; 找不到返回 nil,
+/// 调用方回落到原来的不透明底色。
+public enum QiziGlass {
+  public static func makeEffectView(cornerRadius: CGFloat) -> UIVisualEffectView? {
+    guard #available(iOS 26, *) else { return nil }
+    guard let glassClass = NSClassFromString("UIGlassEffect") as? NSObject.Type else { return nil }
+    // UIGlassEffect(style: .regular) 的 ObjC 入口 initWithStyle:, regular = 0。
+    // 参数是 NSInteger 枚举, 不能用 perform(_:with:) 传 NSNumber (会把指针
+    // 当枚举值), 故取 IMP 按 C 函数签名直调。
+    let allocSelector = NSSelectorFromString("alloc")
+    let initSelector = NSSelectorFromString("initWithStyle:")
+    guard glassClass.responds(to: allocSelector),
+          let allocated = glassClass.perform(allocSelector)?.takeRetainedValue() as? NSObject,
+          allocated.responds(to: initSelector)
+    else { return nil }
+    typealias InitWithStyle = @convention(c) (AnyObject, Selector, Int) -> Unmanaged<AnyObject>?
+    let imp = allocated.method(for: initSelector)
+    let initWithStyle = unsafeBitCast(imp, to: InitWithStyle.self)
+    guard let effect = initWithStyle(allocated, initSelector, 0)?.takeRetainedValue() as? UIVisualEffect
+    else { return nil }
+    let view = UIVisualEffectView(effect: effect)
+    view.isUserInteractionEnabled = false
+    view.layer.cornerRadius = cornerRadius
+    view.layer.cornerCurve = .continuous
+    view.clipsToBounds = true
+    return view
   }
 }

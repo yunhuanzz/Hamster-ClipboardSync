@@ -2,7 +2,7 @@
 //  ToggleTableViewCell.swift
 //  Hamster
 //
-//  Created by morse on 2023/6/14.
+//  开关行: 左侧图标 + 标题 + 灰色副标题, 右侧墨色开关。
 //
 
 import HamsterUIKit
@@ -11,86 +11,69 @@ import UIKit
 class ToggleTableViewCell: NibLessTableViewCell {
   static let identifier = "ToggleTableViewCell"
 
-  // MARK: - properties
-
   override var configurationState: UICellConfigurationState {
     var state = super.configurationState
     state.settingItemModel = self.settingItem
     return state
   }
 
-  lazy var label: UILabel = {
-    let label = UILabel(frame: .zero)
-    label.font = UIFont.systemFont(ofSize: UIFont.labelFontSize)
-    label.translatesAutoresizingMaskIntoConstraints = false
-    return label
-  }()
+  private lazy var titleView = SettingRowTitleView()
 
-  lazy var switchView: UISwitch = {
-    let switchView = UISwitch(frame: .zero)
-    // 扁平化强调色: 微信绿 (round 16 item 3)。
-    switchView.onTintColor = SettingsAppearance.weChatGreen
+  /// 自绘墨色开关 (QiziToggle, 全设置页统一; 绿色只表示同步成功)。
+  lazy var switchView: QiziToggle = {
+    let switchView = QiziToggle(frame: .zero)
     switchView.addTarget(self, action: #selector(toggleAction), for: .valueChanged)
     switchView.translatesAutoresizingMaskIntoConstraints = false
+    switchView.setContentHuggingPriority(.required, for: .horizontal)
     return switchView
   }()
 
   public var settingItem: SettingItemModel? = nil
 
-  // MARK: - initialization
-
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
-//    accessoryView = switchView
-    // 开关行点按无跳转, 不显示选中高亮 (扁平化, round 16 item 3)。
+    // 开关行点按无跳转, 不显示选中高亮。
     selectionStyle = .none
+    applyQiziSettingsCellStyle()
 
-    contentView.addSubview(label)
+    titleView.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(titleView)
     contentView.addSubview(switchView)
     NSLayoutConstraint.activate([
-      label.topAnchor.constraint(equalToSystemSpacingBelow: contentView.topAnchor, multiplier: 1),
-      contentView.bottomAnchor.constraint(equalToSystemSpacingBelow: label.bottomAnchor, multiplier: 1),
-      label.leadingAnchor.constraint(equalToSystemSpacingAfter: contentView.leadingAnchor, multiplier: 2),
+      titleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+      contentView.bottomAnchor.constraint(equalTo: titleView.bottomAnchor, constant: 12),
+      titleView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
 
-      switchView.leadingAnchor.constraint(equalTo: label.trailingAnchor),
-      switchView.centerYAnchor.constraint(equalTo: label.centerYAnchor),
-      contentView.trailingAnchor.constraint(equalToSystemSpacingAfter: switchView.trailingAnchor, multiplier: 1)
+      switchView.leadingAnchor.constraint(greaterThanOrEqualTo: titleView.trailingAnchor, constant: 12),
+      switchView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      contentView.trailingAnchor.constraint(equalTo: switchView.trailingAnchor, constant: 20),
     ])
   }
 
-  // MARK: - methods
-
   override func prepareForReuse() {
     super.prepareForReuse()
-    label.text = ""
+    titleView.configure(icon: nil, title: nil, subtitle: nil)
   }
 
   func updateWithSettingItem(_ item: SettingItemModel) {
-    // guard settingItem != item else { return }
     self.settingItem = item
     setNeedsUpdateConfiguration()
   }
 
-  @objc func toggleAction(_ sender: UISwitch) {
+  @objc func toggleAction(_ sender: QiziToggle) {
     settingItem?.toggleHandled?(sender.isOn)
   }
 
   override func updateConfiguration(using state: UICellConfigurationState) {
     super.updateConfiguration(using: state)
-    guard state.settingItemModel != nil else { return }
-
-    label.text = state.settingItemModel?.text
-    if let toggleValue = state.settingItemModel?.toggleValue {
-      let value = toggleValue()
-      switchView.setOn(value, animated: false)
+    guard let item = state.settingItemModel else { return }
+    titleView.configure(
+      icon: item.icon,
+      iconTintColor: item.iconBackgroundColor,
+      title: item.text,
+      subtitle: item.secondaryText)
+    if let toggleValue = item.toggleValue {
+      switchView.setOn(toggleValue(), animated: false)
     }
-
-//    var config = UIListContentConfiguration.cell()
-//    config.text = state.settingItemModel?.text
-//    config.secondaryText = state.settingItemModel?.secondaryText
-//    if let toggleValue = state.settingItemModel?.toggleValue {
-//      switchView.setOn(toggleValue(), animated: false)
-//    }
-//    contentConfiguration = config
   }
 }

@@ -16,12 +16,10 @@ public class SettingsViewModel: ObservableObject {
   private var cancelable = Set<AnyCancellable>()
   private unowned let mainViewModel: MainViewModel
   private let rimeViewModel: RimeViewModel
-  private let backupViewModel: BackupViewModel
 
-  init(mainViewModel: MainViewModel, rimeViewModel: RimeViewModel, backupViewModel: BackupViewModel) {
+  init(mainViewModel: MainViewModel, rimeViewModel: RimeViewModel) {
     self.mainViewModel = mainViewModel
     self.rimeViewModel = rimeViewModel
-    self.backupViewModel = backupViewModel
   }
 
   public var enableColorSchema: Bool {
@@ -70,70 +68,10 @@ public class SettingsViewModel: ObservableObject {
     set { UserDefaults.hamster.clipboardSyncPassword = newValue }
   }
 
-  var tableReloadSubject = PassthroughSubject<Bool, Never>()
-  var tableReloadPublished: AnyPublisher<Bool, Never> {
-    tableReloadSubject.eraseToAnyPublisher()
-  }
-
-  func reloadFavoriteButton() {
-    let favoriteButtonSettings = getFavoriteButtons(buttons: UserDefaults.standard.getFavoriteButtons())
-    guard !favoriteButtonSettings.isEmpty else { return }
-
-    let sectionsContainerFavoriteButtons = sections[0].items[0].type == .button
-    if sectionsContainerFavoriteButtons {
-      sections[0].items = favoriteButtonSettings
-    } else {
-      sections = [SettingSectionModel(items: favoriteButtonSettings)] + sections
-    }
-  }
-
-  func getFavoriteButtons(buttons: [FavoriteButton]) -> [SettingItemModel] {
-    // 检测是否有收藏按钮，如果有则添加到初始化数据 settingsViewModel.sections 中
-    // 注意：后续的动态变化将在 combine() 方法中，通过观测 UserDefaults.favoriteButtonSubject 值完成
-    guard !buttons.isEmpty else { return [] }
-    return buttons
-      .compactMap {
-        switch $0 {
-        case .rimeDeploy: return SettingItemModel(
-            text: "重新部署",
-            type: .button,
-            buttonAction: { [weak self] in
-              guard let self = self else { return }
-              await rimeViewModel.rimeDeploy()
-              tableReloadSubject.send(true)
-            },
-            favoriteButton: .rimeDeploy
-          )
-        case .rimeSync: return SettingItemModel(
-            text: "RIME同步",
-            type: .button,
-            buttonAction: { [weak self] in
-              guard let self = self else { return }
-              await rimeViewModel.rimeSync()
-            },
-            favoriteButton: .rimeSync
-          )
-        case .appBackup: return SettingItemModel(
-            text: "应用备份",
-            type: .button,
-            buttonAction: { [weak self] in
-              guard let self = self else { return }
-              await backupViewModel.backup()
-            },
-            favoriteButton: .rimeSync
-          )
-        }
-      }
-  }
-
-  /// 设置选项
-  /// 剪贴板同步设置 (跨设备粘贴传送子页用; 也是 sections 里"剪贴板同步"那一节
-  /// 的唯一来源, 两边共用同一批 item, 数据不重复、不漂移)。
-  /// 搬到子页的原因: 设置首页改成卡片宫格后不再 inline 展示这一节,
-  /// 点卡片"跨设备粘贴传送"进子页改。同步 URL/账号/密码原样保留, 不迁移。
+  /// 剪贴板同步设置 (首页"剪贴板与跨设备"卡的子页)。
+  /// 同步 URL/账号/密码原样保留, 不迁移。
   public lazy var clipboardSyncSettings: [SettingSectionModel] = [
     SettingSectionModel(
-      title: "剪贴板同步",
       footer: "键盘每次弹出时同步一次: 上传本机剪贴板, 再下载服务器最新内容。需在系统设置中为栖字开启「允许完全访问」, 否则无法读取剪贴板与联网。注意: iOS 14 起每次读取剪贴板都会在屏幕顶部弹出提示横幅, 这是系统行为。",
       items: [
         .init(
@@ -189,145 +127,90 @@ public class SettingsViewModel: ObservableObject {
     ),
   ]
 
-  /// 卡片宫格首页导航入口 (mainViewModel 是 private, 首页通过这里跳转子页)。
+  /// 首页卡片/枢纽页导航入口 (mainViewModel 是 private, 通过这里跳转子页)。
   func navigate(to subView: SettingsSubView) {
     mainViewModel.subViewSubject.send(subView)
   }
 
-  /// "更多"页用的列表: 原有 sections 减去首页卡片已覆盖的项——
-  /// 常用语 / 我的词组 / 按键效果 (首页已有卡片),
-  /// "剪贴板同步"一节 (与首页"跨设备粘贴传送"卡片是同一子页, 合并, 不重复列出),
-  /// 以及收藏的快捷操作 (只在首页快捷行出现, 不重复列出)。
-  /// 其余项原样保留, 不删任何功能: 输入方案设置 / Wi-Fi上传方案 /
-  /// 文件管理 / 键盘设置 / 键盘配色 / iCloud同步 / 软件备份 / RIME / 关于。
-  var moreSections: [SettingSectionModel] {
-    let homeCoveredItemTexts: Set<String> = ["常用语", "我的词组", "按键效果"]
-    return sections.compactMap { section in
-      if section.title == "剪贴板同步" { return nil }
-      // 收藏的快捷操作一节: 无标题、全部是按钮 (reloadFavoriteButton 注入的)。
-      if section.title.isEmpty, section.items.allSatisfy({ $0.type == .button }) { return nil }
-      let items = section.items.filter { !homeCoveredItemTexts.contains($0.text) }
-      guard !items.isEmpty else { return nil }
-      return SettingSectionModel(title: section.title, footer: section.footer, items: items)
-    }
+  /// "词库与常用语"枢纽页: 我的词组 + 常用语两个真实入口
+  /// (常用语页此前在首页无入口、实际不可达, 这里恢复)。
+  var phrasesHubSections: [SettingSectionModel] {
+    [
+      SettingSectionModel(
+        footer: "我的词组改完要点\"重新部署\"才生效; 常用语保存后即时生效, 在键盘工具栏的常用语面板里使用。",
+        items: [
+          .init(
+            icon: UIImage(systemName: "book"),
+            text: "我的词组",
+            accessoryType: .disclosureIndicator,
+            navigationAction: { [unowned self] in navigate(to: .customPhrases) }
+          ),
+          .init(
+            icon: UIImage(systemName: "text.bubble"),
+            text: "常用语",
+            accessoryType: .disclosureIndicator,
+            navigationAction: { [unowned self] in navigate(to: .commonPhrases) }
+          ),
+        ]
+      ),
+    ]
   }
 
-  public lazy var sections: [SettingSectionModel] = {
-    let sections = [
-      SettingSectionModel(title: "输入相关", items: [
-        .init(
-          icon: UIImage(systemName: "highlighter")!.withTintColor(.yellow),
-          text: "输入方案设置",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.inputSchema)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "wifi")!,
-          text: "Wi-Fi上传方案",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.uploadInputSchema)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "folder")!,
-          text: "文件管理",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.finder)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "text.quote")!,
-          text: "常用语",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.commonPhrases)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "book")!,
-          text: "我的词组",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.customPhrases)
-          }
-        ),
-      ]),
-      SettingSectionModel(title: "键盘相关", items: [
-        .init(
-          icon: UIImage(systemName: "keyboard")!,
-          text: "键盘设置",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.keyboardSettings)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "paintpalette")!,
-          text: "键盘配色",
-          accessoryType: .disclosureIndicator,
-          navigationLinkLabel: { [unowned self] in enableColorSchema ? "启用" : "禁用" },
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.colorSchema)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "speaker.wave.3")!,
-          text: "按键效果",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.feedback)
-          }
-        ),
-      ]),
-      SettingSectionModel(title: "同步与备份", items: [
-        .init(
-          icon: UIImage(systemName: "externaldrive.badge.icloud")!,
-          text: "iCloud同步",
-          accessoryType: .disclosureIndicator,
-          navigationLinkLabel: { [unowned self] in enableAppleCloud ? "启用" : "禁用" },
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.iCloud)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "externaldrive.badge.timemachine")!,
-          text: "软件备份",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.backup)
-          }
-        ),
-      ]),
-      clipboardSyncSettings[0],
-      .init(title: "RIME", items: [
-        .init(
-          icon: UIImage(systemName: "r.square")!,
-          text: "RIME",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.rime)
-          }
-        ),
-      ]),
-      .init(title: "关于", items: [
-        .init(
-          icon: UIImage(systemName: "info.circle")!,
-          text: "关于",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.about)
-          }
-        ),
-      ]),
+  /// "备份与同步"枢纽页: 原"更多"页里属于备份/同步/文件/RIME 的入口
+  /// 全部收进这里, 不再有单独的"更多"页。
+  var backupHubSections: [SettingSectionModel] {
+    [
+      SettingSectionModel(
+        title: "备份与换机",
+        items: [
+          .init(
+            icon: UIImage(systemName: "externaldrive.badge.timemachine"),
+            text: "软件备份",
+            accessoryType: .disclosureIndicator,
+            navigationAction: { [unowned self] in navigate(to: .backup) }
+          ),
+          .init(
+            icon: UIImage(systemName: "externaldrive.badge.icloud"),
+            text: "iCloud同步",
+            accessoryType: .disclosureIndicator,
+            navigationLinkLabel: { [unowned self] in enableAppleCloud ? "启用" : "禁用" },
+            navigationAction: { [unowned self] in navigate(to: .iCloud) }
+          ),
+        ]
+      ),
+      SettingSectionModel(
+        title: "导入与文件",
+        footer: "Wi-Fi 上传和文件管理都是局域网/本机通道, 不经过云端。",
+        items: [
+          .init(
+            icon: UIImage(systemName: "wifi"),
+            text: "Wi-Fi上传方案",
+            accessoryType: .disclosureIndicator,
+            navigationAction: { [unowned self] in navigate(to: .uploadInputSchema) }
+          ),
+          .init(
+            icon: UIImage(systemName: "folder"),
+            text: "文件管理",
+            accessoryType: .disclosureIndicator,
+            navigationAction: { [unowned self] in navigate(to: .finder) }
+          ),
+        ]
+      ),
+      SettingSectionModel(
+        title: "高级",
+        items: [
+          .init(
+            icon: UIImage(systemName: "r.square"),
+            text: "RIME",
+            accessoryType: .disclosureIndicator,
+            navigationLinkLabel: { "重新部署 / 日志 / 重置" },
+            navigationAction: { [unowned self] in navigate(to: .rime) }
+          ),
+        ]
+      ),
     ]
-    return sections
-  }()
+  }
 }
-
 extension SettingsViewModel {
   /// 启动加载数据
   func loadAppData() async throws {

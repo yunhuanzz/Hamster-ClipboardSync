@@ -195,10 +195,14 @@ open class iPhoneChineseKeyboardLayoutProvider: SystemKeyboardLayoutProvider {
     // 上加这三键, 数字/符号键盘 (chineseNumeric/chineseSymbolic
     // 也走本 provider 的 bottomActions) 的底行不动。
     // 表情键: .keyboardType(.emojis), 与九宫格右列 😊 键同一机制。
-    // 逗号键: .symbol(，), 上滑是 。(见 KeySwipe.withDefaultCommaUpSwipe)。
+    // 栖字设置关掉表情键时底行直接去掉这一键 (空格吃掉多出的宽度)。
+    // 逗号键: .symbol(，), 上滑是 。(见 KeySwipe.withDefaultCommaUpSwipe);
+    // 标点样式为 english 时逗号键是英文 , (上滑 .)。
     if context.keyboardType.isChinesePrimaryKeyboard {
-      result.append(.keyboardType(.emojis))
-      result.append(.symbol(Symbol(char: "，")))
+      if context.displayEmojiButton {
+        result.append(.keyboardType(.emojis))
+      }
+      result.append(.symbol(Symbol(char: context.isEnglishPunctuationStyle ? "," : "，")))
     }
 
     if context.displaySpaceLeftButton {

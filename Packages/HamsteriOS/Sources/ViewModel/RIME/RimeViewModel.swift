@@ -61,38 +61,32 @@ public class RimeViewModel {
     }
   }
 
+  /// RIME 页只留三个动作: 重新部署 / 日志 / 重置。
+  /// 简繁切换键值、部署时覆盖词库两个开关已删 (改错即失效/会覆盖学习词,
+  /// 配置键保留, 覆盖词库恒 false 见容器 normalizeRemovedSettings);
+  /// RIME同步行已删 (需手写 installation.yaml 的第三套同步, 易混;
+  /// rimeSync() 函数保留给 App 快捷指令)。
   lazy var settings: [SettingSectionModel] = [
     .init(
-      title: "简繁切换",
-      footer: "配置文件中`switches`简繁转换选项的配置名称，仓用于中文简体与繁体之间快速切换。",
+      footer: "词库、方案、我的词组改完后重新部署才生效。",
       items: [
         .init(
-          icon: UIImage(systemName: "square.and.pencil"),
-          placeholder: "简繁切换键值",
-          type: .textField,
-          textValue: { [unowned self] in keyValueOfSwitchSimplifiedAndTraditional },
-          textHandled: { [unowned self] in
-            keyValueOfSwitchSimplifiedAndTraditional = $0
+          text: "重新部署",
+          type: .button,
+          buttonAction: { [unowned self] in
+            Task {
+              await rimeDeploy()
+              reloadTableSubject.send(true)
+            }
           }
         ),
       ]
     ),
     .init(
-      footer: "如果您未使用自造词功能，请保持保持默认开启状态。",
+      title: "高级",
       items: [
         .init(
-          text: "部署时覆盖键盘词库文件",
-          type: .toggle,
-          toggleValue: { [unowned self] in overrideDictFiles },
-          toggleHandled: { [unowned self] in
-            overrideDictFiles = $0
-          }
-        ),
-      ]
-    ),
-    .init(
-      items: [
-        .init(
+          icon: UIImage(systemName: "doc.text"),
           text: "RIME 日志",
           accessoryType: .disclosureIndicator,
           type: .navigation,
@@ -103,57 +97,23 @@ public class RimeViewModel {
       ]
     ),
     .init(
+      footer: "重置会恢复到初始安装状态, 学习词与个人设置都会清空。",
       items: [
         .init(
-          text: "重新部署",
+          text: "RIME重置",
+          textTintColor: .systemRed,
           type: .button,
           buttonAction: { [unowned self] in
-            Task {
-              await rimeDeploy()
-              reloadTableSubject.send(true)
-            }
-          },
-          favoriteButton: .rimeDeploy
-        ),
-      ]
-    ),
-    .init(
-      footer: """
-      注意：
-      1. RIME同步自定义参数，需要手工添加至Rime目录下的`installation.yaml`文件中(如果没有，需要则自行创建)；
-      2. 同步配置示例：(点击可复制)
-      ```
-      \(Self.rimeSyncConfigSample)
-      ```
-      """,
-      items: [
-        .init(
-          text: "RIME同步",
-          type: .button,
-          buttonAction: { [unowned self] in
-            Task {
-              await rimeSync()
-            }
-          },
-          favoriteButton: .rimeSync
-        ),
-      ]
-    ),
-    .init(items: [
-      .init(
-        text: "RIME重置",
-        textTintColor: .systemRed,
-        type: .button,
-        buttonAction: { [unowned self] in
-          rimeRestSubject.send { [unowned self] in
-            Task {
-              await rimeRest()
-              reloadTableSubject.send(true)
+            rimeRestSubject.send { [unowned self] in
+              Task {
+                await rimeRest()
+                reloadTableSubject.send(true)
+              }
             }
           }
-        }
-      ),
-    ]),
+        ),
+      ]
+    ),
   ]
 
   private var reloadTableSubject = PassthroughSubject<Bool, Never>()

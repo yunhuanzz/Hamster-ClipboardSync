@@ -25,8 +25,7 @@ open class HamsterAppDependencyContainer {
   public lazy var settingsViewModel: SettingsViewModel = {
     let vm = SettingsViewModel(
       mainViewModel: mainViewModel,
-      rimeViewModel: rimeViewModel,
-      backupViewModel: backupViewModel
+      rimeViewModel: rimeViewModel
     )
     return vm
   }()
@@ -48,6 +47,10 @@ open class HamsterAppDependencyContainer {
 
   public lazy var keyboardSettingsViewModel: KeyboardSettingsViewModel = {
     let vm = KeyboardSettingsViewModel()
+    // 打字与拼音/布局和显示页里跳顶层子页 (输入方案/键盘配色) 的通道。
+    vm.navigateToSettingsSubView = { [weak self] subView in
+      self?.mainViewModel.subViewSubject.send(subView)
+    }
     return vm
   }()
 
@@ -167,42 +170,106 @@ open class HamsterAppDependencyContainer {
       }
     }
 
-    // 一次性迁移 (第 5 轮): 把已装配置里的 rime.overrideDictFiles 强制改成 false
-    // (见 migrateUserDictProtection; 首次运行分支已提前 return, 到不了这里)。
-    migrateUserDictProtection()
+    // 已删设置项的强制值 (见 normalizeRemovedSettings; 首次运行分支
+    // 已提前 return, 到不了这里, 首次运行读的是内置 yaml 默认值)。
+    normalizeRemovedSettings()
   }
 
-  /// 一次性迁移 (第 5 轮): 已装配置里的 rime.overrideDictFiles 还是旧默认值
-  /// true, 而内置 hamster.yaml 早已改成 false; App 只在首次运行读一次 YAML,
-  /// 之后都从 UserDefaults 加载, 所以 YAML 的修正永远到不了已装的配置,
-  /// 导致每次部署都清空用户词典学习成果。这里强制改成 false 并显式持久化
-  /// (init 内赋值不触发 didSet, 所以必须手动保存)。
-  /// 改完一次后下次启动看到的已是 false, 不再重复写; 用户仍可在 RIME 页
-  /// 开关里自己改回去——部署时 userdb 已无条件保留 (见 RimeContext),
-  /// 那个开关现在只影响用户导入的 .txt 词库文件。
-  private func migrateUserDictProtection() {
+  /// 已删除设置项的强制值: 这些开关的 UI 已从设置页移除, 但老用户
+  /// 已存配置里可能留着危险/失效的值, 启动时统一纠正并显式持久化
+  /// (init 内赋值不触发 didSet, 必须手动保存, 含键盘读的 plist):
+  /// - rime.overrideDictFiles 恒 false (第 5 轮: 部署覆盖会清空学习词;
+  ///   内置 yaml 早已改 false, 但 App 只在首次运行读一次 YAML);
+  /// - toolbar.enableToolbar 恒 true (关掉候选栏+工具栏整体消失);
+  /// - toolbar.displayKeyboardDismissButton 恒 true (收起键恒定最右);
+  /// - toolbar.displayIndexOfCandidateWord 恒 false (候选无序号);
+  /// - keyboard.swipeLabelUpAndDownIrregularLayout 恒 false (已并入三段选择)。
+  /// 配置键本身保留在模型里, decode 不受影响。
+  private func normalizeRemovedSettings() {
+    var configurationChanged = false
     if configuration.rime?.overrideDictFiles != false {
       if configuration.rime == nil {
         configuration.rime = RimeConfiguration(overrideDictFiles: false)
       } else {
         configuration.rime?.overrideDictFiles = false
       }
+      configurationChanged = true
+    }
+    if configuration.toolbar?.enableToolbar != true {
+      if configuration.toolbar == nil {
+        configuration.toolbar = KeyboardToolbarConfiguration(enableToolbar: true)
+      } else {
+        configuration.toolbar?.enableToolbar = true
+      }
+      configurationChanged = true
+    }
+    if configuration.toolbar?.displayKeyboardDismissButton != true {
+      configuration.toolbar?.displayKeyboardDismissButton = true
+      configurationChanged = true
+    }
+    if configuration.toolbar?.displayIndexOfCandidateWord != false {
+      configuration.toolbar?.displayIndexOfCandidateWord = false
+      configurationChanged = true
+    }
+    if configuration.keyboard?.swipeLabelUpAndDownIrregularLayout != false {
+      if configuration.keyboard == nil {
+        configuration.keyboard = KeyboardConfiguration(swipeLabelUpAndDownIrregularLayout: false)
+      } else {
+        configuration.keyboard?.swipeLabelUpAndDownIrregularLayout = false
+      }
+      configurationChanged = true
+    }
+    if configurationChanged {
       do {
         try HamsterConfigurationRepositories.shared.saveToUserDefaults(configuration)
+        try HamsterConfigurationRepositories.shared.saveToPropertyList(
+          config: configuration,
+          path: FileManager.appGroupUserDataDirectoryURL.appendingPathComponent("/build/hamster.plist")
+        )
       } catch {
-        Logger.statistics.error("migrateUserDictProtection save configuration error: \(error.localizedDescription)")
+        Logger.statistics.error("normalizeRemovedSettings save configuration error: \(error.localizedDescription)")
       }
     }
+
+    // UI 配置层同理, 免得重新部署时合并把旧值带回来。
+    var appConfigurationChanged = false
     if applicationConfiguration.rime?.overrideDictFiles != false {
       if applicationConfiguration.rime == nil {
         applicationConfiguration.rime = RimeConfiguration(overrideDictFiles: false)
       } else {
         applicationConfiguration.rime?.overrideDictFiles = false
       }
+      appConfigurationChanged = true
+    }
+    if applicationConfiguration.toolbar?.enableToolbar != true {
+      if applicationConfiguration.toolbar == nil {
+        applicationConfiguration.toolbar = KeyboardToolbarConfiguration(enableToolbar: true)
+      } else {
+        applicationConfiguration.toolbar?.enableToolbar = true
+      }
+      appConfigurationChanged = true
+    }
+    if applicationConfiguration.toolbar?.displayKeyboardDismissButton != true {
+      applicationConfiguration.toolbar?.displayKeyboardDismissButton = true
+      appConfigurationChanged = true
+    }
+    if applicationConfiguration.toolbar?.displayIndexOfCandidateWord != false {
+      applicationConfiguration.toolbar?.displayIndexOfCandidateWord = false
+      appConfigurationChanged = true
+    }
+    if applicationConfiguration.keyboard?.swipeLabelUpAndDownIrregularLayout != false {
+      if applicationConfiguration.keyboard == nil {
+        applicationConfiguration.keyboard = KeyboardConfiguration(swipeLabelUpAndDownIrregularLayout: false)
+      } else {
+        applicationConfiguration.keyboard?.swipeLabelUpAndDownIrregularLayout = false
+      }
+      appConfigurationChanged = true
+    }
+    if appConfigurationChanged {
       do {
         try HamsterConfigurationRepositories.shared.saveAppConfigurationToUserDefaults(applicationConfiguration)
       } catch {
-        Logger.statistics.error("migrateUserDictProtection save applicationConfiguration error: \(error.localizedDescription)")
+        Logger.statistics.error("normalizeRemovedSettings save applicationConfiguration error: \(error.localizedDescription)")
       }
     }
   }
@@ -331,7 +398,7 @@ extension HamsterAppDependencyContainer: SubViewControllerFactory {
   }
 
   public func makeSettingsViewController() -> SettingsViewController {
-    let settingViewController = SettingsViewController(settingsViewModel: settingsViewModel, rimeViewModel: rimeViewModel, backupViewModel: backupViewModel)
+    let settingViewController = SettingsViewController(settingsViewModel: settingsViewModel, rimeViewModel: rimeViewModel)
     return settingViewController
   }
 
@@ -403,14 +470,20 @@ extension HamsterAppDependencyContainer: SubViewControllerFactory {
   }
 
   func makeLayoutDisplayViewController() -> LayoutDisplayViewController {
-    LayoutDisplayViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
+    LayoutDisplayViewController(
+      keyboardSettingsViewModel: keyboardSettingsViewModel,
+      spaceSettingsViewController: makeSpaceSettingsViewController())
   }
 
   func makeClipboardSyncSettingsViewController() -> ClipboardSyncSettingsViewController {
     ClipboardSyncSettingsViewController(settingsViewModel: settingsViewModel)
   }
 
-  func makeMoreSettingsViewController() -> MoreSettingsViewController {
-    MoreSettingsViewController(settingsViewModel: settingsViewModel)
+  func makePhrasesHubViewController() -> PhrasesHubViewController {
+    PhrasesHubViewController(settingsViewModel: settingsViewModel)
+  }
+
+  func makeBackupHubViewController() -> BackupHubViewController {
+    BackupHubViewController(settingsViewModel: settingsViewModel)
   }
 }

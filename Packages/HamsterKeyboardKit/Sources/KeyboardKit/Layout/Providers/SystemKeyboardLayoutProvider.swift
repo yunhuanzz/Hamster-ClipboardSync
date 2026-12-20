@@ -227,7 +227,7 @@ open class SystemKeyboardLayoutProvider: KeyboardLayoutProvider {
       let swipes: [KeySwipe]
       if keyboardTypeKey == .chinese(.lowercased) {
         let withoutUp = swipe.filter { $0.direction != .up }
-        swipes = KeySwipe.withDefaultChineseAlphabeticUpSwipe(withoutUp, for: action)
+        swipes = KeySwipe.withDefaultChineseAlphabeticUpSwipe(withoutUp, for: action, englishPunctuation: context.isEnglishPunctuationStyle)
       } else if keyboardTypeKey.isAlphabetic {
         let withoutUp = swipe.filter { $0.direction != .up }
         swipes = KeySwipe.withDefaultAlphabeticUpSwipe(withoutUp, for: action)
@@ -260,7 +260,7 @@ open class SystemKeyboardLayoutProvider: KeyboardLayoutProvider {
     // 其他类型无上滑。空格同样补默认上滑 0 (第 8 轮)。
     let swipes: [KeySwipe]
     if keyboardTypeKey == .chinese(.lowercased) {
-      swipes = KeySwipe.withDefaultChineseAlphabeticUpSwipe([], for: action)
+      swipes = KeySwipe.withDefaultChineseAlphabeticUpSwipe([], for: action, englishPunctuation: context.isEnglishPunctuationStyle)
     } else if keyboardTypeKey.isAlphabetic {
       swipes = KeySwipe.withDefaultAlphabeticUpSwipe([], for: action)
     } else {

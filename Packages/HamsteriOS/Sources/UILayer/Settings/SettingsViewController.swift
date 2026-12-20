@@ -19,12 +19,10 @@ public class SettingsViewController: NibLessViewController {
 
   private var settingsViewModel: SettingsViewModel
   private var rimeViewModel: RimeViewModel
-  private var backupViewModel: BackupViewModel
 
-  init(settingsViewModel: SettingsViewModel, rimeViewModel: RimeViewModel, backupViewModel: BackupViewModel) {
+  init(settingsViewModel: SettingsViewModel, rimeViewModel: RimeViewModel) {
     self.settingsViewModel = settingsViewModel
     self.rimeViewModel = rimeViewModel
-    self.backupViewModel = backupViewModel
     super.init()
   }
 }
@@ -33,8 +31,8 @@ public class SettingsViewController: NibLessViewController {
 
 public extension SettingsViewController {
   override func loadView() {
-    title = "输入法设置"
-    view = SettingsRootView(settingsViewModel: settingsViewModel, rimeViewModel: rimeViewModel, backupViewModel: backupViewModel)
+    title = "栖字设置"
+    view = SettingsRootView(settingsViewModel: settingsViewModel, rimeViewModel: rimeViewModel)
   }
 
   override func viewDidAppear(_ animated: Bool) {

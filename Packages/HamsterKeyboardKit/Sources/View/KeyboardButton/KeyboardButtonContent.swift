@@ -35,10 +35,27 @@ public class KeyboardButtonContentView: NibLessView {
     return view
   }()
 
+  /// 中英切换键 (中文侧 .keyboardType(.alphabetic) / 英文侧返回中文键):
+  /// 参考截图是横排「中英」(当前语言黑、另一语言灰), 不再用旧的
+  /// 上下错位图片资产。符号/数字键盘上的返回键仍显示纯文本「中」。
+  private var languageSwitchText: (current: String, other: String)? {
+    guard item.key?.label.text.isEmpty ?? true else { return nil }
+    guard !keyboardContext.keyboardType.isNumber, !keyboardContext.keyboardType.isSymbol else { return nil }
+    guard case .keyboardType(let type) = action else { return nil }
+    switch type {
+    case .alphabetic: return ("中", "英")
+    case .chinese, .chineseNineGrid, .custom: return ("英", "中")
+    default: return nil
+    }
+  }
+
   private lazy var contentView: UIView = {
     let view: UIView
     if action == .space {
       view = spaceContentView
+    } else if languageSwitchText != nil {
+      view = textContentView
+      applyLanguageSwitchText()
     } else if let image = appearance.buttonImage(for: action), item.key?.label.text.isEmpty ?? true { // 自定义键盘可以为 backspace/shift 设置文本显示
       view = imageContentView
     } else {
@@ -46,6 +63,18 @@ public class KeyboardButtonContentView: NibLessView {
     }
     return view
   }()
+
+  private func applyLanguageSwitchText() {
+    guard let text = languageSwitchText else { return }
+    let dark = keyboardContext.hasDarkColorScheme
+    let attributed = NSMutableAttributedString(
+      string: text.current,
+      attributes: [.font: style.font, .foregroundColor: QiziTheme.ink(dark: dark)])
+    attributed.append(NSAttributedString(
+      string: text.other,
+      attributes: [.font: style.font, .foregroundColor: QiziTheme.ink3(dark: dark)]))
+    textContentView.label.attributedText = attributed
+  }
 
   /// 上划 Label
   private lazy var upSwipeLabel: UILabel = {
@@ -101,7 +130,14 @@ public class KeyboardButtonContentView: NibLessView {
     addSubview(contentView)
 
     for swipe in item.swipes {
-      if swipe.display, swipe.direction == .up {
+      // 栖字设置关掉上划快捷输入时不显示上划角标 (含空格的 0 上标);
+      // 下划角标照常。触发本身在 KeyboardButton+Touch 里另行拦截。
+      // 九宫格另: 数字上标 (1-9/0) 不显示, 参考截图九键无上标;
+      // 上划输入数字本身不受影响。26 键上划角标照常。
+      let isNineGridDigit = keyboardContext.keyboardType == .chineseNineGrid
+        && swipe.labelText.count == 1
+        && swipe.labelText.first?.isNumber == true
+      if swipe.display, swipe.direction == .up, keyboardContext.enableSwipeUpQuickInput, !isNineGridDigit {
         upSwipeLabel.text = swipe.labelText
         addSubview(upSwipeLabel)
       }
@@ -201,7 +237,12 @@ public class KeyboardButtonContentView: NibLessView {
         downSwipeLabel.frame = middleFrame
       }
 
-      contentView.frame = CGRect(x: 0, y: swipeHeight / 2 - 1.5, width: self.oldBounds.width, height: self.oldBounds.height - swipeHeight + 3)
+      if upSwipeLabelIsEmpty, downSwipeLabelIsEmpty {
+        // 无角标 (如九键去掉数字上标后): 内容居中, 不再为角标留偏移。
+        contentView.frame = self.oldBounds
+      } else {
+        contentView.frame = CGRect(x: 0, y: swipeHeight / 2 - 1.5, width: self.oldBounds.width, height: self.oldBounds.height - swipeHeight + 3)
+      }
       textContentView.label.adjustsFontSizeToFitWidth = true
       textContentView.label.minimumScaleFactor = 0.85
     }
@@ -212,6 +253,9 @@ public class KeyboardButtonContentView: NibLessView {
     setupAppearance()
     if action == .space {
       spaceContentView.setStyle(style)
+    } else if languageSwitchText != nil {
+      textContentView.setStyle(style)
+      applyLanguageSwitchText()
     } else if let image = appearance.buttonImage(for: action) {
       spaceContentView.setStyle(style)
       imageContentView.setImage(image)

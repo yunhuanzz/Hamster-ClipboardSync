@@ -2,10 +2,10 @@
 //  SymbolKeyboardSettingViewController.swift
 //  Hamster
 //
-//  Created by morse on 2023/6/17.
+//  分类符号键盘页 (从打字与拼音进入)。
 //
+
 import HamsterUIKit
-import ProgressHUD
 import UIKit
 
 class SymbolKeyboardSettingsViewController: NibLessViewController {
@@ -13,16 +13,15 @@ class SymbolKeyboardSettingsViewController: NibLessViewController {
 
   init(keyboardSettingsViewModel: KeyboardSettingsViewModel) {
     self.keyboardSettingsViewModel = keyboardSettingsViewModel
-
     super.init()
   }
 }
 
-// MARK: override UIViewController
-
 extension SymbolKeyboardSettingsViewController {
   override func loadView() {
-    title = "符号键盘设置"
-    view = SymbolKeyboardSettingsRootView(keyboardSettingsViewModel: keyboardSettingsViewModel)
+    title = "分类符号键盘"
+    view = SettingsListRootView { [unowned self] in
+      keyboardSettingsViewModel.symbolKeyboardSettings
+    }
   }
 }

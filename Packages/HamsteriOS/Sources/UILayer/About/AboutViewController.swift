@@ -6,6 +6,8 @@
 //
 
 import Combine
+import HamsterKeyboardKit
+import HamsterKit
 import HamsterUIKit
 import ProgressHUD
 import UIKit
@@ -32,8 +34,50 @@ class AboutViewController: NibLessViewController, UIDocumentPickerDelegate {
   }
 
   override func loadView() {
-    title = "关于"
-    view = AboutRootView(aboutViewModel: aboutViewModel)
+    title = "关于栖字"
+    view = SettingsListRootView(headerView: makeBrandHeader()) { [unowned self] in
+      aboutViewModel.settingItems
+    }
+  }
+
+  /// 品牌头: 栖字标记 + 名字 + 版本 (点按复制版本)。
+  private func makeBrandHeader() -> UIView {
+    let mark = UIImageView(image: QiziMark.image(size: 56))
+    mark.tintColor = SettingsAppearance.ink
+    mark.contentMode = .scaleAspectFit
+    mark.widthAnchor.constraint(equalToConstant: 56).isActive = true
+    mark.heightAnchor.constraint(equalToConstant: 56).isActive = true
+
+    let name = UILabel()
+    name.text = "栖字"
+    name.font = .systemFont(ofSize: 24, weight: .semibold)
+    name.textColor = SettingsAppearance.ink
+
+    let version = UILabel()
+    version.text = AppInfo.appVersion
+    version.font = .systemFont(ofSize: 13)
+    version.textColor = SettingsAppearance.ink3
+
+    let stack = UIStackView(arrangedSubviews: [mark, name, version])
+    stack.axis = .vertical
+    stack.alignment = .center
+    stack.spacing = 8
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    let header = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 156))
+    header.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.centerXAnchor.constraint(equalTo: header.centerXAnchor),
+      stack.topAnchor.constraint(equalTo: header.topAnchor, constant: 24),
+      stack.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -16),
+    ])
+    header.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(copyAppVersion)))
+    return header
+  }
+
+  @objc private func copyAppVersion() {
+    UIPasteboard.general.string = AppInfo.appVersion
+    ProgressHUD.success("复制成功", interaction: false, delay: 1.5)
   }
 
   func combine() {

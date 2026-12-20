@@ -487,12 +487,13 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
     if action == .returnLastKeyboard || action == .cleanSpellingArea {
       return 16
     }
-    // 九宫格字母 (ABC/DEF…): 20pt, 仿微信九宫格。
-    if case .chineseNineGrid = action { return 20 }
+    // 九宫格字母 (ABC/DEF…): 19pt regular (2026-12-20 用户反馈字体
+    // 太粗太大, 对参考截图 ABC 字高约 15pt; 原 20pt medium 偏重)。
+    if case .chineseNineGrid = action { return 19 }
     let text = buttonText(for: action) ?? ""
-    // 26 键小写字母: 22pt, 仿微信/系统键盘 (原来 26pt 偏大偏重)。
+    // 26 键小写字母: 20pt regular, 与九键统一字重。
     if action.isInputAction && text.isLowercased { return 20 }
-    if action.isSystemAction || action.isPrimaryAction { return 16 }
+    if action.isSystemAction || action.isPrimaryAction { return 17 }
     return 23
   }
 
@@ -513,14 +514,14 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
     if action == .returnLastKeyboard || action == .cleanSpellingArea {
       return 16
     }
-    // 九宫格字母 (ABC/DEF…): 20pt, 仿微信九宫格。
-    if case .chineseNineGrid = action { return 20 }
+    // 九宫格字母 (ABC/DEF…): 19pt regular, 同上。
+    if case .chineseNineGrid = action { return 19 }
     let text = key.labelText
     if action.isInputAction && text.isLowercased {
-      // 栖字 v4: 26 键字母 20pt medium, 与九键统一。
+      // 26 键字母 20pt regular, 与九键统一字重。
       return 20
     }
-    if action.isSystemAction || action.isPrimaryAction { return 16 }
+    if action.isSystemAction || action.isPrimaryAction { return 17 }
     return 23
   }
 
@@ -530,7 +531,7 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   func buttonFontSizeActionOverride(for action: KeyboardAction) -> CGFloat? {
     switch action {
     case .keyboardType(let type): return buttonFontSize(for: type)
-    case .space: return 16
+    case .space: return 17
     default: return nil
     }
   }
@@ -553,8 +554,10 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   /// 用于特定键盘类型的字体大小。
   open func buttonFontSize(for keyboardType: KeyboardType) -> CGFloat {
     switch keyboardType {
-    case .alphabetic: return 15
-    case .numeric: return 16
+    // 中英切换键横排「中英」17pt (参考截图), 符号/123 与功能键同档。
+    case .alphabetic, .chinese, .chineseNineGrid, .custom: return 17
+    case .numeric, .numericNineGrid, .chineseNumeric: return 17
+    case .classifySymbolic, .classifySymbolicOfLight: return 17
     case .symbolic: return 14
     default: return 14
     }
@@ -564,25 +567,16 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   ///
   /// 用于特定操作的字体粗细。
   open func buttonFontWeight(for action: KeyboardAction) -> UIFont.Weight? {
-    // 栖字 v4: 字母 medium, 功能键 regular, 发送键 medium; 全键盘无 bold。
-    if action.isPrimaryAction { return .medium }
-    if case .chineseNineGrid = action { return .medium }
-    switch action {
-    case .character: return .medium
-    case .symbol(let symbol): return symbol.char.isLowercased ? .medium : .regular
-    default: return .regular
-    }
+    // 全键盘 regular (2026-12-20: medium 仍显粗), 仅发送/前往键
+    // medium 强调; 无 bold。
+    if action.isEmphasizedPrimaryAction { return .medium }
+    return .regular
   }
 
   open func buttonFontWeight(for key: Key) -> UIFont.Weight? {
     let action = key.action
-    if action.isPrimaryAction { return .medium }
-    if case .chineseNineGrid = action { return .medium }
-    switch action {
-    case .character: return .medium
-    case .symbol(let symbol): return symbol.char.isLowercased ? .medium : .regular
-    default: return .regular
-    }
+    if action.isEmphasizedPrimaryAction { return .medium }
+    return .regular
   }
 
   /// The foreground color to use for a certain action.
@@ -620,6 +614,15 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
 }
 
 extension KeyboardAction {
+  /// 是否为强调型 primary (发送/前往): 黑底白字 medium;
+  /// 换行/完成/搜索等其余 primary 走普通白键。
+  var isEmphasizedPrimaryAction: Bool {
+    if case .primary(let type) = self {
+      return type == .send || type == .go
+    }
+    return false
+  }
+
   /// 所有状态的按键背景颜色
   var buttonBackgroundColorForAllStates: UIColor? {
     switch self {
@@ -647,8 +650,9 @@ extension KeyboardAction {
   /// 按键空闲状态的背景颜色
   func buttonBackgroundColorForIdleState(for context: KeyboardContext) -> UIColor {
     let dark = context.hasDarkColorScheme
-    // 栖字 v4: 发送/换行黑底 (深色反转), 其余全部白键 (功能键同底靠字色退后)
-    if isPrimaryAction { return QiziTheme.sendKey(dark: dark) }
+    // 仅发送/前往黑底 (深色反转); 换行等普通 primary 与参考截图一致
+    // 用白键 (2026-12-20: 聊天框换行黑键太跳), 其余全部白键。
+    if isEmphasizedPrimaryAction { return QiziTheme.sendKey(dark: dark) }
     if isUppercasedShiftAction { return QiziTheme.keyPressed(dark: dark) }
     return QiziTheme.key(dark: dark)
   }
@@ -656,7 +660,6 @@ extension KeyboardAction {
   /// 按键按下状态的背景颜色
   func buttonBackgroundColorForPressedState(for context: KeyboardContext) -> UIColor {
     let dark = context.hasDarkColorScheme
-    if isPrimaryAction { return QiziTheme.keyPressed(dark: dark) }
     return QiziTheme.keyPressed(dark: dark)
   }
 
@@ -690,7 +693,7 @@ extension KeyboardAction {
   /// 空闲状态下按键的前景色
   func buttonForegroundColorForIdleState(for context: KeyboardContext) -> UIColor {
     let dark = context.hasDarkColorScheme
-    if isPrimaryAction { return QiziTheme.sendKeyText(dark: dark) }
+    if isEmphasizedPrimaryAction { return QiziTheme.sendKeyText(dark: dark) }
     if isSystemAction || isCleanSpellingArea { return QiziTheme.ink2(dark: dark) }
     return QiziTheme.ink(dark: dark)
   }
@@ -698,7 +701,6 @@ extension KeyboardAction {
   /// 按下状态下按键的前景色
   func buttonForegroundColorForPressedState(for context: KeyboardContext) -> UIColor {
     let dark = context.hasDarkColorScheme
-    if isPrimaryAction { return QiziTheme.ink(dark: dark) }
     return QiziTheme.ink(dark: dark)
   }
 }

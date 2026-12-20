@@ -52,8 +52,8 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
 
   /// 符号列表容器视图，为了添加 insets
   private lazy var symbolsListContainerView: UIView = {
-    // 九宫格自身的 insets
-    let insets = keyboardLayoutProvider.insets
+    // 与按键同一套 insets, 符号列面与底行「符号」键面、右列严格对齐
+    let insets = keyInsets
 
     let container = UIView(frame: .zero)
     container.backgroundColor = .clear
@@ -87,6 +87,27 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
 
   private var layoutConfig: KeyboardLayoutConfiguration {
     .standard(for: keyboardContext)
+  }
+
+  /// 按键 insets: 竖屏 4pt (2026-12-20 对参考截图实测: 键高 50、
+  /// 行距 58、键间隙约 8、左右边距约 5; provider 原 3pt 使间隙偏窄、
+  /// 边列显宽)。横屏保持 provider 的 3pt。provider 本身不改,
+  /// 在视图层覆盖 item.insets (符号列容器共用同一值)。
+  private var keyInsets: UIEdgeInsets {
+    if keyboardContext.interfaceOrientation.isPortrait, keyboardContext.deviceType != .pad {
+      return UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
+    }
+    return keyboardLayoutProvider.insets
+  }
+
+  /// 边列 (符号列/右列/底行符号/换行) 宽度占比: 竖屏 17.3%
+  /// (参考截图边列键面 68pt/440; provider 18% 键面 73pt 偏宽,
+  /// 中间三键被挤窄)。横屏保持 provider 值。
+  private func edgeWidthPercentage(providerValue: CGFloat) -> CGFloat {
+    if keyboardContext.interfaceOrientation.isPortrait, keyboardContext.deviceType != .pad {
+      return 0.173
+    }
+    return providerValue
   }
 
   // MARK: - Initialization
@@ -183,7 +204,9 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     // 添加按键
     for (rowIndex, row) in layout.itemRows.enumerated() {
       var tempRow = [KeyboardButton]()
-      for (itemIndex, item) in row.enumerated() {
+      for (itemIndex, layoutItem) in row.enumerated() {
+        var item = layoutItem
+        item.insets = keyInsets
         let buttonItem = KeyboardButton(
           row: rowIndex,
           column: itemIndex,
@@ -239,7 +262,7 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
         // 按键宽度约束
         // 注意：最后一行的第一个按钮和每行最后一个按键(除最后一行)的宽度是固定的，其他按键的宽度是平分的
         if (button.column == 0 && button.row + 1 == keyboardRows.endIndex) || (button.column + 1 == row.endIndex && button.row + 1 != keyboardRows.endIndex) {
-          staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: edgeButtonWidth.percentageValue!))
+          staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: edgeWidthPercentage(providerValue: edgeButtonWidth.percentageValue!)))
         } else {
           if button.row + 1 == keyboardRows.endIndex {
             // 底行: 空格键不设宽度约束 (自适应剩余宽度); 其余系统键
@@ -253,7 +276,10 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
             // 所以这里按 action 判断, 不按列号。
             if button.item.action != .space {
               let width = button.item.action.isPrimaryAction ? lowerReturnButtonWidth : lowerSystemButtonWidth
-              staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: width.percentageValue!))
+              let multiplier = button.item.action.isPrimaryAction
+                ? edgeWidthPercentage(providerValue: width.percentageValue!)
+                : width.percentageValue!
+              staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: multiplier))
             }
           } else {
             availableItems.append(button)

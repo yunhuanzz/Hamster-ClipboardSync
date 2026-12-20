@@ -380,7 +380,8 @@ public enum T9SyllableInitials {
   }
 
   /// 删掉本块 (BEGIN 行到 END 行, 含两行本身); 没有本块时原样返回。
-  /// 先删掉残留的模糊音块 (已删除的功能, 不再保留)。
+  /// 先删掉模糊音块 (栖字按组 opt-in, 见 FuzzyPinyin; 部署流程
+  /// 在本合同之后调 FuzzyPinyin.applySelected() 按选中组重打)。
   /// 例外: 块里嵌着词库块时原样保留并还挂在 patch: 下面——本块是
   /// full block 时 patch: 行在本块里, 要留一行 patch: 给它;
   /// 本块是 nested 时 patch: 行本来就在块外, 不用留。

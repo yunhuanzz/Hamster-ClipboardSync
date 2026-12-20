@@ -23,9 +23,7 @@ public class ButtonTableViewCell: NibLessTableViewCell {
   }
 
   lazy var buttonView: UIButton = {
-    let button = UIButton(type: .roundedRect)
-    let interaction = UIContextMenuInteraction(delegate: self)
-    button.addInteraction(interaction)
+    let button = UIButton(type: .system)
     return button
   }()
 
@@ -38,6 +36,7 @@ public class ButtonTableViewCell: NibLessTableViewCell {
 
     super.init(style: style, reuseIdentifier: reuseIdentifier)
 
+    applyQiziSettingsCellStyle()
     setupButtonView()
   }
 
@@ -57,14 +56,12 @@ public class ButtonTableViewCell: NibLessTableViewCell {
 
   override public func updateConfiguration(using state: UICellConfigurationState) {
     buttonView.setTitle(state.settingItemModel?.text, for: .normal)
-    buttonView.titleLabel?.font = UIFont.preferredFont(forTextStyle: .headline)
-    // 操作按钮默认微信绿; 带 textTintColor 的 (如红色"恢复默认值") 保持原色。
-    // 旧代码只改 titleLabel.tintColor, 对 UIButton 标题色无效, 这里用 setTitleColor。
-    // (扁平化, round 16 item 3)。
+    buttonView.titleLabel?.font = .systemFont(ofSize: 16, weight: .medium)
+    // 操作按钮默认墨色; 带 textTintColor 的 (如红色"恢复默认值") 保持原色。
     if let textTintColor = state.settingItemModel?.textTintColor {
       buttonView.setTitleColor(textTintColor, for: .normal)
     } else {
-      buttonView.setTitleColor(SettingsAppearance.weChatGreen, for: .normal)
+      buttonView.setTitleColor(SettingsAppearance.ink, for: .normal)
     }
     buttonView.addTarget(self, action: #selector(buttonHandled), for: .touchUpInside)
   }
@@ -72,8 +69,8 @@ public class ButtonTableViewCell: NibLessTableViewCell {
   func setupButtonView() {
     contentView.addSubview(buttonView)
     buttonView.fillSuperview()
-    // 自动行高下按钮自身高度决定行高: 保底 44, 避免行被压扁。
-    buttonView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    // 自动行高下按钮自身高度决定行高: 保底 56, 与其它设置行一致。
+    buttonView.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
 //    buttonView.translatesAutoresizingMaskIntoConstraints = false
 //    NSLayoutConstraint.activate([
 //      buttonView.topAnchor.constraint(equalToSystemSpacingBelow: contentView.topAnchor, multiplier: 1.0),
@@ -95,31 +92,3 @@ public class ButtonTableViewCell: NibLessTableViewCell {
   }
 }
 
-extension ButtonTableViewCell: UIContextMenuInteractionDelegate {
-  public func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-    guard settingItem.type == .button else { return nil }
-    guard let favoriteButton = settingItem.favoriteButton else { return nil }
-    let isExists = UserDefaults.standard.favoriteButtonExist(button: favoriteButton)
-    return UIContextMenuConfiguration(actionProvider: { [unowned self] _ in
-      UIMenu(title: "", children: [isExists ? removeFavoriteAction(favoriteButton) : addFavoriteAction(favoriteButton)])
-    })
-  }
-
-  func addFavoriteAction(_ favoriteButton: FavoriteButton) -> UIAction {
-    return UIAction(
-      title: "添加至首页",
-      image: UIImage(systemName: "star.fill")?.withTintColor(.systemYellow),
-      handler: { _ in
-        UserDefaults.standard.setFavoriteButton(button: favoriteButton)
-      })
-  }
-
-  func removeFavoriteAction(_ favoriteButton: FavoriteButton) -> UIAction {
-    return UIAction(
-      title: "取消添加",
-      image: UIImage(systemName: "star.slash.fill")?.withTintColor(.systemYellow),
-      handler: { _ in
-        UserDefaults.standard.removeFavoriteButton(button: favoriteButton)
-      })
-  }
-}

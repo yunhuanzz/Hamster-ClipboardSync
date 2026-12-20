@@ -16,13 +16,15 @@ class KeyboardColorView: NibLessView {
 
   private let schemaNameView: UILabel = {
     let label = UILabel(frame: .zero)
-    label.font = UIFont.preferredFont(forTextStyle: .headline)
+    label.font = .systemFont(ofSize: 16, weight: .medium)
+    label.textColor = SettingsAppearance.ink
     return label
   }()
 
   private let schemaAuthorView: UILabel = {
     let label = UILabel(frame: .zero)
-    label.font = .preferredFont(forTextStyle: .subheadline)
+    label.font = SettingsAppearance.rowSecondaryFont
+    label.textColor = SettingsAppearance.ink3
     return label
   }()
 
@@ -48,7 +50,7 @@ class KeyboardColorView: NibLessView {
     stack.axis = .vertical
     stack.alignment = .leading
     stack.distribution = .fillEqually
-    stack.layer.cornerRadius = 10
+    stack.layer.cornerRadius = 16
     stack.layer.masksToBounds = true
     stack.layoutMargins = .init(top: 8, left: 8, bottom: 8, right: 8)
     stack.isLayoutMarginsRelativeArrangement = true

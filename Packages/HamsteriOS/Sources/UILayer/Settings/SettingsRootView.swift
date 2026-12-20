@@ -1,21 +1,13 @@
 //
 //  SettingsRootView.swift
 //
-//  设置首页 (仿微信输入法): 浅绿底 + 两列卡片宫格, 每卡图标 + 标题 + 一行小字说明。
-//  首页只留最常用的 7 张卡 + 1 张"更多":
-//  键盘管理 / 布局和显示 / 按键效果 / 定制工具栏 / 跨设备粘贴传送 /
-//  常用语 / 我的词组 / 更多。
-//  "剪贴板"与"跨设备粘贴传送"同指剪贴板同步设置 (同一子页 .clipboardSync),
-//  已合并为一张"跨设备粘贴传送"卡 (副标题点明是剪贴板同步)。
-//  其余设置 (输入方案设置 / Wi-Fi上传方案 / 文件管理 / 键盘设置 /
-//  键盘配色 / iCloud同步 / 软件备份 / RIME / 关于) 都在"更多"页
-//  (SettingsViewModel.moreSections, 原有列表, 不删功能)。
-//  顶部是收藏的快捷操作 (重新部署 / RIME同步 / 应用备份, 点按执行, 长按移除),
-//  添加入口在 RIME/备份子页的按钮长按菜单里 (ButtonTableViewCell, 未动)。
-//  旧的 inline 表格 (含剪贴板同步一节) 已拆走: 同步设置在"跨设备粘贴传送"子页。
+//  栖字设置首页: 品牌头 + 键盘预览 hero 卡 + 固定快捷操作 (重新部署)
+//  + 两列大卡宫格 (8 卡, 每张都进真实页面)。
+//  美术与键盘同一套 QiziTheme: 冷灰画布、白卡、墨色图标,
+//  绿色只给剪贴板同步。未建成的功能 (语音/辅助/单机) 不再占卡,
+//  原"更多"页的入口已拆进各卡 (见 SettingsViewModel 枢纽页)。
 //
 
-import Combine
 import HamsterKeyboardKit
 import HamsterUIKit
 import UIKit
@@ -25,180 +17,84 @@ public class SettingsRootView: NibLessView {
 
   let settingsViewModel: SettingsViewModel
   let rimeViewModel: RimeViewModel
-  let backupViewModel: BackupViewModel
-
-  /// 栖字 v4 冷灰底 (与键盘画布同语言), 深色跟随系统。
-  private static let homeBackgroundColor = UIColor { trait in
-    trait.userInterfaceStyle == .dark
-      ? UIColor(red: 0x1C / 255, green: 0x1C / 255, blue: 0x21 / 255, alpha: 1)
-      : UIColor(red: 0xF2 / 255, green: 0xF2 / 255, blue: 0xF5 / 255, alpha: 1)
-  }
-
-  /// 卡片底色: 浅色白、深色用二级系统背景 (卡片按钮类也用, 所以是 internal)。
-  static let cardBackgroundColor = UIColor { trait in
-    trait.userInterfaceStyle == .dark
-      ? UIColor.secondarySystemBackground
-      : UIColor.white
-  }
 
   private lazy var scrollView: UIScrollView = {
     let scrollView = UIScrollView()
     scrollView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.showsVerticalScrollIndicator = false
     return scrollView
   }()
 
   private lazy var contentStackView: UIStackView = {
     let stack = UIStackView()
     stack.axis = .vertical
-    stack.spacing = 12
+    stack.spacing = 16
     stack.translatesAutoresizingMaskIntoConstraints = false
     return stack
   }()
 
-  /// 快捷操作区 (收藏的按钮): 横向滚动的一排药丸按钮, 有收藏时才显示。
-  private lazy var quickRowScrollView: UIScrollView = {
-    let scrollView = UIScrollView()
-    scrollView.showsHorizontalScrollIndicator = false
-    scrollView.translatesAutoresizingMaskIntoConstraints = false
-    return scrollView
-  }()
-
-  private lazy var quickRowStackView: UIStackView = {
-    let stack = UIStackView()
-    stack.axis = .horizontal
-    stack.spacing = 8
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    return stack
-  }()
-
-  private lazy var quickRowLabel: UILabel = {
-    let label = UILabel()
-    label.text = "快捷操作 (长按移除)"
-    label.font = .systemFont(ofSize: 12)
-    label.textColor = .secondaryLabel
-    label.translatesAutoresizingMaskIntoConstraints = false
-    return label
-  }()
-
-  /// 当前展示的快捷操作按钮 (与 quickRowStackView 的子视图一一对应)。
-  private var favoriteButtonItems: [SettingItemModel] = []
-
-  private var subscriptions = Set<AnyCancellable>()
-
-  /// 卡片: (图标, 图标色, 标题, 一行小字说明, 点按动作)。
-  private var cards: [(icon: UIImage?, tint: UIColor, title: String, subtitle: String, action: () -> Void)] {
-    // 已有入口: 复用 sections 里对应项的图标与跳转动作 (不另写一份)。
-    let navItems = settingsViewModel.sections.flatMap { $0.items }
-    func navItem(_ text: String) -> SettingItemModel? {
-      navItems.first { $0.text == text }
-    }
-    func card(_ text: String, tint: UIColor, subtitle: String) -> (icon: UIImage?, tint: UIColor, title: String, subtitle: String, action: () -> Void)? {
-      guard let item = navItem(text), let action = item.navigationAction else { return nil }
-      return (icon: item.icon, tint: tint, title: text, subtitle: subtitle, action: action)
-    }
-
-    var result: [(icon: UIImage?, tint: UIColor, title: String, subtitle: String, action: () -> Void)] = []
-    // 栖字 v4 设置首页 10 卡 (rebrand-plan §5): 图标墨色, 绿色只给剪贴板同步;
-    // 未建成功能 (语音/辅助/单机) 点按明示敬请期待, 不假装可用。
-    let ink = UIColor.label
-    let green = UIColor(red: 0x07 / 255, green: 0xC1 / 255, blue: 0x60 / 255, alpha: 1)
-    func soon(_ title: String, _ note: String) -> () -> Void {
-      { [unowned self] in
-        let alert = UIAlertController(title: title, message: note, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "知道了", style: .default))
-        window?.rootViewController?.present(alert, animated: true)
-      }
-    }
-    result.append((icon: UIImage(systemName: "keyboard"), tint: ink, title: "打字与拼音", subtitle: "九宫格、26 键、词库与符号", action: { [unowned self] in settingsViewModel.navigate(to: .keyboardManagement) }))
-    result.append((icon: UIImage(systemName: "mic"), tint: ink, title: "语音输入", subtitle: "长按空格说话，离线与豆包", action: soon("语音输入", "敬请期待：长按空格语音正在原型验证阶段。")))
-    if let c = card("我的词组", tint: ink, subtitle: "个人词库、记忆词与常用语") {
-      result.append((icon: UIImage(systemName: "text.bubble"), tint: ink, title: "词库与常用语", subtitle: c.subtitle, action: c.action))
-    }
-    result.append((icon: UIImage(systemName: "doc.on.clipboard"), tint: green, title: "剪贴板与跨设备", subtitle: "局域网同步到电脑，不上云", action: { [unowned self] in settingsViewModel.navigate(to: .clipboardSync) }))
-    result.append((icon: UIImage(systemName: "textformat.size"), tint: ink, title: "布局和显示", subtitle: "候选字大小、拼音显示等", action: { [unowned self] in settingsViewModel.navigate(to: .layoutDisplay) }))
-    if let c = card("按键效果", tint: ink, subtitle: "按键音、触感、按键气泡") { result.append(c) }
-    result.append((icon: UIImage(systemName: "slider.horizontal.3"), tint: ink, title: "定制工具栏", subtitle: "工具显示、排序、菜单格子", action: { [unowned self] in settingsViewModel.navigate(to: .toolbarSettings) }))
-    result.append((icon: UIImage(systemName: "wand.and.stars"), tint: ink, title: "辅助输入", subtitle: "模糊拼音、智能空格", action: soon("辅助输入", "敬请期待：模糊拼音等辅助输入在后续阶段。")))
-    result.append((icon: UIImage(systemName: "airplane"), tint: ink, title: "单机模式", subtitle: "无需联网，纯本地使用", action: soon("单机模式", "敬请期待：一键断网模式在后续阶段；当前打字与词库本就全本地。")))
-    if let c = card("软件备份", tint: ink, subtitle: "备份、导出与换机") {
-      result.append((icon: UIImage(systemName: "arrow.triangle.2.circlepath"), tint: ink, title: "备份与换机", subtitle: c.subtitle, action: c.action))
-    }
-    // 更多: 其余设置都在这里 (原有列表, 不删功能)。
-    result.append((icon: UIImage(systemName: "ellipsis.circle"), tint: ink, title: "更多", subtitle: "输入方案、RIME、关于等", action: { [unowned self] in settingsViewModel.navigate(to: .more) }))
-    return result
+  /// 8 张卡: (SF Symbol, 图标色, 标题, 副标题, 目标页)。
+  private var cards: [(icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)] {
+    [
+      ("keyboard", SettingsAppearance.ink, "打字与拼音", "布局、词库、模糊拼音与符号", .keyboardSettings),
+      ("doc.on.clipboard", SettingsAppearance.accent, "剪贴板与跨设备", "局域网同步到电脑，不上云", .clipboardSync),
+      ("text.bubble", SettingsAppearance.ink, "词库与常用语", "我的词组与常用语", .phrases),
+      ("textformat.size", SettingsAppearance.ink, "布局和显示", "候选栏、划动文本与配色", .layoutDisplay),
+      ("speaker.wave.2", SettingsAppearance.ink, "按键效果", "按键音与震动", .feedback),
+      ("slider.horizontal.3", SettingsAppearance.ink, "定制工具栏", "工具显示、排序与左右摆放", .toolbarSettings),
+      ("arrow.triangle.2.circlepath", SettingsAppearance.ink, "备份与同步", "备份、iCloud 与文件", .backupHub),
+      ("info.circle", SettingsAppearance.ink, "关于栖字", "版本、许可证与开源库", .about),
+    ]
   }
 
   // MARK: method
 
-  init(frame: CGRect = .zero, settingsViewModel: SettingsViewModel, rimeViewModel: RimeViewModel, backupViewModel: BackupViewModel) {
+  init(frame: CGRect = .zero, settingsViewModel: SettingsViewModel, rimeViewModel: RimeViewModel) {
     self.settingsViewModel = settingsViewModel
     self.rimeViewModel = rimeViewModel
-    self.backupViewModel = backupViewModel
-
     super.init(frame: frame)
-
     setupView()
-    combine()
-  }
-
-  deinit {
-    NotificationCenter.default.removeObserver(self)
   }
 
   func setupView() {
-    backgroundColor = Self.homeBackgroundColor
-    constructViewHierarchy()
-    activateViewConstraints()
-    buildCardGrid()
-  }
-
-  override public func constructViewHierarchy() {
+    backgroundColor = SettingsAppearance.pageBackgroundColor
     addSubview(scrollView)
     scrollView.addSubview(contentStackView)
-    contentStackView.addArrangedSubview(makeBrandHeader())
-    contentStackView.addArrangedSubview(quickRowLabel)
-    contentStackView.addArrangedSubview(quickRowScrollView)
-    quickRowScrollView.addSubview(quickRowStackView)
-  }
-
-  override public func activateViewConstraints() {
     NSLayoutConstraint.activate([
       scrollView.topAnchor.constraint(equalTo: topAnchor),
       scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
       scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
       scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-      contentStackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
-      contentStackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -16),
-      contentStackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
-      contentStackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
-      contentStackView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32),
-
-      quickRowScrollView.heightAnchor.constraint(equalToConstant: 36),
-      quickRowStackView.topAnchor.constraint(equalTo: quickRowScrollView.contentLayoutGuide.topAnchor),
-      quickRowStackView.bottomAnchor.constraint(equalTo: quickRowScrollView.contentLayoutGuide.bottomAnchor),
-      quickRowStackView.leadingAnchor.constraint(equalTo: quickRowScrollView.contentLayoutGuide.leadingAnchor),
-      quickRowStackView.trailingAnchor.constraint(equalTo: quickRowScrollView.contentLayoutGuide.trailingAnchor),
-      quickRowStackView.heightAnchor.constraint(equalTo: quickRowScrollView.frameLayoutGuide.heightAnchor),
+      contentStackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 20),
+      contentStackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -28),
+      contentStackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 20),
+      contentStackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -20),
+      contentStackView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -40),
     ])
+
+    contentStackView.addArrangedSubview(makeBrandHeader())
+    contentStackView.addArrangedSubview(makeHeroPreviewCard())
+    contentStackView.addArrangedSubview(makeDeployQuickAction())
+    buildCardGrid()
   }
 
   /// 栖字品牌头: 标记 + 名字 + 一句话定位。
   private func makeBrandHeader() -> UIView {
-    let mark = UIImageView(image: QiziMark.image(size: 34))
-    mark.tintColor = .label
+    let mark = UIImageView(image: QiziMark.image(size: 36))
+    mark.tintColor = SettingsAppearance.ink
     mark.contentMode = .scaleAspectFit
     mark.translatesAutoresizingMaskIntoConstraints = false
-    mark.widthAnchor.constraint(equalToConstant: 34).isActive = true
-    mark.heightAnchor.constraint(equalToConstant: 34).isActive = true
+    mark.widthAnchor.constraint(equalToConstant: 36).isActive = true
+    mark.heightAnchor.constraint(equalToConstant: 36).isActive = true
     let title = UILabel()
     title.text = "栖字"
     title.font = .systemFont(ofSize: 28, weight: .semibold)
-    title.textColor = .label
+    title.textColor = SettingsAppearance.ink
     let subtitle = UILabel()
     subtitle.text = "字有栖处 · 本地打字，局域网同步"
     subtitle.font = .systemFont(ofSize: 13)
-    subtitle.textColor = .secondaryLabel
+    subtitle.textColor = SettingsAppearance.ink3
     let textStack = UIStackView(arrangedSubviews: [title, subtitle])
     textStack.axis = .vertical
     textStack.spacing = 2
@@ -209,9 +105,199 @@ public class SettingsRootView: NibLessView {
     return row
   }
 
-  /// 按两列搭卡片宫格 (每行两个卡片, 不满两个时补空白占位)。
+  /// 固定快捷操作: 重新部署 (原收藏机制已删, 只留这一个)。
+  private func makeDeployQuickAction() -> UIView {
+    let button = SettingsHomeActionButton()
+    button.configure(
+      icon: UIImage(systemName: "arrow.clockwise"),
+      title: "重新部署",
+      subtitle: "让词库、方案与我的词组改动生效")
+    button.onTap = { [unowned self] in
+      Task { await rimeViewModel.rimeDeploy() }
+    }
+    button.heightAnchor.constraint(equalToConstant: 64).isActive = true
+    return button
+  }
+
+  // MARK: - hero 键盘预览
+
+  /// 键盘预览 hero 卡: 静态九宫格 mock, 全部用 QiziTheme token,
+  /// 深浅模式自动跟随。点按进打字与拼音。
+  private func makeHeroPreviewCard() -> UIView {
+    let card = UIControl()
+    card.backgroundColor = SettingsAppearance.cardBackgroundColor
+    card.layer.cornerRadius = 24
+    card.clipsToBounds = true
+    card.accessibilityLabel = "栖字键盘预览, 点按进入打字与拼音"
+    card.addTarget(self, action: #selector(heroTapped), for: .touchUpInside)
+
+    // 内层键盘画布
+    let keyboard = UIView()
+    keyboard.backgroundColor = SettingsAppearance.pageBackgroundColor
+    keyboard.layer.cornerRadius = 20
+    keyboard.clipsToBounds = true
+    keyboard.isUserInteractionEnabled = false
+    keyboard.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(keyboard)
+    NSLayoutConstraint.activate([
+      keyboard.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+      keyboard.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
+      keyboard.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+      keyboard.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+    ])
+
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.spacing = 8
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    keyboard.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: keyboard.topAnchor, constant: 12),
+      stack.bottomAnchor.constraint(equalTo: keyboard.bottomAnchor, constant: -12),
+      stack.leadingAnchor.constraint(equalTo: keyboard.leadingAnchor, constant: 12),
+      stack.trailingAnchor.constraint(equalTo: keyboard.trailingAnchor, constant: -12),
+    ])
+
+    stack.addArrangedSubview(makeCandidateRow())
+    stack.addArrangedSubview(makeNineGridRows())
+    stack.addArrangedSubview(makeBottomRow())
+    return card
+  }
+
+  @objc private func heroTapped() {
+    settingsViewModel.navigate(to: .keyboardSettings)
+  }
+
+  /// 候选行: 首位白色胶囊「生效吧」+ 次选纯文字 (与键盘候选栏一致, 无序号)。
+  private func makeCandidateRow() -> UIView {
+    let capsule = UILabel()
+    capsule.text = "  生效吧  "
+    capsule.font = .systemFont(ofSize: 17, weight: .semibold)
+    capsule.textColor = SettingsAppearance.ink
+    capsule.backgroundColor = SettingsAppearance.cardBackgroundColor
+    capsule.layer.cornerRadius = 18
+    capsule.clipsToBounds = true
+    capsule.textAlignment = .center
+    capsule.heightAnchor.constraint(equalToConstant: 36).isActive = true
+
+    func candidate(_ text: String) -> UILabel {
+      let label = UILabel()
+      label.text = text
+      label.font = .systemFont(ofSize: 17)
+      label.textColor = SettingsAppearance.ink2
+      return label
+    }
+
+    let chevron = UIImageView(image: UIImage(systemName: "chevron.down"))
+    chevron.tintColor = SettingsAppearance.ink3
+    chevron.contentMode = .scaleAspectFit
+    chevron.widthAnchor.constraint(equalToConstant: 16).isActive = true
+
+    let spacer = UIView()
+    let row = UIStackView(arrangedSubviews: [capsule, candidate("生效"), candidate("升效"), spacer, chevron])
+    row.axis = .horizontal
+    row.spacing = 14
+    row.alignment = .center
+    return row
+  }
+
+  /// 九宫格三行: 左标点列 (单列白底) + 主区四列。
+  private func makeNineGridRows() -> UIView {
+    // 左标点列
+    let symbolColumn = UIStackView()
+    symbolColumn.axis = .vertical
+    symbolColumn.distribution = .fillEqually
+    symbolColumn.backgroundColor = SettingsAppearance.cardBackgroundColor
+    symbolColumn.layer.cornerRadius = 14
+    symbolColumn.clipsToBounds = true
+    for symbol in ["，", "。", "？", "！"] {
+      let label = UILabel()
+      label.text = symbol
+      label.font = .systemFont(ofSize: 15)
+      label.textColor = SettingsAppearance.ink2
+      label.textAlignment = .center
+      symbolColumn.addArrangedSubview(label)
+    }
+    symbolColumn.widthAnchor.constraint(equalToConstant: 46).isActive = true
+
+    let mainRows = UIStackView()
+    mainRows.axis = .vertical
+    mainRows.spacing = 6
+    mainRows.distribution = .fillEqually
+    let rows: [[(String, Bool)]] = [
+      [("@#", false), ("ABC", true), ("DEF", true), ("⌫", false)],
+      [("GHI", true), ("JKL", true), ("MNO", true), ("重输", false)],
+      [("PQRS", true), ("TUV", true), ("WXYZ", true), ("☺", false)],
+    ]
+    for row in rows {
+      let rowStack = UIStackView()
+      rowStack.axis = .horizontal
+      rowStack.spacing = 6
+      rowStack.distribution = .fillEqually
+      for (text, isLetter) in row {
+        rowStack.addArrangedSubview(makePreviewKey(text: text, isLetter: isLetter))
+      }
+      mainRows.addArrangedSubview(rowStack)
+    }
+
+    let container = UIStackView(arrangedSubviews: [symbolColumn, mainRows])
+    container.axis = .horizontal
+    container.spacing = 6
+    container.heightAnchor.constraint(equalToConstant: 150).isActive = true
+    return container
+  }
+
+  /// 底行: 符号 / 123 / 空格 / 中英 / 发送 (黑底)。
+  private func makeBottomRow() -> UIView {
+    let row = UIStackView()
+    row.axis = .horizontal
+    row.spacing = 6
+
+    let symbol = makePreviewKey(text: "符号", isLetter: false)
+    symbol.widthAnchor.constraint(equalToConstant: 46).isActive = true
+    let number = makePreviewKey(text: "123", isLetter: false)
+    number.widthAnchor.constraint(equalToConstant: 52).isActive = true
+    let space = makePreviewKey(text: "空格", isLetter: false)
+    let language = makePreviewKey(text: "中/英", isLetter: false)
+    language.widthAnchor.constraint(equalToConstant: 52).isActive = true
+    let send = makePreviewKey(text: "发送", isLetter: false, isSend: true)
+    send.widthAnchor.constraint(equalToConstant: 62).isActive = true
+
+    for key in [symbol, number, space, language, send] {
+      row.addArrangedSubview(key)
+    }
+    row.heightAnchor.constraint(equalToConstant: 46).isActive = true
+    return row
+  }
+
+  private func makePreviewKey(text: String, isLetter: Bool, isSend: Bool = false) -> UIView {
+    let label = UILabel()
+    label.text = text
+    label.textAlignment = .center
+    label.layer.cornerRadius = 14
+    label.clipsToBounds = true
+    if isSend {
+      label.font = .systemFont(ofSize: 16, weight: .medium)
+      label.backgroundColor = SettingsAppearance.ink
+      label.textColor = UIColor { trait in
+        QiziTheme.sendKeyText(dark: trait.userInterfaceStyle == .dark)
+      }
+    } else if isLetter {
+      label.font = .systemFont(ofSize: 17, weight: .medium)
+      label.backgroundColor = SettingsAppearance.cardBackgroundColor
+      label.textColor = SettingsAppearance.ink
+    } else {
+      label.font = .systemFont(ofSize: 15)
+      label.backgroundColor = SettingsAppearance.cardBackgroundColor
+      label.textColor = SettingsAppearance.ink2
+    }
+    return label
+  }
+
+  // MARK: - 卡片宫格
+
   private func buildCardGrid() {
-    var rowCards: [(icon: UIImage?, tint: UIColor, title: String, subtitle: String, action: () -> Void)] = []
+    var rowCards: [(icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)] = []
     for card in cards {
       rowCards.append(card)
       if rowCards.count == 2 {
@@ -224,123 +310,35 @@ public class SettingsRootView: NibLessView {
     }
   }
 
-  private func makeCardRow(with cards: [(icon: UIImage?, tint: UIColor, title: String, subtitle: String, action: () -> Void)]) -> UIStackView {
+  private func makeCardRow(with cards: [(icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)]) -> UIStackView {
     let row = UIStackView()
     row.axis = .horizontal
     row.distribution = .fillEqually
-    row.spacing = 12
+    row.spacing = 16
     for card in cards {
       row.addArrangedSubview(makeCardButton(card))
     }
-    // 不满 2 个时用空白占位补齐, 保持每列等宽
     while row.arrangedSubviews.count < 2 {
-      let spacer = UIView()
-      spacer.translatesAutoresizingMaskIntoConstraints = false
-      row.addArrangedSubview(spacer)
+      row.addArrangedSubview(UIView())
     }
     return row
   }
 
-  /// 单个卡片: 图标 + 标题 + 一行小字说明 (纵向)。
-  private func makeCardButton(_ card: (icon: UIImage?, tint: UIColor, title: String, subtitle: String, action: () -> Void)) -> UIControl {
+  private func makeCardButton(_ card: (icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)) -> UIControl {
     let button = SettingsHomeCardButton()
-    button.configure(icon: card.icon, tint: card.tint, title: card.title, subtitle: card.subtitle)
-    button.onTap = card.action
-    button.heightAnchor.constraint(equalToConstant: 104).isActive = true
+    let icon = UIImage(
+      systemName: card.icon,
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .regular))
+    button.configure(icon: icon, tint: card.tint, title: card.title, subtitle: card.subtitle)
+    button.onTap = { [unowned self] in
+      settingsViewModel.navigate(to: card.destination)
+    }
+    button.heightAnchor.constraint(equalToConstant: 136).isActive = true
     return button
   }
-
-  func combine() {
-    // 收藏按钮变化时刷新快捷操作行 (添加/删除都走这里)。
-    UserDefaults.favoriteButtonSubject
-      .eraseToAnyPublisher()
-      .receive(on: DispatchQueue.main)
-      .sink { [unowned self] favoriteButtons in
-        self.reloadFavoriteButtonsRow(with: favoriteButtons)
-      }
-      .store(in: &subscriptions)
-
-    settingsViewModel.tableReloadPublished
-      .receive(on: DispatchQueue.main)
-      .sink { [unowned self] _ in
-        tableReload()
-      }
-      .store(in: &subscriptions)
-  }
-
-  /// 刷新快捷操作行 (点按执行, 长按移除)。无收藏时整行隐藏。
-  private func reloadFavoriteButtonsRow(with favoriteButtons: [FavoriteButton]? = nil) {
-    let buttons = favoriteButtons ?? UserDefaults.standard.getFavoriteButtons()
-    favoriteButtonItems = settingsViewModel.getFavoriteButtons(buttons: buttons)
-    quickRowStackView.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    for item in favoriteButtonItems {
-      let button = UIButton(type: .system)
-      button.setTitle(item.text, for: .normal)
-      button.setTitleColor(SettingsAppearance.weChatGreen, for: .normal)
-      button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
-      button.backgroundColor = Self.cardBackgroundColor
-      button.layer.cornerRadius = 18
-      button.clipsToBounds = true
-      button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-      button.translatesAutoresizingMaskIntoConstraints = false
-      button.heightAnchor.constraint(equalToConstant: 36).isActive = true
-      button.addTarget(self, action: #selector(favoriteButtonTapped(_:)), for: .touchUpInside)
-      let longPress = UILongPressGestureRecognizer(target: self, action: #selector(favoriteButtonLongPressed(_:)))
-      button.addGestureRecognizer(longPress)
-      quickRowStackView.addArrangedSubview(button)
-    }
-    let hasFavorites = !favoriteButtonItems.isEmpty
-    quickRowLabel.isHidden = !hasFavorites
-    quickRowScrollView.isHidden = !hasFavorites
-  }
-
-  @objc private func favoriteButtonTapped(_ sender: UIButton) {
-    guard let index = quickRowStackView.arrangedSubviews.firstIndex(of: sender),
-          favoriteButtonItems.indices.contains(index),
-          let action = favoriteButtonItems[index].buttonAction else { return }
-    Task {
-      try? await action()
-    }
-  }
-
-  /// 长按快捷操作按钮: 弹出菜单, 可从快捷区域移除 (与旧表格长按菜单同一行为)。
-  @objc private func favoriteButtonLongPressed(_ gesture: UILongPressGestureRecognizer) {
-    guard gesture.state == .began,
-          let button = gesture.view as? UIButton,
-          let index = quickRowStackView.arrangedSubviews.firstIndex(of: button),
-          favoriteButtonItems.indices.contains(index),
-          let favoriteButton = favoriteButtonItems[index].favoriteButton else { return }
-    let alert = UIAlertController(title: favoriteButtonItems[index].text, message: "从快捷区域移除?", preferredStyle: .actionSheet)
-    alert.addAction(UIAlertAction(title: "移除", style: .destructive) { _ in
-      UserDefaults.standard.removeFavoriteButton(button: favoriteButton)
-    })
-    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-    // actionSheet 在 iPad 上需要 anchor。
-    if let popover = alert.popoverPresentationController {
-      popover.sourceView = button
-      popover.sourceRect = button.bounds
-    }
-    window?.rootViewController?.present(alert, animated: true)
-  }
 }
 
-// MARK: override UIView
-
-public extension SettingsRootView {
-  func tableReload() {
-    reloadFavoriteButtonsRow()
-  }
-
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-
-    if let _ = window {
-      tableReload()
-    }
-  }
-}
-
-/// 设置首页卡片按钮: 图标在上、标题 + 一行小字说明在下, 点按时轻微变暗。
+/// 首页大卡: 线条图标在上, 标题 + 副标题在下, 大圆角白卡。
 private class SettingsHomeCardButton: UIControl {
   var onTap: (() -> Void)?
 
@@ -354,40 +352,39 @@ private class SettingsHomeCardButton: UIControl {
   private let titleLabel: UILabel = {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 17, weight: .semibold)
-    label.textColor = .label
+    label.font = .systemFont(ofSize: 17, weight: .medium)
+    label.textColor = SettingsAppearance.ink
     return label
   }()
 
   private let subtitleLabel: UILabel = {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 12)
-    label.textColor = .secondaryLabel
+    label.font = .systemFont(ofSize: 13)
+    label.textColor = SettingsAppearance.ink3
     label.numberOfLines = 2
     return label
   }()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    layer.cornerRadius = 20
+    layer.cornerRadius = 24
     clipsToBounds = true
-    backgroundColor = SettingsRootView.cardBackgroundColor
+    backgroundColor = SettingsAppearance.cardBackgroundColor
     let stack = UIStackView(arrangedSubviews: [iconImageView, titleLabel, subtitleLabel])
     stack.axis = .vertical
-    stack.spacing = 4
+    stack.spacing = 6
     stack.alignment = .leading
-    // 图标/文字本身不可交互, 关掉后触摸才能落到按钮自己身上。
     stack.isUserInteractionEnabled = false
     stack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(stack)
     NSLayoutConstraint.activate([
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: 14),
-      stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -12),
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-      iconImageView.heightAnchor.constraint(equalToConstant: 26),
-      iconImageView.widthAnchor.constraint(equalToConstant: 26),
+      stack.topAnchor.constraint(equalTo: topAnchor, constant: 20),
+      stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -18),
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+      iconImageView.heightAnchor.constraint(equalToConstant: 32),
+      iconImageView.widthAnchor.constraint(equalToConstant: 32),
     ])
     addTarget(self, action: #selector(tapped), for: .touchUpInside)
   }
@@ -409,8 +406,85 @@ private class SettingsHomeCardButton: UIControl {
 
   override var isHighlighted: Bool {
     didSet {
-      // 点按时轻微变暗 (用 systemFill, 深浅模式都看得出)。
-      backgroundColor = isHighlighted ? .systemFill : SettingsRootView.cardBackgroundColor
+      backgroundColor = isHighlighted
+        ? SettingsAppearance.pressedBackgroundColor
+        : SettingsAppearance.cardBackgroundColor
+    }
+  }
+}
+
+/// 首页快捷操作行: 图标 + 标题/副标题的整行白卡按钮。
+private class SettingsHomeActionButton: UIControl {
+  var onTap: (() -> Void)?
+
+  private let iconImageView: UIImageView = {
+    let imageView = UIImageView()
+    imageView.translatesAutoresizingMaskIntoConstraints = false
+    imageView.contentMode = .scaleAspectFit
+    imageView.tintColor = SettingsAppearance.ink
+    return imageView
+  }()
+
+  private let titleLabel: UILabel = {
+    let label = UILabel()
+    label.font = .systemFont(ofSize: 17, weight: .medium)
+    label.textColor = SettingsAppearance.ink
+    return label
+  }()
+
+  private let subtitleLabel: UILabel = {
+    let label = UILabel()
+    label.font = .systemFont(ofSize: 13)
+    label.textColor = SettingsAppearance.ink3
+    return label
+  }()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    layer.cornerRadius = 20
+    clipsToBounds = true
+    backgroundColor = SettingsAppearance.cardBackgroundColor
+
+    let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+    textStack.axis = .vertical
+    textStack.spacing = 2
+    let row = UIStackView(arrangedSubviews: [iconImageView, textStack])
+    row.axis = .horizontal
+    row.spacing = 14
+    row.alignment = .center
+    row.isUserInteractionEnabled = false
+    row.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(row)
+    NSLayoutConstraint.activate([
+      row.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+      row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+      row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+      row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
+      iconImageView.widthAnchor.constraint(equalToConstant: 24),
+      iconImageView.heightAnchor.constraint(equalToConstant: 24),
+    ])
+    addTarget(self, action: #selector(tapped), for: .touchUpInside)
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  func configure(icon: UIImage?, title: String, subtitle: String) {
+    iconImageView.image = icon?.withRenderingMode(.alwaysTemplate)
+    titleLabel.text = title
+    subtitleLabel.text = subtitle
+  }
+
+  @objc private func tapped() {
+    onTap?()
+  }
+
+  override var isHighlighted: Bool {
+    didSet {
+      backgroundColor = isHighlighted
+        ? SettingsAppearance.pressedBackgroundColor
+        : SettingsAppearance.cardBackgroundColor
     }
   }
 }

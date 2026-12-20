@@ -21,8 +21,10 @@ class KeyboardFeedbackRootView: NibLessView {
     tableView.dataSource = self
     tableView.allowsSelection = false
     tableView.rowHeight = UITableView.automaticDimension
-    tableView.estimatedRowHeight = 40
+    tableView.estimatedRowHeight = 56
     SettingsAppearance.apply(to: tableView)
+    tableView.sectionFooterHeight = UITableView.automaticDimension
+    tableView.estimatedSectionFooterHeight = 30
     return tableView
   }()
 
@@ -54,7 +56,8 @@ class KeyboardFeedbackRootView: NibLessView {
 
 extension KeyboardFeedbackRootView: UITableViewDataSource, UITableViewDelegate {
   func numberOfSections(in tableView: UITableView) -> Int {
-    3
+    // 按键音 + 震动。26 键位气泡已移到打字与拼音页, 这里不重复。
+    2
   }
 
   func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -76,23 +79,13 @@ extension KeyboardFeedbackRootView: UITableViewDataSource, UITableViewDelegate {
     if indexPath.section == 1 {
       return HapticFeedbackTableViewCell(keyboardFeedbackViewModel: keyboardFeedbackViewModel)
     }
-    // 按键气泡 (与键盘设置页同一配置键, 这里是按键效果页的入口)。
-    // 注意: 按键音没有音量设置项 (Hamster 只有开/关), 不造假滑块。
-    let cell = ToggleTableViewCell(style: .default, reuseIdentifier: ToggleTableViewCell.identifier)
-    cell.settingItem = .init(
-      text: "显示按键气泡",
-      toggleValue: { [unowned self] in keyboardFeedbackViewModel.displayButtonBubbles },
-      toggleHandled: { [unowned self] in
-        keyboardFeedbackViewModel.displayButtonBubbles = $0
-      }
-    )
-    return cell
+    return UITableViewCell()
   }
 
-  func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+  func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
     if section == 1 {
-      return "开启震动需要为键盘开启“完全访问权限”"
+      return SettingsAppearance.footerView(text: "开启震动需要为键盘开启“完全访问权限”")
     }
-    return ""
+    return nil
   }
 }

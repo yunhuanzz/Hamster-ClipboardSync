@@ -20,21 +20,19 @@ public class PullDownMenuCell: NibLessTableViewCell {
     return state
   }
 
-  lazy var titleLabel: UILabel = {
-    let label = UILabel(frame: .zero)
-    label.font = SettingsAppearance.rowTitleFont
-    label.translatesAutoresizingMaskIntoConstraints = false
-    label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-    label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-    return label
+  lazy var titleView: SettingRowTitleView = {
+    let view = SettingRowTitleView()
+    view.translatesAutoresizingMaskIntoConstraints = false
+    return view
   }()
 
   lazy var valueButton: UIButton = {
     let valueButton = UIButton(type: .custom)
-    valueButton.setTitleColor(.secondaryLabel, for: .normal)
+    valueButton.setTitleColor(SettingsAppearance.ink4, for: .normal)
+    valueButton.titleLabel?.font = SettingsAppearance.rowSecondaryFont
     valueButton.contentHorizontalAlignment = .trailing
     valueButton.translatesAutoresizingMaskIntoConstraints = false
-    valueButton.tintColor = .secondaryLabel
+    valueButton.tintColor = SettingsAppearance.ink4
 
     valueButton.configuration = UIButton.Configuration.plain()
     valueButton.configuration?.image = UIImage(systemName: "chevron.down")
@@ -48,36 +46,42 @@ public class PullDownMenuCell: NibLessTableViewCell {
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
 
-    // 下拉行点按弹出菜单, 不显示选中高亮 (扁平化, round 16 item 3)。
+    // 下拉行点按弹出菜单, 不显示选中高亮。
     selectionStyle = .none
+    applyQiziSettingsCellStyle()
     setupContentView()
   }
 
   func setupContentView() {
-    contentView.addSubview(titleLabel)
+    contentView.addSubview(titleView)
     contentView.addSubview(valueButton)
 
     NSLayoutConstraint.activate([
-      titleLabel.topAnchor.constraint(equalToSystemSpacingBelow: contentView.topAnchor, multiplier: 1),
-      contentView.bottomAnchor.constraint(equalToSystemSpacingBelow: titleLabel.bottomAnchor, multiplier: 1),
-      titleLabel.leadingAnchor.constraint(equalToSystemSpacingAfter: contentView.leadingAnchor, multiplier: 2),
+      titleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+      contentView.bottomAnchor.constraint(equalTo: titleView.bottomAnchor, constant: 12),
+      titleView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
 
       valueButton.topAnchor.constraint(equalToSystemSpacingBelow: contentView.topAnchor, multiplier: 1),
       contentView.bottomAnchor.constraint(equalToSystemSpacingBelow: valueButton.bottomAnchor, multiplier: 1),
-      valueButton.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
-      contentView.trailingAnchor.constraint(equalToSystemSpacingAfter: valueButton.trailingAnchor, multiplier: 1),
+      valueButton.leadingAnchor.constraint(greaterThanOrEqualTo: titleView.trailingAnchor, constant: 12),
+      contentView.trailingAnchor.constraint(equalTo: valueButton.trailingAnchor, constant: 20),
 
     ])
   }
 
   func updateWithSettingItem(_ item: SettingItemModel) {
-    guard settingItem != item else { return }
     self.settingItem = item
     setNeedsUpdateConfiguration()
   }
 
   override public func updateConfiguration(using state: UICellConfigurationState) {
-    titleLabel.text = state.settingItemModel?.text
+    if let item = state.settingItemModel {
+      titleView.configure(
+        icon: item.icon,
+        iconTintColor: item.iconBackgroundColor,
+        title: item.text,
+        subtitle: item.secondaryText)
+    }
     valueButton.setTitle(state.settingItemModel?.textValue?(), for: .normal)
     if let actions = state.settingItemModel?.pullDownMenuActionsBuilder?() {
       valueButton.menu = UIMenu(title: "", children: actions)

@@ -142,6 +142,13 @@ public extension KeyboardButton {
         if let actionHandler = actionHandler as? StandardKeyboardActionHandler, !actionHandler.isSpaceDragGestureActive {
           // 获取划动方向
           if let direction = SwipeDirection.direction(distanceX: distanceX, distanceY: distanceY, tangentThreshold: tangentThreshold) {
+            // 栖字设置关掉上划快捷输入: 上划不触发 (含空格上划 0、
+            // 回退上划清空, 它们都走这条路); 下滑/左滑/右滑不受影响。
+            // 与下面上滑距离未达标同款处理: 不设置 handle 直接返回,
+            // 等识别窗口过后走 dragAction (空格拖动移光标等照常)。
+            if direction == .up, !keyboardContext.enableSwipeUpQuickInput {
+              return
+            }
             // 上滑另有更大的距离要求 (热修复 2026-11-24): 只看向上分量,
             // 必须划满 swipeUpDistanceThreshold (默认 48pt, 约 0.85 个
             // 键高) 才算上滑; 点按抬手的轻微上飘不再误触。没划满时不设置

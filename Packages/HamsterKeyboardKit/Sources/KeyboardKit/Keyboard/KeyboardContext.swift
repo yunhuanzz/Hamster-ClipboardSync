@@ -421,9 +421,18 @@ public class KeyboardContext: ObservableObject {
     hamsterConfiguration?.keyboard?.symbolsOfGridOfNumericKeyboard ?? []
   }
 
-  /// 中文九宫格符号
+  /// 中文九宫格符号 (左侧标点边栏)。
+  /// 显示前按标点样式转换 (栖字设置): english 时 ，。？！、；：
+  /// 显示为 ,.?!\\;:; chinese 时反向转换。边栏点选直接上屏显示的
+  /// 字符串 (见 ChineseNineGridKeyboard.didSelectItemAt), 所以这里
+  /// 转换显示即转换上屏, 配置里存的原值不动。
   var symbolsOfChineseNineGridKeyboard: [String] {
-    hamsterConfiguration?.keyboard?.symbolsOfChineseNineGridKeyboard ?? []
+    // 转换后去重 (保序): 配置里同时存了 ，和 , 时 english 下都会变
+    // 成 ,, 边栏是 diffable snapshot, 重复 identifier 会崩。
+    var seen = Set<String>()
+    return (hamsterConfiguration?.keyboard?.symbolsOfChineseNineGridKeyboard ?? [])
+      .map { punctuationStyledSymbol($0) }
+      .filter { seen.insert($0).inserted }
   }
 
   /// 工具栏高度
@@ -618,6 +627,58 @@ public class KeyboardContext: ObservableObject {
 
   var enableButtonUnderBorder: Bool {
     hamsterConfiguration?.keyboard?.enableButtonUnderBorder ?? false // 栖字 v4 默认扁平
+  }
+
+  /// 显示表情按键 (栖字设置: 键盘页, 默认显示)。
+  /// 关掉后九宫格右列第三行留空位 (.none)、26 键底行去掉表情键。
+  var displayEmojiButton: Bool {
+    hamsterConfiguration?.keyboard?.displayEmojiButton ?? true
+  }
+
+  /// 上划快捷输入 (栖字设置: 键盘页, 默认开)。
+  /// 关掉后上划不触发 (含空格上划 0、回退上划清空), 角标也不显示;
+  /// 下滑/左滑/右滑不受影响。
+  var enableSwipeUpQuickInput: Bool {
+    hamsterConfiguration?.keyboard?.enableSwipeUpQuickInput ?? true
+  }
+
+  /// 标点样式 (栖字设置: 键盘页): "chinese" 中文标点 (默认) /
+  /// "english" 英文标点。配置里写了别的值时按 chinese 处理
+  /// (只有精确等于 "english" 才算英文, 见 isEnglishPunctuationStyle)。
+  var punctuationStyle: String {
+    hamsterConfiguration?.keyboard?.punctuationStyle ?? "chinese"
+  }
+
+  var isEnglishPunctuationStyle: Bool {
+    punctuationStyle == "english"
+  }
+
+  /// 中英文之间自动加空格 (栖字设置: 键盘页, 默认关)。
+  var autoSpaceBetweenChineseAndEnglish: Bool {
+    hamsterConfiguration?.keyboard?.autoSpaceBetweenChineseAndEnglish ?? false
+  }
+
+  /// 中文与数字之间自动加空格 (栖字设置: 键盘页, 默认关)。
+  var autoSpaceBetweenChineseAndNumber: Bool {
+    hamsterConfiguration?.keyboard?.autoSpaceBetweenChineseAndNumber ?? false
+  }
+
+  /// 中英文标点对照 (栖字标点样式): 只映射这 7 对已知标点,
+  /// 其余符号 (… ~ ' 等) 原样保留。
+  private static let chineseToEnglishPunctuation: [String: String] = [
+    "，": ",", "。": ".", "？": "?", "！": "!",
+    "、": "\\", "；": ";", "：": ":",
+  ]
+
+  /// 按当前标点样式转换单个符号: english 时中文标点换英文,
+  /// chinese 时反过来 (配置里存的是英文标点也换回中文)。
+  /// 多字符符号与不在对照表里的符号原样返回。
+  func punctuationStyledSymbol(_ symbol: String) -> String {
+    guard symbol.count == 1 else { return symbol }
+    if isEnglishPunctuationStyle {
+      return Self.chineseToEnglishPunctuation[symbol] ?? symbol
+    }
+    return Self.chineseToEnglishPunctuation.first(where: { $0.value == symbol })?.key ?? symbol
   }
 }
 

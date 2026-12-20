@@ -23,16 +23,16 @@ protocol SubViewControllerFactory {
   func makeRimeViewController() -> RimeViewController
   func makeCommonPhrasesViewController() -> CommonPhrasesViewController
   func makeCustomPhrasesViewController() -> CustomPhrasesViewController
-  /// 键盘管理页 (复用键盘布局页: 九宫格/全键盘选择)
-  func makeKeyboardLayoutViewController() -> KeyboardLayoutViewController
   /// 布局和显示页
   func makeLayoutDisplayViewController() -> LayoutDisplayViewController
-  /// 跨设备粘贴传送页 (剪贴板同步设置)
+  /// 剪贴板与跨设备页 (剪贴板同步设置)
   func makeClipboardSyncSettingsViewController() -> ClipboardSyncSettingsViewController
-  /// 定制工具栏页 (复用候选栏设置页)
+  /// 定制工具栏页 (菜单按钮 + 工具镜像)
   func makeToolbarSettingsViewController() -> ToolbarSettingsViewController
-  /// 更多设置页 (首页卡片之外的其余设置)
-  func makeMoreSettingsViewController() -> MoreSettingsViewController
+  /// 词库与常用语枢纽页
+  func makePhrasesHubViewController() -> PhrasesHubViewController
+  /// 备份与同步枢纽页
+  func makeBackupHubViewController() -> BackupHubViewController
 }
 
 open class MainViewController: UISplitViewController {
@@ -76,23 +76,21 @@ open class MainViewController: UISplitViewController {
   private lazy var customPhrasesViewController: CustomPhrasesViewController
     = subViewControllerFactory.makeCustomPhrasesViewController()
 
-  /// 键盘管理页 (复用键盘布局页)
-  private lazy var keyboardManagementViewController: KeyboardLayoutViewController
-    = subViewControllerFactory.makeKeyboardLayoutViewController()
-
   private lazy var layoutDisplayViewController: LayoutDisplayViewController
     = subViewControllerFactory.makeLayoutDisplayViewController()
 
   private lazy var clipboardSyncSettingsViewController: ClipboardSyncSettingsViewController
     = subViewControllerFactory.makeClipboardSyncSettingsViewController()
 
-  /// 定制工具栏页 (复用候选栏设置页)
+  /// 定制工具栏页 (菜单按钮 + 工具镜像)
   private lazy var toolbarSettingsViewController: ToolbarSettingsViewController
     = subViewControllerFactory.makeToolbarSettingsViewController()
 
-  /// 更多设置页 (首页卡片之外的其余设置)
-  private lazy var moreSettingsViewController: MoreSettingsViewController
-    = subViewControllerFactory.makeMoreSettingsViewController()
+  private lazy var phrasesHubViewController: PhrasesHubViewController
+    = subViewControllerFactory.makePhrasesHubViewController()
+
+  private lazy var backupHubViewController: BackupHubViewController
+    = subViewControllerFactory.makeBackupHubViewController()
 
   private lazy var primaryNavigationViewController: UINavigationController = {
     let vc = UINavigationController(rootViewController: settingsViewController)
@@ -199,16 +197,16 @@ extension MainViewController {
       presentCommonPhrasesViewController()
     case .customPhrases:
       presentCustomPhrasesViewController()
-    case .keyboardManagement:
-      presentKeyboardManagementViewController()
+    case .phrases:
+      presentPhrasesHubViewController()
     case .layoutDisplay:
       presentLayoutDisplayViewController()
     case .clipboardSync:
       presentClipboardSyncSettingsViewController()
     case .toolbarSettings:
       presentToolbarSettingsViewController()
-    case .more:
-      presentMoreSettingsViewController()
+    case .backupHub:
+      presentBackupHubViewController()
     case .main:
       presentMainViewController()
     default:
@@ -268,8 +266,8 @@ extension MainViewController {
     presentViewController(customPhrasesViewController)
   }
 
-  func presentKeyboardManagementViewController() {
-    presentViewController(keyboardManagementViewController)
+  func presentPhrasesHubViewController() {
+    presentViewController(phrasesHubViewController)
   }
 
   func presentLayoutDisplayViewController() {
@@ -284,16 +282,16 @@ extension MainViewController {
     presentViewController(toolbarSettingsViewController)
   }
 
-  func presentMoreSettingsViewController() {
-    presentViewController(moreSettingsViewController)
+  func presentBackupHubViewController() {
+    presentViewController(backupHubViewController)
   }
 
   private func presentViewController(_ vc: UIViewController) {
     if isCollapsed {
       // iPhone (单列): 把目标页压到当前页上面, 不要先 popToRoot。
-      // 之前每次导航都先 popToRoot 再 push, 从“更多”点进子设置时,
-      // 更多页先被弹出 (闪回主设置页), 子设置压在主设置上面,
-      // 返回就直接回主设置、跳过了更多 (第 8 轮)。
+      // 之前每次导航都先 popToRoot 再 push, 从枢纽页点进子设置时,
+      // 枢纽页先被弹出 (闪回主设置页), 子设置压在主设置上面,
+      // 返回就直接回主设置、跳过了枢纽页 (第 8 轮)。
       // 各子页都是懒加载单例: 同一个实例已在栈里时不能再 push
       // (UIKit 会抛异常), 这种情况才 pop 回它; 不在栈里就直接 push。
       if primaryNavigationViewController.viewControllers.contains(vc) {

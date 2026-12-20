@@ -18,12 +18,13 @@ class KeyboardColorRootView: NibLessView {
   lazy var label: UILabel = {
     let label = UILabel(frame: .zero)
     label.text = "启用配色"
-    label.font = UIFont.preferredFont(forTextStyle: .headline)
+    label.font = SettingsAppearance.rowTitleFont
+    label.textColor = SettingsAppearance.ink
     return label
   }()
 
-  lazy var toggle: UISwitch = {
-    let toggle = UISwitch(frame: .zero)
+  lazy var toggle: QiziToggle = {
+    let toggle = QiziToggle(frame: .zero)
     toggle.addTarget(
       self,
       action: #selector(colorSchemaEnableHandled(_:)),
@@ -41,16 +42,14 @@ class KeyboardColorRootView: NibLessView {
     return stack
   }()
 
-  lazy var segmentedControl: UISegmentedControl = {
-    let segmentedControl = UISegmentedControl(items: ["系统浅色模式", "系统深色模式"])
+  lazy var segmentedControl: QiziSegmentedControl = {
+    let segmentedControl = QiziSegmentedControl(titles: ["系统浅色模式", "系统深色模式"])
     segmentedControl.translatesAutoresizingMaskIntoConstraints = false
     segmentedControl.isHidden = !keyboardColorViewModel.enableColorSchema
-    segmentedControl.selectedSegmentIndex = 0
     segmentedControl.addTarget(
       keyboardColorViewModel,
       action: #selector(keyboardColorViewModel.segmentChangeAction(sender:)),
       for: .valueChanged)
-    SettingsAppearance.tint(segmentedControl)
     return segmentedControl
   }()
 
@@ -66,15 +65,17 @@ class KeyboardColorRootView: NibLessView {
     tableView.estimatedSectionFooterHeight = 8
     tableView.estimatedSectionHeaderHeight = 8
     tableView.backgroundColor = SettingsAppearance.pageBackgroundColor
+    tableView.separatorColor = SettingsAppearance.hairline
+    tableView.tintColor = SettingsAppearance.ink
     return tableView
   }()
 
   var currentStyle: UIUserInterfaceStyle {
-    segmentedControl.selectedSegmentIndex == 0 ? .light : .dark
+    segmentedControl.selectedIndex == 0 ? .light : .dark
   }
 
   var hasLightColorScheme: Bool {
-    segmentedControl.selectedSegmentIndex == 0
+    segmentedControl.selectedIndex == 0
   }
 
   // MARK: methods
@@ -96,13 +97,14 @@ class KeyboardColorRootView: NibLessView {
     addSubview(tableView)
 
     NSLayoutConstraint.activate([
-      enableColorSchemaView.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
-      enableColorSchemaView.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
-      enableColorSchemaView.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
+      enableColorSchemaView.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 16),
+      enableColorSchemaView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+      enableColorSchemaView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
 
-      segmentedControl.topAnchor.constraint(equalToSystemSpacingBelow: enableColorSchemaView.bottomAnchor, multiplier: 1),
-      segmentedControl.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
-      segmentedControl.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
+      segmentedControl.topAnchor.constraint(equalTo: enableColorSchemaView.bottomAnchor, constant: 16),
+      segmentedControl.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+      segmentedControl.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+      segmentedControl.heightAnchor.constraint(equalToConstant: 36),
 
       tableView.topAnchor.constraint(equalToSystemSpacingBelow: segmentedControl.bottomAnchor, multiplier: 1),
       tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -140,7 +142,7 @@ class KeyboardColorRootView: NibLessView {
     }
   }
 
-  @objc func colorSchemaEnableHandled(_ sender: UISwitch) {
+  @objc func colorSchemaEnableHandled(_ sender: QiziToggle) {
     keyboardColorViewModel.enableColorSchema = sender.isOn
     tableView.isHidden = !sender.isOn
     segmentedControl.isHidden = !sender.isOn

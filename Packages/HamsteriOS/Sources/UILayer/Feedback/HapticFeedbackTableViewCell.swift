@@ -41,15 +41,15 @@ class HapticFeedbackTableViewCell: NibLessTableViewCell {
   lazy var label: UILabel = {
     let label = UILabel(frame: .zero)
     label.text = "按键震动"
+    label.font = SettingsAppearance.rowTitleFont
+    label.textColor = SettingsAppearance.ink
     label.setContentHuggingPriority(.defaultLow, for: .horizontal)
     return label
   }()
 
-  lazy var switchView: UISwitch = {
-    let switchView = UISwitch(frame: .zero)
-    switchView.isOn = keyboardFeedbackViewModel.enableHapticFeedback
-    // 扁平化强调色: 微信绿 (round 16 item 3)。
-    switchView.onTintColor = SettingsAppearance.weChatGreen
+  lazy var switchView: QiziToggle = {
+    let switchView = QiziToggle(frame: .zero)
+    switchView.setOn(keyboardFeedbackViewModel.enableHapticFeedback, animated: false)
     switchView.addTarget(
       keyboardFeedbackViewModel,
       action: #selector(keyboardFeedbackViewModel.toggleAction),
@@ -70,8 +70,8 @@ class HapticFeedbackTableViewCell: NibLessTableViewCell {
   private lazy var secondaryRowView: StepSlider = {
     let slider = StepSlider(frame: CGRect(x: 0, y: 0, width: contentView.bounds.width, height: 61))
     slider.translatesAutoresizingMaskIntoConstraints = false
-    // 强度滑块改微信绿 (round 16 item 3): 轨道绿、滑块绿, 未走完轨道浅灰。
-    slider.tintColor = SettingsAppearance.weChatGreen
+    // 强度滑块: 墨色轨道/滑块, 未走完轨道浅灰。
+    slider.tintColor = SettingsAppearance.ink
     slider.maxCount = UInt(HapticIntensity.allCases.count)
     slider.index = UInt(keyboardFeedbackViewModel.hapticFeedbackIntensity)
     slider.trackHeight = 1
@@ -79,9 +79,9 @@ class HapticFeedbackTableViewCell: NibLessTableViewCell {
     slider.dotsInteractionEnable = true
     slider.sliderCircleRadius = 12.5
     // slider.sliderCircleImage = UIImage(systemName: "")
-    slider.trackColor = .systemFill
-    slider.labelColor = .label
-    slider.sliderCircleColor = SettingsAppearance.weChatGreen
+    slider.trackColor = SettingsAppearance.capsuleBackgroundColor
+    slider.labelColor = SettingsAppearance.ink2
+    slider.sliderCircleColor = SettingsAppearance.ink
     slider.labelOffset = 20
     slider.adjustLabel = true
     slider.enableHapticFeedback = true
@@ -105,6 +105,8 @@ class HapticFeedbackTableViewCell: NibLessTableViewCell {
 
     super.init(style: .default, reuseIdentifier: Self.identifier)
 
+    selectionStyle = .none
+    applyQiziSettingsCellStyle()
     setupView()
   }
 

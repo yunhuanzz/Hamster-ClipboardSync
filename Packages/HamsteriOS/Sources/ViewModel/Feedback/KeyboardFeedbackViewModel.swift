@@ -76,7 +76,7 @@ public class KeyboardFeedbackViewModel {
     }
   }
 
-  @objc func toggleAction(_ sender: UISwitch) {
+  @objc func toggleAction(_ sender: QiziToggle) {
     enableHapticFeedback = sender.isOn
     hapticFeedbackStateSubject.send(sender.isOn)
   }

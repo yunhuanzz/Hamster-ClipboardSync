@@ -25,7 +25,9 @@ class BackupRootView: NibLessView {
   let tableView: UITableView = {
     let tableView = UITableView(frame: .zero, style: .insetGrouped)
     tableView.register(FinderViewCell.self, forCellReuseIdentifier: FinderViewCell.identifier)
-    tableView.backgroundColor = SettingsAppearance.pageBackgroundColor
+    SettingsAppearance.apply(to: tableView)
+    tableView.sectionFooterHeight = UITableView.automaticDimension
+    tableView.estimatedSectionFooterHeight = 30
     return tableView
   }()
 
@@ -72,12 +74,12 @@ extension BackupRootView: UITableViewDelegate {
         completion(true)
       }
     }
-    restoreAction.backgroundColor = .systemYellow
+    restoreAction.backgroundColor = SettingsAppearance.ink
 
     let editAction = UIContextualAction(style: .normal, title: "修改名称") { [unowned self] _, _, _ in
       backupViewModel.backupSwipeAction = .rename
     }
-    editAction.backgroundColor = .systemBlue
+    editAction.backgroundColor = SettingsAppearance.ink3
     return UISwipeActionsConfiguration(actions: [editAction, restoreAction, deleteAction])
   }
 }
@@ -109,9 +111,9 @@ extension BackupRootView: UITableViewDataSource {
     return cell
   }
 
-  func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+  func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
     if section == 0 {
-      return Self.backupRemark
+      return SettingsAppearance.footerView(text: Self.backupRemark)
     }
     return nil
   }

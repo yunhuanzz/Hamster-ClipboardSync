@@ -24,32 +24,37 @@ public class AppleCloudViewModel: ObservableObject {
     }
   }
 
-  lazy var settings: [SettingItemModel] = [
+  /// iCloud 页: 开关 + 拷贝动作。正则是过滤表达式文本框已删
+  /// (普通用户改错即同步失效; 配置键 general.regexOnCopyFile 保留,
+  /// 拷贝时仍按已存的表达式过滤)。
+  lazy var settings: [SettingSectionModel] = [
     .init(
-      text: "iCloud",
-      type: .toggle,
-      toggleValue: { [unowned self] in settingsViewModel.enableAppleCloud },
-      toggleHandled: { [unowned self] in
-        settingsViewModel.enableAppleCloud = $0
-      }
+      footer: "可选功能, 默认关闭。启用后,「重新部署」会复制 iCloud 中栖字 RIME 文件夹下全部文件, 差异文件会被覆盖。打字与词库本身全本地, 不开也不影响使用。",
+      items: [
+        .init(
+          text: "iCloud同步",
+          type: .toggle,
+          toggleValue: { [unowned self] in settingsViewModel.enableAppleCloud },
+          toggleHandled: { [unowned self] in
+            settingsViewModel.enableAppleCloud = $0
+          }
+        ),
+      ]
     ),
     .init(
-      text: "拷贝应用文件至iCloud",
-      type: .button,
-      buttonAction: { [unowned self] in
-        Task {
-          await copyFileToiCloud()
-        }
-      }
+      footer: "把应用文件全量拷贝到 iCloud (按已存的过滤表达式排除学习词库等文件)。",
+      items: [
+        .init(
+          text: "拷贝应用文件至iCloud",
+          type: .button,
+          buttonAction: { [unowned self] in
+            Task {
+              await copyFileToiCloud()
+            }
+          }
+        ),
+      ]
     ),
-    .init(
-      //      icon: UIImage(systemName: "square.and.pencil"),
-      text: "正则过滤",
-      textValue: { [unowned self] in regexOnCopyFile },
-      textHandled: { [unowned self] in
-        regexOnCopyFile = $0
-      }
-    )
   ]
 
   init(settingsViewModel: SettingsViewModel) {

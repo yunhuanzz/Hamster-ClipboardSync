@@ -135,7 +135,12 @@ private class SymbolsVerticalListView: UICollectionView {
     let layout = UICollectionViewCompositionalLayout(sectionProvider: { _, layoutEnvironment in
       var configuration = UICollectionLayoutListConfiguration(appearance: .plain)
       configuration.backgroundColor = .clear
-      configuration.separatorConfiguration.color = .secondarySystemFill
+      // 分隔线用发丝线档 (与 QiziTheme.hairline 同强度), 不用系统填充色
+      configuration.separatorConfiguration.color = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+          ? UIColor(red: 1, green: 1, blue: 1, alpha: 0.07)
+          : UIColor(red: 26 / 255, green: 26 / 255, blue: 28 / 255, alpha: 0.08)
+      }
       let section = NSCollectionLayoutSection.list(using: configuration, layoutEnvironment: layoutEnvironment)
       section.contentInsets = .zero
       section.interGroupSpacing = .zero
@@ -150,8 +155,10 @@ private class SymbolsVerticalListView: UICollectionView {
 
     setupAppearance()
 
-    // 圆角样式
+    // 圆角与键帽一致 (连续圆角), 裁掉格子底色溢出
     self.layer.cornerRadius = style.cornerRadius
+    self.layer.cornerCurve = .continuous
+    self.clipsToBounds = true
   }
 
   @available(*, unavailable)
@@ -171,6 +178,7 @@ private class SymbolsVerticalListView: UICollectionView {
 
   func setStyle(_ style: NonStandardKeyboardStyle) {
     self.style = style
+    self.layer.cornerRadius = style.cornerRadius
 
     setupAppearance()
   }

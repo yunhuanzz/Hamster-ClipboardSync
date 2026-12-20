@@ -18,7 +18,7 @@ public enum SettingsSubView: String {
   /// 文件管理页面
   case finder
   
-  /// 键盘设置页面
+  /// 打字与拼音枢纽页 (键盘布局/符号/数字/输入方案)
   case keyboardSettings
   
   /// 键盘配色页面
@@ -42,20 +42,20 @@ public enum SettingsSubView: String {
   /// 我的词组页面
   case customPhrases
 
-  /// 键盘管理页面 (九宫格/全键盘选择)
-  case keyboardManagement
+  /// 词库与常用语枢纽页 (我的词组 + 常用语)
+  case phrases
 
-  /// 布局和显示页面 (候选字大小、拼音显示位置、数字输入方式等)
+  /// 布局和显示页面 (候选栏外观、拼音显示位置、键盘配色等)
   case layoutDisplay
 
-  /// 跨设备粘贴传送页面 (剪贴板同步设置)
+  /// 剪贴板与跨设备页面 (剪贴板同步设置)
   case clipboardSync
 
-  /// 定制工具栏页面 (候选栏设置)
+  /// 定制工具栏页面 (菜单按钮 + 工具镜像)
   case toolbarSettings
 
-  /// 更多设置页面 (首页卡片之外的其余设置, 原有列表)
-  case more
+  /// 备份与同步枢纽页 (软件备份/iCloud/Wi-Fi上传/文件管理/RIME)
+  case backupHub
 
   /// 关于页面
   case about

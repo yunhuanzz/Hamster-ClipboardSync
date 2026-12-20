@@ -52,6 +52,10 @@ class SpaceContentView: NibLessView {
       if keyboardContext.showCurrentInputSchemaNameForSpaceButton, let text = rimeContext.currentSchema?.schemaName {
         spaceText = text
       }
+      // 配置没写空格键文字时默认显示「空格」(参考截图), 不再空白。
+      if spaceText.isEmpty {
+        spaceText = "空格"
+      }
     }
 
     // 数字键盘不显示

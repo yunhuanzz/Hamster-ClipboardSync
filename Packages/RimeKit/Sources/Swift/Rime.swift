@@ -206,6 +206,16 @@ public class Rime {
     rimeAPI.setOption(session, andOption: Self.asciiModeKey, andValue: value)
   }
 
+  public func isAsciiPunct() -> Bool {
+    return rimeAPI.getOption(session, andOption: Self.asciiPunctKey)
+  }
+
+  /// 英文标点开关 (ascii_punct, 栖字标点样式 english 时开):
+  /// 引擎把 ，。？！ 等映射成英文标点。与 asciiMode 同款 setOption。
+  public func asciiPunct(_ value: Bool) {
+    rimeAPI.setOption(session, andOption: Self.asciiPunctKey, andValue: value)
+  }
+
   public func getCandidate(index: Int, count: Int) -> [IRimeCandidate] {
     rimeAPI.getCandidateWith(Int32(index), andCount: Int32(count), andSession: session) ?? []
   }
@@ -323,5 +333,6 @@ public class Rime {
 
 extension Rime {
   private static let asciiModeKey = "ascii_mode"
+  private static let asciiPunctKey = "ascii_punct"
   private static let simplifiedChineseKey = "simplification"
 }

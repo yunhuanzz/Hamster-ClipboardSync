@@ -27,7 +27,7 @@ public class UploadInputSchemaViewController: NibLessViewController {
 
 public extension UploadInputSchemaViewController {
   override func loadView() {
-    title = "输入方案上传"
+    title = "Wi-Fi上传方案"
     view = UploadInputSchemaRootView(uploadInputSchemaViewModel: viewModel)
   }
 

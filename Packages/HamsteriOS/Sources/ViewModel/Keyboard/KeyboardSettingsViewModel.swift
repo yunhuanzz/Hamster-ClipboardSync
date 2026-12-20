@@ -13,12 +13,20 @@ import ProgressHUD
 import UIKit
 
 public enum KeyboardSettingsSubView {
-  case toolbar
   case numberNineGrid
   case symbols
   case symbolKeyboard
   case keyboardLayout
-  case space
+  /// 长按空格键 (灵敏度 + 长按触发时长)。
+  case spaceLongPress
+  /// 模糊拼音 (8 组开关 + 重新部署)。
+  case fuzzyPinyin
+  /// 符号配置 (9 键左侧符号列编辑)。
+  case symbolConfig
+  /// 26 键按键设置 (原键盘布局列表左滑入口)。
+  case chinese26Keys
+  /// 预览键盘 (试打输入框)。
+  case keyboardPreview
 }
 
 public enum NumberNineGridTabView {
@@ -43,6 +51,77 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     set {
       HamsterAppDependencyContainer.shared.configuration.keyboard?.displayButtonBubbles = newValue
       HamsterAppDependencyContainer.shared.applicationConfiguration.keyboard?.displayButtonBubbles = newValue
+    }
+  }
+
+  // MARK: - 打字与拼音新键 (键盘侧接线见 KeyboardConfiguration 同名字段)
+
+  /// 显示表情按钮 (默认开)。
+  public var displayEmojiButton: Bool {
+    get {
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.displayEmojiButton ?? true
+    }
+    set {
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.displayEmojiButton = newValue
+      HamsterAppDependencyContainer.shared.applicationConfiguration.keyboard?.displayEmojiButton = newValue
+    }
+  }
+
+  /// 上拨快捷输入 (默认开): 向上轻扫按键快速输入数字或符号。
+  public var enableSwipeUpQuickInput: Bool {
+    get {
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.enableSwipeUpQuickInput ?? true
+    }
+    set {
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.enableSwipeUpQuickInput = newValue
+      HamsterAppDependencyContainer.shared.applicationConfiguration.keyboard?.enableSwipeUpQuickInput = newValue
+    }
+  }
+
+  /// 标点样式: "chinese" 中文标点 / "english" 英文标点 (默认中文)。
+  public var punctuationStyle: String {
+    get {
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.punctuationStyle ?? "chinese"
+    }
+    set {
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.punctuationStyle = newValue
+      HamsterAppDependencyContainer.shared.applicationConfiguration.keyboard?.punctuationStyle = newValue
+    }
+  }
+
+  /// 中文与英文间自动添加空格 (默认关)。
+  public var autoSpaceBetweenChineseAndEnglish: Bool {
+    get {
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.autoSpaceBetweenChineseAndEnglish ?? false
+    }
+    set {
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.autoSpaceBetweenChineseAndEnglish = newValue
+      HamsterAppDependencyContainer.shared.applicationConfiguration.keyboard?.autoSpaceBetweenChineseAndEnglish = newValue
+    }
+  }
+
+  /// 中文与数字间自动添加空格 (默认关)。
+  public var autoSpaceBetweenChineseAndNumber: Bool {
+    get {
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.autoSpaceBetweenChineseAndNumber ?? false
+    }
+    set {
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.autoSpaceBetweenChineseAndNumber = newValue
+      HamsterAppDependencyContainer.shared.applicationConfiguration.keyboard?.autoSpaceBetweenChineseAndNumber = newValue
+    }
+  }
+
+  /// 长按触发时长 (毫秒, 250-600): 写 swipe.longPressDelay (秒)。
+  /// 配置里没写时按 hamster.yaml 的 0.3 秒显示。
+  public var spaceLongPressDelayMs: Int {
+    get {
+      let seconds = HamsterAppDependencyContainer.shared.configuration.swipe?.longPressDelay ?? 0.3
+      return min(600, max(250, Int((seconds * 1000).rounded())))
+    }
+    set {
+      let seconds = Double(min(600, max(250, newValue))) / 1000
+      HamsterAppDependencyContainer.shared.configuration.swipe?.longPressDelay = seconds
+      HamsterAppDependencyContainer.shared.applicationConfiguration.swipe?.longPressDelay = seconds
     }
   }
 
@@ -554,6 +633,9 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     }
     set {
       guard let keyboardType = newValue else { return }
+      // App 内勾选主键盘必须生效: 清掉键盘内菜单切换留下的
+      // UserDefaults 覆盖值 (启动时它优先于配置, 不清则勾选静默失效)。
+      UserDefaults.hamster.chinesePrimaryKeyboardIsNineGrid = nil
       if case .custom(let named, _) = keyboardType {
         if !named.isEmpty {
           HamsterAppDependencyContainer.shared.configuration.keyboard?.useKeyboardType = keyboardType.yamlString
@@ -569,13 +651,12 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
   /// 键盘布局用户选择设置键盘类型
   public var settingsKeyboardType: KeyboardType? = nil
 
-  /// 键盘类型
+  /// 键盘布局列表只列内置拼音布局: 导入的自定义布局不再出现在 UI 里, 底层配置原样保留。
   public var keyboardLayoutList: [KeyboardType] {
-    let list: [KeyboardType] = [
+    [
+      .chineseNineGrid,
       .chinese(.lowercased),
-      .chineseNineGrid
     ]
-    return list + (HamsterAppDependencyContainer.shared.configuration.keyboards ?? []).map { $0.type }
   }
 
   // MARK: - 每布局词库 (第 10 轮第 7 条, 九宫格页用)
@@ -701,231 +782,431 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     chineseStanderSystemKeyboardSwipeListReloadSubject.eraseToAnyPublisher()
   }
 
-  /// 中文 26 键设置页重新加载 (换词库后刷新下拉行的显示值;
-  /// PullDownMenuCell 同一个 item 不会自己重读 textValue)。
-  public var reloadChineseStandardKeyboardSettingsSubject = PassthroughSubject<Bool, Never>()
-  public var reloadChineseStandardKeyboardSettingsPublished: AnyPublisher<Bool, Never> {
-    reloadChineseStandardKeyboardSettingsSubject.eraseToAnyPublisher()
+  /// 设置列表重新加载信号: 折叠显隐变化 (空格两侧键/Comment 字号/
+  /// 编码区/加载文字) 与换词库后刷新下拉行显示值时发送,
+  /// 当前列表页收到后 reloadData 重新取行数据。
+  public var reloadSettingsListSubject = PassthroughSubject<Bool, Never>()
+  public var reloadSettingsListPublished: AnyPublisher<Bool, Never> {
+    reloadSettingsListSubject.eraseToAnyPublisher()
   }
 
-  // MARK: - init data
+  /// 跳到顶层设置子页 (输入方案/键盘配色): 由依赖容器注入,
+  /// 转发到 MainViewModel 的导航 subject。
+  public var navigateToSettingsSubView: ((SettingsSubView) -> Void)?
 
-  /// 键盘设置选项
-  lazy var keyboardSettingsItems: [SettingSectionModel] = [
-    .init(
-      footer: Self.enableKeyboardAutomaticallyLowercaseRemark,
-      items: [
-        .init(
-          text: "显示按键气泡",
-          type: .toggle,
-          toggleValue: { [unowned self] in displayButtonBubbles },
-          toggleHandled: { [unowned self] in
-            displayButtonBubbles = $0
-          }),
-        .init(
-          text: "显示按键底部边框",
-          type: .toggle,
-          toggleValue: { [unowned self] in enableButtonUnderBorder },
-          toggleHandled: { [unowned self] in
-            enableButtonUnderBorder = $0
-          }),
-        .init(
-          text: "Shift状态锁定",
-          type: .toggle,
-          toggleValue: { [unowned self] in lockShiftState },
-          toggleHandled: { [unowned self] in
-            lockShiftState = $0
-          })
-      ]),
+  /// 从布局和显示页跳空格键文字页: 由 LayoutDisplayViewController 注入
+  /// (空格页实例归它持有)。
+  public var navigateToSpaceSettings: (() -> Void)?
 
-    .init(
-      footer: "开启后建议调整工具栏高度为：40。\n（位置：键盘设置 -> 候选栏设置 -> 工具栏高度）",
-      items: [
-        .init(
-          text: "启用内嵌模式",
-          type: .toggle,
-          toggleValue: { [unowned self] in enableEmbeddedInputMode },
-          toggleHandled: { [unowned self] in
-            enableEmbeddedInputMode = $0
-          })
-      ]),
+  // MARK: - 设置项 (栖字 8 卡归组, 见 settings-audit)
 
-    .init(
-      items: [
-        .init(
-          text: "空格设置",
-          accessoryType: .disclosureIndicator,
-          type: .navigation,
-          navigationAction: { [unowned self] in
-            self.subViewSubject.send(.space)
-          })
-      ]),
+  /// "打字与拼音"枢纽页 (首页卡片落地页), 按 GistFlow 的功能
+  /// 分组重做: 表头是拼音键盘布局选择器 (PinyinLayoutPickerView),
+  /// 下面依次是拼音 / 按键与显示 / 符号与数字 / 自动空格 / 高级,
+  /// 表尾是预览键盘按钮。每项只出现一次: 按键气泡从按键效果页
+  /// 移到这里, 拼音显示位置从布局和显示页移到这里, 数字9键
+  /// 开关只在这里 (高级 RIME 行在数字九宫格设置子页)。
+  var keyboardSettingsItems: [SettingSectionModel] {
+    [
+      .init(
+        title: "拼音",
+        items: [
+          .init(
+            icon: UIImage(systemName: "hand.tap"),
+            text: "长按空格键",
+            secondaryText: "长按空格后左右滑动移动光标",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationLinkLabel: { "移动光标" },
+            navigationAction: { [unowned self] in
+              self.subViewSubject.send(.spaceLongPress)
+            }),
+          .init(
+            icon: UIImage(systemName: "book.closed"),
+            text: "拼音词库",
+            secondaryText: "9 键与 26 键共用, 改完需重新部署",
+            type: .pullDown,
+            textValue: { LayoutDictionary.displayName(for: LayoutDictionary.effectiveBinding(for: .rimeIce)) },
+            pullDownMenuActionsBuilder: { [unowned self] in
+              // 两布局共用一个词库, 只列拼音词库 (9 键数字要先
+              // 拼出拼音音节, 纯字母词库绑上去没候选)。
+              LayoutDictionary.availableDictionaries(pinyinCapableOnly: true)
+                .map { option in
+                  UIAction(
+                    title: option.displayName,
+                    state: LayoutDictionary.effectiveBinding(for: .rimeIce) == option.id ? .on : .off
+                  ) { _ in
+                    LayoutDictionary.setBinding(option.id, for: .rimeIce)
+                    LayoutDictionary.setBinding(option.id, for: .t9)
+                    self.reloadSettingsListSubject.send(true)
+                  }
+                }
+            }),
+          .init(
+            icon: UIImage(systemName: "text.cursor"),
+            text: "拼音显示位置",
+            secondaryText: "打字时拼音显示在哪里",
+            type: .segmented,
+            segmentedTitles: ["候选栏", "输入框"],
+            segmentedIndex: { [unowned self] in enableEmbeddedInputMode ? 1 : 0 },
+            segmentedHandled: { [unowned self] in
+              // 不发 reload: 免得打断分段指示块的滑动动画;
+              // 布局和显示页进页面时会按新值折叠编码区。
+              enableEmbeddedInputMode = $0 == 1
+            }),
+          .init(
+            icon: UIImage(systemName: "character.book.closed"),
+            text: "模糊拼音",
+            secondaryText: "z/zh、n/l、an/ang 等发音相近时也能出候选",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationLinkLabel: { [unowned self] in
+              let count = fuzzyPinyinSelectedGroups.count
+              return count == 0 ? "已关闭" : "已开启 \(count) 组"
+            },
+            navigationAction: { [unowned self] in
+              self.subViewSubject.send(.fuzzyPinyin)
+            }),
+        ]),
+      .init(
+        title: "按键与显示",
+        footer: Self.enableKeyboardAutomaticallyLowercaseRemark,
+        items: [
+          .init(
+            icon: UIImage(systemName: "face.smiling"),
+            text: "显示表情按钮",
+            secondaryText: "键盘上显示表情入口",
+            type: .toggle,
+            toggleValue: { [unowned self] in displayEmojiButton },
+            toggleHandled: { [unowned self] in
+              displayEmojiButton = $0
+            }),
+          .init(
+            icon: UIImage(systemName: "text.bubble"),
+            text: "26 键位气泡",
+            secondaryText: "按下 26 键时在按键上方显示放大气泡",
+            type: .toggle,
+            toggleValue: { [unowned self] in displayButtonBubbles },
+            toggleHandled: { [unowned self] in
+              displayButtonBubbles = $0
+            }),
+          .init(
+            icon: UIImage(systemName: "arrow.up.circle"),
+            text: "上拨快捷输入",
+            secondaryText: "向上轻扫按键快速输入数字或符号",
+            type: .toggle,
+            toggleValue: { [unowned self] in enableSwipeUpQuickInput },
+            toggleHandled: { [unowned self] in
+              enableSwipeUpQuickInput = $0
+            }),
+          .init(
+            icon: UIImage(systemName: "shift"),
+            text: "Shift 状态锁定",
+            secondaryText: "双击 Shift 锁定大写",
+            type: .toggle,
+            toggleValue: { [unowned self] in lockShiftState },
+            toggleHandled: { [unowned self] in
+              lockShiftState = $0
+            }),
+          .init(
+            icon: UIImage(systemName: "hand.draw"),
+            text: "划动分页",
+            secondaryText: "在候选栏左右划动翻页",
+            type: .toggle,
+            toggleValue: { [unowned self] in swipePaging },
+            toggleHandled: { [unowned self] in
+              swipePaging = $0
+            }),
+          .init(
+            icon: UIImage(systemName: "keyboard"),
+            text: "26 键按键",
+            secondaryText: "大写字母、分号键、符号键、中英切换与空格两侧键",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationAction: { [unowned self] in
+              self.subViewSubject.send(.chinese26Keys)
+            }),
+        ]),
+      .init(
+        title: "符号与数字",
+        items: [
+          .init(
+            icon: UIImage(systemName: "text.quote"),
+            text: "标点样式",
+            secondaryText: "中文标点，。？！ / 英文标点 , . ? !",
+            type: .segmented,
+            segmentedTitles: ["中文标点", "英文标点"],
+            segmentedIndex: { [unowned self] in punctuationStyle == "english" ? 1 : 0 },
+            segmentedHandled: { [unowned self] in
+              punctuationStyle = $0 == 1 ? "english" : "chinese"
+            }),
+          .init(
+            icon: UIImage(systemName: "sidebar.left"),
+            text: "符号配置",
+            secondaryText: "9 键左侧符号列",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationLinkLabel: { [unowned self] in
+              symbolsOfChineseNineGridKeyboard.joined()
+            },
+            navigationAction: { [unowned self] in
+              self.subViewSubject.send(.symbolConfig)
+            }),
+          .init(
+            icon: UIImage(systemName: "textformat.abc"),
+            text: "符号设置",
+            secondaryText: "符号键盘的符号列表与配对符号",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationAction: { [unowned self] in
+              self.subViewSubject.send(.symbols)
+            }),
+          .init(
+            icon: UIImage(systemName: "square.grid.3x3"),
+            text: "分类符号键盘",
+            secondaryText: "按分类整页浏览符号",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationLinkLabel: { [unowned self] in enableSymbolKeyboard ? "启用" : "禁用" },
+            navigationAction: { [unowned self] in
+              self.subViewSubject.send(.symbolKeyboard)
+            }),
+          .init(
+            icon: UIImage(systemName: "number.square"),
+            text: "数字 9 键",
+            secondaryText: "点 123 进入九宫格数字键盘",
+            type: .toggle,
+            toggleValue: { [unowned self] in enableNineGridOfNumericKeyboard },
+            toggleHandled: { [unowned self] in
+              enableNineGridOfNumericKeyboard = $0
+            }),
+          .init(
+            icon: UIImage(systemName: "gearshape"),
+            text: "数字九宫格设置",
+            secondaryText: "数字与符号是否经 RIME 处理等高级选项",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationAction: { [unowned self] in
+              self.subViewSubject.send(.numberNineGrid)
+            }),
+        ]),
+      .init(
+        title: "自动空格",
+        items: [
+          .init(
+            icon: UIImage(systemName: "arrow.left.and.right"),
+            text: "中文与英文间自动添加空格",
+            type: .toggle,
+            toggleValue: { [unowned self] in autoSpaceBetweenChineseAndEnglish },
+            toggleHandled: { [unowned self] in
+              autoSpaceBetweenChineseAndEnglish = $0
+            }),
+          .init(
+            icon: UIImage(systemName: "number"),
+            text: "中文与数字间自动添加空格",
+            type: .toggle,
+            toggleValue: { [unowned self] in autoSpaceBetweenChineseAndNumber },
+            toggleHandled: { [unowned self] in
+              autoSpaceBetweenChineseAndNumber = $0
+            }),
+        ]),
+      .init(
+        title: "高级",
+        footer: "勾选要在键盘内切换的输入方案, 或导入方案 zip。云端方案下载/上传已移除, 方案只从本机导入。",
+        items: [
+          .init(
+            icon: UIImage(systemName: "highlighter"),
+            text: "输入方案设置",
+            secondaryText: "切换与导入 RIME 输入方案",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationAction: { [unowned self] in
+              navigateToSettingsSubView?(.inputSchema)
+            }),
+        ]),
+    ]
+  }
 
-    .init(
-      footer: "关闭后，按键右上侧为显示上划文本，左上侧显示下划文本。",
-      items: [
-        .init(
-          text: "上划显示位置-左上侧",
-          type: .toggle,
-          toggleValue: { [unowned self] in upSwipeOnLeft },
-          toggleHandled: { [unowned self] in
-            upSwipeOnLeft = $0
-          })
-      ]),
+  /// 长按空格键子页: 移动光标灵敏度 + 长按触发时长。
+  /// 语音触发将随语音原型上线, 这里只在页脚说明, 不放假开关。
+  var spaceLongPressSettings: [SettingSectionModel] {
+    [
+      .init(
+        title: "移动光标",
+        footer: "长按空格键后左右滑动即可移动光标。灵敏度数值越小, 滑动同样距离光标移动越多。长按空格触发语音将随语音原型上线。",
+        items: [
+          .init(
+            text: "灵敏度",
+            secondaryText: "空格滑动时光标移动的快慢",
+            type: .step,
+            textValue: { [unowned self] in String(spaceDragSensitivity) },
+            minValue: 1,
+            maxValue: 100,
+            stepValue: 1,
+            valueChangeHandled: { [unowned self] in
+              spaceDragSensitivity = Int($0)
+            }),
+          .init(
+            text: "长按触发时长",
+            secondaryText: "按住空格多久后进入移动光标",
+            type: .step,
+            textValue: { [unowned self] in "\(spaceLongPressDelayMs) ms" },
+            minValue: 250,
+            maxValue: 600,
+            stepValue: 10,
+            valueChangeHandled: { [unowned self] in
+              spaceLongPressDelayMs = Int($0)
+            }),
+        ]),
+    ]
+  }
 
-    .init(
-      footer: "开启后，按键上方显示上划，下方显示下划。",
-      items: [
-        .init(
-          text: "划动文本上下显示",
-          type: .toggle,
-          toggleValue: { [unowned self] in swipeLabelUpAndDownLayout },
-          toggleHandled: { [unowned self] in
-            swipeLabelUpAndDownLayout = $0
-          }),
-        .init(
-          text: "不规则显示划动文本",
-          type: .toggle,
-          toggleValue: { [unowned self] in swipeLabelUpAndDownIrregularLayout },
-          toggleHandled: { [unowned self] in
-            swipeLabelUpAndDownIrregularLayout = $0
-          })
-      ]),
+  // MARK: - 模糊拼音 (HamsterKit FuzzyPinyin, 8 组)
 
-    .init(
-      // footer: "关闭后，按键不在显示划动文本。",
-      items: [
-        .init(
-          text: "划动文本显示关闭",
-          type: .toggle,
-          toggleValue: { [unowned self] in disableSwipeLabel },
-          toggleHandled: { [unowned self] in
-            disableSwipeLabel = $0
-          })
-      ]),
-
-    .init(
-      items: [
-        .init(
-          text: "键盘布局",
-          accessoryType: .disclosureIndicator,
-          type: .navigation,
-          navigationAction: { [unowned self] in
-            self.subViewSubject.send(.keyboardLayout)
-          })
-      ]
-    ),
-    .init(
-      items: [
-        .init(
-          text: "候选栏设置",
-          accessoryType: .disclosureIndicator,
-          type: .navigation,
-          navigationLinkLabel: { [unowned self] in enableToolbar ? "启用" : "禁用" },
-          navigationAction: { [unowned self] in
-            self.subViewSubject.send(.toolbar)
-          })
-      ]
-    ),
-    .init(
-      items: [
-        .init(
-          text: "数字九宫格",
-          accessoryType: .disclosureIndicator,
-          type: .navigation,
-          navigationLinkLabel: { [unowned self] in enableNineGridOfNumericKeyboard ? "启用" : "禁用" },
-          navigationAction: { [unowned self] in
-            self.subViewSubject.send(.numberNineGrid)
-          }),
-        .init(
-          text: "符号设置",
-          accessoryType: .disclosureIndicator,
-          type: .navigation,
-          navigationAction: { [unowned self] in
-            self.subViewSubject.send(.symbols)
-          }),
-        .init(
-          text: "分类符号键盘",
-          accessoryType: .disclosureIndicator,
-          type: .navigation,
-          navigationLinkLabel: { [unowned self] in enableSymbolKeyboard ? "启用" : "禁用" },
-          navigationAction: { [unowned self] in
-            self.subViewSubject.send(.symbolKeyboard)
-          })
-      ])
+  /// 模糊拼音 8 组: (组 id, 显示名)。id 与 FuzzyPinyin 的组定义一致。
+  static let fuzzyPinyinGroups: [(id: String, title: String)] = [
+    ("z_zh", "z = zh"),
+    ("c_ch", "c = ch"),
+    ("s_sh", "s = sh"),
+    ("n_l", "n = l"),
+    ("f_h", "f = h"),
+    ("an_ang", "an = ang"),
+    ("en_eng", "en = eng"),
+    ("in_ing", "in = ing"),
   ]
 
-  /// 中文键盘设置
-  lazy var chineseStanderSystemKeyboardSettingsItems: [SettingSectionModel] = [
-    .init(
-      title: "词库",
-      footer: "26 键拼音用的词库, 默认是雾凇拼音大词库 (8105 字表 + 基础 + 扩展 + 腾讯词向量 + 杂项合并)。换词库只改 rime_ice.custom.yaml 里的 translator/dictionary, 不动方案本身; 改完要点 RIME 设置里的「重新部署」才生效, 部署时会自动重打补丁并重编词库。以后自己导入的词库文件 (.dict.yaml, 放进 Rime 用户数据目录) 也会出现在这个列表里。",
-      items: [
+  /// 当前开启的模糊拼音组 (默认全关)。
+  var fuzzyPinyinSelectedGroups: [String] {
+    FuzzyPinyin.selectedGroups
+  }
+
+  func setFuzzyPinyinGroup(_ groupId: String, enabled: Bool) {
+    var groups = FuzzyPinyin.selectedGroups
+    if enabled {
+      if !groups.contains(groupId) { groups.append(groupId) }
+    } else {
+      groups.removeAll { $0 == groupId }
+    }
+    // 按固定组序存, 免得补丁顺序随点选顺序漂移。
+    let ordered = Self.fuzzyPinyinGroups.map(\.id).filter { groups.contains($0) }
+    FuzzyPinyin.setSelectedGroups(ordered)
+    FuzzyPinyin.applySelected()
+    // 不发 reload: 免得打断开关动画; 枢纽页返回时 viewWillAppear 刷新组数。
+  }
+
+  /// 模糊拼音子页: 8 组开关 + 重新部署。
+  var fuzzyPinyinSettings: [SettingSectionModel] {
+    [
+      .init(
+        title: "模糊音组",
+        footer: "开启会影响候选排序, 需重新部署生效, 效果待评测验证。只开自己分不清的组即可, 开得越多候选越杂。",
+        items: Self.fuzzyPinyinGroups.map { group in
+          SettingItemModel(
+            text: group.title,
+            type: .toggle,
+            toggleValue: { [unowned self] in fuzzyPinyinSelectedGroups.contains(group.id) },
+            toggleHandled: { [unowned self] in
+              setFuzzyPinyinGroup(group.id, enabled: $0)
+            })
+        }),
+      .init(
+        items: [
+          .init(
+            text: "重新部署",
+            type: .button,
+            buttonAction: {
+              await HamsterAppDependencyContainer.shared.rimeViewModel.rimeDeploy()
+            }),
+        ]),
+    ]
+  }
+
+  /// 当前实际生效的主键盘名 (键盘内菜单切过布局时以 UserDefaults 为准,
+  /// 与 KeyboardContext 启动逻辑一致)。
+  var effectiveKeyboardTypeName: String {
+    if let isNineGrid = UserDefaults.hamster.chinesePrimaryKeyboardIsNineGrid {
+      return isNineGrid ? "中文九宫格" : "中文26键"
+    }
+    guard let keyboardType = useKeyboardType else { return "" }
+    switch keyboardType {
+    case .chineseNineGrid:
+      return "中文九宫格"
+    case .chinese:
+      return "中文26键"
+    case .custom(let name, _):
+      return name
+    default:
+      return ""
+    }
+  }
+
+  /// 当前实际生效的是否为 9 键 (布局选择器选中态用,
+  /// 与 effectiveKeyboardTypeName 同一判定)。
+  var isNineGridEffective: Bool {
+    if let isNineGrid = UserDefaults.hamster.chinesePrimaryKeyboardIsNineGrid {
+      return isNineGrid
+    }
+    return useKeyboardType == .chineseNineGrid
+  }
+
+  /// 中文 26 键按键设置 (打字与拼音页「26 键按键」进入,
+  /// 键盘布局列表左滑也能进)。词库在枢纽页统一设置, 这里不再重复。
+  /// 空格两侧自定义键的子项随开关折叠显隐, 中英切换键位置同理。
+  var chineseStanderSystemKeyboardSettingsItems: [SettingSectionModel] {
+    var keyItems: [SettingItemModel] = [
+      .init(
+        text: "显示大写字母",
+        type: .toggle,
+        toggleValue: { [unowned self] in showUppercasedCharacterOnChineseKeyboard },
+        toggleHandled: { [unowned self] in
+          showUppercasedCharacterOnChineseKeyboard = $0
+        }),
+      .init(
+        text: "启用分号按键",
+        type: .toggle,
+        toggleValue: { [unowned self] in displaySemicolonButton },
+        toggleHandled: { [unowned self] in
+          displaySemicolonButton = $0
+        }),
+      .init(
+        text: "显示符号分类键",
+        type: .toggle,
+        toggleValue: { [unowned self] in displayClassifySymbolButton },
+        toggleHandled: { [unowned self] in
+          displayClassifySymbolButton = $0
+        }),
+      .init(
+        text: "启用中英切换按键",
+        type: .toggle,
+        toggleValue: { [unowned self] in displayChineseEnglishSwitchButton },
+        toggleHandled: { [unowned self] in
+          displayChineseEnglishSwitchButton = $0
+          reloadSettingsListSubject.send(true)
+        }),
+    ]
+    if displayChineseEnglishSwitchButton {
+      keyItems.append(
         .init(
-          text: "词库",
-          type: .pullDown,
-          textValue: { LayoutDictionary.displayName(for: LayoutDictionary.effectiveBinding(for: .rimeIce)) },
-          pullDownMenuActionsBuilder: { [unowned self] in
-            LayoutDictionary.availableDictionaries(pinyinCapableOnly: false)
-              .map { option in
-                UIAction(
-                  title: option.displayName,
-                  state: LayoutDictionary.effectiveBinding(for: .rimeIce) == option.id ? .on : .off
-                ) { _ in
-                  LayoutDictionary.setBinding(option.id, for: .rimeIce)
-                  self.reloadChineseStandardKeyboardSettingsSubject.send(true)
-                }
-              }
-          })
-      ]),
-    .init(
-      footer: "“按键位于空格左侧”选项：关闭状态则位于空格右侧，开启状态则位于空格左侧",
-      items: [
-        .init(
-          text: "显示大写字母",
-          type: .toggle,
-          toggleValue: { [unowned self] in showUppercasedCharacterOnChineseKeyboard },
-          toggleHandled: { [unowned self] in
-            showUppercasedCharacterOnChineseKeyboard = $0
-          }),
-        .init(
-          text: "启用分号按键",
-          type: .toggle,
-          toggleValue: { [unowned self] in displaySemicolonButton },
-          toggleHandled: { [unowned self] in
-            displaySemicolonButton = $0
-          }),
-        .init(
-          text: "启用符号按键",
-          type: .toggle,
-          toggleValue: { [unowned self] in displayClassifySymbolButton },
-          toggleHandled: { [unowned self] in
-            displayClassifySymbolButton = $0
-          }),
-        .init(
-          text: "启用中英切换按键",
-          type: .toggle,
-          toggleValue: { [unowned self] in displayChineseEnglishSwitchButton },
-          toggleHandled: { [unowned self] in
-            displayChineseEnglishSwitchButton = $0
-          }),
-        .init(
-          text: "按键位于空格左侧",
+          text: "中英切换键位于空格左侧",
           type: .toggle,
           toggleValue: { [unowned self] in chineseEnglishSwitchButtonIsOnLeftOfSpaceButton },
           toggleHandled: { [unowned self] in
             chineseEnglishSwitchButtonIsOnLeftOfSpaceButton = $0
-          })
-      ]),
-    .init(
-      items: [
-        .init(
-          text: "启用空格左侧按键",
-          type: .toggle,
-          toggleValue: { [unowned self] in displaySpaceLeftButton },
-          toggleHandled: { [unowned self] in
-            displaySpaceLeftButton = $0
-          }),
+          }))
+    }
+
+    var spaceSideItems: [SettingItemModel] = [
+      .init(
+        text: "启用空格左侧按键",
+        type: .toggle,
+        toggleValue: { [unowned self] in displaySpaceLeftButton },
+        toggleHandled: { [unowned self] in
+          displaySpaceLeftButton = $0
+          reloadSettingsListSubject.send(true)
+        }),
+    ]
+    if displaySpaceLeftButton {
+      spaceSideItems.append(contentsOf: [
         .init(
           text: "左侧按键由RIME处理",
           type: .toggle,
@@ -941,13 +1222,19 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
           textHandled: { [unowned self] in
             keyValueOfSpaceLeftButton = $0
           }),
-        .init(
-          text: "启用空格右侧按键",
-          type: .toggle,
-          toggleValue: { [unowned self] in displaySpaceRightButton },
-          toggleHandled: { [unowned self] in
-            displaySpaceRightButton = $0
-          }),
+      ])
+    }
+    spaceSideItems.append(
+      .init(
+        text: "启用空格右侧按键",
+        type: .toggle,
+        toggleValue: { [unowned self] in displaySpaceRightButton },
+        toggleHandled: { [unowned self] in
+          displaySpaceRightButton = $0
+          reloadSettingsListSubject.send(true)
+        }))
+    if displaySpaceRightButton {
+      spaceSideItems.append(contentsOf: [
         .init(
           text: "右侧按键由RIME处理",
           type: .toggle,
@@ -962,71 +1249,49 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
           textValue: { [unowned self] in keyValueOfSpaceRightButton },
           textHandled: { [unowned self] in
             keyValueOfSpaceRightButton = $0
-          })
+          }),
       ])
-  ]
+    }
 
-  lazy var toolbarSettings: [SettingSectionModel] = [
-    .init(items: [
+    return [
       .init(
-        text: "启用候选工具栏",
-        toggleValue: { [unowned self] in enableToolbar },
-        toggleHandled: { [unowned self] in
-          enableToolbar = $0
-        }),
+        title: "按键",
+        footer: "“显示符号分类键”是键盘上的符号入口键位; 分类符号键盘本身的开关在打字与拼音页。拼音词库也在打字与拼音页统一设置 (9 键与 26 键共用)。",
+        items: keyItems),
       .init(
-        text: "显示应用图标",
-        toggleValue: { [unowned self] in displayAppIconButton },
-        toggleHandled: { [unowned self] in
-          displayAppIconButton = $0
-        }),
-      .init(
-        text: "显示键盘收起图标",
-        toggleValue: { [unowned self] in displayKeyboardDismissButton },
-        toggleHandled: { [unowned self] in
-          displayKeyboardDismissButton = $0
-        }),
-      .init(
-        text: "显示候选项序号",
-        toggleValue: { [unowned self] in displayIndexOfCandidateWord },
-        toggleHandled: { [unowned self] in
-          displayIndexOfCandidateWord = $0
-        }),
-      .init(
-        text: "显示候选 Comment",
-        toggleValue: { [unowned self] in displayCommentOfCandidateWord },
-        toggleHandled: { [unowned self] in
-          displayCommentOfCandidateWord = $0
-        }),
-      .init(
-        text: "划动分页模式",
-        toggleValue: { [unowned self] in swipePaging },
-        toggleHandled: { [unowned self] in
-          swipePaging = $0
-        })
-    ]),
+        title: "空格两侧自定义键",
+        footer: "在空格左右各加一个自定义键 (默认左 \",\"、右 \".\")。由 RIME 处理时键值交给输入方案, 否则直接上屏。",
+        items: spaceSideItems),
+    ]
+  }
 
-    .init(items: [
+  /// "定制工具栏"页的菜单开关一节 (工具镜像列表由 ToolbarSettingsRootView
+  /// 直接读 UserDefaults 工具栏数据渲染)。
+  /// 原候选栏设置页的其余项已拆走: 候选字号/高度等去布局和显示,
+  /// 划动分页去打字与拼音; 启用候选工具栏/收起图标/候选项序号已删除
+  /// (恒开/恒显/恒隐藏, 见容器里的 normalizeRemovedSettings)。
+  var toolbarMenuSettings: [SettingSectionModel] {
+    [
       .init(
-        text: "候选字最大数量",
-        type: .step,
-        textValue: { [unowned self] in String(maximumNumberOfCandidateWords) },
-        minValue: 50,
-        maxValue: 500,
-        stepValue: 50,
-        valueChangeHandled: { [unowned self] in
-          maximumNumberOfCandidateWords = Int($0)
-        }),
-      .init(
-        text: "候选序号字体大小",
-        type: .step,
-        textValue: { [unowned self] in String(candidateLabelFontSize) },
-        minValue: 10,
-        maxValue: 30,
-        stepValue: 1,
-        valueChangeHandled: { [unowned self] in
-          candidateLabelFontSize = Int($0)
-        }),
+        title: "菜单按钮",
+        footer: "工具栏最左侧的栖字标记按钮, 点开是工具菜单 (剪贴板、常用语、切换布局、定制工具栏等)。关掉后工具栏只剩下面的工具与最右侧的收起键。",
+        items: [
+          .init(
+            text: "显示菜单按钮",
+            type: .toggle,
+            toggleValue: { [unowned self] in displayAppIconButton },
+            toggleHandled: { [unowned self] in
+              displayAppIconButton = $0
+            }),
+        ]),
+    ]
+  }
+
+  /// "布局和显示"页: 候选栏外观的唯一入口 (原候选栏设置页与本页
+  /// 重复的 7 项只留这里)。拼音显示位置已移到打字与拼音页,
+  /// 这里只按它折叠编码区行。Comment 字号随 Comment 开关折叠。
+  var layoutDisplaySettings: [SettingSectionModel] {
+    var candidateItems: [SettingItemModel] = [
       .init(
         text: "候选字体大小",
         type: .step,
@@ -1038,82 +1303,16 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
           candidateWordFontSize = Int($0)
         }),
       .init(
-        text: "候选 Comment 字体大小",
-        type: .step,
-        textValue: { [unowned self] in String(candidateCommentFontSize) },
-        minValue: 5,
-        maxValue: 30,
-        stepValue: 1,
-        valueChangeHandled: { [unowned self] in
-          candidateCommentFontSize = Int($0)
+        text: "显示候选 Comment",
+        type: .toggle,
+        toggleValue: { [unowned self] in displayCommentOfCandidateWord },
+        toggleHandled: { [unowned self] in
+          displayCommentOfCandidateWord = $0
+          reloadSettingsListSubject.send(true)
         }),
-      .init(
-        text: "工具栏高度",
-        type: .step,
-        textValue: { [unowned self] in String(heightOfToolbar) },
-        minValue: 30,
-        maxValue: 80,
-        stepValue: 1,
-        valueChangeHandled: { [unowned self] in
-          heightOfToolbar = Int($0)
-        }),
-      .init(
-        text: "编码区高度",
-        type: .step,
-        textValue: { [unowned self] in String(heightOfCodingArea) },
-        minValue: 5,
-        maxValue: 20,
-        stepValue: 1,
-        valueChangeHandled: { [unowned self] in
-          heightOfCodingArea = Int($0)
-        }),
-      .init(
-        text: "编码区字体大小",
-        type: .step,
-        textValue: { [unowned self] in String(codingAreaFontSize) },
-        minValue: 5,
-        maxValue: 20,
-        stepValue: 1,
-        valueChangeHandled: { [unowned self] in
-          codingAreaFontSize = Int($0)
-        })
-    ])
-  ]
-
-  /// 布局和显示设置 (设置首页"布局和显示"卡片的子页用)。
-  /// 全部接到真实设置项, 与"候选栏设置"页同一批配置键, 不做假开关:
-  /// - 候选字/序号/Comment 字号、候选字最大数量、候选栏/编码区高度与字号
-  ///   (与 toolbarSettings 第 2 节同一批键, 只是换个入口);
-  /// - 拼音显示位置 = enableEmbeddedInputMode (开: 显示在输入框, 关: 显示在候选栏);
-  /// - 26 键数字输入方式 = enableNineGridOfNumericKeyboard
-  ///   (开: 点 123 进九宫格数字键盘, 关: 全键盘数字键盘)。
-  /// 没有"九宫格上滑输数字"总开关——九宫格上滑数字没有单一配置键,
-  /// 它由每键的划动配置控制 (键盘设置 -> 键盘布局 -> 划动设置), 不造假开关。
-  /// 也没有"键盘高度"总调节——键盘行高是固定的, 只有候选栏高度可调。
-  lazy var layoutDisplaySettings: [SettingSectionModel] = [
-    .init(
-      title: "候选栏",
-      items: [
-        .init(
-          text: "候选字体大小",
-          type: .step,
-          textValue: { [unowned self] in String(candidateWordFontSize) },
-          minValue: 10,
-          maxValue: 30,
-          stepValue: 1,
-          valueChangeHandled: { [unowned self] in
-            candidateWordFontSize = Int($0)
-          }),
-        .init(
-          text: "候选序号字体大小",
-          type: .step,
-          textValue: { [unowned self] in String(candidateLabelFontSize) },
-          minValue: 10,
-          maxValue: 30,
-          stepValue: 1,
-          valueChangeHandled: { [unowned self] in
-            candidateLabelFontSize = Int($0)
-          }),
+    ]
+    if displayCommentOfCandidateWord {
+      candidateItems.append(
         .init(
           text: "候选 Comment 字体大小",
           type: .step,
@@ -1123,27 +1322,32 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
           stepValue: 1,
           valueChangeHandled: { [unowned self] in
             candidateCommentFontSize = Int($0)
-          }),
-        .init(
-          text: "候选字最大数量",
-          type: .step,
-          textValue: { [unowned self] in String(maximumNumberOfCandidateWords) },
-          minValue: 50,
-          maxValue: 500,
-          stepValue: 50,
-          valueChangeHandled: { [unowned self] in
-            maximumNumberOfCandidateWords = Int($0)
-          }),
-        .init(
-          text: "候选栏高度",
-          type: .step,
-          textValue: { [unowned self] in String(heightOfToolbar) },
-          minValue: 30,
-          maxValue: 80,
-          stepValue: 1,
-          valueChangeHandled: { [unowned self] in
-            heightOfToolbar = Int($0)
-          }),
+          }))
+    }
+    candidateItems.append(contentsOf: [
+      .init(
+        text: "候选字最大数量",
+        type: .step,
+        textValue: { [unowned self] in String(maximumNumberOfCandidateWords) },
+        minValue: 50,
+        maxValue: 500,
+        stepValue: 50,
+        valueChangeHandled: { [unowned self] in
+          maximumNumberOfCandidateWords = Int($0)
+        }),
+      .init(
+        text: "候选栏高度",
+        type: .step,
+        textValue: { [unowned self] in String(heightOfToolbar) },
+        minValue: 30,
+        maxValue: 80,
+        stepValue: 1,
+        valueChangeHandled: { [unowned self] in
+          heightOfToolbar = Int($0)
+        }),
+    ])
+    if !enableEmbeddedInputMode {
+      candidateItems.append(contentsOf: [
         .init(
           text: "编码区高度",
           type: .step,
@@ -1164,162 +1368,217 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
           valueChangeHandled: { [unowned self] in
             codingAreaFontSize = Int($0)
           }),
-      ]),
-    .init(
-      title: "拼音与数字",
-      footer: "拼音显示: 开启时拼音显示在输入框里, 关闭时显示在候选栏。\n26 键数字输入: 开启时点 123 进入九宫格数字键盘, 关闭时使用全键盘数字键盘。",
-      items: [
-        .init(
-          text: "拼音显示在输入框",
-          type: .toggle,
-          toggleValue: { [unowned self] in enableEmbeddedInputMode },
-          toggleHandled: { [unowned self] in
-            enableEmbeddedInputMode = $0
-          }),
-        .init(
-          text: "26 键数字输入用九宫格",
-          type: .toggle,
-          toggleValue: { [unowned self] in enableNineGridOfNumericKeyboard },
-          toggleHandled: { [unowned self] in
-            enableNineGridOfNumericKeyboard = $0
-          }),
-      ]),
-  ]
+      ])
+    }
 
-  lazy var numberNineGridSettings: [SettingItemModel] = [
-    .init(
-      text: "启用数字九宫格",
-      type: .toggle,
-      toggleValue: { [unowned self] in enableNineGridOfNumericKeyboard },
-      toggleHandled: { [unowned self] in
-        enableNineGridOfNumericKeyboard = $0
-      }),
-    .init(
-      text: "数字键由 RIME 处理",
-      type: .toggle,
-      toggleValue: { [unowned self] in numberKeyProcessByRimeOnNineGridOfNumericKeyboard },
-      toggleHandled: { [unowned self] in
-        numberKeyProcessByRimeOnNineGridOfNumericKeyboard = $0
-      }),
-    .init(
-      text: "左侧符号列表由 RIME 处理",
-      type: .toggle,
-      toggleValue: { [unowned self] in leftSymbolProcessByRimeOnNineGridOfNumericKeyboard },
-      toggleHandled: { [unowned self] in
-        leftSymbolProcessByRimeOnNineGridOfNumericKeyboard = $0
-      }),
-    .init(
-      text: "右侧符号由 RIME 处理",
-      type: .toggle,
-      toggleValue: { [unowned self] in rightSymbolProcessByRimeOnNineGridOfNumericKeyboard },
-      toggleHandled: { [unowned self] in
-        rightSymbolProcessByRimeOnNineGridOfNumericKeyboard = $0
-      }),
-    .init(
-      text: "符号列表 - 恢复默认值",
-      textTintColor: .systemRed,
-      type: .button,
-      buttonAction: { [unowned self] in
-        Task {
-          guard let defaultConfiguration = HamsterAppDependencyContainer.shared.defaultConfiguration else {
-            throw "获取系统默认配置失败"
-          }
-          if let defaultSymbolsOfGridOfNumericKeyboard = defaultConfiguration.keyboard?.symbolsOfGridOfNumericKeyboard {
-            self.symbolsOfGridOfNumericKeyboard = defaultSymbolsOfGridOfNumericKeyboard
-            resetSignSubject.send(true)
-            await ProgressHUD.success("重置成功")
-          }
-        }
-      })
-  ]
+    return [
+      .init(
+        title: "候选栏",
+        footer: enableEmbeddedInputMode
+          ? "拼音显示在输入框时没有编码区, 编码区高度/字号已折叠。拼音显示位置在打字与拼音页设置。"
+          : "拼音显示位置在打字与拼音页设置。",
+        items: candidateItems),
+      .init(
+        title: "按键",
+        footer: "划动文本是按键角上的上划/下划小字。",
+        items: [
+          .init(
+            text: "显示按键底部边框",
+            type: .toggle,
+            toggleValue: { [unowned self] in enableButtonUnderBorder },
+            toggleHandled: { [unowned self] in
+              enableButtonUnderBorder = $0
+            }),
+          .init(
+            text: "划动文本",
+            type: .segmented,
+            segmentedTitles: ["关闭", "上下", "左右"],
+            segmentedIndex: { [unowned self] in swipeLabelSegmentIndex },
+            segmentedHandled: { [unowned self] in
+              setSwipeLabelSegment($0)
+            }),
+          .init(
+            icon: UIImage(systemName: "space"),
+            text: "空格键文字",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationAction: { [unowned self] in
+              navigateToSpaceSettings?()
+            }),
+          .init(
+            icon: UIImage(systemName: "paintpalette"),
+            text: "键盘配色",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationLinkLabel: { [unowned self] in enableColorSchema ? "启用" : "禁用" },
+            navigationAction: { [unowned self] in
+              navigateToSettingsSubView?(.colorSchema)
+            }),
+        ]),
+    ]
+  }
 
-  lazy var symbolKeyboardSettings: [SettingItemModel] = [
-    .init(
-      text: "启用分类符号键盘",
-      type: .toggle,
-      toggleValue: { [unowned self] in enableSymbolKeyboard },
-      toggleHandled: { [unowned self] in
-        enableSymbolKeyboard = $0
-      }),
-    .init(
-      text: "常用符号 - 恢复默认值",
-      textTintColor: .systemRed,
-      type: .button,
-      buttonAction: { [unowned self] in
-        MostRecentSymbolProvider().reset()
-        await ProgressHUD.success("重置成功", interaction: false, delay: 1.5)
-      })
-  ]
+  /// 键盘配色是否启用 (布局和显示页的数值展示; 配色页本身在 .colorSchema)。
+  var enableColorSchema: Bool {
+    HamsterAppDependencyContainer.shared.configuration.keyboard?.enableColorSchema ?? false
+  }
 
-  lazy var spaceSettings: [SettingSectionModel] = [
-    .init(items: [
+  /// 划动文本三段选择与原 4 个开关的映射:
+  /// 0 关闭 = disableSwipeLabel; 1 上下 = swipeLabelUpAndDownLayout;
+  /// 2 左右 = 两者都关 (上划位置左右由 upSwipeOnLeft 旧值决定, 不再单独暴露)。
+  /// 不规则上下布局恒关 (语义无人懂, 已删)。
+  var swipeLabelSegmentIndex: Int {
+    if disableSwipeLabel { return 0 }
+    return swipeLabelUpAndDownLayout ? 1 : 2
+  }
+
+  func setSwipeLabelSegment(_ index: Int) {
+    swipeLabelUpAndDownIrregularLayout = false
+    switch index {
+    case 0:
+      disableSwipeLabel = true
+    case 1:
+      disableSwipeLabel = false
+      swipeLabelUpAndDownLayout = true
+    default:
+      disableSwipeLabel = false
+      swipeLabelUpAndDownLayout = false
+    }
+  }
+
+  /// 数字九宫格设置页 (高级 RIME 行 + 符号列表重置)。
+  /// 启用开关只在打字与拼音页「数字 9 键」一行, 这里不重复。
+  var numberNineGridSettings: [SettingSectionModel] {
+    [
+      .init(
+        title: "高级",
+        footer: "由 RIME 处理时, 数字/符号先交给输入方案再上屏; 一般保持关闭, 符号直接上屏。",
+        items: [
+          .init(
+            text: "数字键由 RIME 处理",
+            type: .toggle,
+            toggleValue: { [unowned self] in numberKeyProcessByRimeOnNineGridOfNumericKeyboard },
+            toggleHandled: { [unowned self] in
+              numberKeyProcessByRimeOnNineGridOfNumericKeyboard = $0
+            }),
+          .init(
+            text: "左侧符号列表由 RIME 处理",
+            type: .toggle,
+            toggleValue: { [unowned self] in leftSymbolProcessByRimeOnNineGridOfNumericKeyboard },
+            toggleHandled: { [unowned self] in
+              leftSymbolProcessByRimeOnNineGridOfNumericKeyboard = $0
+            }),
+          .init(
+            text: "右侧符号由 RIME 处理",
+            type: .toggle,
+            toggleValue: { [unowned self] in rightSymbolProcessByRimeOnNineGridOfNumericKeyboard },
+            toggleHandled: { [unowned self] in
+              rightSymbolProcessByRimeOnNineGridOfNumericKeyboard = $0
+            }),
+        ]),
+      .init(
+        items: [
+          .init(
+            text: "符号列表 - 恢复默认值",
+            textTintColor: .systemRed,
+            type: .button,
+            buttonAction: { [unowned self] in
+              Task {
+                guard let defaultConfiguration = HamsterAppDependencyContainer.shared.defaultConfiguration else {
+                  throw "获取系统默认配置失败"
+                }
+                if let defaultSymbolsOfGridOfNumericKeyboard = defaultConfiguration.keyboard?.symbolsOfGridOfNumericKeyboard {
+                  self.symbolsOfGridOfNumericKeyboard = defaultSymbolsOfGridOfNumericKeyboard
+                  resetSignSubject.send(true)
+                  await ProgressHUD.success("重置成功")
+                }
+              }
+            }),
+        ]),
+    ]
+  }
+
+  var symbolKeyboardSettings: [SettingSectionModel] {
+    [
+      .init(
+        footer: "分类符号键盘是符号键打开的整页符号键盘; 键盘上的符号入口键位在 26 键设置里。",
+        items: [
+          .init(
+            text: "启用分类符号键盘",
+            type: .toggle,
+            toggleValue: { [unowned self] in enableSymbolKeyboard },
+            toggleHandled: { [unowned self] in
+              enableSymbolKeyboard = $0
+            }),
+        ]),
+      .init(
+        items: [
+          .init(
+            text: "常用符号 - 恢复默认值",
+            textTintColor: .systemRed,
+            type: .button,
+            buttonAction: {
+              MostRecentSymbolProvider().reset()
+              await ProgressHUD.success("重置成功", interaction: false, delay: 1.5)
+            }),
+        ]),
+    ]
+  }
+
+  /// 空格键文字页 (从布局和显示进入): 长显与加载文字折叠成一组,
+  /// 加载文字的子项随开关显隐。移光标灵敏度已去打字与拼音枢纽页。
+  var spaceSettings: [SettingSectionModel] {
+    var items: [SettingItemModel] = [
       .init(
         icon: UIImage(systemName: "square.and.pencil"),
-        placeholder: "加载文字",
+        placeholder: "长显文字 (空格键上常显)",
         type: .textField,
-        textValue: { [unowned self] in
-          loadingTextForSpaceButton
-        },
-        textHandled: { [unowned self] in
-          loadingTextForSpaceButton = $0
-        })
-    ]),
-    .init(items: [
-      .init(
-        icon: UIImage(systemName: "square.and.pencil"),
-        placeholder: "长显文字",
-        type: .textField,
-        textValue: { [unowned self] in
-          labelTextForSpaceButton
-        },
+        textValue: { [unowned self] in labelTextForSpaceButton },
         textHandled: { [unowned self] in
           labelTextForSpaceButton = $0
-        })
-    ]),
-    .init(items: [
-      .init(
-        text: "启用加载文字",
-        type: .toggle,
-        toggleValue: { [unowned self] in
-          enableLoadingTextForSpaceButton
-        },
-        toggleHandled: { [unowned self] in
-          enableLoadingTextForSpaceButton = $0
-        }),
-      .init(
-        text: "加载文字显示输入方案名",
-        type: .toggle,
-        toggleValue: { [unowned self] in
-          showCurrentInputSchemaNameOnLoadingTextForSpaceButton
-        },
-        toggleHandled: { [unowned self] in
-          showCurrentInputSchemaNameOnLoadingTextForSpaceButton = $0
         }),
       .init(
         text: "长显显示输入方案名",
         type: .toggle,
-        toggleValue: { [unowned self] in
-          showCurrentInputSchemaNameForSpaceButton
-        },
+        toggleValue: { [unowned self] in showCurrentInputSchemaNameForSpaceButton },
         toggleHandled: { [unowned self] in
           showCurrentInputSchemaNameForSpaceButton = $0
-        })
-    ]),
-    .init(
-      footer: "空格移动光标的灵敏度指: 手指在屏幕移动多少个点，光标移动一位，所以数值越小，光标移动越快。",
-      items: [
+        }),
+      .init(
+        text: "启用加载文字",
+        type: .toggle,
+        toggleValue: { [unowned self] in enableLoadingTextForSpaceButton },
+        toggleHandled: { [unowned self] in
+          enableLoadingTextForSpaceButton = $0
+          reloadSettingsListSubject.send(true)
+        }),
+    ]
+    if enableLoadingTextForSpaceButton {
+      items.append(contentsOf: [
         .init(
-          text: "移动光标灵敏度",
-          type: .step,
-          textValue: { [unowned self] in String(spaceDragSensitivity) },
-          minValue: 1,
-          maxValue: 100,
-          stepValue: 1,
-          valueChangeHandled: { [unowned self] in
-            spaceDragSensitivity = Int($0)
-          })
+          icon: UIImage(systemName: "square.and.pencil"),
+          placeholder: "加载文字 (键盘启动瞬间显示)",
+          type: .textField,
+          textValue: { [unowned self] in loadingTextForSpaceButton },
+          textHandled: { [unowned self] in
+            loadingTextForSpaceButton = $0
+          }),
+        .init(
+          text: "加载文字显示输入方案名",
+          type: .toggle,
+          toggleValue: { [unowned self] in showCurrentInputSchemaNameOnLoadingTextForSpaceButton },
+          toggleHandled: { [unowned self] in
+            showCurrentInputSchemaNameOnLoadingTextForSpaceButton = $0
+          }),
       ])
-  ]
+    }
+    return [
+      .init(
+        title: "空格键文字",
+        footer: "显示输入方案名开启时, 方案名会覆盖手写文字。长显/加载文字仅对内置键盘有效, 自定义键盘在配置文件中设置。",
+        items: items),
+    ]
+  }
 
   // MARK: - Initialization
 
@@ -1337,8 +1596,8 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
 // MARK: - target-action
 
 extension KeyboardSettingsViewModel {
-  @objc func numberNineGridSegmentedControlChange(_ sender: UISegmentedControl) {
-    if sender.selectedSegmentIndex == 0 {
+  @objc func numberNineGridSegmentedControlChange(_ sender: QiziSegmentedControl) {
+    if sender.selectedIndex == 0 {
       numberNineGridSubviewSwitchSubject.send(.settings)
       return
     }
@@ -1353,12 +1612,12 @@ extension KeyboardSettingsViewModel {
     symbolsOfChineseNineGridIsEditing.toggle()
   }
 
-  @objc func symbolsSegmentedControlChange(_ sender: UISegmentedControl) {
-    symbolSettingsSubviewSwitchSubject.send(sender.selectedSegmentIndex)
+  @objc func symbolsSegmentedControlChange(_ sender: QiziSegmentedControl) {
+    symbolSettingsSubviewSwitchSubject.send(sender.selectedIndex)
   }
 
-  @objc func chineseLayoutSegmentChangeAction(_ sender: UISegmentedControl) {
-    switch sender.selectedSegmentIndex {
+  @objc func chineseLayoutSegmentChangeAction(_ sender: QiziSegmentedControl) {
+    switch sender.selectedIndex {
     case 0:
       segmentActionSubject.send(.chineseLayoutSettings)
     case 1:
@@ -1416,8 +1675,15 @@ extension KeyboardSettingsViewModel {
     var snapshot = NSDiffableDataSourceSnapshot<Int, KeyboardSettingsViewModel.KeyboardLayoutItem>()
     snapshot.appendSections([0])
 
+    // 勾选态显示实际生效的布局: 键盘内菜单切过时以 UserDefaults 为准。
+    let effectiveType: KeyboardType?
+    if let isNineGrid = UserDefaults.hamster.chinesePrimaryKeyboardIsNineGrid {
+      effectiveType = isNineGrid ? .chineseNineGrid : .chinese(.lowercased)
+    } else {
+      effectiveType = useKeyboardType
+    }
     let item = keyboardLayoutList.map {
-      KeyboardSettingsViewModel.KeyboardLayoutItem(keyboardType: $0, checkState: $0 == self.useKeyboardType, viewModel: self)
+      KeyboardSettingsViewModel.KeyboardLayoutItem(keyboardType: $0, checkState: $0 == effectiveType, viewModel: self)
     }
     snapshot.appendItems(item, toSection: 0)
     return snapshot

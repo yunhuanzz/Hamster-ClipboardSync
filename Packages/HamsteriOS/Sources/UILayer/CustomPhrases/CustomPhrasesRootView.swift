@@ -51,7 +51,8 @@ class CustomPhrasesRootView: NibLessView {
     let button = UIButton(type: .system)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setTitle("添加", for: .normal)
-    button.titleLabel?.font = .boldSystemFont(ofSize: 17)
+    button.titleLabel?.font = .systemFont(ofSize: 16, weight: .medium)
+    button.setTitleColor(SettingsAppearance.ink, for: .normal)
     button.addTarget(self, action: #selector(addButtonTapped), for: .touchUpInside)
     return button
   }()
@@ -82,9 +83,10 @@ class CustomPhrasesRootView: NibLessView {
     let button = UIButton(type: .system)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setTitle("重新部署 (让新词生效)", for: .normal)
-    button.titleLabel?.font = .boldSystemFont(ofSize: 16)
-    button.backgroundColor = .secondarySystemBackground
-    button.layer.cornerRadius = 10
+    button.titleLabel?.font = .systemFont(ofSize: 16, weight: .medium)
+    button.setTitleColor(SettingsAppearance.ink, for: .normal)
+    button.backgroundColor = SettingsAppearance.cardBackgroundColor
+    button.layer.cornerRadius = 16
     button.addTarget(self, action: #selector(deployButtonTapped), for: .touchUpInside)
     return button
   }()
@@ -94,7 +96,7 @@ class CustomPhrasesRootView: NibLessView {
     label.translatesAutoresizingMaskIntoConstraints = false
     label.text = "词组存在 custom_phrase.txt (RIME 自定义短语词库), 打字时优先出现。拼音的音节用空格分隔。改完要点\"重新部署\", 新词才会生效; 已选过的词 RIME 会自动学习加权, 不用手动维护。"
     label.font = .systemFont(ofSize: 13)
-    label.textColor = .secondaryLabel
+    label.textColor = SettingsAppearance.ink3
     label.numberOfLines = 0
     return label
   }()
@@ -105,7 +107,7 @@ class CustomPhrasesRootView: NibLessView {
     tableView.dataSource = self
     tableView.delegate = self
     tableView.translatesAutoresizingMaskIntoConstraints = false
-    tableView.backgroundColor = SettingsAppearance.pageBackgroundColor
+    SettingsAppearance.apply(to: tableView)
     return tableView
   }()
 
@@ -147,7 +149,7 @@ class CustomPhrasesRootView: NibLessView {
   }
 
   override func setupAppearance() {
-    backgroundColor = .systemGroupedBackground
+    backgroundColor = SettingsAppearance.pageBackgroundColor
   }
 
   func reload(with phrases: [CustomPhrase]) {
@@ -178,9 +180,15 @@ extension CustomPhrasesRootView: UITableViewDataSource {
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
     let cell = tableView.dequeueReusableCell(withIdentifier: "CustomPhraseCell", for: indexPath)
+    cell.applyQiziSettingsCellStyle()
     var content = cell.defaultContentConfiguration()
     content.text = phrases[indexPath.row].word
+    content.textProperties.font = SettingsAppearance.rowTitleFont
+    content.textProperties.color = SettingsAppearance.ink
     content.secondaryText = phrases[indexPath.row].code
+    content.secondaryTextProperties.font = SettingsAppearance.rowSecondaryFont
+    content.secondaryTextProperties.color = SettingsAppearance.ink4
+    content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20)
     cell.contentConfiguration = content
     return cell
   }

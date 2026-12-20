@@ -21,6 +21,10 @@ class FileBrowserView: NibLessView {
     let tableView = UITableView(frame: .zero, style: .plain)
     tableView.register(FinderViewCell.self, forCellReuseIdentifier: FinderViewCell.identifier)
     tableView.rowHeight = 60
+    tableView.backgroundColor = SettingsAppearance.pageBackgroundColor
+    tableView.separatorColor = SettingsAppearance.hairline
+    tableView.separatorInset = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
+    tableView.tintColor = SettingsAppearance.ink
     return tableView
   }()
 

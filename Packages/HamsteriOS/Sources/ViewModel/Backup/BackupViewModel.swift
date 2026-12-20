@@ -18,8 +18,7 @@ public class BackupViewModel {
     text: "软件备份",
     buttonAction: { [unowned self] in
       await backup()
-    },
-    favoriteButton: .appBackup
+    }
   )
 
   /// 备份文件列表

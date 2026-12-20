@@ -27,7 +27,8 @@ public class SymbolEditorView: NibLessView {
   lazy var headerView: UIView = {
     let titleLabel = UILabel(frame: .zero)
     titleLabel.text = headerTitle
-    titleLabel.font = UIFont.preferredFont(forTextStyle: .subheadline)
+    titleLabel.font = SettingsAppearance.sectionFont
+    titleLabel.textColor = SettingsAppearance.ink3
 
     let stackView = UIStackView(arrangedSubviews: [titleLabel])
     stackView.axis = .vertical
@@ -54,6 +55,10 @@ public class SymbolEditorView: NibLessView {
     tableView.dataSource = self
     tableView.translatesAutoresizingMaskIntoConstraints = false
     SettingsAppearance.apply(to: tableView)
+    tableView.sectionHeaderHeight = UITableView.automaticDimension
+    tableView.estimatedSectionHeaderHeight = 38
+    tableView.sectionFooterHeight = UITableView.automaticDimension
+    tableView.estimatedSectionFooterHeight = 30
     return tableView
   }()
 
@@ -65,6 +70,7 @@ public class SymbolEditorView: NibLessView {
     let button = UIButton(type: .roundedRect)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setTitle("恢复默认值", for: .normal)
+    button.titleLabel?.font = .systemFont(ofSize: 16, weight: .medium)
     button.setTitleColor(.systemRed, for: .normal)
     button.addTarget(self, action: #selector(restSymbols), for: .touchUpInside)
     return button
@@ -229,12 +235,12 @@ extension SymbolEditorView: UITableViewDataSource {
     return cell
   }
 
-  public func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-    return "点击行可编辑/划动可删除"
+  public func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+    SettingsAppearance.headerView(title: "点击行可编辑, 左滑可删除")
   }
 
   public func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-    let footView = TableFooterView(footer: "点我添加新符号(回车键保存)。")
+    let footView = SettingsAppearance.footerView(text: "点我添加新符号 (回车键保存)。")
     footView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(addTableRow)))
     return footView
   }

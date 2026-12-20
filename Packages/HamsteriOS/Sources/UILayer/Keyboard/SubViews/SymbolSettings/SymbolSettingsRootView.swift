@@ -15,15 +15,13 @@ class SymbolSettingsRootView: NibLessView {
 
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
 
-  lazy var segmentedView: UISegmentedControl = {
-    let segmentedControl = UISegmentedControl(items: ["成对上屏", "光标居中", "返回主键盘"])
-    segmentedControl.selectedSegmentIndex = 0
+  lazy var segmentedView: QiziSegmentedControl = {
+    let segmentedControl = QiziSegmentedControl(titles: ["成对上屏", "光标居中", "返回主键盘"])
     segmentedControl.addTarget(
       keyboardSettingsViewModel,
       action: #selector(keyboardSettingsViewModel.symbolsSegmentedControlChange(_:)),
       for: .valueChanged
     )
-    SettingsAppearance.tint(segmentedControl)
     return segmentedControl
   }()
 
@@ -124,9 +122,10 @@ class SymbolSettingsRootView: NibLessView {
     containerView.translatesAutoresizingMaskIntoConstraints = false
 
     NSLayoutConstraint.activate([
-      segmentedView.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
-      segmentedView.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
-      segmentedView.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
+      segmentedView.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 12),
+      segmentedView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+      segmentedView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+      segmentedView.heightAnchor.constraint(equalToConstant: 36),
 
       containerView.topAnchor.constraint(equalToSystemSpacingBelow: segmentedView.bottomAnchor, multiplier: 1.0),
       containerView.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),

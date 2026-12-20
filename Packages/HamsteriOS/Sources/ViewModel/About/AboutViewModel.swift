@@ -41,22 +41,6 @@ public class AboutViewModel: ObservableObject {
           }
         }
       }),
-      .init(text: "联系邮箱", secondaryText: "morse.hsiao@gmail.com", type: .settings, buttonAction: {
-        let link = "morse.hsiao@gmail.com"
-        if let url = URL(string: "mailto:\(link)") {
-          DispatchQueue.main.async {
-            UIApplication.shared.open(url)
-          }
-        }
-      }),
-      .init(text: "开源地址", secondaryText: "https://github.com/imfuxiao/Hamster", type: .settings, buttonAction: {
-        let link = "https://github.com/imfuxiao/Hamster"
-        if let url = URL(string: link) {
-          DispatchQueue.main.async {
-            UIApplication.shared.open(url)
-          }
-        }
-      }),
       .init(text: "使用开源库列表", accessoryType: .disclosureIndicator, type: .navigation, navigationAction: { [unowned self] in displayOpenSourceView = true })
     ]),
 

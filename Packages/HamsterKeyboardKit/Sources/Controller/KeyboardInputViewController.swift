@@ -782,6 +782,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 放在分支前: 英文/数字直输与中文 RIME 路都覆盖。
     invalidateUndoDeleteSnapshot()
     if keyboardContext.keyboardType.isAlphabetic {
+      // 中英文/中文数字自动空格 (栖字设置): 英文直输不走
+      // insertTextPatch, 这里单独补一次 (粘贴路径不走这里)。
+      maybeInsertAutoSpace(beforeInserting: text)
       textDocumentProxy.insertText(text)
       // 英文键盘直输不走 RIME, 补全不能只靠 textDidChange:
       // build #44 只修了类型判定, 但真机上 textDidChange 仍没把补全
@@ -1189,6 +1192,11 @@ private extension KeyboardInputViewController {
         await rimeContext.setUseContextPaging(swipePaging == false)
       }
 
+      // 英文标点 (栖字标点样式 english): 必须在引擎启动前写入,
+      // start() 里切初始方案后会打到 ascii_punct 选项;
+      // 之后每次切方案由 RimeContext 重打 (见 RimeContext.asciiPunct)。
+      await rimeContext.setAsciiPunct(keyboardContext.isEnglishPunctuationStyle)
+
       await rimeContext.start(hasFullAccess: true)
 
       let simplifiedModeKey = await keyboardContext.hamsterConfiguration?.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? ""
@@ -1430,10 +1438,54 @@ private extension KeyboardInputViewController {
     }
   }
 
+  /// 中英文/中文数字之间自动加空格 (栖字设置: 键盘页, 默认关)。
+  /// 规则: 看光标前最后一个字符与将插入文本的第一个字符——
+  /// 中文 <-> ASCII 字母 (autoSpaceBetweenChineseAndEnglish)、
+  /// 中文 <-> ASCII 数字 (autoSpaceBetweenChineseAndNumber)
+  /// 时先补一个空格。光标前无字、已是空白、或任一侧是符号/
+  /// 表情/标点时不补。只挂在 insertTextPatch 入口与英文直输
+  /// 路径上, 粘贴 (insertPastedText) 不触发。
+  func maybeInsertAutoSpace(beforeInserting text: String) {
+    let spaceWithEnglish = keyboardContext.autoSpaceBetweenChineseAndEnglish
+    let spaceWithNumber = keyboardContext.autoSpaceBetweenChineseAndNumber
+    guard spaceWithEnglish || spaceWithNumber else { return }
+    guard let first = text.first else { return }
+    guard let before = textDocumentProxy.documentContextBeforeInput,
+          let prev = before.last, !prev.isWhitespace else { return }
+
+    func isChinese(_ char: Character) -> Bool {
+      char.unicodeScalars.contains {
+        (0x4E00 ... 0x9FFF).contains($0.value) // CJK 统一汉字
+          || (0x3400 ... 0x4DBF).contains($0.value) // 扩展 A
+          || (0xF900 ... 0xFAFF).contains($0.value) // 兼容汉字
+      }
+    }
+    func isASCIILetter(_ char: Character) -> Bool {
+      char.unicodeScalars.count == 1
+        && char.unicodeScalars.first.map { (0x41 ... 0x5A).contains($0.value) || (0x61 ... 0x7A).contains($0.value) } == true
+    }
+    func isASCIIDigit(_ char: Character) -> Bool {
+      char.unicodeScalars.count == 1
+        && char.unicodeScalars.first.map { (0x30 ... 0x39).contains($0.value) } == true
+    }
+
+    let prevChinese = isChinese(prev)
+    let firstChinese = isChinese(first)
+    let needsSpace =
+      (spaceWithEnglish && ((prevChinese && isASCIILetter(first)) || (isASCIILetter(prev) && firstChinese)))
+      || (spaceWithNumber && ((prevChinese && isASCIIDigit(first)) || (isASCIIDigit(prev) && firstChinese)))
+    if needsSpace {
+      textDocumentProxy.insertText(" ")
+    }
+  }
+
   /// 上屏补丁：增加了成对符号/光标回退/返回主键盘的支持
   func insertTextPatch(_ insertText: String) {
     // 输入任何字符 (成对符号、选词上屏都走这里), 撤回快照作废。
     invalidateUndoDeleteSnapshot()
+    // 中英文/中文数字自动空格 (栖字设置): 选词上屏、符号/数字
+    // 直输都走这里; 成对符号首字符是符号, 不会误触发。
+    maybeInsertAutoSpace(beforeInserting: insertText)
     // 成对符号 (第 17 轮反馈): 开括号/开引号按一下时,
     // 光标后面没字 → 打一对, 光标移到中间; 光标后面有字 → 只打一边。
     // 闭符号 + 后面正好是它 → 直接越过, 不重复打。

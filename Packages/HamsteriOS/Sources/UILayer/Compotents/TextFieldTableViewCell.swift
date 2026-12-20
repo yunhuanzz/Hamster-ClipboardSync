@@ -52,6 +52,8 @@ class TextFieldTableViewCell: NibLessTableViewCell, UITextFieldDelegate {
     textField.translatesAutoresizingMaskIntoConstraints = false
     textField.textAlignment = .left
     textField.font = SettingsAppearance.rowTitleFont
+    textField.textColor = SettingsAppearance.ink
+    textField.tintColor = SettingsAppearance.ink
     textField.delegate = self
     textField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     return textField
@@ -60,6 +62,7 @@ class TextFieldTableViewCell: NibLessTableViewCell, UITextFieldDelegate {
   private lazy var leftTextLabel: UILabel = {
     let label = UILabel(frame: .zero)
     label.font = SettingsAppearance.rowTitleFont
+    label.textColor = SettingsAppearance.ink
     label.translatesAutoresizingMaskIntoConstraints = false
     label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
     label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
@@ -71,6 +74,8 @@ class TextFieldTableViewCell: NibLessTableViewCell, UITextFieldDelegate {
   override init(style: UITableViewCell.CellStyle = .default, reuseIdentifier: String? = TextFieldTableViewCell.identifier) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
 
+    selectionStyle = .none
+    applyQiziSettingsCellStyle()
     setupTextFieldView()
   }
 
@@ -86,6 +91,11 @@ class TextFieldTableViewCell: NibLessTableViewCell, UITextFieldDelegate {
     leftTextLabel.text = state.settingItemModel?.text
     textField.text = state.settingItemModel?.textValue?()
     textField.placeholder = state.settingItemModel?.placeholder
+    if let placeholder = state.settingItemModel?.placeholder, !placeholder.isEmpty {
+      textField.attributedPlaceholder = NSAttributedString(
+        string: placeholder,
+        attributes: [.foregroundColor: SettingsAppearance.ink4, .font: SettingsAppearance.rowTitleFont])
+    }
   }
 
   func updateWithSettingItem(_ item: SettingItemModel) {
@@ -102,12 +112,12 @@ class TextFieldTableViewCell: NibLessTableViewCell, UITextFieldDelegate {
       leftTextLabel.topAnchor.constraint(equalToSystemSpacingBelow: contentView.topAnchor, multiplier: 1),
       contentView.bottomAnchor.constraint(equalToSystemSpacingBelow: leftTextLabel.bottomAnchor, multiplier: 1),
 
-      leftTextLabel.leadingAnchor.constraint(equalToSystemSpacingAfter: contentView.leadingAnchor, multiplier: 2),
+      leftTextLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
 
       textField.topAnchor.constraint(equalToSystemSpacingBelow: contentView.topAnchor, multiplier: 1),
       contentView.bottomAnchor.constraint(equalToSystemSpacingBelow: textField.bottomAnchor, multiplier: 1),
       textField.leadingAnchor.constraint(equalToSystemSpacingAfter: leftTextLabel.trailingAnchor, multiplier: 2),
-      contentView.trailingAnchor.constraint(equalToSystemSpacingAfter: textField.trailingAnchor, multiplier: 1),
+      contentView.trailingAnchor.constraint(equalTo: textField.trailingAnchor, constant: 20),
     ])
   }
 

@@ -35,7 +35,8 @@ class CommonPhrasesRootView: NibLessView {
     let button = UIButton(type: .system)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setTitle("添加", for: .normal)
-    button.titleLabel?.font = .boldSystemFont(ofSize: 17)
+    button.titleLabel?.font = .systemFont(ofSize: 16, weight: .medium)
+    button.setTitleColor(SettingsAppearance.ink, for: .normal)
     button.addTarget(self, action: #selector(addButtonTapped), for: .touchUpInside)
     return button
   }()
@@ -63,7 +64,7 @@ class CommonPhrasesRootView: NibLessView {
     tableView.dataSource = self
     tableView.delegate = self
     tableView.translatesAutoresizingMaskIntoConstraints = false
-    tableView.backgroundColor = SettingsAppearance.pageBackgroundColor
+    SettingsAppearance.apply(to: tableView)
     return tableView
   }()
 
@@ -93,7 +94,7 @@ class CommonPhrasesRootView: NibLessView {
   }
 
   override func setupAppearance() {
-    backgroundColor = .systemGroupedBackground
+    backgroundColor = SettingsAppearance.pageBackgroundColor
   }
 
   func reload(with phrases: [String]) {
@@ -116,8 +117,12 @@ extension CommonPhrasesRootView: UITableViewDataSource {
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
     let cell = tableView.dequeueReusableCell(withIdentifier: "CommonPhraseCell", for: indexPath)
+    cell.applyQiziSettingsCellStyle()
     var content = cell.defaultContentConfiguration()
     content.text = phrases[indexPath.row]
+    content.textProperties.font = SettingsAppearance.rowTitleFont
+    content.textProperties.color = SettingsAppearance.ink
+    content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20)
     cell.contentConfiguration = content
     return cell
   }

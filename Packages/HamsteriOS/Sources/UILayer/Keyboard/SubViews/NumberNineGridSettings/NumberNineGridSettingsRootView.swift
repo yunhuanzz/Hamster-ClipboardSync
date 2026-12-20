@@ -16,7 +16,9 @@ class NumberNineGridSettingsRootView: NibLessView {
 
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
 
-  lazy var settingsView: UIView = NumberNineGridSettingsView(keyboardSettingsViewModel: keyboardSettingsViewModel)
+  lazy var settingsView: UIView = SettingsListRootView { [unowned self] in
+    keyboardSettingsViewModel.numberNineGridSettings
+  }
 
   lazy var symbolsView: UIView = SymbolEditorView(
     headerTitle: "自定义数字九宫格左侧划动符号栏",

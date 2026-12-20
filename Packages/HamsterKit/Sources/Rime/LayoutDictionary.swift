@@ -488,8 +488,9 @@ public enum LayoutDictionary {
   }
 
   /// 删掉本块 (BEGIN 行到 END 行, 含两行本身); 没有本块时原样返回。
-  /// 先删掉残留的模糊音块 (已删除的功能, 不再保留——没有新块会再
-  /// 产生, 残留块只会是旧版本留下的); 再删本块。
+  /// 先删掉模糊音块 (栖字按组 opt-in, 见 FuzzyPinyin); 再删本块。
+  /// 部署流程在本合同之后调 FuzzyPinyin.applySelected() 重打,
+  /// 所以这里删掉不会弄丢用户选的组。
   static func removingDictionaryBlock(from content: String) -> String {
     let content = FuzzyPinyinCleanup.removingStaleBlock(from: content)
     var lines = content.components(separatedBy: .newlines)
