@@ -29,7 +29,7 @@ jobs:
 
       - name: Generate Qizi app icon
         run: |
-          python3 -m pip install --quiet pillow
+          python3 -m pip install --quiet --break-system-packages pillow
           python3 Tools/generate_qizi_icon.py
 
       - name: Download librime framework
