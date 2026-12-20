@@ -11,20 +11,15 @@ import UIKit
 
 protocol SubViewControllerFactory {
   func makeSettingsViewController() -> SettingsViewController
-  func makeInputSchemaViewController() -> InputSchemaViewController
   func makeFinderViewController() -> FinderViewController
   func makeKeyboardSettingsViewController() -> KeyboardSettingsViewController
-  func makeKeyboardColorViewController() -> KeyboardColorViewController
-  func makeKeyboardFeedbackViewController() -> KeyboardFeedbackViewController
-  func makeUploadInputSchemaViewController() -> UploadInputSchemaViewController
+  /// 偏好设置页
+  func makePreferencesViewController() -> PreferencesViewController
   func makeAppleCloudViewController() -> AppleCloudViewController
   func makeBackupViewController() -> BackupViewController
   func makeAboutViewController() -> AboutViewController
-  func makeRimeViewController() -> RimeViewController
   func makeCommonPhrasesViewController() -> CommonPhrasesViewController
   func makeCustomPhrasesViewController() -> CustomPhrasesViewController
-  /// 布局和显示页
-  func makeLayoutDisplayViewController() -> LayoutDisplayViewController
   /// 剪贴板与跨设备页 (剪贴板同步设置)
   func makeClipboardSyncSettingsViewController() -> ClipboardSyncSettingsViewController
   /// 定制工具栏页 (菜单按钮 + 工具镜像)
@@ -46,26 +41,14 @@ open class MainViewController: UISplitViewController {
   private let subViewControllerFactory: SubViewControllerFactory
   private let settingsViewController: SettingsViewController
 
-  private lazy var inputSchemaViewController: InputSchemaViewController
-    = subViewControllerFactory.makeInputSchemaViewController()
-
   private lazy var finderViewController: FinderViewController
     = subViewControllerFactory.makeFinderViewController()
 
   private lazy var keyboardSettingsViewController: KeyboardSettingsViewController
     = subViewControllerFactory.makeKeyboardSettingsViewController()
 
-  private lazy var keyboardColorViewController: KeyboardColorViewController
-    = subViewControllerFactory.makeKeyboardColorViewController()
-
-  private lazy var keyboardFeedbackViewController: KeyboardFeedbackViewController
-    = subViewControllerFactory.makeKeyboardFeedbackViewController()
-
-  private lazy var uploadInputSchemaViewController: UploadInputSchemaViewController
-    = subViewControllerFactory.makeUploadInputSchemaViewController()
-
-  private lazy var rimeViewController: RimeViewController
-    = subViewControllerFactory.makeRimeViewController()
+  private lazy var preferencesViewController: PreferencesViewController
+    = subViewControllerFactory.makePreferencesViewController()
 
   private lazy var backupViewController: BackupViewController
     = subViewControllerFactory.makeBackupViewController()
@@ -81,9 +64,6 @@ open class MainViewController: UISplitViewController {
 
   private lazy var customPhrasesViewController: CustomPhrasesViewController
     = subViewControllerFactory.makeCustomPhrasesViewController()
-
-  private lazy var layoutDisplayViewController: LayoutDisplayViewController
-    = subViewControllerFactory.makeLayoutDisplayViewController()
 
   private lazy var clipboardSyncSettingsViewController: ClipboardSyncSettingsViewController
     = subViewControllerFactory.makeClipboardSyncSettingsViewController()
@@ -160,11 +140,13 @@ extension MainViewController {
       .receive(on: DispatchQueue.main)
       .sink { [unowned self] type in
         Task {
+          // App 快捷指令的内部通道 (设置页已无部署/同步入口;
+          // 快捷指令本身在 SceneDelegate, 不在本模块)。
           switch type {
           case .rimeDeploy:
-            await rimeViewController.rimeViewModel.rimeDeploy()
+            await HamsterAppDependencyContainer.shared.rimeViewModel.rimeDeploy()
           case .rimeSync:
-            await rimeViewController.rimeViewModel.rimeSync()
+            await HamsterAppDependencyContainer.shared.rimeViewModel.rimeSync()
           default:
             break
           }
@@ -188,20 +170,12 @@ extension MainViewController: UISplitViewControllerDelegate {
 extension MainViewController {
   func navigationResponse(to subView: SettingsSubView) {
     switch subView {
-    case .inputSchema:
-      presentInputSchemaViewController()
     case .finder:
       presentFinderViewController()
-    case .uploadInputSchema:
-      presentUploadInputSchemaViewController()
     case .keyboardSettings:
       presentKeyboardSettingsViewController()
-    case .colorSchema:
-      presentKeyboardColorViewController()
-    case .feedback:
-      presentKeyboardFeedbackViewController()
-    case .rime:
-      presentRimeViewController()
+    case .preferences:
+      presentPreferencesViewController()
     case .backup:
       presentBackupViewController()
     case .iCloud:
@@ -218,8 +192,6 @@ extension MainViewController {
       presentPersonalDictionaryViewController()
     case .clipboardHistory:
       presentClipboardHistoryViewController()
-    case .layoutDisplay:
-      presentLayoutDisplayViewController()
     case .clipboardSync:
       presentClipboardSyncSettingsViewController()
     case .toolbarSettings:
@@ -239,32 +211,16 @@ extension MainViewController {
     primaryNavigationViewController.popToRootViewController(animated: false)
   }
 
-  func presentInputSchemaViewController() {
-    presentViewController(inputSchemaViewController)
-  }
-
   func presentFinderViewController() {
     presentViewController(finderViewController)
-  }
-
-  func presentUploadInputSchemaViewController() {
-    presentViewController(uploadInputSchemaViewController)
   }
 
   func presentKeyboardSettingsViewController() {
     presentViewController(keyboardSettingsViewController)
   }
 
-  func presentKeyboardColorViewController() {
-    presentViewController(keyboardColorViewController)
-  }
-
-  func presentKeyboardFeedbackViewController() {
-    presentViewController(keyboardFeedbackViewController)
-  }
-
-  func presentRimeViewController() {
-    presentViewController(rimeViewController)
+  func presentPreferencesViewController() {
+    presentViewController(preferencesViewController)
   }
 
   func presentBackupViewController() {
@@ -297,10 +253,6 @@ extension MainViewController {
 
   func presentClipboardHistoryViewController() {
     presentViewController(clipboardHistoryViewController)
-  }
-
-  func presentLayoutDisplayViewController() {
-    presentViewController(layoutDisplayViewController)
   }
 
   func presentClipboardSyncSettingsViewController() {

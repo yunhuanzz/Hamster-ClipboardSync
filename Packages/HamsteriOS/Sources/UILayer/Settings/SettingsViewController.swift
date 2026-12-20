@@ -18,11 +18,9 @@ public class SettingsViewController: NibLessViewController {
   // MARK: - properties
 
   private var settingsViewModel: SettingsViewModel
-  private var rimeViewModel: RimeViewModel
 
-  init(settingsViewModel: SettingsViewModel, rimeViewModel: RimeViewModel) {
+  init(settingsViewModel: SettingsViewModel) {
     self.settingsViewModel = settingsViewModel
-    self.rimeViewModel = rimeViewModel
     super.init()
   }
 }
@@ -32,7 +30,7 @@ public class SettingsViewController: NibLessViewController {
 public extension SettingsViewController {
   override func loadView() {
     title = "栖字设置"
-    view = SettingsRootView(settingsViewModel: settingsViewModel, rimeViewModel: rimeViewModel)
+    view = SettingsRootView(settingsViewModel: settingsViewModel)
   }
 
   override func viewDidAppear(_ animated: Bool) {

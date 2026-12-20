@@ -163,6 +163,12 @@ rm -rf $OUTPUT/.$input_scheme_name && \
       fi
       cp "$_src" "cn_dicts/${_dict}.dict.yaml"
     done
+    # 上游 custom_phrase.txt 自带示例条目 (噷/呣/Amazon/…,
+    # build-100 反馈: 全新安装个人词库/我的词组里一堆默认词)。
+    # 写成空表头再打包, 全新安装为空; 已装设备残留由运行时
+    # migrateCustomPhrasesRemoveUpstreamSamplesIfNeeded 清理。
+    printf '# Rime table\n#@/db_name custom_phrase.txt\n#@/db_type tabledb\n' > custom_phrase.txt
+    printf '# Rime table\n#@/db_name custom_phrase_t9.txt\n#@/db_type tabledb\n' > custom_phrase_t9.txt
     zip -r $input_scheme_name.zip ./*
   ) && \
   cp -R $OUTPUT/.$input_scheme_name/*.zip $CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/
@@ -204,3 +210,130 @@ if [[ "$gram_actual_sha256" != "$gram_sha256" ]]; then
   exit 1
 fi
 
+
+# 预部署用户数据 (build-100 反馈: 去掉首次启动部署等待)。
+# 用 macOS librime deployer 在 CI 里把全部方案预编译好
+# (build/*.yaml + prism/table/reverse bin), 打成
+# PrebuiltUserData.zip 随包下发; 首次启动直接解压到沙盒 +
+# App Group, 键盘立刻可用, 不再现场编译。包缺失/损坏时
+# 运行时回退后台部署 (SettingsViewModel.prepareFirstLaunch)。
+#
+# 补丁文件 (rime_ice.custom.yaml / t9.custom.yaml) 必须与运行时
+# deployment() 打出来的一致, 否则 librime checksum 对不上、
+# 首次手动部署会重编 (不致命但失去预部署意义)。补丁行直接从
+# Swift 源码抽取 (LanguageModel / SupplementalDictionary /
+# T9SyllableInitials 的字面量数组 + marker), 条数断言防漂移:
+# Swift 侧改了条数这里立刻失败, 提醒同步核对。
+prebuilt_user="$OUTPUT/prebuilt-user"
+rm -rf "$prebuilt_user"
+mkdir -p "$prebuilt_user"
+cp -R "$OUTPUT/.$input_scheme_name/." "$prebuilt_user/"
+rm -f "$prebuilt_user/$input_scheme_name.zip"
+cp "$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/hamster_supplemental.dict.yaml" "$prebuilt_user/"
+cp "$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/hamster_supplemental.schema.yaml" "$prebuilt_user/"
+python3 - "$CI_PRIMARY_REPOSITORY_PATH" "$prebuilt_user" <<'PYEOF'
+import pathlib, re, sys
+
+repo = pathlib.Path(sys.argv[1])
+user = pathlib.Path(sys.argv[2])
+kit = repo / "Packages/HamsterKit/Sources/Rime"
+
+def swift_array(path, name):
+    text = path.read_text(encoding="utf-8")
+    match = re.search(re.escape(name) + r"(?:: \[String\])? = \[(.*?)\n  \]", text, re.S)
+    if not match:
+        sys.exit(f"ERROR: cannot extract {name} from {path}")
+    # 注释行里也有引号字符串, 先剥掉整行注释再抽字面量。
+    body = "\n".join(
+        line for line in match.group(1).splitlines()
+        if not line.strip().startswith("//"))
+    return re.findall(r'"((?:[^"\\]|\\.)*)"', body)
+
+def swift_marker(path, name):
+    text = path.read_text(encoding="utf-8")
+    match = re.search(re.escape(name) + r' = "([^"]*)"', text)
+    if not match:
+        sys.exit(f"ERROR: cannot extract {name} from {path}")
+    return match.group(1)
+
+lm = kit / "LanguageModel.swift"
+supp = kit / "SupplementalDictionary.swift"
+t9init = kit / "T9SyllableInitials.swift"
+
+lm_lines = swift_array(lm, "patchLines")
+lm_t9_lines = swift_array(lm, "t9PatchLines")
+supp_lines = swift_array(supp, "patchLines")
+rules = swift_array(t9init, "rules")
+# 条数断言: 与 Swift 侧当前值一致, 改了必须同步核对本段。
+assert len(lm_lines) == 11, f"LanguageModel.patchLines count {len(lm_lines)} != 11"
+assert len(lm_t9_lines) == 2, f"LanguageModel.t9PatchLines count {len(lm_t9_lines)} != 2"
+assert len(supp_lines) == 6, f"SupplementalDictionary.patchLines count {len(supp_lines)} != 6"
+assert len(rules) == 76, f"T9SyllableInitials.rules count {len(rules)} != 76"
+
+lm_begin = swift_marker(lm, "beginMarker")
+lm_end = swift_marker(lm, "endMarker")
+supp_begin = swift_marker(supp, "beginMarker")
+supp_end = swift_marker(supp, "endMarker")
+t9_begin = swift_marker(t9init, "beginMarker")
+t9_end = swift_marker(t9init, "endMarker")
+
+def nested(begin, lines, end):
+    return ["  " + begin] + ["  " + line for line in lines] + ["  " + end]
+
+# rime_ice.custom.yaml: 运行时顺序 Supplemental 先写 full block,
+# LanguageModel 再 nested 插到 patch: 下面。
+rime_ice_custom = [supp_begin, "patch:"]
+rime_ice_custom += nested(lm_begin, lm_lines, lm_end)
+rime_ice_custom += ["  " + line for line in supp_lines]
+rime_ice_custom += [supp_end, ""]
+(user / "rime_ice.custom.yaml").write_text("\n".join(rime_ice_custom), encoding="utf-8")
+
+# t9.custom.yaml: T9 首字母先写 full block, Supplemental 与
+# LanguageModel 依次 nested 插到 patch: 下面 (后写的在上面)。
+algebra = [f"speller/algebra/@before {i + 12:02d}: {rule}" for i, rule in enumerate(rules)]
+t9_custom = [t9_begin, "patch:"]
+t9_custom += nested(lm_begin, lm_lines + lm_t9_lines, lm_end)
+t9_custom += nested(supp_begin, supp_lines, supp_end)
+t9_custom += ["  " + line for line in algebra]
+t9_custom += [t9_end, ""]
+(user / "t9.custom.yaml").write_text("\n".join(t9_custom), encoding="utf-8")
+
+# default.custom.yaml: schema_list 并入全部方案, 与运行时
+# deployment() 的补齐逻辑一致 (每个存在方案都编好 prism)。
+schemas = sorted(p.name[: -len(".schema.yaml")] for p in user.glob("*.schema.yaml"))
+assert "rime_ice" in schemas and "t9" in schemas, f"schemas missing rime_ice/t9: {schemas}"
+default_custom = ["patch:", "  schema_list:"] + [f"    - schema: {s}" for s in schemas] + [""]
+(user / "default.custom.yaml").write_text("\n".join(default_custom), encoding="utf-8")
+print(f"prebuilt custom.yaml written, schemas: {schemas}")
+PYEOF
+
+rime_deployer=""
+for _candidate in "$WORK/.deps/bin/rime_deployer" "$WORK/.deps/dist/bin/rime_deployer"; do
+  if [[ -x "$_candidate" ]]; then
+    rime_deployer="$_candidate"
+    break
+  fi
+done
+if [[ -z "$rime_deployer" ]]; then
+  echo "ERROR: rime_deployer not found under .deps, cannot prebuild user data" >&2
+  exit 1
+fi
+DYLD_FALLBACK_LIBRARY_PATH="$WORK/.deps/lib:$WORK/.deps/dist/lib:$DYLD_FALLBACK_LIBRARY_PATH" \
+  "$rime_deployer" --build "$prebuilt_user" "$DST_PATH"
+for _required in rime_ice.prism.bin t9.prism.bin rime_ice.table.bin t9.table.bin \
+    build/rime_ice.schema.yaml build/t9.schema.yaml; do
+  if [[ ! -f "$prebuilt_user/$_required" ]]; then
+    echo "ERROR: prebuilt user data missing $_required" >&2
+    exit 1
+  fi
+done
+# installation.yaml/user.yaml 是 deployer 在 CI 机器上生成的
+# (installation_id 等), 不能随包发给所有用户, 运行时引擎会
+# 在本机重新生成。
+rm -f "$prebuilt_user/installation.yaml" "$prebuilt_user/user.yaml"
+(
+  cd "$prebuilt_user"
+  zip -r PrebuiltUserData.zip . -x '*/LOCK' '.git/*' > /dev/null
+)
+cp "$prebuilt_user/PrebuiltUserData.zip" "$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/"
+ls -lh "$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/PrebuiltUserData.zip"

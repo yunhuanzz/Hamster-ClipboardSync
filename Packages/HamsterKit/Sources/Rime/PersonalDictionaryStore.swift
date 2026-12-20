@@ -5,12 +5,16 @@
 //  栖字个人词库 (记忆词管理) 数据层。本地 only, 不上云。
 //
 //  为什么是三层拼起来的 (Rime 的格式限制, 不是偷懒):
-//  1. 记忆词只读镜像: userdb 是 LevelDB 二进制, librime 没有逐条
-//     读/改权重的 API。唯一能拿到已学词条的办法是 Rime 同步导出
+//  1. 记忆词只读镜像 (双路): userdb 是 LevelDB 二进制, librime
+//     没有逐条读/改权重的 API。已学词条一路来自 Rime 同步导出
 //     的文本快照 (*.userdb.txt, 行格式: 编码<TAB>词<TAB>c=次数
-//     d=衰减 t=tick)。本文件只解析快照展示, 绝不直接改 userdb。
-//     快照新鲜度 = 上次同步导出的时刻, UI 必须明示, 并提供
-//     「刷新」走既有 rimeSync() 重新导出。
+//     d=衰减 t=tick), 本文件只解析快照展示, 绝不直接改 userdb;
+//     另一路是键盘上屏日志 LearnedWordJournal (每次上屏记词/
+//     次数/真实时间)。build-100 时只有快照一路, 链上任一环
+//     没对上页面就一直是 0 且手动刷新救不回来; 现在日志保证
+//     打过的词立刻可见, 快照补日志上线前的旧学习, 次数取
+//     两者较大。页面自动刷新 (出现时 + 日志变更通知 + 后台
+//     静默重新导出快照), 没有手动刷新按钮。
 //  2. 可写覆盖层: 置顶/提升/手动加词写进既有 custom_phrase.txt
 //     (table_translator@custom_phrase, initial_quality 99, 权重
 //     可控, 九宫格数字码文件由 CustomPhraseStore 同步生成),
@@ -121,10 +125,14 @@ public struct PersonalWordRow: Equatable, Identifiable {
   public let code26: String?
   /// 九宫格数字码; 转不出时 nil。
   public let codeT9: String?
-  /// 学习次数 (快照 c=); 非记忆词为 nil。
+  /// 学习次数: 快照 c= 与键盘上屏日志 (LearnedWordJournal)
+  /// 取较大; 非记忆词为 nil。
   public let learnedCount: Int?
   /// 快照 tick (相对新旧); 非记忆词为 nil。
   public let tick: Int?
+  /// 最近一次上屏的真实时间 (日志记的; 只有快照、没日志的
+  /// 旧记忆词为 nil, 页面退回显示快照时间)。
+  public let lastUsedAt: Date?
   /// 覆盖层等级; 无覆盖为 nil。
   public let level: PersonalWordLevel?
   /// 覆盖层最后修改时间 (「最近」排序用)。
@@ -390,6 +398,9 @@ public enum PersonalDictionaryStore {
 
   /// 合并记忆词镜像 + 覆盖层 + 显示层状态成列表行 (未排序/未过滤)。
   public static func loadRows() -> (rows: [PersonalWordRow], snapshot: LearnedWordsSnapshot) {
+    // 上游示例词残留先清掉再读 (全新安装 zip 里已是空表头,
+    // 这里覆盖已装设备; 部署/同步路径也会调, 幂等)。
+    UserDefaults.hamster.migrateCustomPhrasesRemoveUpstreamSamplesIfNeeded()
     let snapshot = loadLearnedWords()
     let overlays = reconcileOverlaysWithCustomPhrases()
     let pinned = UserDefaults.hamster.pinnedCandidates
@@ -402,6 +413,7 @@ public enum PersonalDictionaryStore {
       var codeT9: String?
       var learnedCount: Int? = nil
       var tick: Int? = nil
+      var lastUsedAt: Date? = nil
       var level: PersonalWordLevel? = nil
       var overlayUpdatedAt: Date? = nil
     }
@@ -450,6 +462,31 @@ public enum PersonalDictionaryStore {
       // 管理动作 (置顶/降权) 都需要能算出原始输入码, 展示了也动不了。
     }
 
+    // 键盘上屏日志 (LearnedWordJournal): 快照还没导出/导出失败
+    // 时记忆词也立刻可见, 次数与快照取较大, 时间用日志的真实
+    // 上屏时间。日志是展示镜像, 不参与排序 (见日志文件头)。
+    for entry in LearnedWordJournal.load() {
+      let isDigitCode = entry.code.allSatisfy { $0.isNumber }
+      let pinyin = entry.pinyin.flatMap { normalizedPinyin($0) }
+      let codeT9 = isDigitCode ? entry.code : pinyin.flatMap { CustomPhraseStore.pinyinCodeToT9Digits($0) }
+      let code26 = isDigitCode ? pinyin?.replacingOccurrences(of: " ", with: "") : entry.code
+      // 先找同词且任一原始码相同的已有行合并 (快照行/另一布局日志行)。
+      let existingKey = drafts.first { _, draft in
+        guard draft.word == entry.word else { return false }
+        let draftCode26 = draft.pinyin?.replacingOccurrences(of: " ", with: "")
+        return (codeT9 != nil && draft.codeT9 == codeT9)
+          || (code26 != nil && draftCode26 == code26)
+          || (pinyin != nil && draft.pinyin == pinyin)
+      }?.key
+      let k = existingKey ?? key(word: entry.word, pinyin: pinyin, codeT9: codeT9)
+      var draft = drafts[k] ?? Draft(word: entry.word, pinyin: pinyin, codeT9: codeT9)
+      if draft.pinyin == nil { draft.pinyin = pinyin }
+      if draft.codeT9 == nil { draft.codeT9 = codeT9 }
+      draft.learnedCount = max(draft.learnedCount ?? 0, entry.count)
+      draft.lastUsedAt = max(draft.lastUsedAt ?? .distantPast, entry.lastUsedAt)
+      drafts[k] = draft
+    }
+
     for overlay in overlays {
       let digits = CustomPhraseStore.pinyinCodeToT9Digits(overlay.pinyin)
       let k = key(word: overlay.word, pinyin: overlay.pinyin, codeT9: digits)
@@ -484,6 +521,7 @@ public enum PersonalDictionaryStore {
         codeT9: draft.codeT9,
         learnedCount: draft.learnedCount,
         tick: draft.tick,
+        lastUsedAt: draft.lastUsedAt,
         level: draft.level,
         overlayUpdatedAt: draft.overlayUpdatedAt,
         isDisplayPinned: isPinned,
@@ -502,6 +540,7 @@ public enum PersonalDictionaryStore {
         codeT9: isDigits ? code : nil,
         learnedCount: nil,
         tick: nil,
+        lastUsedAt: nil,
         level: nil,
         overlayUpdatedAt: nil,
         isDisplayPinned: isPinned,
@@ -619,6 +658,9 @@ public enum PersonalDictionaryStore {
       UserDefaults.hamster.suppressCandidate(code: code, text: row.word, mode: .hidden)
       UserDefaults.hamster.enqueuePendingForget(code: code, text: row.word)
     }
+    // 上屏日志一并清掉, 否则删掉的词还靠日志留在列表里
+    // (恢复时次数从 0 重新记, 学习分本身不受影响)。
+    LearnedWordJournal.remove(word: row.word, codes: row.rawCodes)
     Logger.statistics.info("personal dictionary: deleted '\(row.word)' codes=\(row.rawCodes), forget queued")
   }
 

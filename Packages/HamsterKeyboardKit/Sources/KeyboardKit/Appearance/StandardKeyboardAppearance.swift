@@ -203,13 +203,19 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
     }
     let phoneticTextFont = UIFont.systemFont(ofSize: phoneticTextFontSize)
 
-    var candidateTextFont: UIFont = UIFont.systemFont(ofSize: 17) // 栖字 v4 候选 17pt
+    // 候选字号 (build-100 反馈): 默认 20pt; 偏好设置
+    // candidateFontSize 优先, 其次旧 toolbar.candidateWordFontSize。
+    var candidateTextFont: UIFont = UIFont.systemFont(ofSize: 20)
     var candidateCommentFont: UIFont = KeyboardFont.caption2.font
     var candidateLabelFont: UIFont = KeyboardFont.caption2.font
-    if let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar {
+    if let candidateFontSize = keyboardContext.candidateFontSize {
+      candidateTextFont = UIFont.systemFont(ofSize: candidateFontSize)
+    } else if let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar {
       if let candidateTextFontSize = toolbarConfig.candidateWordFontSize {
         candidateTextFont = UIFont.systemFont(ofSize: CGFloat(candidateTextFontSize))
       }
+    }
+    if let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar {
       if let candidateCommentFontSize = toolbarConfig.candidateCommentFontSize {
         candidateCommentFont = UIFont.systemFont(ofSize: CGFloat(candidateCommentFontSize))
       }
@@ -247,14 +253,17 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
 
     let dark = keyboardContext.hasDarkColorScheme
     let foregroundColor = QiziTheme.ink(dark: dark)
+    // 偏好设置颜色主题: 首选候选字色走主题强调色 (无主题=墨色);
+    // 次选保持墨色, 不整栏染色。发送键同色见下方 button 颜色。
+    let themeAccent = QiziTheme.themeAccent(keyboardContext.qiziColorTheme, dark: dark)
     return CandidateBarStyle(
       phoneticTextColor: QiziTheme.ink2(dark: dark),
       phoneticTextFont: phoneticTextFont,
-      preferredCandidateTextColor: foregroundColor,
+      preferredCandidateTextColor: themeAccent ?? foregroundColor,
       preferredCandidateCommentTextColor: QiziTheme.ink2(dark: dark),
       // 栖字 v4: 候选栏无背景, 仅首位白色胶囊 (深色深灰胶囊)
       preferredCandidateBackgroundColor: QiziTheme.firstCandidateCapsule(dark: dark),
-      preferredCandidateLabelColor: foregroundColor,
+      preferredCandidateLabelColor: themeAccent ?? foregroundColor,
       candidateTextColor: foregroundColor,
       candidateCommentTextColor: foregroundColor,
       candidateLabelColor: foregroundColor,
@@ -652,7 +661,12 @@ extension KeyboardAction {
     let dark = context.hasDarkColorScheme
     // 仅发送/前往黑底 (深色反转); 换行等普通 primary 与参考截图一致
     // 用白键 (2026-12-20: 聊天框换行黑键太跳), 其余全部白键。
-    if isEmphasizedPrimaryAction { return QiziTheme.sendKey(dark: dark) }
+    if isEmphasizedPrimaryAction {
+      // 偏好设置颜色主题: 发送/前往键底走主题强调色 (深浅各一档);
+      // 无主题回落默认黑/白反转。
+      if let accent = QiziTheme.themeAccent(context.qiziColorTheme, dark: dark) { return accent }
+      return QiziTheme.sendKey(dark: dark)
+    }
     if isUppercasedShiftAction { return QiziTheme.keyPressed(dark: dark) }
     return QiziTheme.key(dark: dark)
   }
@@ -660,6 +674,11 @@ extension KeyboardAction {
   /// 按键按下状态的背景颜色
   func buttonBackgroundColorForPressedState(for context: KeyboardContext) -> UIColor {
     let dark = context.hasDarkColorScheme
+    // 主题发送键按下态: 同色压暗一档, 不跳回灰键。
+    if isEmphasizedPrimaryAction,
+       let accent = QiziTheme.themeAccent(context.qiziColorTheme, dark: dark) {
+      return accent.withAlphaComponent(0.82)
+    }
     return QiziTheme.keyPressed(dark: dark)
   }
 
@@ -693,7 +712,12 @@ extension KeyboardAction {
   /// 空闲状态下按键的前景色
   func buttonForegroundColorForIdleState(for context: KeyboardContext) -> UIColor {
     let dark = context.hasDarkColorScheme
-    if isEmphasizedPrimaryAction { return QiziTheme.sendKeyText(dark: dark) }
+    if isEmphasizedPrimaryAction {
+      if QiziTheme.themeAccent(context.qiziColorTheme, dark: dark) != nil {
+        return QiziTheme.themeSendKeyText(dark: dark)
+      }
+      return QiziTheme.sendKeyText(dark: dark)
+    }
     if isSystemAction || isCleanSpellingArea { return QiziTheme.ink2(dark: dark) }
     return QiziTheme.ink(dark: dark)
   }
@@ -701,6 +725,14 @@ extension KeyboardAction {
   /// 按下状态下按键的前景色
   func buttonForegroundColorForPressedState(for context: KeyboardContext) -> UIColor {
     let dark = context.hasDarkColorScheme
+    // 发送键按下时底色仍是黑/主题色, 字色须与空闲态一致,
+    // 不能回落墨色 (黑底墨字看不见)。
+    if isEmphasizedPrimaryAction {
+      if QiziTheme.themeAccent(context.qiziColorTheme, dark: dark) != nil {
+        return QiziTheme.themeSendKeyText(dark: dark)
+      }
+      return QiziTheme.sendKeyText(dark: dark)
+    }
     return QiziTheme.ink(dark: dark)
   }
 }

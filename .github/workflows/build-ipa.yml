@@ -43,6 +43,7 @@ jobs:
           mkdir -p Resources/SharedSupport
           cp .tmp/SharedSupport/SharedSupport.zip Resources/SharedSupport/ || true
           cp .tmp/.rime-ice/rime-ice.zip Resources/SharedSupport/ || true
+          cp .tmp/prebuilt-user/PrebuiltUserData.zip Resources/SharedSupport/
 
       - name: Build unsigned .app
         run: |

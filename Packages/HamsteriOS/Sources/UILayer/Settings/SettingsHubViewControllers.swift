@@ -26,7 +26,7 @@ public class PhrasesHubViewController: NibLessViewController {
   }
 }
 
-/// 备份与同步 (软件备份 / iCloud / Wi-Fi 上传 / 文件管理 / RIME)。
+/// 备份与同步 (软件备份 / iCloud / 文件管理)。
 public class BackupHubViewController: NibLessViewController {
   private let settingsViewModel: SettingsViewModel
 

@@ -122,6 +122,6 @@ extension BackupRootView: UITableViewDataSource {
 extension BackupRootView {
   static let backupRemark = """
   1. 向左划动操作文件；
-  2. 软件恢复后,请手动执行“重新部署”；
+  2. 软件恢复后自动生效；
   """
 }

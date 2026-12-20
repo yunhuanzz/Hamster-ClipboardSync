@@ -20,9 +20,9 @@ class FinderRootView: NibLessView {
   lazy var segmentedControl: QiziSegmentedControl = {
     let tags: [String]
     if finderViewModel.enableAppleCloud {
-      tags = ["通用", "应用文件", "键盘文件", "iCloud文件"]
+      tags = ["通用", "应用文件", "iCloud文件"]
     } else {
-      tags = ["通用", "应用文件", "键盘文件"]
+      tags = ["通用", "应用文件"]
     }
     let segmentedControl = QiziSegmentedControl(titles: tags)
     segmentedControl.addTarget(
@@ -45,11 +45,6 @@ class FinderRootView: NibLessView {
 
   lazy var appDocumentFileBrowseView: FileBrowserView = {
     let fileBrowserViewModel = fileBrowserViewModelFactory.makeFileBrowserViewModel(rootURL: FileManager.sandboxDirectory)
-    return FileBrowserView(finderViewModel: finderViewModel, fileBrowserViewModel: fileBrowserViewModel)
-  }()
-
-  lazy var appGroupDocumentFileBrowseView: FileBrowserView = {
-    let fileBrowserViewModel = fileBrowserViewModelFactory.makeFileBrowserViewModel(rootURL: FileManager.shareURL)
     return FileBrowserView(finderViewModel: finderViewModel, fileBrowserViewModel: fileBrowserViewModel)
   }()
 
@@ -115,8 +110,6 @@ extension FinderRootView {
       switchSettingView()
     case .appFiles:
       switchAppFileBrowser()
-    case .appGroupFiles:
-      switchAppGroupFileBrowser()
     case .iCloudFiles:
       switchAppleCloudBrowser()
     }
@@ -128,10 +121,6 @@ extension FinderRootView {
 
   func switchAppFileBrowser() {
     changeContentSubView(view: appDocumentFileBrowseView)
-  }
-
-  func switchAppGroupFileBrowser() {
-    changeContentSubView(view: appGroupDocumentFileBrowseView)
   }
 
   func switchAppleCloudBrowser() {

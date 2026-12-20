@@ -40,14 +40,13 @@ open class HamsterAppDependencyContainer {
     return vm
   }()
 
-  public lazy var inputSchemaViewModel: InputSchemaViewModel = {
-    let vm = InputSchemaViewModel(rimeContext: rimeContext)
-    return vm
+  public lazy var preferencesViewModel: PreferencesViewModel = {
+    PreferencesViewModel()
   }()
 
   public lazy var keyboardSettingsViewModel: KeyboardSettingsViewModel = {
     let vm = KeyboardSettingsViewModel()
-    // 打字与拼音/布局和显示页里跳顶层子页 (输入方案/键盘配色) 的通道。
+    // 打字与拼音页里跳顶层子页的通道。
     vm.navigateToSettingsSubView = { [weak self] subView in
       self?.mainViewModel.subViewSubject.send(subView)
     }
@@ -173,6 +172,21 @@ open class HamsterAppDependencyContainer {
     // 已删设置项的强制值 (见 normalizeRemovedSettings; 首次运行分支
     // 已提前 return, 到不了这里, 首次运行读的是内置 yaml 默认值)。
     normalizeRemovedSettings()
+
+    // 布局 -> 方案绑定自愈 (栖字): 旧版本选了九键布局但方案
+    // 还停在雾凇拼音的设备, 启动即纠正, 不等部署/开键盘。
+    rimeContext.applyLayoutSchema(
+      isNineGrid: QiziLayoutSchema.effectiveIsNineGrid(
+        useKeyboardType: configuration.keyboard?.useKeyboardType))
+
+    // 上游示例词清理 (build-100 默认词): 删了条目就后台静默
+    // 部署一次, 把已编进 custom_phrase.userdb 的示例词清掉;
+    // 全新安装 zip 里已是空表头, 这里删不到东西、零开销。
+    if UserDefaults.hamster.migrateCustomPhrasesRemoveUpstreamSamplesIfNeeded() > 0 {
+      Task.detached(priority: .utility) { [weak self] in
+        await self?.rimeViewModel.rimeDeploy(silent: true)
+      }
+    }
   }
 
   /// 已删除设置项的强制值: 这些开关的 UI 已从设置页移除, 但老用户
@@ -183,43 +197,15 @@ open class HamsterAppDependencyContainer {
   /// - toolbar.enableToolbar 恒 true (关掉候选栏+工具栏整体消失);
   /// - toolbar.displayKeyboardDismissButton 恒 true (收起键恒定最右);
   /// - toolbar.displayIndexOfCandidateWord 恒 false (候选无序号);
-  /// - keyboard.swipeLabelUpAndDownIrregularLayout 恒 false (已并入三段选择)。
+  /// - keyboard.swipeLabelUpAndDownIrregularLayout 恒 false;
+  /// - 「布局和显示」已删项回内置 yaml 默认 (build-100 PART B,
+  ///   候选字号除外, 它去了偏好设置): Comment 关/字号 12、
+  ///   候选上限 100、候选栏高 50、编码区高 10/字号 12、
+  ///   按键底部边框关、划动文本左右、空格键文字清空、
+  ///   旧配色方案关 (配色改走偏好设置的 qiziColorTheme)。
   /// 配置键本身保留在模型里, decode 不受影响。
   private func normalizeRemovedSettings() {
-    var configurationChanged = false
-    if configuration.rime?.overrideDictFiles != false {
-      if configuration.rime == nil {
-        configuration.rime = RimeConfiguration(overrideDictFiles: false)
-      } else {
-        configuration.rime?.overrideDictFiles = false
-      }
-      configurationChanged = true
-    }
-    if configuration.toolbar?.enableToolbar != true {
-      if configuration.toolbar == nil {
-        configuration.toolbar = KeyboardToolbarConfiguration(enableToolbar: true)
-      } else {
-        configuration.toolbar?.enableToolbar = true
-      }
-      configurationChanged = true
-    }
-    if configuration.toolbar?.displayKeyboardDismissButton != true {
-      configuration.toolbar?.displayKeyboardDismissButton = true
-      configurationChanged = true
-    }
-    if configuration.toolbar?.displayIndexOfCandidateWord != false {
-      configuration.toolbar?.displayIndexOfCandidateWord = false
-      configurationChanged = true
-    }
-    if configuration.keyboard?.swipeLabelUpAndDownIrregularLayout != false {
-      if configuration.keyboard == nil {
-        configuration.keyboard = KeyboardConfiguration(swipeLabelUpAndDownIrregularLayout: false)
-      } else {
-        configuration.keyboard?.swipeLabelUpAndDownIrregularLayout = false
-      }
-      configurationChanged = true
-    }
-    if configurationChanged {
+    if Self.applyRemovedSettingDefaults(to: &configuration) {
       do {
         try HamsterConfigurationRepositories.shared.saveToUserDefaults(configuration)
         try HamsterConfigurationRepositories.shared.saveToPropertyList(
@@ -231,47 +217,53 @@ open class HamsterAppDependencyContainer {
       }
     }
 
-    // UI 配置层同理, 免得重新部署时合并把旧值带回来。
-    var appConfigurationChanged = false
-    if applicationConfiguration.rime?.overrideDictFiles != false {
-      if applicationConfiguration.rime == nil {
-        applicationConfiguration.rime = RimeConfiguration(overrideDictFiles: false)
-      } else {
-        applicationConfiguration.rime?.overrideDictFiles = false
-      }
-      appConfigurationChanged = true
-    }
-    if applicationConfiguration.toolbar?.enableToolbar != true {
-      if applicationConfiguration.toolbar == nil {
-        applicationConfiguration.toolbar = KeyboardToolbarConfiguration(enableToolbar: true)
-      } else {
-        applicationConfiguration.toolbar?.enableToolbar = true
-      }
-      appConfigurationChanged = true
-    }
-    if applicationConfiguration.toolbar?.displayKeyboardDismissButton != true {
-      applicationConfiguration.toolbar?.displayKeyboardDismissButton = true
-      appConfigurationChanged = true
-    }
-    if applicationConfiguration.toolbar?.displayIndexOfCandidateWord != false {
-      applicationConfiguration.toolbar?.displayIndexOfCandidateWord = false
-      appConfigurationChanged = true
-    }
-    if applicationConfiguration.keyboard?.swipeLabelUpAndDownIrregularLayout != false {
-      if applicationConfiguration.keyboard == nil {
-        applicationConfiguration.keyboard = KeyboardConfiguration(swipeLabelUpAndDownIrregularLayout: false)
-      } else {
-        applicationConfiguration.keyboard?.swipeLabelUpAndDownIrregularLayout = false
-      }
-      appConfigurationChanged = true
-    }
-    if appConfigurationChanged {
+    // UI 配置层同理, 免得内部合并时把旧值带回来。
+    if Self.applyRemovedSettingDefaults(to: &applicationConfiguration) {
       do {
         try HamsterConfigurationRepositories.shared.saveAppConfigurationToUserDefaults(applicationConfiguration)
       } catch {
         Logger.statistics.error("normalizeRemovedSettings save applicationConfiguration error: \(error.localizedDescription)")
       }
     }
+  }
+
+  /// 把已删设置项写回强制值, 有改动返回 true。
+  private static func applyRemovedSettingDefaults(to configuration: inout HamsterConfiguration) -> Bool {
+    func force<T: Equatable>(_ value: inout T?, _ target: T) {
+      if value != target { value = target }
+    }
+
+    var rime = configuration.rime ?? RimeConfiguration()
+    force(&rime.overrideDictFiles, false)
+    force(&rime.maximumNumberOfCandidateWords, 100)
+
+    var toolbar = configuration.toolbar ?? KeyboardToolbarConfiguration()
+    force(&toolbar.enableToolbar, true)
+    force(&toolbar.displayKeyboardDismissButton, true)
+    force(&toolbar.displayIndexOfCandidateWord, false)
+    force(&toolbar.displayCommentOfCandidateWord, false)
+    force(&toolbar.candidateCommentFontSize, 12)
+    force(&toolbar.heightOfToolbar, 50)
+    force(&toolbar.heightOfCodingArea, 10)
+    force(&toolbar.codingAreaFontSize, 12)
+
+    var keyboard = configuration.keyboard ?? KeyboardConfiguration()
+    force(&keyboard.swipeLabelUpAndDownIrregularLayout, false)
+    force(&keyboard.disableSwipeLabel, false)
+    force(&keyboard.swipeLabelUpAndDownLayout, false)
+    force(&keyboard.enableButtonUnderBorder, false)
+    force(&keyboard.enableColorSchema, false)
+    force(&keyboard.labelTextForSpaceButton, "")
+    force(&keyboard.loadingTextForSpaceButton, "")
+    force(&keyboard.enableLoadingTextForSpaceButton, true)
+    force(&keyboard.showCurrentInputSchemaNameForSpaceButton, false)
+    force(&keyboard.showCurrentInputSchemaNameOnLoadingTextForSpaceButton, false)
+
+    var changed = false
+    if configuration.rime != rime { configuration.rime = rime; changed = true }
+    if configuration.toolbar != toolbar { configuration.toolbar = toolbar; changed = true }
+    if configuration.keyboard != keyboard { configuration.keyboard = keyboard; changed = true }
+    return changed
   }
 
   /// 重置应用配置
@@ -295,24 +287,6 @@ open class HamsterAppDependencyContainer {
   /// 重置应用配置
   public func resetHamsterConfiguration() {
     HamsterConfigurationRepositories.shared.resetConfiguration()
-  }
-}
-
-extension HamsterAppDependencyContainer {
-  func makeZipDocumentPickerViewController() -> UIDocumentPickerViewController {
-    let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.zip])
-    if let iCloudURL = FileManager.default.url(forUbiquityContainerIdentifier: nil)?.appendingPathComponent("Documents") {
-      vc.directoryURL = iCloudURL
-    } else {
-      vc.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    }
-    return vc
-  }
-}
-
-extension HamsterAppDependencyContainer: UploadInputSchemaViewModelFactory {
-  func makeUploadInputSchemaViewModel() -> UploadInputSchemaViewModel {
-    return UploadInputSchemaViewModel()
   }
 }
 
@@ -343,21 +317,6 @@ extension HamsterAppDependencyContainer: KeyboardSettingsSubViewControllerFactor
     KeyboardLayoutViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
   }
 
-  func makeSpaceSettingsViewController() -> SpaceSettingsViewController {
-    SpaceSettingsViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
-  }
-}
-
-extension HamsterAppDependencyContainer: KeyboardColorViewModelFactory {
-  func makeKeyboardColorViewModel() -> KeyboardColorViewModel {
-    KeyboardColorViewModel()
-  }
-}
-
-extension HamsterAppDependencyContainer: KeyboardFeedbackViewModelFactory {
-  func makeKeyboardFeedbackViewModel() -> KeyboardFeedbackViewModel {
-    KeyboardFeedbackViewModel()
-  }
 }
 
 extension HamsterAppDependencyContainer: FileBrowserViewModelFactory {
@@ -398,23 +357,8 @@ extension HamsterAppDependencyContainer: SubViewControllerFactory {
   }
 
   public func makeSettingsViewController() -> SettingsViewController {
-    let settingViewController = SettingsViewController(settingsViewModel: settingsViewModel, rimeViewModel: rimeViewModel)
+    let settingViewController = SettingsViewController(settingsViewModel: settingsViewModel)
     return settingViewController
-  }
-
-  func makeInputSchemaViewController() -> InputSchemaViewController {
-    let inputSchemaViewController = InputSchemaViewController(
-      inputSchemaViewModel: inputSchemaViewModel,
-      documentPickerViewController: makeZipDocumentPickerViewController()
-    )
-    return inputSchemaViewController
-  }
-
-  func makeUploadInputSchemaViewController() -> UploadInputSchemaViewController {
-    let uploadInputSchemaViewController = UploadInputSchemaViewController(
-      uploadInputSchemaViewModelFactory: self
-    )
-    return uploadInputSchemaViewController
   }
 
   func makeFinderViewController() -> FinderViewController {
@@ -430,22 +374,13 @@ extension HamsterAppDependencyContainer: SubViewControllerFactory {
     return keyboardSettingsViewController
   }
 
-  func makeKeyboardColorViewController() -> KeyboardColorViewController {
-    KeyboardColorViewController(keyboardColorViewModelFactory: self)
-  }
-
-  func makeKeyboardFeedbackViewController() -> KeyboardFeedbackViewController {
-    KeyboardFeedbackViewController(keyboardFeedbackViewModelFactory: self)
+  func makePreferencesViewController() -> PreferencesViewController {
+    PreferencesViewController(preferencesViewModel: preferencesViewModel)
   }
 
   func makeAppleCloudViewController() -> AppleCloudViewController {
     let iCloudViewController = AppleCloudViewController(appleCloudViewModelFactory: self)
     return iCloudViewController
-  }
-
-  func makeRimeViewController() -> RimeViewController {
-    let rimeViewController = RimeViewController(rimeViewModel: rimeViewModel)
-    return rimeViewController
   }
 
   func makeBackupViewController() -> BackupViewController {
@@ -467,12 +402,6 @@ extension HamsterAppDependencyContainer: SubViewControllerFactory {
 
   func makeCustomPhrasesViewController() -> CustomPhrasesViewController {
     CustomPhrasesViewController()
-  }
-
-  func makeLayoutDisplayViewController() -> LayoutDisplayViewController {
-    LayoutDisplayViewController(
-      keyboardSettingsViewModel: keyboardSettingsViewModel,
-      spaceSettingsViewController: makeSpaceSettingsViewController())
   }
 
   func makeClipboardSyncSettingsViewController() -> ClipboardSyncSettingsViewController {

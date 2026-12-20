@@ -25,3 +25,4 @@ mkdir -p $OUTPUT
 bash ${CI_PRIMARY_REPOSITORY_PATH}/InputSchemaBuild.sh
 cp ${CI_PRIMARY_REPOSITORY_PATH}/.tmp/SharedSupport/SharedSupport.zip $OUTPUT
 cp ${CI_PRIMARY_REPOSITORY_PATH}/.tmp/.rime-ice/rime-ice.zip $OUTPUT
+cp ${CI_PRIMARY_REPOSITORY_PATH}/.tmp/prebuilt-user/PrebuiltUserData.zip $OUTPUT

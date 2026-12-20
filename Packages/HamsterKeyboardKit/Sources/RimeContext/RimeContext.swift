@@ -349,9 +349,36 @@ public extension RimeContext {
     self.asciiMode = model
   }
 
+  /// 设置可用方案列表 (首次启动预部署路径用: 没跑部署器,
+  /// 列表直接给两套内置拼音方案; 之后任一部署会重算全量)。
+  public func setAvailableSchemas(_ schemas: [RimeSchema]) {
+    self.schemas = schemas
+  }
+
+  /// 布局 -> 方案绑定 (栖字, 见 QiziLayoutSchema): 九宫格用
+  /// 中文九键 (t9), 26 键用雾凇拼音 (rime_ice)。写共享
+  /// defaults 并同步本进程的 selectSchemas/currentSchema;
+  /// 引擎已启动且方案真的变了才 setSchema。已经是目标方案时
+  /// 只补齐 selectSchemas, 不打扰组字。
+  func applyLayoutSchema(isNineGrid: Bool) {
+    let target = QiziLayoutSchema.applyToSharedDefaults(isNineGrid: isNineGrid)
+    // 本进程的 lazy 缓存与 defaults 对齐 (didSet 会再写一遍, 无害)。
+    selectSchemas = UserDefaults.hamster.selectSchemas
+    let changed = currentSchema?.schemaId != target.schemaId
+    latestSchema = QiziLayoutSchema.schema(isNineGrid: !isNineGrid)
+    currentSchema = target
+    if changed, isRunning {
+      let handle = Rime.shared.setSchema(target.schemaId)
+      Logger.statistics.info("layout schema binding: engine set schema \(target.schemaId), handle = \(handle)")
+      applyAsciiPunctOption()
+    }
+  }
+
   /// RIME 启动
   /// 注意：仅用于键盘扩展调用
-  func start(hasFullAccess: Bool) async {
+  /// isNineGrid: 当前中文主布局是不是九宫格 (nil = 自定义/英文
+  /// 等不参与绑定的布局, 按已存 currentSchema 启动)。
+  func start(hasFullAccess: Bool, isNineGrid: Bool? = nil) async {
     Rime.shared.setNotificationDelegate(self)
 
     // 启动
@@ -359,6 +386,12 @@ public extension RimeContext {
       sharedSupportDir: FileManager.appGroupSharedSupportDirectoryURL.path,
       userDataDir: hasFullAccess ? FileManager.appGroupUserDataDirectoryURL.path : FileManager.sandboxUserDataDirectory.path
     ))
+
+    // 布局决定方案: 启动先绑定再设初始方案, 九宫格开箱就是
+    // 中文九键, 不依赖用户去输入方案页勾选 (build-100 根因)。
+    if let isNineGrid {
+      applyLayoutSchema(isNineGrid: isNineGrid)
+    }
 
     // 设置初始输入方案
     setupRimeInputSchema()
@@ -580,6 +613,8 @@ public extension RimeContext {
     // 一致的条目, 用户自己的短语保留)。位置跟 T9SyllableInitials.apply()
     // 同一处, 部署/同步/重置都跑; 清完要点「重新部署」才生效。
     UserDefaults.hamster.migrateCustomPhrasesRemoveSeededBuiltinsIfNeeded()
+    // 上游示例词清理 (build-100: 全新安装默认词, 理由同上)。
+    UserDefaults.hamster.migrateCustomPhrasesRemoveUpstreamSamplesIfNeeded()
 
     // 补充词典 (build #53 回归修复第 3 项: QQ 走正经词典机制):
     // 把安装包里的 hamster_supplemental.dict.yaml/.schema.yaml 拷进
@@ -750,6 +785,16 @@ public extension RimeContext {
     resetCurrentSchema()
     resetLatestSchema()
 
+    // 布局 -> 方案绑定自愈 (栖字): 两套内置拼音方案永远可选,
+    // currentSchema 跟当前布局走。旧版本写死的 [雾凇拼音] /
+    // 用户没在输入方案页勾过中文九键, 都在这里纠正——部署后
+    // 九宫格开箱出拼音, 不再依赖输入方案 UI。
+    let isNineGrid = QiziLayoutSchema.effectiveIsNineGrid(
+      useKeyboardType: configuration.keyboard?.useKeyboardType)
+    if schemas.contains(QiziLayoutSchema.schema(isNineGrid: isNineGrid)) {
+      applyLayoutSchema(isNineGrid: isNineGrid)
+    }
+
     configuration = try HamsterConfigurationRepositories.shared.loadConfiguration()
 
     // 键盘重新同步文件标志
@@ -860,6 +905,8 @@ public extension RimeContext {
     // 一致的条目, 用户自己的短语保留)。位置跟 T9SyllableInitials.apply()
     // 同一处, 部署/同步/重置都跑; 清完要点「重新部署」才生效。
     UserDefaults.hamster.migrateCustomPhrasesRemoveSeededBuiltinsIfNeeded()
+    // 上游示例词清理 (build-100: 全新安装默认词, 理由同上)。
+    UserDefaults.hamster.migrateCustomPhrasesRemoveUpstreamSamplesIfNeeded()
 
     // 补充词典 (build #53 回归修复第 3 项: QQ 走正经词典机制, 理由同 deployment)。
     // 失败不阻断同步, 只记日志, 下次部署再试。
@@ -1024,6 +1071,8 @@ public extension RimeContext {
     // 一致的条目, 用户自己的短语保留)。位置跟 T9SyllableInitials.apply()
     // 同一处, 部署/同步/重置都跑; 清完要点「重新部署」才生效。
     UserDefaults.hamster.migrateCustomPhrasesRemoveSeededBuiltinsIfNeeded()
+    // 上游示例词清理 (build-100: 全新安装默认词, 理由同上)。
+    UserDefaults.hamster.migrateCustomPhrasesRemoveUpstreamSamplesIfNeeded()
 
     // 补充词典 (build #53 回归修复第 3 项: QQ 走正经词典机制, 理由同 deployment;
     // 重置清空了沙盒用户数据目录, 这里把文件和补丁打回来, 否则下面沙盒 ->
@@ -1599,6 +1648,18 @@ public extension RimeContext {
           lastCommit = (pendingCommitCode, commitText)
         }
         flushUserDictionary()
+        // 记忆词日志 (栖字个人词库): 上屏即记词/次数/真实时间,
+        // 主 App 不再只靠 userdb 快照导出才看得到记忆词
+        // (build-100: 快照链任一环没对上页面就一直是 0)。
+        // 拼音取提交前候选注释 (九宫格注释是拼音), 校验不过就
+        // 只记码。reset() 会清 suggestions, 必须在它之前取。
+        if !pendingCommitCode.isEmpty {
+          let comment = suggestions.first { $0.text == commitText }?.subtitle
+          LearnedWordJournal.record(
+            word: commitText,
+            code: pendingCommitCode,
+            pinyin: comment.flatMap { PersonalDictionaryStore.normalizedPinyin($0) })
+        }
         // (第 15 轮联想词) 记一对学习联想 (上一段 -> 这段), 再算本次提交
         // 的联想。顺序: 先记 previousCommitText, 再 reset() (它清掉旧的
         // 联想显示), 最后挂新联想——reset 里也清 kind, 所以新联想必须在
@@ -2000,6 +2061,8 @@ public extension RimeContext {
     if UserDefaults.hamster.smartCandidateRankingEnabled {
       ContextFreqStore.shared.undoLast()
     }
+    // 记忆词日志同步撤销这次计数。
+    LearnedWordJournal.undo(word: commit.text, code: commit.code)
     // (第 15 轮) 刚提交的词被删了, 联想链也断开。
     previousCommitText = nil
     reset()

@@ -35,6 +35,14 @@ public enum HamsterConstants {
   /// 仓内置方案 zip 包
   public static let userDataZipFile = "rime-ice.zip"
 
+  /// CI 预部署的用户数据 zip 包 (InputSchemaBuild.sh 用 macOS
+  /// librime deployer 预编译全部方案: build/*.yaml + prism/
+  /// table/reverse bin + 补丁后的 custom.yaml + 空 custom_phrase)。
+  /// 首次启动直接解压到沙盒 + App Group, 不再现场编译等待
+  /// (build-100 反馈: 去掉首次部署等待)。缺失/损坏时回退
+  /// 后台部署, 见 SettingsViewModel.loadAppData。
+  public static let prebuiltUserDataZipFile = "PrebuiltUserData.zip"
+
   /// APP URL
   /// 注意: 此值需要与info.plist中的参数保持一致
   public static let appURL = "hamster://dev.fuxiao.app.hamster"

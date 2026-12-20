@@ -1271,14 +1271,45 @@ public extension UserDefaults {
   /// 调用点: RimeContext 部署/同步/重置 (原来调 seed() 的三处)。
   public func migrateCustomPhrasesRemoveSeededBuiltinsIfNeeded() {
     guard object(forKey: Self.customPhrasesSeededBuiltinsRemovedMigrationKey) == nil else { return }
-    let seeds = BuiltInCustomPhrases.phrases
+    let (removedTotal, cleaned) = removeCustomPhrases(matching: BuiltInCustomPhrases.phrases)
+    guard cleaned else { return }
+    set(true, forKey: Self.customPhrasesSeededBuiltinsRemovedMigrationKey)
+    if removedTotal > 0 {
+      Logger.statistics.info("custom phrases migrated: removed \(removedTotal) seeded builtin entries, kept user phrases")
+    }
+  }
+
+  /// 一次性迁移 (build-100 反馈): 清掉上游 rime-ice
+  /// custom_phrase.txt 自带的示例条目 (噷/呣/Amazon/…)。它们随
+  /// rime-ice.zip 解压进用户数据目录, 全新安装的「个人词库/
+  /// 我的词组」里就有一堆默认词。构建脚本已把 zip 里的文件
+  /// 写成空表头 (全新安装为空), 这里清已装设备的残留。
+  /// 只删 (词, 码) 完全一致的条目, 用户自己的短语保留。
+  /// 返回删掉的条数 (>0 时调用方应隐藏重新部署一次, 把已编进
+  /// custom_phrase.userdb 的示例词也清掉)。幂等, flag 只在
+  /// 两目录都处理成功后才写。
+  @discardableResult
+  public func migrateCustomPhrasesRemoveUpstreamSamplesIfNeeded() -> Int {
+    guard object(forKey: Self.customPhrasesUpstreamSamplesRemovedMigrationKey) == nil else { return 0 }
+    let (removedTotal, cleaned) = removeCustomPhrases(matching: BuiltInCustomPhrases.upstreamSamples)
+    guard cleaned else { return 0 }
+    set(true, forKey: Self.customPhrasesUpstreamSamplesRemovedMigrationKey)
+    if removedTotal > 0 {
+      Logger.statistics.info("custom phrases migrated: removed \(removedTotal) upstream sample entries, kept user phrases")
+    }
+    return removedTotal
+  }
+
+  /// 两目录 (沙盒 + App Group) 按 (词, 码) 精确匹配删条目,
+  /// 只在内容变了时重写 (重写会同步生成 custom_phrase_t9.txt)。
+  private func removeCustomPhrases(matching targets: [CustomPhrase]) -> (removed: Int, cleaned: Bool) {
     var removedTotal = 0
     var cleaned = true
     for dir in [FileManager.sandboxUserDataDirectory, FileManager.appGroupUserDataDirectoryURL] {
       var existing = CustomPhraseStore.load(from: dir)
       let beforeCount = existing.count
       existing.removeAll { entry in
-        seeds.contains { $0.word == entry.word && $0.code == entry.code }
+        targets.contains { $0.word == entry.word && $0.code == entry.code }
       }
       removedTotal += beforeCount - existing.count
       if existing.count != beforeCount {
@@ -1290,11 +1321,7 @@ public extension UserDefaults {
         }
       }
     }
-    guard cleaned else { return }
-    set(true, forKey: Self.customPhrasesSeededBuiltinsRemovedMigrationKey)
-    if removedTotal > 0 {
-      Logger.statistics.info("custom phrases migrated: removed \(removedTotal) seeded builtin entries, kept user phrases")
-    }
+    return (removedTotal, cleaned)
   }
 
   /// 常用语列表。未设置过时返回空 (2026-11-24 B2: 默认常用语全部
@@ -1422,6 +1449,7 @@ extension UserDefaults {
   private static let commonPhrasesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.commonPhrases"
   private static let commonPhrasesBuiltinsRemovedMigrationKey = "com.ihsiao.apps.Hamster.UserDefault.keys.commonPhrasesBuiltinsRemoved"
   private static let customPhrasesSeededBuiltinsRemovedMigrationKey = "com.ihsiao.apps.Hamster.UserDefault.keys.customPhrasesSeededBuiltinsRemoved"
+  private static let customPhrasesUpstreamSamplesRemovedMigrationKey = "com.ihsiao.apps.Hamster.UserDefault.keys.customPhrasesUpstreamSamplesRemoved"
 
   // MARK: - 补丁
 

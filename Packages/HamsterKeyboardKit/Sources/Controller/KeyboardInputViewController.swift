@@ -87,6 +87,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     super.viewWillDisappear(animated)
     // 键盘收起: 正在听写则丢弃并立刻停麦, 不留后台录音。
     VoiceDictationController.shared.detach()
+    // 键盘收起: 清空确认气泡一并收掉, 不留到下次弹出。
+    dismissClearAllConfirmation(animated: false)
   }
 
   /// 语音转写上屏 (VoiceDictationController 调用)。
@@ -691,6 +693,11 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /// 避免删除批次自己的回声把快照清掉。
   private var isPerformingSwipeDelete = false
 
+  /// 「清空内容」确认气泡 (上滑回退键, build-100 反馈):
+  /// 全屏透明拦截层 (点别处取消) + 气泡按钮本身; 超时自动取消。
+  private var clearAllConfirmationOverlay: UIView?
+  private var clearAllConfirmationTimer: Timer?
+
   /// 删除前取快照并发布 (有文本才换快照; 光标前已空时不碰旧快照,
   /// 新的删除什么都没删, 旧的撤回仍有效)。
   private func takeUndoDeleteSnapshot() {
@@ -747,6 +754,129 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     takeUndoDeleteSnapshot()
     rimeContext.reset()
     deleteTextBeforeCursorBatch(remainingAttempts: 100, generation: undoDeleteGeneration)
+  }
+
+
+  // MARK: - 上滑回退「清空内容」确认气泡 (build-100 反馈)
+
+  /// 上滑回退键入口: 不再直接整段删除, 在回退键上方弹红色垃圾桶 +
+  /// 「清空内容」气泡; 点气泡才 deleteTextBeforeCursor(), 点别处或
+  /// 3.5 秒超时取消。光标前确知为空且无组字时不弹 (没什么可清)。
+  /// 气泡走统一美术: 键帽底色真胶囊 + 红色图标/文字, 弹簧
+  /// 0.22s 弹出; 「减弱动态效果」开启时只淡入不缩放。
+  open func requestDeleteTextBeforeCursorConfirmation() {
+    if let before = textDocumentProxy.documentContextBeforeInput,
+       before.isEmpty, rimeContext.userInputKey.isEmpty {
+      return
+    }
+    dismissClearAllConfirmation(animated: false)
+    let dark = keyboardContext.hasDarkColorScheme
+
+    // 拦截层: 盖住整个键盘, 点任意别处取消 (这次点按只作取消,
+    // 不透传给底下的键, 免得取消的同时误触输入)。
+    let overlay = UIView(frame: view.bounds)
+    overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    overlay.backgroundColor = .clear
+    overlay.accessibilityLabel = "取消清空"
+    overlay.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(clearAllConfirmationOverlayTapped)))
+    view.addSubview(overlay)
+    clearAllConfirmationOverlay = overlay
+
+    // 气泡: 红色 trash + 「清空内容」, 真胶囊 (半径=高/2)。
+    let bubble = UIButton(type: .custom)
+    bubble.accessibilityLabel = "清空内容"
+    var config = UIButton.Configuration.plain()
+    config.image = UIImage(systemName: "trash")
+    config.title = "清空内容"
+    config.imagePadding = 6
+    config.baseForegroundColor = .systemRed
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+      var attrs = attrs
+      attrs.font = .systemFont(ofSize: 16)
+      return attrs
+    }
+    config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
+    bubble.configuration = config
+    bubble.backgroundColor = QiziTheme.key(dark: dark)
+    bubble.layer.cornerCurve = .continuous
+    bubble.layer.shadowColor = UIColor.black.cgColor
+    bubble.layer.shadowOpacity = dark ? 0.35 : 0.14
+    bubble.layer.shadowRadius = 10
+    bubble.layer.shadowOffset = CGSize(width: 0, height: 3)
+    bubble.addTarget(self, action: #selector(clearAllConfirmationBubbleTapped), for: .touchUpInside)
+    overlay.addSubview(bubble)
+
+    // 定位: 回退键正上方 6pt, 右缘与回退键对齐并钳制在键盘内;
+    // 找不到回退键 (符号键盘底栏等) 时贴右上角工具栏下方。
+    bubble.sizeToFit()
+    let bubbleSize = CGSize(width: max(bubble.bounds.width, 132), height: max(bubble.bounds.height, 44))
+    bubble.layer.cornerRadius = bubbleSize.height / 2
+    var origin = CGPoint(x: view.bounds.width - bubbleSize.width - 12, y: 6)
+    if let backspace = findBackspaceButton(in: view) {
+      let keyFrame = backspace.convert(backspace.bounds, to: view)
+      origin.x = min(max(keyFrame.maxX - bubbleSize.width, 8),
+                     view.bounds.width - bubbleSize.width - 8)
+      origin.y = max(keyFrame.minY - bubbleSize.height - 6, 4)
+    }
+    bubble.frame = CGRect(origin: origin, size: bubbleSize)
+
+    // 弹出动画: 弹簧 0.22s (200~250ms 区间), 锚点在气泡下缘
+    // (从回退键方向长出来); 减弱动态效果时只淡入。
+    if UIAccessibility.isReduceMotionEnabled {
+      bubble.alpha = 0
+      UIView.animate(withDuration: 0.18) { bubble.alpha = 1 }
+    } else {
+      bubble.alpha = 0
+      bubble.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+        .translatedBy(x: 0, y: bubbleSize.height * 0.18)
+      UIView.animate(withDuration: 0.22, delay: 0,
+                     usingSpringWithDamping: 0.78, initialSpringVelocity: 0.6,
+                     options: [.allowUserInteraction]) {
+        bubble.alpha = 1
+        bubble.transform = .identity
+      }
+    }
+
+    clearAllConfirmationTimer?.invalidate()
+    clearAllConfirmationTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in
+      self?.dismissClearAllConfirmation(animated: true)
+    }
+  }
+
+  /// 在键盘视图树里找回退键 (item.action == .backspace 的
+  /// KeyboardButton; 九宫格/26 键/数字键盘都是它)。
+  private func findBackspaceButton(in root: UIView) -> KeyboardButton? {
+    if let button = root as? KeyboardButton, button.item.action == .backspace {
+      return button
+    }
+    for subview in root.subviews {
+      if let found = findBackspaceButton(in: subview) { return found }
+    }
+    return nil
+  }
+
+  @objc private func clearAllConfirmationBubbleTapped() {
+    dismissClearAllConfirmation(animated: false)
+    deleteTextBeforeCursor()
+  }
+
+  @objc private func clearAllConfirmationOverlayTapped() {
+    dismissClearAllConfirmation(animated: true)
+  }
+
+  /// 收掉确认气泡 (点别处/超时/键盘收起/再次上滑时调用)。
+  private func dismissClearAllConfirmation(animated: Bool) {
+    clearAllConfirmationTimer?.invalidate()
+    clearAllConfirmationTimer = nil
+    guard let overlay = clearAllConfirmationOverlay else { return }
+    clearAllConfirmationOverlay = nil
+    guard animated, !UIAccessibility.isReduceMotionEnabled else {
+      overlay.removeFromSuperview()
+      return
+    }
+    UIView.animate(withDuration: 0.16, animations: { overlay.alpha = 0 }) { _ in
+      overlay.removeFromSuperview()
+    }
   }
 
   private func deleteTextBeforeCursorBatch(remainingAttempts: Int, nilFallbackUsed: Bool = false, generation: Int) {
@@ -1231,7 +1361,12 @@ private extension KeyboardInputViewController {
       // 之后每次切方案由 RimeContext 重打 (见 RimeContext.asciiPunct)。
       await rimeContext.setAsciiPunct(keyboardContext.isEnglishPunctuationStyle)
 
-      await rimeContext.start(hasFullAccess: true)
+      // 布局决定方案 (栖字): 九宫格 -> 中文九键, 26 键 -> 雾凇拼音,
+      // 启动即绑定, 不依赖输入方案页勾选。自定义/英文布局不参与。
+      let initialType = await keyboardContext.keyboardType
+      let initialIsNineGrid: Bool? = (initialType.isChineseNineGrid || initialType.isChinesePrimaryKeyboard)
+        ? initialType.isChineseNineGrid : nil
+      await rimeContext.start(hasFullAccess: true, isNineGrid: initialIsNineGrid)
 
       let simplifiedModeKey = await keyboardContext.hamsterConfiguration?.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? ""
       await rimeContext.syncTraditionalSimplifiedChineseMode(simplifiedModeKey: simplifiedModeKey)
@@ -1356,6 +1491,12 @@ private extension KeyboardInputViewController {
         guard let self = self else { return }
         guard type.isChinesePrimaryKeyboard || type.isChineseNineGrid || type.isCustom else { return }
         self.rimeContext.exitAsciiMode()
+        // 布局决定方案 (栖字): 切到九宫格绑中文九键、切到 26 键
+        // 绑雾凇拼音, 所有切布局路子一个点全覆盖 (工具栏切换/
+        // 设置页改完下次打开/大小写回落)。自定义布局不参与。
+        if type.isChineseNineGrid || type.isChinesePrimaryKeyboard {
+          self.rimeContext.applyLayoutSchema(isNineGrid: type.isChineseNineGrid)
+        }
       }
       .store(in: &cancellables)
 

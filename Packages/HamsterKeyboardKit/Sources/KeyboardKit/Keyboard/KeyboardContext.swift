@@ -445,6 +445,28 @@ public class KeyboardContext: ObservableObject {
     CGFloat(hamsterConfiguration?.toolbar?.heightOfCodingArea ?? 15)
   }
 
+  /// 键盘高度缩放 (偏好设置 keyboardHeightScale): 默认 1.0,
+  /// 钳制 0.85~1.20 防设置页滑杆/手改配置把键盘撑爆或压扁;
+  /// 只缩放按键行高 (KeyboardLayoutConfiguration.standard),
+  /// 工具栏/候选栏高度不变。
+  var keyboardHeightScale: CGFloat {
+    let scale = hamsterConfiguration?.keyboard?.keyboardHeightScale ?? 1.0
+    return CGFloat(min(1.20, max(0.85, scale)))
+  }
+
+  /// 候选字号 (偏好设置 candidateFontSize): 默认 20pt,
+  /// 钳制 14~28。nil 时回落旧 toolbar.candidateWordFontSize,
+  /// 再没有才用 20 (见 StandardKeyboardAppearance.candidateBarStyle)。
+  var candidateFontSize: CGFloat? {
+    guard let size = hamsterConfiguration?.keyboard?.candidateFontSize else { return nil }
+    return CGFloat(min(28, max(14, size)))
+  }
+
+  /// 键盘颜色主题 (偏好设置 qiziColorTheme), 原样透传给 QiziTheme。
+  var qiziColorTheme: String? {
+    hamsterConfiguration?.keyboard?.qiziColorTheme
+  }
+
   var numberKeyProcessByRimeOnNineGridOfNumericKeyboard: Bool {
     hamsterConfiguration?.keyboard?.numberKeyProcessByRimeOnNineGridOfNumericKeyboard ?? false
   }

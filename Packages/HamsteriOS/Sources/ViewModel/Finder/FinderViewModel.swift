@@ -16,7 +16,6 @@ import UIKit
 public enum FinderSegmentAction {
   case settings
   case appFiles
-  case appGroupFiles
   case iCloudFiles
 }
 
@@ -62,7 +61,7 @@ public class FinderViewModel: ObservableObject {
   /// 重叠且覆盖是破坏性的); 文件浏览与文本编辑在另外几个分段里。
   lazy var settingSections: [SettingSectionModel] = [
     .init(
-      footer: "应用文件/键盘文件/iCloud 文件在上方分段里浏览, 点文本文件可直接编辑 (改 yaml 的 App 内通道), 改完记得重新部署。",
+      footer: "应用文件/iCloud 文件在上方分段里浏览, 点文本文件可直接编辑。",
       items: [
         .init(
           text: "文本编辑器: 自动换行",
@@ -87,8 +86,6 @@ public class FinderViewModel: ObservableObject {
     case 1:
       segmentActionSubject.send(.appFiles)
     case 2:
-      segmentActionSubject.send(.appGroupFiles)
-    case 3:
       segmentActionSubject.send(.iCloudFiles)
     default:
       return

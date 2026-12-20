@@ -422,6 +422,38 @@ public extension FileManager {
     }
   }
 
+  /// 首次启动安装 CI 预部署用户数据: 把安装包 SharedSupport 里的
+  /// PrebuiltUserData.zip 解压到沙盒 + App Group 两个用户数据
+  /// 目录, 并校验两套拼音方案的 prism 都在。成功返回 true;
+  /// 包缺失/解压失败/prism 缺失返回 false, 调用方回退后台部署
+  /// (不阻断 UI)。只供首次启动调用——override 解压会整目录
+  /// 替换, 已有学习数据的设备绝不能走这里。
+  static func installPrebuiltUserData() -> Bool {
+    let src = appSharedSupportDirectory.appendingPathComponent(HamsterConstants.prebuiltUserDataZipFile)
+    guard FileManager.default.fileExists(atPath: src.path) else {
+      Logger.statistics.warning("prebuilt user data zip missing, fall back to deployment")
+      return false
+    }
+    do {
+      for dst in [sandboxUserDataDirectory, appGroupUserDataDirectoryURL] {
+        try FileManager.createDirectory(override: true, dst: dst)
+        try FileManager.default.unzipItem(at: src, to: dst)
+        for schemaId in [QiziLayoutSchema.rimeIce.schemaId, QiziLayoutSchema.t9.schemaId] {
+          let prism = dst.appendingPathComponent("\(schemaId).prism.bin")
+          guard FileManager.default.fileExists(atPath: prism.path) else {
+            Logger.statistics.error("prebuilt user data missing prism \(prism.path)")
+            return false
+          }
+        }
+      }
+      Logger.statistics.info("prebuilt user data installed (sandbox + app group)")
+      return true
+    } catch {
+      Logger.statistics.error("install prebuilt user data error: \(error.localizedDescription)")
+      return false
+    }
+  }
+
   /// 初始化沙盒目录下 Backup 目录
   static func initSandboxBackupDirectory(override: Bool = false) throws {
     try FileManager.createDirectory(
@@ -515,7 +547,11 @@ public extension FileManager {
       try FileManager.incrementalCopy(src: sandboxUserDataDirectory, dst: appGroupUserDataDirectoryURL)
       try FileManager.removeStaleFiles(src: sandboxUserDataDirectory, dst: appGroupUserDataDirectoryURL)
     } else {
-      try FileManager.incrementalCopy(src: sandboxUserDataDirectory, dst: appGroupUserDataDirectoryURL, filterRegex: ["[.]userdb"], filterMatchBreak: true)
+      // 只过滤 LevelDB 目录本身及其内容 (.userdb/…), 不过滤
+      // 同步导出的文本快照 (.userdb.txt): 快照是个人词库的
+      // 记忆词镜像, 要同步到 App Group, 旧正则 "[.]userdb"
+      // 把它一起挡了 (build-100 快照链问题之一)。
+      try FileManager.incrementalCopy(src: sandboxUserDataDirectory, dst: appGroupUserDataDirectoryURL, filterRegex: ["[.]userdb(/|$)"], filterMatchBreak: true)
       try FileManager.removeStaleFiles(src: sandboxUserDataDirectory, dst: appGroupUserDataDirectoryURL, preserveUserDB: true)
     }
   }

@@ -10,10 +10,8 @@ import HamsterUIKit
 import ProgressHUD
 import UIKit
 
-/// 我的词组设置页: 增 / 改 / 删自定义词组。
-/// 数据写 App Group 用户数据目录下的 custom_phrase.txt
-/// (RIME table, 词组<TAB>拼音<TAB>权重), 部署时编进 custom_phrase.userdb,
-/// 打字时优先出现。改完要点"重新部署"才生效 (按钮在页面顶部)。
+/// 我的词组设置页: 增 / 改 / 删自定义词组, 打字时优先出现,
+/// 改完自动生效 (内部部署隐藏, 无按钮)。
 class CustomPhrasesViewController: NibLessViewController {
   private lazy var rootView = CustomPhrasesRootView()
 
@@ -23,7 +21,6 @@ class CustomPhrasesViewController: NibLessViewController {
     rootView.onAdd = { [weak self] word, code in self?.addPhrase(word: word, code: code) }
     rootView.onEdit = { [weak self] index in self?.editPhrase(at: index) }
     rootView.onDelete = { [weak self] index in self?.deletePhrase(at: index) }
-    rootView.onDeploy = { [weak self] in self?.deploy() }
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -32,6 +29,8 @@ class CustomPhrasesViewController: NibLessViewController {
   }
 
   private func reload() {
+    // 上游示例词残留先清 (全新安装为空, 已装设备一次性迁移)。
+    UserDefaults.hamster.migrateCustomPhrasesRemoveUpstreamSamplesIfNeeded()
     rootView.reload(with: CustomPhraseStore.load())
   }
 
@@ -80,16 +79,14 @@ class CustomPhrasesViewController: NibLessViewController {
   private func save(_ phrases: [CustomPhrase]) {
     do {
       try CustomPhraseStore.save(phrases)
+      // 改完后台静默部署编进词库, 无部署按钮/HUD。
+      Task.detached(priority: .utility) {
+        await HamsterAppDependencyContainer.shared.rimeViewModel.rimeDeploy(silent: true)
+      }
       reload()
     } catch {
       ProgressHUD.failed(error, interaction: false, delay: 3)
     }
   }
 
-  /// 重新部署 RIME, 让新词生效 (复用 RIME 页面的部署流程)。
-  private func deploy() {
-    Task {
-      await HamsterAppDependencyContainer.shared.rimeViewModel.rimeDeploy()
-    }
-  }
 }

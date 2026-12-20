@@ -58,6 +58,17 @@ public protocol KeyboardController: AnyObject {
   func deleteTextBeforeCursor()
 
   /**
+   Ask before deleting all text before the cursor (swipe up on
+   backspace): show a confirmation bubble above the backspace key;
+   only tapping it performs deleteTextBeforeCursor(). Tapping
+   elsewhere or waiting cancels. No-op when there is nothing to delete.
+
+   上滑回退键先确认 (build-100 反馈): 在回退键上方弹「清空内容」
+   气泡, 点气泡才整段删除; 点别处/超时取消。无内容时不弹。
+   */
+  func requestDeleteTextBeforeCursorConfirmation()
+
+  /**
    Restore the text deleted by the last swipe-up delete-all
    (deleteTextBeforeCursor), inserting the snapshot back at the
    cursor without going through RIME. Does nothing when there

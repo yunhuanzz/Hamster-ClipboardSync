@@ -49,6 +49,19 @@ import UIKit
  长按拖动换位/换侧、贴边吸附都在工具栏本体上 (第 12 轮面板顶行
  的那套行为搬过来), 面板只剩两行连续横滑的工具池 + ✓ + 恢复默认。
  */
+/// 工具栏圆形钮: 视觉直径 35pt (小而美, build-100 反馈),
+/// 触摸热区扩到 HIG 最小 44×44pt (apple_design buttons/accessibility:
+/// 视觉可以小, 命中区不能小于 44)。图标由 UIButton 居中。
+final class QiziToolCircleButton: UIButton {
+  static let diameter: CGFloat = 35
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    let minTarget: CGFloat = 44
+    let dx = max(0, minTarget - bounds.width) / 2
+    let dy = max(0, minTarget - bounds.height) / 2
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+  }
+}
+
 class KeyboardToolbarView: NibLessView {
   private let appearance: KeyboardAppearance
   private let actionHandler: KeyboardActionHandler
@@ -61,9 +74,9 @@ class KeyboardToolbarView: NibLessView {
 
   /// 常用功能项: 左上角菜单按钮 (点开宫格菜单)。点按时系统自动高亮图标。
   lazy var iconButton: UIButton = {
-    let button = UIButton(type: .custom)
+    let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziMark.image(size: 21), for: .normal) // 栖字标记菜单钮
+    button.setImage(QiziMark.image(size: 19), for: .normal) // 栖字标记菜单钮
     button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
@@ -76,10 +89,10 @@ class KeyboardToolbarView: NibLessView {
 
   /// 解散键盘 Button (plain 下箭头 ⌄, 与工具栏其他按钮同一套 18pt SF Symbols)。
   lazy var dismissKeyboardButton: UIButton = {
-    let button = UIButton(type: .custom)
+    let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setImage(UIImage(systemName: "chevron.down"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
+    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 17), scale: .default), forImageIn: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(dismissKeyboardTouchDownAction), for: .touchDown)
@@ -91,10 +104,10 @@ class KeyboardToolbarView: NibLessView {
 
   /// 剪贴板 Button (最近剪贴板历史)
   lazy var clipboardButton: UIButton = {
-    let button = UIButton(type: .custom)
+    let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setImage(UIImage(systemName: "list.bullet.clipboard"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
+    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 17), scale: .default), forImageIn: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(clipboardButtonTouchDownAction), for: .touchDown)
@@ -106,10 +119,10 @@ class KeyboardToolbarView: NibLessView {
 
   /// 常用语 Button
   lazy var phrasesButton: UIButton = {
-    let button = UIButton(type: .custom)
+    let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setImage(UIImage(systemName: "text.bubble"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
+    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 17), scale: .default), forImageIn: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(phrasesButtonTouchDownAction), for: .touchDown)
@@ -121,10 +134,10 @@ class KeyboardToolbarView: NibLessView {
 
   /// 切换 26 键/九宫格 Button (图标与菜单格子一致: keyboard)。
   lazy var switchLayoutButton: UIButton = {
-    let button = UIButton(type: .custom)
+    let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setImage(UIImage(systemName: "keyboard"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
+    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 17), scale: .default), forImageIn: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(switchLayoutButtonTouchDownAction), for: .touchDown)
@@ -136,10 +149,10 @@ class KeyboardToolbarView: NibLessView {
 
   /// 立即同步剪贴板 Button。
   lazy var syncNowButton: UIButton = {
-    let button = UIButton(type: .custom)
+    let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setImage(UIImage(systemName: "arrow.triangle.2.circlepath"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
+    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 17), scale: .default), forImageIn: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(syncNowButtonTouchDownAction), for: .touchDown)
@@ -151,10 +164,10 @@ class KeyboardToolbarView: NibLessView {
 
   /// 设置 Button (打开 App)。
   lazy var settingsButton: UIButton = {
-    let button = UIButton(type: .custom)
+    let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setImage(UIImage(systemName: "gearshape"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
+    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 17), scale: .default), forImageIn: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(settingsButtonTouchDownAction), for: .touchDown)
@@ -166,10 +179,10 @@ class KeyboardToolbarView: NibLessView {
 
   /// 常用语管理 Button (键盘内编辑常用语)。
   lazy var managePhrasesButton: UIButton = {
-    let button = UIButton(type: .custom)
+    let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setImage(UIImage(systemName: "square.and.pencil"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
+    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 17), scale: .default), forImageIn: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(managePhrasesButtonTouchDownAction), for: .touchDown)
@@ -679,7 +692,8 @@ class KeyboardToolbarView: NibLessView {
     applyQiziToolCircleStyle()
   }
 
-  /// 栖字 v4: 工具栏圆形钮 (40pt), 图标 SF Symbols 线条。
+  /// 栖字 v4: 工具栏圆形钮 (35pt 正圆, build-100 反馈改小),
+  /// 图标 SF Symbols 线条居中, 热区 44pt 见 QiziToolCircleButton。
   /// iOS 26 垫一层液态玻璃 (小面积, 见 QiziGlass), 底色保留作
   /// 玻璃的衬底与按下态反馈; 无玻璃时即原来的浅灰圆。
   private var qiziToolCircleConstraintsInstalled = false
@@ -695,10 +709,14 @@ class KeyboardToolbarView: NibLessView {
     }
     for button in buttons {
       button.backgroundColor = style.toolbarButtonBackgroundColor
-      button.layer.cornerRadius = 20
+      // 正圆: 半径恒为直径一半, 不随工具栏高度变椭圆。
+      button.layer.cornerRadius = QiziToolCircleButton.diameter / 2
+      button.layer.cornerCurve = .continuous
       button.clipsToBounds = true
+      button.contentHorizontalAlignment = .center
+      button.contentVerticalAlignment = .center
       if !qiziGlassInstalledButtons.contains(ObjectIdentifier(button)),
-         let glassView = QiziGlass.makeEffectView(cornerRadius: 20) {
+         let glassView = QiziGlass.makeEffectView(cornerRadius: QiziToolCircleButton.diameter / 2) {
         qiziGlassInstalledButtons.insert(ObjectIdentifier(button))
         glassView.translatesAutoresizingMaskIntoConstraints = false
         button.insertSubview(glassView, at: 0)
@@ -710,8 +728,14 @@ class KeyboardToolbarView: NibLessView {
         ])
       }
       if !qiziToolCircleConstraintsInstalled {
-        button.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        // 宽高同为直径且 required 优先级: stack/工具栏高度都不能
+        // 把它拉成椭圆 (build-100 截图: 菜单/收起钮被撑成竖椭圆)。
+        button.widthAnchor.constraint(equalToConstant: QiziToolCircleButton.diameter).isActive = true
+        button.heightAnchor.constraint(equalToConstant: QiziToolCircleButton.diameter).isActive = true
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentHuggingPriority(.required, for: .vertical)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .vertical)
       }
     }
     qiziToolCircleConstraintsInstalled = true
@@ -1214,9 +1238,9 @@ class KeyboardToolbarView: NibLessView {
       // 裁掉半个 (2026-12-20 截图); 参考截图首圆左距约 14pt。
       iconButton.leadingAnchor.constraint(equalTo: commonFunctionBar.leadingAnchor, constant: 12),
       iconButton.centerYAnchor.constraint(equalTo: commonFunctionBar.centerYAnchor),
+      // 不再加 top<=栏顶 / 栏底>=钮底 的不等式: 它们与 centerY
+      // 一起把钮高撑到整栏高 (55pt), 正是竖椭圆的成因。
       iconButton.heightAnchor.constraint(equalTo: iconButton.widthAnchor),
-      iconButton.topAnchor.constraint(lessThanOrEqualTo: commonFunctionBar.topAnchor),
-      commonFunctionBar.bottomAnchor.constraint(greaterThanOrEqualTo: iconButton.bottomAnchor),
 
       leftToolsStackView.leadingAnchor.constraint(equalTo: iconButton.trailingAnchor, constant: 12),
       leftToolsStackView.centerYAnchor.constraint(equalTo: commonFunctionBar.centerYAnchor),
@@ -1234,8 +1258,6 @@ class KeyboardToolbarView: NibLessView {
       dismissKeyboardButton.trailingAnchor.constraint(equalTo: commonFunctionBar.trailingAnchor, constant: -12),
       dismissKeyboardButton.centerYAnchor.constraint(equalTo: commonFunctionBar.centerYAnchor),
       dismissKeyboardButton.heightAnchor.constraint(equalTo: dismissKeyboardButton.widthAnchor),
-      dismissKeyboardButton.topAnchor.constraint(lessThanOrEqualTo: commonFunctionBar.topAnchor),
-      commonFunctionBar.bottomAnchor.constraint(greaterThanOrEqualTo: dismissKeyboardButton.bottomAnchor),
     ])
     // 工具组建好后把临时图标的横向锚点按当前状态落一次
     // (撤回通知可能比工具组建好先到)。

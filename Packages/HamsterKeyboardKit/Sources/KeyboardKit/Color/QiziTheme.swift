@@ -59,6 +59,30 @@ public enum QiziTheme {
   public static func sendKeyText(dark: Bool) -> UIColor { rgb(dark ? 0x1A1A1C : 0xFFFFFF) }
   /// 工具栏圆形钮底
   public static func toolCircle(dark: Bool) -> UIColor { key(dark: dark) }
+
+  /// 偏好设置颜色主题 (qiziColorTheme) 的强调色: 首选候选字色 +
+  /// 发送/前往键底色。nil/"default"/未知值返回 nil, 调用方回落
+  /// 冷灰默认 (墨色候选 + 黑/白发送键)。深色档比浅色档亮一阶,
+  /// 保证在深色画布/键帽上仍可读; 发送键文字色见 themeSendKeyText。
+  /// 规范取值 (设置页写这些): green/blue/orange/purple/pink/teal;
+  /// 中文别名一并认, 免得设置页写中文时静默失效。
+  public static func themeAccent(_ theme: String?, dark: Bool) -> UIColor? {
+    switch theme?.lowercased() {
+    case "green", "绿", "绿色": return rgb(dark ? 0x22B573 : 0x05803D)
+    case "blue", "蓝", "蓝色": return rgb(dark ? 0x4C9AFF : 0x0B5BD3)
+    case "orange", "橙", "橙色": return rgb(dark ? 0xFF9F45 : 0xC75B00)
+    case "purple", "紫", "紫色": return rgb(dark ? 0xB18CFF : 0x6D3BD1)
+    case "pink", "粉", "粉色": return rgb(dark ? 0xFF7EB6 : 0xC2185B)
+    case "teal", "青", "青色": return rgb(dark ? 0x2DD4BF : 0x0F766E)
+    default: return nil
+    }
+  }
+
+  /// 主题发送键文字色: 浅色档强调色够深用白字; 深色档强调色偏亮,
+  /// 白字对比不足, 改用深墨字 (与默认发送键深色反转同一逻辑)。
+  public static func themeSendKeyText(dark: Bool) -> UIColor {
+    dark ? rgb(0x1A1A1C) : rgb(0xFFFFFF)
+  }
 }
 
 /// 栖字标记：抽象「字」——墨点 + 宝盖弧顶 + 一横 + 中竖钩。

@@ -17,12 +17,31 @@ class CandidateWordCell: UICollectionViewCell {
   private var showComment: Bool = false
   private var style: CandidateBarStyle? = nil
 
-  /// 首位候选液态玻璃底 (iOS 26, 按需创建; 无玻璃时用背景配置的浅灰胶囊)
+  /// 首位候选胶囊底: 真胶囊 (圆角半径恒 = 胶囊高/2, 两端全圆,
+  /// build-100 反馈), 上下内缩 4pt、左右 2pt, 底色与键帽同档
+  /// 浅灰 (style.preferredCandidateBackgroundColor), 不抢眼。
+  /// iOS 26 时胶囊内垫一层液态玻璃 (QiziGlass), 半径同步。
+  private lazy var capsuleView: UIView = {
+    let view = UIView()
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.isUserInteractionEnabled = false
+    view.clipsToBounds = true
+    view.layer.cornerCurve = .continuous
+    view.isHidden = true
+    return view
+  }()
   private var glassView: UIVisualEffectView?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
 
+    contentView.addSubview(capsuleView)
+    NSLayoutConstraint.activate([
+      capsuleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+      capsuleView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
+      capsuleView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
+      capsuleView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
+    ])
     contentView.addSubview(candidateLabel)
     NSLayoutConstraint.activate([
       candidateLabel.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -43,6 +62,15 @@ class CandidateWordCell: UICollectionViewCell {
     return label
   }()
 
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // 真胶囊: 半径随实际高度走 (字号/栏高变化时两端始终全圆),
+    // 不再写死 11pt (旧值在 24pt 高的底上两端没圆满)。
+    let radius = capsuleView.bounds.height / 2
+    capsuleView.layer.cornerRadius = radius
+    glassView?.layer.cornerRadius = radius
+  }
+
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
@@ -55,14 +83,16 @@ class CandidateWordCell: UICollectionViewCell {
     showIndex: Bool? = nil,
     showComment: Bool? = nil
   ) {
-    self.style = style
     if let showIndex = showIndex {
       self.showIndex = showIndex
     }
     if let showComment = showComment {
       self.showComment = showComment
     }
-    guard candidateSuggestion != suggestion else { return }
+    // 样式变了 (主题色/字号) 即使候选没变也要重绘, 否则改设置不生效。
+    let styleChanged = self.style != style
+    self.style = style
+    guard candidateSuggestion != suggestion || styleChanged else { return }
     candidateSuggestion = suggestion
 
     // 调用此方法后，下面重载的属性 configurationState 就会包含新的 candidateSuggestion
@@ -74,33 +104,24 @@ class CandidateWordCell: UICollectionViewCell {
       candidateLabel.attributedText = attributeText
     }
 
-    var backgroundConfiguration = UIBackgroundConfiguration.clear()
+    let backgroundConfiguration = UIBackgroundConfiguration.clear()
     let isPreferred = (state.candidateSuggestion?.isAutocomplete ?? false) || state.isSelected || state.isHighlighted
+    capsuleView.isHidden = !isPreferred
     if isPreferred {
-      // 首位候选胶囊收紧 (2026-12-20 用户: 胶囊不好看): 不再占满
-      // 整格高度的纯白大胶囊, 上下内缩 5pt、左右 1pt, 圆角 11,
-      // 底色与键帽同档浅灰 (见 QiziTheme.firstCandidateCapsule)。
-      // iOS 26 有液态玻璃时改用玻璃底, 背景配置保持透明。
-      if glassView == nil {
-        glassView = QiziGlass.makeEffectView(cornerRadius: 11)
-        if let glassView {
-          contentView.insertSubview(glassView, belowSubview: candidateLabel)
-          glassView.translatesAutoresizingMaskIntoConstraints = false
-          NSLayoutConstraint.activate([
-            glassView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
-            glassView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
-            glassView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 1),
-            glassView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -1),
-          ])
-        }
-      }
-      if glassView == nil {
-        backgroundConfiguration.cornerRadius = 11
-        backgroundConfiguration.backgroundInsets = NSDirectionalEdgeInsets(top: 5, leading: 1, bottom: 5, trailing: 1)
-        backgroundConfiguration.backgroundColor = style?.preferredCandidateBackgroundColor
+      capsuleView.backgroundColor = style?.preferredCandidateBackgroundColor
+      if glassView == nil, let glass = QiziGlass.makeEffectView(cornerRadius: 13) {
+        glassView = glass
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        capsuleView.addSubview(glass)
+        NSLayoutConstraint.activate([
+          glass.topAnchor.constraint(equalTo: capsuleView.topAnchor),
+          glass.bottomAnchor.constraint(equalTo: capsuleView.bottomAnchor),
+          glass.leadingAnchor.constraint(equalTo: capsuleView.leadingAnchor),
+          glass.trailingAnchor.constraint(equalTo: capsuleView.trailingAnchor),
+        ])
+        setNeedsLayout()
       }
     }
-    glassView?.isHidden = !isPreferred
 
     self.backgroundConfiguration = backgroundConfiguration
   }
@@ -115,7 +136,7 @@ class CandidateWordCell: UICollectionViewCell {
   override func prepareForReuse() {
     super.prepareForReuse()
 
-    glassView?.isHidden = true
+    capsuleView.isHidden = true
     candidateLabel.attributedText = nil
     contentConfiguration = nil
     backgroundConfiguration = nil
@@ -153,10 +174,9 @@ public extension CandidateSuggestion {
     }
 
     let textColor = isAutocomplete ? style.preferredCandidateTextColor : style.candidateTextColor
-    // 栖字 v4: 首选 semibold, 其余 regular; 无序号由配置 displayIndexOfCandidateWord=false 控制
-    let textFont = isAutocomplete
-      ? UIFont.systemFont(ofSize: style.candidateTextFont.pointSize, weight: .semibold)
-      : style.candidateTextFont
+    // 栖字: 候选一律 regular 不加粗 (统一美术, build-100 反馈);
+    // 首选靠胶囊底 + 主题字色区分, 不靠字重。
+    let textFont = style.candidateTextFont
     let textAttributeString = NSAttributedString(string: (showIndex && !label.isEmpty) ? " \(title)" : title, attributes: [.foregroundColor: textColor, .font: textFont])
     result.append(textAttributeString)
 

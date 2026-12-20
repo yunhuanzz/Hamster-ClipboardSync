@@ -29,7 +29,7 @@ public class AppleCloudViewModel: ObservableObject {
   /// 拷贝时仍按已存的表达式过滤)。
   lazy var settings: [SettingSectionModel] = [
     .init(
-      footer: "可选功能, 默认关闭。启用后,「重新部署」会复制 iCloud 中栖字 RIME 文件夹下全部文件, 差异文件会被覆盖。打字与词库本身全本地, 不开也不影响使用。",
+      footer: "可选功能, 默认关闭。启用后会同步 iCloud 中栖字文件夹下的文件, 差异文件会被覆盖。打字与词库本身全本地, 不开也不影响使用。",
       items: [
         .init(
           text: "iCloud同步",

@@ -2,9 +2,12 @@
 //  PersonalDictionaryViewController.swift
 //  Hamster
 //
-//  栖字个人词库页: 记忆词 (userdb 快照只读镜像) + 手动词/置顶/提升
-//  (custom_phrase 覆盖层) + 降权/删除 (显示层 + forget 队列)。
-//  机制与边界见 PersonalDictionaryStore 文件头; 页脚对用户明示。
+//  栖字记忆词管理页: 记忆词 (上屏日志 + userdb 快照双镜像) +
+//  手动词/置顶/提升 (custom_phrase 覆盖层) + 降权/删除
+//  (显示层 + forget 队列)。机制与边界见 PersonalDictionaryStore
+//  文件头; 页脚对用户明示。自动刷新, 无手动刷新按钮:
+//  页面出现、键盘写日志的 Darwin 通知、App 回前台都会重载,
+//  出现时另在后台静默重新导出快照补旧学习。
 //
 
 import HamsterKit
@@ -18,12 +21,19 @@ class PersonalDictionaryViewController: NibLessViewController {
   private var allRows: [PersonalWordRow] = []
   private var snapshot: LearnedWordsSnapshot?
   private var searchText = ""
-  private var sort: PersonalDictionarySort = .frequent
-  /// 覆盖层改过、还没重新部署。
-  private var overlayDirty = false
+  private var sort: PersonalDictionarySort = .recent
+  /// 上次后台静默导出快照的时间 (节流, 免得每次进页面都同步)。
+  private var lastSilentSyncAt: Date?
+  private var darwinObserver: UnsafeMutableRawPointer?
 
   override func loadView() {
-    title = "个人词库"
+    title = "记忆词管理"
+    navigationItem.rightBarButtonItem = UIBarButtonItem(
+      image: UIImage(systemName: "plus"),
+      style: .plain,
+      target: self,
+      action: #selector(addWordTapped))
+    navigationItem.rightBarButtonItem?.accessibilityLabel = "添加词"
     view = rootView
     rootView.onSearchTextChanged = { [weak self] text in
       self?.searchText = text
@@ -33,9 +43,6 @@ class PersonalDictionaryViewController: NibLessViewController {
       self?.sort = sort
       self?.render()
     }
-    rootView.onRefreshSnapshot = { [weak self] in self?.refreshSnapshot() }
-    rootView.onAddWord = { [weak self] in self?.presentAddWord() }
-    rootView.onDeploy = { [weak self] in self?.deploy() }
     rootView.onSelectRow = { [weak self] row in self?.presentActions(for: row) }
     rootView.onSwipeAction = { [weak self] action, row in
       self?.handleSwipeAction(action, row: row)
@@ -45,6 +52,52 @@ class PersonalDictionaryViewController: NibLessViewController {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     reload()
+    refreshSnapshotSilentlyIfNeeded()
+  }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    // 键盘上屏写日志后发 Darwin 通知: 页面开着时打字回来,
+    // 记忆词立刻更新, 不用手动刷新。
+    let observer = Unmanaged.passUnretained(self).toOpaque()
+    darwinObserver = observer
+    CFNotificationCenterAddObserver(
+      CFNotificationCenterGetDarwinNotifyCenter(),
+      observer,
+      { _, observer, _, _, _ in
+        guard let observer else { return }
+        let controller = Unmanaged<PersonalDictionaryViewController>
+          .fromOpaque(observer).takeUnretainedValue()
+        DispatchQueue.main.async { controller.reload() }
+      },
+      LearnedWordJournal.didChangeNotificationName as CFString,
+      nil,
+      .deliverImmediately)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(appDidBecomeActive),
+      name: UIApplication.didBecomeActiveNotification,
+      object: nil)
+  }
+
+  deinit {
+    if let darwinObserver {
+      CFNotificationCenterRemoveObserver(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        darwinObserver,
+        CFNotificationName(LearnedWordJournal.didChangeNotificationName as CFString),
+        nil)
+    }
+    NotificationCenter.default.removeObserver(self)
+  }
+
+  @objc private func appDidBecomeActive() {
+    reload()
+    refreshSnapshotSilentlyIfNeeded()
+  }
+
+  @objc private func addWordTapped() {
+    presentAddWord()
   }
 
   // MARK: 加载 / 渲染
@@ -64,26 +117,19 @@ class PersonalDictionaryViewController: NibLessViewController {
 
   private func render() {
     let filtered = filteredRows()
-    let learnedCount = allRows.filter { $0.isLearned }.count
-    let overlayCount = allRows.filter { $0.level != nil }.count
-    var summary = "记忆词 \(learnedCount) · 手动/置顶 \(overlayCount)"
-    if let date = snapshot?.snapshotDate {
-      let formatter = DateFormatter()
-      formatter.dateFormat = "M月d日 HH:mm"
-      summary += "\n快照时间 \(formatter.string(from: date)) (刷新可重新导出)"
-    } else {
-      summary += "\n还没有记忆词快照, 点「刷新记忆词」从学习记录导出"
-    }
     let emptyText: String?
     if filtered.isEmpty {
       emptyText = searchText.isEmpty
-        ? "还没有词。打字时选过的词会被学习,\n刷新后出现在这里; 也可以手动添加。"
+        ? "还没有记忆词。打字时选过的词会自动出现在这里,\n也可以点右上角添加。"
         : "没有匹配「\(searchText)」的词"
     } else {
       emptyText = nil
     }
-    rootView.reload(rows: filtered, summary: summary, emptyText: emptyText)
-    rootView.setDeployBannerVisible(overlayDirty)
+    rootView.reload(
+      rows: filtered,
+      totalCount: allRows.count,
+      snapshotDate: snapshot?.snapshotDate,
+      emptyText: emptyText)
   }
 
   private func filteredRows() -> [PersonalWordRow] {
@@ -98,48 +144,40 @@ class PersonalDictionaryViewController: NibLessViewController {
       }
     }
     switch sort {
+    case .recent:
+      rows.sort {
+        let date0 = $0.lastUsedAt ?? $0.overlayUpdatedAt ?? .distantPast
+        let date1 = $1.lastUsedAt ?? $1.overlayUpdatedAt ?? .distantPast
+        if date0 != date1 { return date0 > date1 }
+        return ($0.tick ?? 0) > ($1.tick ?? 0)
+      }
     case .frequent:
       rows.sort {
-        let pin0 = $0.level == .pinned || $0.isDisplayPinned
-        let pin1 = $1.level == .pinned || $1.isDisplayPinned
-        if pin0 != pin1 { return pin0 }
         let count0 = $0.learnedCount ?? 0
         let count1 = $1.learnedCount ?? 0
         if count0 != count1 { return count0 > count1 }
+        let date0 = $0.lastUsedAt ?? .distantPast
+        let date1 = $1.lastUsedAt ?? .distantPast
+        if date0 != date1 { return date0 > date1 }
         return ($0.tick ?? 0) > ($1.tick ?? 0)
-      }
-    case .recent:
-      rows.sort {
-        let tick0 = $0.tick ?? 0
-        let tick1 = $1.tick ?? 0
-        if tick0 != tick1 { return tick0 > tick1 }
-        return ($0.overlayUpdatedAt ?? .distantPast) > ($1.overlayUpdatedAt ?? .distantPast)
-      }
-    case .pinyin:
-      rows.sort {
-        ($0.pinyin ?? $0.codeT9 ?? $0.word) < ($1.pinyin ?? $1.codeT9 ?? $1.word)
       }
     }
     return rows
   }
 
-  // MARK: 刷新 / 部署
+  // MARK: 自动刷新
 
-  /// 重新导出记忆词快照: 走既有 RIME 同步 (syncUserData 导出
-  /// *.userdb.txt)。注意同步本身也会合并 sync_dir 里其他设备的
-  /// 快照 (用户配了 iCloud 同步时), 这是既有同步语义, 页脚已说明。
-  private func refreshSnapshot() {
-    Task { [weak self] in
-      await HamsterAppDependencyContainer.shared.rimeViewModel.rimeSync()
-      self?.reload()
+  /// 后台静默重新导出记忆词快照 (补日志上线前的旧学习):
+  /// 页面出现/回前台时调, 5 分钟内只跑一次, 无 HUD、不阻塞。
+  /// 日志已经保证新打的词立刻可见, 快照只是补旧账。
+  private func refreshSnapshotSilentlyIfNeeded() {
+    if let lastSilentSyncAt, Date().timeIntervalSince(lastSilentSyncAt) < 300 {
+      return
     }
-  }
-
-  private func deploy() {
-    Task { [weak self] in
-      await HamsterAppDependencyContainer.shared.rimeViewModel.rimeDeploy()
-      self?.overlayDirty = false
-      self?.render()
+    lastSilentSyncAt = Date()
+    Task.detached(priority: .utility) { [weak self] in
+      await HamsterAppDependencyContainer.shared.rimeViewModel.rimeSync(silent: true)
+      await MainActor.run { self?.reload() }
     }
   }
 
@@ -206,7 +244,7 @@ class PersonalDictionaryViewController: NibLessViewController {
     var parts: [String] = []
     if let pinyin = row.pinyin { parts.append(pinyin) }
     if let codeT9 = row.codeT9 { parts.append("九键 \(codeT9)") }
-    if let count = row.learnedCount { parts.append("学习 ×\(count)") }
+    if let count = row.learnedCount { parts.append("已打 \(count) 次") }
     if let level = row.level { parts.append(level.displayName) }
     switch row.suppression {
     case .demoted: parts.append("已降权")
@@ -302,7 +340,12 @@ class PersonalDictionaryViewController: NibLessViewController {
   private func perform(overlayChanged: Bool = false, _ action: () throws -> Void) {
     do {
       try action()
-      if overlayChanged { overlayDirty = true }
+      if overlayChanged {
+        // 覆盖层改完后台静默部署编进词库, 无部署按钮/HUD。
+        Task.detached(priority: .utility) {
+          await HamsterAppDependencyContainer.shared.rimeViewModel.rimeDeploy(silent: true)
+        }
+      }
       reload()
     } catch {
       ProgressHUD.failed(error.localizedDescription, interaction: false, delay: 2.5)

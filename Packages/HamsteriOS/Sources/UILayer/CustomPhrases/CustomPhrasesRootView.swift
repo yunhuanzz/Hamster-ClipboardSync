@@ -4,11 +4,9 @@
 //
 //  Created by Hamster on 2026/11/23.
 //
-//  栖字统一美术重刷: 顶部添加卡 (词组/拼音胶囊输入 + 添加/重新部署),
-//  列表行高放宽, 页脚说明。功能与回调不变: 点一行编辑 (弹窗,
-//  词组和拼音都可改), 左滑删除。数据写 custom_phrase.txt
-//  (App Group 用户数据目录), 与个人词库覆盖层同一份文件;
-//  改完要点"重新部署"才生效。
+//  栖字统一美术: 顶部添加卡 (词组/拼音胶囊输入 + 添加),
+//  列表行高放宽, 页脚说明。点一行编辑 (弹窗, 词组和拼音
+//  都可改), 左滑删除。改完自动生效, 无部署按钮。
 //
 
 import HamsterKit
@@ -24,9 +22,6 @@ class CustomPhrasesRootView: NibLessView {
   var onEdit: ((Int) -> Void)?
   /// 左滑删除
   var onDelete: ((Int) -> Void)?
-  /// 重新部署 RIME (让新词生效)
-  var onDeploy: (() -> Void)?
-
   private func makeInputField(placeholder: String, isCode: Bool) -> UITextField {
     let textField = UITextField()
     textField.translatesAutoresizingMaskIntoConstraints = false
@@ -75,10 +70,6 @@ class CustomPhrasesRootView: NibLessView {
     self?.addButtonTapped()
   }
 
-  private lazy var deployButton = makePillButton(title: "重新部署 (让新词生效)", filled: false) { [weak self] in
-    self?.onDeploy?()
-  }
-
   private lazy var headerCard: UIView = {
     let card = UIView()
     card.translatesAutoresizingMaskIntoConstraints = false
@@ -89,7 +80,7 @@ class CustomPhrasesRootView: NibLessView {
     inputRow.axis = .horizontal
     inputRow.spacing = 10
     inputRow.distribution = .fillEqually
-    let buttonRow = UIStackView(arrangedSubviews: [addButton, deployButton])
+    let buttonRow = UIStackView(arrangedSubviews: [addButton])
     buttonRow.translatesAutoresizingMaskIntoConstraints = false
     buttonRow.axis = .horizontal
     buttonRow.spacing = 10
@@ -124,7 +115,7 @@ class CustomPhrasesRootView: NibLessView {
   private lazy var emptyLabel: UILabel = {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.text = "还没有词组。\n添加后重新部署, 打字时优先出现。"
+    label.text = "还没有词组。\n添加后打字时优先出现。"
     label.font = .systemFont(ofSize: 15)
     label.textColor = SettingsAppearance.ink3
     label.textAlignment = .center
@@ -210,7 +201,7 @@ extension CustomPhrasesRootView: UITableViewDataSource {
   }
 
   func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-    SettingsAppearance.footerView(text: "词组存在 custom_phrase.txt (RIME 自定义短语词库, 与个人词库覆盖层同一份), 打字时优先出现。拼音音节用空格分隔。改完要点「重新部署」才生效; 已选过的词 RIME 会自动学习加权, 在「个人词库」里管理。")
+    SettingsAppearance.footerView(text: "添加的词组打字时优先出现, 拼音音节用空格分隔。改完自动生效; 已选过的词会自动学习加权, 在「个人词库」里管理。")
   }
 
   func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {

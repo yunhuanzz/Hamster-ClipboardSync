@@ -1,8 +1,8 @@
 //
 //  SettingsRootView.swift
 //
-//  栖字设置首页: 品牌头 + 键盘预览 hero 卡 + 固定快捷操作 (重新部署)
-//  + 两列大卡宫格 (9 卡, 每张都进真实页面)。
+//  栖字设置首页: 品牌头 + 键盘预览 hero 卡 + 两列大卡宫格
+//  (8 卡, 每张都进真实页面; 无部署快捷操作, 内部自动生效)。
 //  美术与键盘同一套 QiziTheme: 冷灰画布、白卡、墨色图标,
 //  绿色只给剪贴板同步。未建成的功能 (辅助/单机) 不占卡,
 //  原"更多"页的入口已拆进各卡 (见 SettingsViewModel 枢纽页)。
@@ -16,7 +16,6 @@ public class SettingsRootView: NibLessView {
   // MARK: properties
 
   let settingsViewModel: SettingsViewModel
-  let rimeViewModel: RimeViewModel
 
   private lazy var scrollView: UIScrollView = {
     let scrollView = UIScrollView()
@@ -33,16 +32,15 @@ public class SettingsRootView: NibLessView {
     return stack
   }()
 
-  /// 9 张卡: (SF Symbol, 图标色, 标题, 副标题, 目标页)。
+  /// 8 张卡: (SF Symbol, 图标色, 标题, 副标题, 目标页)。
   private var cards: [(icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)] {
     [
       ("keyboard", SettingsAppearance.ink, "打字与拼音", "布局、词库、模糊拼音与符号", .keyboardSettings),
       ("mic", SettingsAppearance.ink, "语音输入", "长按空格，Apple 离线与豆包", .voiceInput),
       ("doc.on.clipboard", SettingsAppearance.accent, "剪贴板与跨设备", "局域网同步到电脑，不上云", .clipboardSync),
       ("text.bubble", SettingsAppearance.ink, "词库与常用语", "记忆词、我的词组与常用语", .phrases),
-      ("textformat.size", SettingsAppearance.ink, "布局和显示", "候选栏、划动文本与配色", .layoutDisplay),
-      ("speaker.wave.2", SettingsAppearance.ink, "按键效果", "按键音与震动", .feedback),
-      ("slider.horizontal.3", SettingsAppearance.ink, "定制工具栏", "工具显示、排序与左右摆放", .toolbarSettings),
+      ("slider.horizontal.3", SettingsAppearance.ink, "偏好设置", "键盘高度、候选字号、声音与配色", .preferences),
+      ("wrench.and.screwdriver", SettingsAppearance.ink, "定制工具栏", "工具显示、排序与左右摆放", .toolbarSettings),
       ("arrow.triangle.2.circlepath", SettingsAppearance.ink, "备份与同步", "备份、iCloud 与文件", .backupHub),
       ("info.circle", SettingsAppearance.ink, "关于栖字", "版本、许可证与开源库", .about),
     ]
@@ -50,9 +48,8 @@ public class SettingsRootView: NibLessView {
 
   // MARK: method
 
-  init(frame: CGRect = .zero, settingsViewModel: SettingsViewModel, rimeViewModel: RimeViewModel) {
+  init(frame: CGRect = .zero, settingsViewModel: SettingsViewModel) {
     self.settingsViewModel = settingsViewModel
-    self.rimeViewModel = rimeViewModel
     super.init(frame: frame)
     setupView()
   }
@@ -76,7 +73,6 @@ public class SettingsRootView: NibLessView {
 
     contentStackView.addArrangedSubview(makeBrandHeader())
     contentStackView.addArrangedSubview(makeHeroPreviewCard())
-    contentStackView.addArrangedSubview(makeDeployQuickAction())
     buildCardGrid()
   }
 
@@ -107,21 +103,6 @@ public class SettingsRootView: NibLessView {
     row.spacing = 12
     row.alignment = .center
     return row
-  }
-
-  /// 固定快捷操作: 重新部署 (原收藏机制已删, 只留这一个)。
-  private func makeDeployQuickAction() -> UIView {
-    let button = SettingsHomeActionButton()
-    button.configure(
-      icon: UIImage(systemName: "arrow.clockwise"),
-      title: "重新部署",
-      subtitle: "让词库、方案与我的词组改动生效")
-    button.onTap = { [unowned self] in
-      Task { await rimeViewModel.rimeDeploy() }
-    }
-    // 最小高而非固定高: 大字号下不裁切 (typography.md › Supporting Dynamic Type)。
-    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
-    return button
   }
 
   // MARK: - hero 键盘预览
@@ -408,88 +389,6 @@ private class SettingsHomeCardButton: UIControl {
     titleLabel.text = title
     subtitleLabel.text = subtitle
     // 整卡是一个按钮: VoiceOver 一次报标题+副标题 (accessibility.md › Vision)。
-    accessibilityLabel = "\(title)，\(subtitle)"
-    accessibilityTraits = .button
-  }
-
-  @objc private func tapped() {
-    onTap?()
-  }
-
-  override var isHighlighted: Bool {
-    didSet {
-      backgroundColor = isHighlighted
-        ? SettingsAppearance.pressedBackgroundColor
-        : SettingsAppearance.cardBackgroundColor
-    }
-  }
-}
-
-/// 首页快捷操作行: 图标 + 标题/副标题的整行白卡按钮。
-private class SettingsHomeActionButton: UIControl {
-  var onTap: (() -> Void)?
-
-  private let iconImageView: UIImageView = {
-    let imageView = UIImageView()
-    imageView.translatesAutoresizingMaskIntoConstraints = false
-    imageView.contentMode = .scaleAspectFit
-    imageView.tintColor = SettingsAppearance.ink
-    return imageView
-  }()
-
-  private let titleLabel: UILabel = {
-    let label = UILabel()
-    label.font = SettingsAppearance.scaledFont(ofSize: 17, weight: .medium, textStyle: .headline)
-    label.adjustsFontForContentSizeCategory = true
-    label.numberOfLines = 0
-    label.textColor = SettingsAppearance.ink
-    return label
-  }()
-
-  private let subtitleLabel: UILabel = {
-    let label = UILabel()
-    label.font = SettingsAppearance.sectionFont
-    label.adjustsFontForContentSizeCategory = true
-    label.numberOfLines = 0
-    label.textColor = SettingsAppearance.ink3
-    return label
-  }()
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    layer.cornerRadius = 20
-    clipsToBounds = true
-    backgroundColor = SettingsAppearance.cardBackgroundColor
-
-    let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
-    textStack.axis = .vertical
-    textStack.spacing = 2
-    let row = UIStackView(arrangedSubviews: [iconImageView, textStack])
-    row.axis = .horizontal
-    row.spacing = 14
-    row.alignment = .center
-    row.isUserInteractionEnabled = false
-    row.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(row)
-    NSLayoutConstraint.activate([
-      row.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-      row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-      row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
-      row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
-      iconImageView.widthAnchor.constraint(equalToConstant: 24),
-      iconImageView.heightAnchor.constraint(equalToConstant: 24),
-    ])
-    addTarget(self, action: #selector(tapped), for: .touchUpInside)
-  }
-
-  required init?(coder: NSCoder) {
-    fatalError("init(coder:) has not been implemented")
-  }
-
-  func configure(icon: UIImage?, title: String, subtitle: String) {
-    iconImageView.image = icon?.withRenderingMode(.alwaysTemplate)
-    titleLabel.text = title
-    subtitleLabel.text = subtitle
     accessibilityLabel = "\(title)，\(subtitle)"
     accessibilityTraits = .button
   }

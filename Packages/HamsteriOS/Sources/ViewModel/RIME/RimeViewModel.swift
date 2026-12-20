@@ -5,26 +5,22 @@
 //  Created by morse on 2023/6/15.
 //
 
-import Combine
 import Foundation
 import HamsterKeyboardKit
 import HamsterKit
 import OSLog
 import ProgressHUD
-import UIKit
 
+/// 内部引擎通道 (build-100 PART B: 设置页已无 RIME 页/部署按钮/
+/// 日志/重置入口; 这里只留内部 deploy/sync, 供首次启动、个人词库
+/// 刷新与 App 快捷指令调用, 自动生效由引擎侧触发)。
 public class RimeViewModel {
   public let rimeContext: RimeContext
 
-  private let rimeRestSubject = PassthroughSubject<() -> Void, Never>()
-  public var rimeRestPublished: AnyPublisher<() -> Void, Never> {
-    rimeRestSubject.eraseToAnyPublisher()
-  }
-
-  private let openRimeLoggerViewSubject = PassthroughSubject<Bool, Never>()
-  public var openRimeLoggerViewPublished: AnyPublisher<Bool, Never> {
-    openRimeLoggerViewSubject.eraseToAnyPublisher()
-  }
+  /// 部署/同步互斥: 自动触发 (切布局/记忆词页/首次启动回退)
+  /// 与手动部署不能并发跑同一引擎。已在跑时新的自动触发直接
+  /// 跳过 (部署收尾的绑定自愈 + 下次触发会补上)。
+  private var isDeployOrSyncRunning = false
 
   private lazy var stdoutHandle = FileHandle.standardOutput
   private lazy var readStderrPipe: Pipe = {
@@ -36,89 +32,6 @@ public class RimeViewModel {
 
   deinit {
     try? stdoutHandle.close()
-  }
-
-  // 简繁切换键值
-  public var keyValueOfSwitchSimplifiedAndTraditional: String {
-    get {
-      HamsterAppDependencyContainer.shared.configuration.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? ""
-    }
-    set {
-      HamsterAppDependencyContainer.shared.configuration.rime?.keyValueOfSwitchSimplifiedAndTraditional = newValue
-      HamsterAppDependencyContainer.shared.applicationConfiguration.rime?.keyValueOfSwitchSimplifiedAndTraditional = newValue
-    }
-  }
-
-  // 是否覆盖词库文件
-  // 非造词用户保持默认值 true
-  public var overrideDictFiles: Bool {
-    get {
-      HamsterAppDependencyContainer.shared.configuration.rime?.overrideDictFiles ?? true
-    }
-    set {
-      HamsterAppDependencyContainer.shared.configuration.rime?.overrideDictFiles = newValue
-      HamsterAppDependencyContainer.shared.applicationConfiguration.rime?.overrideDictFiles = newValue
-    }
-  }
-
-  /// RIME 页只留三个动作: 重新部署 / 日志 / 重置。
-  /// 简繁切换键值、部署时覆盖词库两个开关已删 (改错即失效/会覆盖学习词,
-  /// 配置键保留, 覆盖词库恒 false 见容器 normalizeRemovedSettings);
-  /// RIME同步行已删 (需手写 installation.yaml 的第三套同步, 易混;
-  /// rimeSync() 函数保留给 App 快捷指令)。
-  lazy var settings: [SettingSectionModel] = [
-    .init(
-      footer: "词库、方案、我的词组改完后重新部署才生效。",
-      items: [
-        .init(
-          text: "重新部署",
-          type: .button,
-          buttonAction: { [unowned self] in
-            Task {
-              await rimeDeploy()
-              reloadTableSubject.send(true)
-            }
-          }
-        ),
-      ]
-    ),
-    .init(
-      title: "高级",
-      items: [
-        .init(
-          icon: UIImage(systemName: "doc.text"),
-          text: "RIME 日志",
-          accessoryType: .disclosureIndicator,
-          type: .navigation,
-          navigationAction: { [unowned self] in
-            openRimeLoggerViewSubject.send(true)
-          }
-        ),
-      ]
-    ),
-    .init(
-      footer: "重置会恢复到初始安装状态, 学习词与个人设置都会清空。",
-      items: [
-        .init(
-          text: "RIME重置",
-          textTintColor: .systemRed,
-          type: .button,
-          buttonAction: { [unowned self] in
-            rimeRestSubject.send { [unowned self] in
-              Task {
-                await rimeRest()
-                reloadTableSubject.send(true)
-              }
-            }
-          }
-        ),
-      ]
-    ),
-  ]
-
-  private var reloadTableSubject = PassthroughSubject<Bool, Never>()
-  public var reloadTablePublished: AnyPublisher<Bool, Never> {
-    reloadTableSubject.eraseToAnyPublisher()
   }
 
   init(rimeContext: RimeContext) {
@@ -182,33 +95,55 @@ public extension RimeViewModel {
     try? fileHandle.close()
 
     if !errorLines.isEmpty {
-      await ProgressHUD.banner("RIME日志存在异常", "请检查 \(fileURL.lastPathComponent)，第 \(errorLines.joined(separator: ",")) 行。", delay: 5)
+      Logger.statistics.error("engine deploy failures in \(fileURL.lastPathComponent) lines \(errorLines.joined(separator: ","))")
     }
   }
 
-  /// RIME 部署
-  func rimeDeploy() async {
+  /// 内部部署 (无 UI 入口)。silent=true 时不弹 HUD, 供自动
+  /// 触发 (切布局补 prism、首次启动回退、示例词清理) 后台跑,
+  /// 用户不等待、不被打扰; 失败只记日志。
+  func rimeDeploy(silent: Bool = false) async {
+    guard !isDeployOrSyncRunning else {
+      Logger.statistics.info("rime deploy/sync already running, skip")
+      return
+    }
+    isDeployOrSyncRunning = true
+    defer { isDeployOrSyncRunning = false }
     let (fileHandle, filePath) = rimeLogger()
-    await ProgressHUD.animate("RIME部署中, 请稍候……", AnimationType.circleRotateChase, interaction: false)
+    if !silent {
+      await ProgressHUD.animate("正在更新词库，请稍候……", AnimationType.circleRotateChase, interaction: false)
+    }
     var hamsterConfiguration = HamsterAppDependencyContainer.shared.configuration
     do {
       try rimeContext.deployment(configuration: &hamsterConfiguration)
       await checkRimeLogger(filePath)
       HamsterAppDependencyContainer.shared.configuration = hamsterConfiguration
-      await ProgressHUD.success("部署成功", interaction: false, delay: 1.5)
+      if !silent {
+        await ProgressHUD.success("已生效", interaction: false, delay: 1.5)
+      }
     } catch {
-      // try? FileHandle.standardError.write(contentsOf: error.localizedDescription.data(using: .utf8) ?? Data())
       Logger.statistics.error("rime deploy error: \(error)")
-      await ProgressHUD.failed(error, interaction: false, delay: 5)
+      if !silent {
+        await ProgressHUD.failed(error, interaction: false, delay: 5)
+      }
     }
     closeRimeLogger(fileHandle)
   }
 
-  /// RIME 同步
-  func rimeSync() async {
+  /// 内部同步 (无 UI 入口)。silent=true 时不弹 HUD, 供记忆词页
+  /// 出现时后台重新导出 userdb 快照 (自动刷新, 无手动按钮)。
+  func rimeSync(silent: Bool = false) async {
+    guard !isDeployOrSyncRunning else {
+      Logger.statistics.info("rime deploy/sync already running, skip")
+      return
+    }
+    isDeployOrSyncRunning = true
+    defer { isDeployOrSyncRunning = false }
     let (fileHandle, filePath) = rimeLogger()
     do {
-      await ProgressHUD.animate("RIME同步中, 请稍候……", interaction: false)
+      if !silent {
+        await ProgressHUD.animate("正在刷新，请稍候……", interaction: false)
+      }
 
       let hamsterConfiguration = HamsterAppDependencyContainer.shared.configuration
 
@@ -232,70 +167,16 @@ public extension RimeViewModel {
 
       try rimeContext.syncRime(configuration: hamsterConfiguration)
       await checkRimeLogger(filePath)
-      await ProgressHUD.success("同步成功", interaction: false, delay: 1.5)
+      if !silent {
+        await ProgressHUD.success("刷新成功", interaction: false, delay: 1.5)
+      }
     } catch {
       Logger.statistics.error("rime sync error: \(error)")
-      await ProgressHUD.failed("同步失败:\(error.localizedDescription)", interaction: false, delay: 3)
+      if !silent {
+        await ProgressHUD.failed("同步失败:\(error.localizedDescription)", interaction: false, delay: 3)
+      }
     }
     closeRimeLogger(fileHandle)
   }
 
-  /// Rime重置
-  func rimeRest() async {
-    await ProgressHUD.animate("RIME重置中, 请稍候……", interaction: false)
-    do {
-      try rimeContext.restRime()
-
-      // 重置应用配置
-      HamsterAppDependencyContainer.shared.resetHamsterConfiguration()
-
-      // 重新读取 Hamster.yaml 生成 configuration
-      let hamsterConfiguration = try HamsterConfigurationRepositories.shared.loadFromYAML(FileManager.hamsterConfigFileOnSandboxSharedSupport)
-
-      // 保存配置至 build/hamster.yaml
-      // try? HamsterConfigurationRepositories.shared.saveToYAML(config: configuration, path: FileManager.hamsterConfigFileOnBuild)
-  //    try? HamsterConfigurationRepositories.shared.saveToJSON(
-  //      config: configuration,
-  //      path: FileManager.sandboxUserDataDirectory.appendingPathComponent("/build/hamster.json")
-  //    )
-      try? HamsterConfigurationRepositories.shared.saveToPropertyList(
-        config: hamsterConfiguration,
-        path: FileManager.sandboxUserDataDirectory.appendingPathComponent("/build/hamster.plist")
-      )
-
-      HamsterAppDependencyContainer.shared.configuration = hamsterConfiguration
-
-      HamsterAppDependencyContainer.shared.applicationConfiguration = HamsterConfiguration(
-        general: GeneralConfiguration(),
-        toolbar: KeyboardToolbarConfiguration(),
-        keyboard: KeyboardConfiguration(),
-        rime: RimeConfiguration(),
-        swipe: KeyboardSwipeConfiguration(),
-        keyboards: nil
-      )
-
-      // TODO: 内置雾凇方案，将默认选择方案改为雾凇拼音
-      let rimeSchema = RimeSchema(schemaId: "rime_ice", schemaName: "雾凇拼音")
-      rimeContext.selectSchemas = [rimeSchema]
-      rimeContext.currentSchema = rimeSchema
-
-      /// 在另存一份用于应用配置还原
-      try HamsterConfigurationRepositories.shared.saveToUserDefaultsOnDefault(hamsterConfiguration)
-
-      await ProgressHUD.success("重置成功", interaction: false, delay: 1.5)
-    } catch {
-      Logger.statistics.error("rimeRest() error: \(error)")
-      await ProgressHUD.failed("重置失败", interaction: false, delay: 3)
-    }
-  }
-}
-
-public extension RimeViewModel {
-  static let rimeSyncConfigSample = """
-  # id可以自定义，但不能其他终端定义的ID重复
-  installation_id: "hamster"
-  # 仓的iOS中iCloud前缀路径固定为：/private/var/mobile/Library/Mobile Documents/iCloud~dev~fuxiao~app~hamsterapp/Documents
-  # iOS中的路径与MacOS及Windows的iCloud路径是不同的
-  sync_dir: "/private/var/mobile/Library/Mobile Documents/iCloud~dev~fuxiao~app~hamsterapp/Documents/sync"
-  """
 }

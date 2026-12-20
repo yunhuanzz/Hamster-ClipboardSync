@@ -2,10 +2,14 @@
 //  PersonalDictionaryRootView.swift
 //  Hamster
 //
-//  栖字个人词库页根视图: 顶部概览卡 (记忆词数/快照时间/刷新/添加),
-//  搜索 + 排序分段 (常用/最近/拼音), 下方词条列表, 底部机制说明。
-//  美术与全设置页统一: 冷灰画布 + 白卡大圆角 + 墨色强调,
-//  分段控件用 QiziSegmentedControl (弹簧滑动), 深色跟随系统。
+//  栖字记忆词管理页根视图 (build-100 反馈 PART C 第 3 项,
+//  参考 GistFlow 记忆词管理): 搜索胶囊 + 最近使用/输入次数
+//  分段 + 共 N 条 + 白卡列表 (词 + 拼音, 右侧已打 N 次胶囊 +
+//  相对时间)。美术与全设置页统一: 冷灰画布 + 白卡大圆角 +
+//  墨色强调, 胶囊用本品 capsule 色不抄参考的绿色, 分段控件
+//  QiziSegmentedControl 弹簧滑动, 深色跟随系统。
+//  没有手动刷新按钮: 页面出现/日志变更时自动刷新
+//  (PersonalDictionaryViewController)。
 //  数据与动作都在 PersonalDictionaryViewController /
 //  PersonalDictionaryStore, 本视图只渲染与转发事件。
 //
@@ -14,117 +18,37 @@ import HamsterKit
 import HamsterUIKit
 import UIKit
 
-/// 列表排序方式。
+/// 列表排序方式 (与参考一致两档)。
 enum PersonalDictionarySort: Int {
-  case frequent = 0
-  case recent = 1
-  case pinyin = 2
+  case recent = 0
+  case frequent = 1
 }
 
 class PersonalDictionaryRootView: NibLessView {
   private var rows: [PersonalWordRow] = []
+  private var snapshotDate: Date?
 
   var onSearchTextChanged: ((String) -> Void)?
   var onSortChanged: ((PersonalDictionarySort) -> Void)?
-  var onRefreshSnapshot: (() -> Void)?
-  var onAddWord: (() -> Void)?
-  var onDeploy: (() -> Void)?
   var onSelectRow: ((PersonalWordRow) -> Void)?
   /// 左滑动作: "pin" 置顶 / "demote" 降权 / "delete" 删除 / "restore" 恢复
   var onSwipeAction: ((String, PersonalWordRow) -> Void)?
 
-  // MARK: 顶部概览卡
-
-  private lazy var summaryLabel: UILabel = {
-    let label = UILabel()
-    label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 15)
-    label.textColor = SettingsAppearance.ink2
-    label.numberOfLines = 0
-    return label
-  }()
-
-  private lazy var refreshButton = makePillButton(title: "刷新记忆词", filled: false) { [weak self] in
-    self?.onRefreshSnapshot?()
-  }
-
-  private lazy var addButton = makePillButton(title: "添加词", filled: true) { [weak self] in
-    self?.onAddWord?()
-  }
-
-  private lazy var headerCard: UIView = {
-    let card = UIView()
-    card.translatesAutoresizingMaskIntoConstraints = false
-    card.backgroundColor = SettingsAppearance.cardBackgroundColor
-    card.layer.cornerRadius = 20
-    let buttonRow = UIStackView(arrangedSubviews: [refreshButton, addButton])
-    buttonRow.translatesAutoresizingMaskIntoConstraints = false
-    buttonRow.axis = .horizontal
-    buttonRow.spacing = 10
-    buttonRow.distribution = .fillEqually
-    card.addSubview(summaryLabel)
-    card.addSubview(buttonRow)
-    NSLayoutConstraint.activate([
-      summaryLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-      summaryLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
-      summaryLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
-      buttonRow.topAnchor.constraint(equalTo: summaryLabel.bottomAnchor, constant: 14),
-      buttonRow.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-      buttonRow.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
-      buttonRow.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-      buttonRow.heightAnchor.constraint(equalToConstant: 44),
-    ])
-    return card
-  }()
-
-  // MARK: 部署提示条 (覆盖层改动后出现)
-
-  private lazy var deployLabel: UILabel = {
-    let label = UILabel()
-    label.translatesAutoresizingMaskIntoConstraints = false
-    label.text = "置顶/提升的权重已写入覆盖层, 重新部署后编进词库 (置顶与降权已立即生效)。"
-    label.font = .systemFont(ofSize: 13)
-    label.textColor = SettingsAppearance.ink2
-    label.numberOfLines = 0
-    return label
-  }()
-
-  private lazy var deployButton = makePillButton(title: "重新部署", filled: true) { [weak self] in
-    self?.onDeploy?()
-  }
-
-  private lazy var deployBanner: UIView = {
-    let banner = UIView()
-    banner.translatesAutoresizingMaskIntoConstraints = false
-    banner.backgroundColor = SettingsAppearance.capsuleBackgroundColor
-    banner.layer.cornerRadius = 16
-    banner.isHidden = true
-    banner.addSubview(deployLabel)
-    banner.addSubview(deployButton)
-    NSLayoutConstraint.activate([
-      deployLabel.topAnchor.constraint(equalTo: banner.topAnchor, constant: 12),
-      deployLabel.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 16),
-      deployLabel.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -16),
-      deployButton.topAnchor.constraint(equalTo: deployLabel.bottomAnchor, constant: 10),
-      deployButton.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 16),
-      deployButton.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -16),
-      deployButton.bottomAnchor.constraint(equalTo: banner.bottomAnchor, constant: -12),
-      deployButton.heightAnchor.constraint(equalToConstant: 40),
-    ])
-    return banner
-  }()
-
-  // MARK: 搜索 + 排序
+  // MARK: 搜索
 
   private lazy var searchField: UITextField = {
     let field = UITextField()
     field.translatesAutoresizingMaskIntoConstraints = false
-    field.placeholder = "搜索词 / 拼音 / 九键码"
+    field.placeholder = "搜索记忆词或拼音"
     field.font = .systemFont(ofSize: 16)
     field.textColor = SettingsAppearance.ink
     field.backgroundColor = SettingsAppearance.cardBackgroundColor
-    field.layer.cornerRadius = 16
-    field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 1))
+    field.layer.cornerRadius = 24
+    let icon = UIImageView(image: UIImage(systemName: "magnifyingglass"))
+    icon.tintColor = SettingsAppearance.ink3
+    icon.contentMode = .center
+    icon.frame = CGRect(x: 0, y: 0, width: 44, height: 48)
+    field.leftView = icon
     field.leftViewMode = .always
     field.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 1))
     field.rightViewMode = .always
@@ -132,15 +56,24 @@ class PersonalDictionaryRootView: NibLessView {
     field.autocorrectionType = .no
     field.returnKeyType = .search
     field.clearButtonMode = .whileEditing
+    field.accessibilityLabel = "搜索记忆词或拼音"
     field.addTarget(self, action: #selector(searchTextChanged), for: .editingChanged)
     return field
   }()
 
   private lazy var sortControl: QiziSegmentedControl = {
-    let control = QiziSegmentedControl(titles: ["常用", "最近", "拼音"])
+    let control = QiziSegmentedControl(titles: ["最近使用", "输入次数"])
     control.translatesAutoresizingMaskIntoConstraints = false
     control.addTarget(self, action: #selector(sortChanged), for: .valueChanged)
     return control
+  }()
+
+  private lazy var countLabel: UILabel = {
+    let label = UILabel()
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.font = .systemFont(ofSize: 14)
+    label.textColor = SettingsAppearance.ink3
+    return label
   }()
 
   // MARK: 列表
@@ -172,39 +105,33 @@ class PersonalDictionaryRootView: NibLessView {
     constructViewHierarchy()
     activateViewConstraints()
     setupAppearance()
-    deployBannerCollapsedHeight.isActive = true
   }
 
   override func constructViewHierarchy() {
-    addSubview(headerCard)
-    addSubview(deployBanner)
     addSubview(searchField)
     addSubview(sortControl)
+    addSubview(countLabel)
     addSubview(tableView)
     addSubview(emptyLabel)
   }
 
   override func activateViewConstraints() {
     NSLayoutConstraint.activate([
-      headerCard.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 12),
-      headerCard.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-      headerCard.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-
-      deployBanner.topAnchor.constraint(equalTo: headerCard.bottomAnchor, constant: 10),
-      deployBanner.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-      deployBanner.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-
-      searchField.topAnchor.constraint(equalTo: deployBanner.bottomAnchor, constant: 10),
+      searchField.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 12),
       searchField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
       searchField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
       searchField.heightAnchor.constraint(equalToConstant: 48),
 
-      sortControl.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
+      sortControl.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 12),
       sortControl.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
       sortControl.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-      sortControl.heightAnchor.constraint(equalToConstant: 40),
+      sortControl.heightAnchor.constraint(equalToConstant: 44),
 
-      tableView.topAnchor.constraint(equalTo: sortControl.bottomAnchor, constant: 4),
+      countLabel.topAnchor.constraint(equalTo: sortControl.bottomAnchor, constant: 14),
+      countLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+      countLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+
+      tableView.topAnchor.constraint(equalTo: countLabel.bottomAnchor, constant: 4),
       tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
       tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
       tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -222,33 +149,13 @@ class PersonalDictionaryRootView: NibLessView {
 
   // MARK: 对外刷新
 
-  func reload(rows: [PersonalWordRow], summary: String, emptyText: String?) {
+  func reload(rows: [PersonalWordRow], totalCount: Int, snapshotDate: Date?, emptyText: String?) {
     self.rows = rows
-    summaryLabel.text = summary
+    self.snapshotDate = snapshotDate
+    countLabel.text = "共 \(totalCount) 条记忆词"
     emptyLabel.text = emptyText
     emptyLabel.isHidden = emptyText == nil
     tableView.reloadData()
-  }
-
-  private lazy var deployBannerCollapsedHeight: NSLayoutConstraint =
-    deployBanner.heightAnchor.constraint(equalToConstant: 0)
-
-  func setDeployBannerVisible(_ visible: Bool) {
-    guard deployBanner.isHidden == visible else { return }
-    if visible {
-      deployBanner.isHidden = false
-      deployBannerCollapsedHeight.isActive = false
-    }
-    QiziMotion.spring(duration: 0.4, damping: 0.85) { [self] in
-      if !visible {
-        deployBannerCollapsedHeight.isActive = true
-      }
-      layoutIfNeeded()
-    } completion: { [self] _ in
-      if !visible {
-        deployBanner.isHidden = true
-      }
-    }
   }
 
   // MARK: 事件
@@ -258,27 +165,7 @@ class PersonalDictionaryRootView: NibLessView {
   }
 
   @objc private func sortChanged() {
-    onSortChanged?(PersonalDictionarySort(rawValue: sortControl.selectedIndex) ?? .frequent)
-  }
-
-  private func makePillButton(title: String, filled: Bool, action: @escaping () -> Void) -> UIButton {
-    let button = UIButton(type: .custom)
-    button.translatesAutoresizingMaskIntoConstraints = false
-    button.setTitle(title, for: .normal)
-    button.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
-    button.layer.cornerRadius = 16
-    if filled {
-      button.backgroundColor = SettingsAppearance.ink
-      button.setTitleColor(SettingsAppearance.onInkTextColor, for: .normal)
-    } else {
-      button.backgroundColor = SettingsAppearance.capsuleBackgroundColor
-      button.setTitleColor(SettingsAppearance.ink, for: .normal)
-    }
-    button.addAction(UIAction { _ in
-      QiziMotion.pressBounce(button)
-      action()
-    }, for: .touchUpInside)
-    return button
+    onSortChanged?(PersonalDictionarySort(rawValue: sortControl.selectedIndex) ?? .recent)
   }
 }
 
@@ -289,21 +176,15 @@ extension PersonalDictionaryRootView: UITableViewDataSource {
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
     let cell = tableView.dequeueReusableCell(withIdentifier: "PersonalWordCell", for: indexPath) as! PersonalWordCell
-    cell.configure(with: rows[indexPath.row])
+    cell.configure(with: rows[indexPath.row], snapshotDate: snapshotDate)
     return cell
-  }
-
-  func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-    nil
   }
 
   func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
     SettingsAppearance.footerView(text: """
-    机制说明: 记忆词来自 Rime 同步导出的只读快照 (userdb 没有逐条改权重的接口), \
-    快照时间见上方, 点「刷新记忆词」重新导出。置顶/提升/手动加词写入自定义短语覆盖层 \
-    (custom_phrase.txt, 与「我的词组」同一份), 重新部署后编进词库; 置顶另在显示层立即排到首位。\
-    降权/删除走显示层 (覆盖层写低权重只会更靠前): 降权沉到候选末尾, 删除直接隐藏, \
-    并在下次打开键盘时清掉学习记录。全部数据只存本机, 不上云。
+    打字时选过的词会自动记在这里, 不用手动刷新。置顶/提升/手动加词写入自定义短语覆盖层 \
+    (与「我的词组」同一份), 改完自动在后台重新部署编进词库; 置顶另在显示层立即排到首位。\
+    降权沉到候选末尾, 删除直接隐藏并在下次打开键盘时清掉学习记录。全部数据只存本机, 不上云。
     """)
   }
 
@@ -361,7 +242,8 @@ extension PersonalDictionaryRootView: UITableViewDelegate {
 
 // MARK: - 词条行
 
-/// 词条行: 词 (17 medium) + 拼音/学习次数 (13 ink3) + 状态胶囊。
+/// 词条行 (参考 GistFlow): 左词 (17 medium) + 拼音 (13 ink3),
+/// 右已打 N 次胶囊 (本品 capsule 色) + 相对时间, 尾 chevron。
 final class PersonalWordCell: UITableViewCell {
   private let wordLabel: UILabel = {
     let label = UILabel()
@@ -382,12 +264,21 @@ final class PersonalWordCell: UITableViewCell {
   private let badgeLabel: UILabel = {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 12, weight: .medium)
+    label.font = .systemFont(ofSize: 13, weight: .medium)
     label.textColor = SettingsAppearance.ink2
     label.backgroundColor = SettingsAppearance.capsuleBackgroundColor
-    label.layer.cornerRadius = 10
+    label.layer.cornerRadius = 12
     label.layer.masksToBounds = true
     label.textAlignment = .center
+    return label
+  }()
+
+  private let timeLabel: UILabel = {
+    let label = UILabel()
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.font = .systemFont(ofSize: 12)
+    label.textColor = SettingsAppearance.ink3
+    label.textAlignment = .right
     return label
   }()
 
@@ -399,17 +290,22 @@ final class PersonalWordCell: UITableViewCell {
     textStack.translatesAutoresizingMaskIntoConstraints = false
     textStack.axis = .vertical
     textStack.spacing = 3
+    let rightStack = UIStackView(arrangedSubviews: [badgeLabel, timeLabel])
+    rightStack.translatesAutoresizingMaskIntoConstraints = false
+    rightStack.axis = .vertical
+    rightStack.alignment = .trailing
+    rightStack.spacing = 4
     contentView.addSubview(textStack)
-    contentView.addSubview(badgeLabel)
+    contentView.addSubview(rightStack)
     NSLayoutConstraint.activate([
       textStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
       textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
       textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
-      badgeLabel.leadingAnchor.constraint(greaterThanOrEqualTo: textStack.trailingAnchor, constant: 12),
-      badgeLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
-      badgeLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-      badgeLabel.heightAnchor.constraint(equalToConstant: 22),
-      badgeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
+      rightStack.leadingAnchor.constraint(greaterThanOrEqualTo: textStack.trailingAnchor, constant: 12),
+      rightStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+      rightStack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      badgeLabel.heightAnchor.constraint(equalToConstant: 24),
+      badgeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 64),
     ])
   }
 
@@ -418,7 +314,7 @@ final class PersonalWordCell: UITableViewCell {
     fatalError("init(coder:) has not been implemented")
   }
 
-  func configure(with row: PersonalWordRow) {
+  func configure(with row: PersonalWordRow, snapshotDate: Date?) {
     wordLabel.text = row.word
     var meta: [String] = []
     if let pinyin = row.pinyin {
@@ -428,29 +324,62 @@ final class PersonalWordCell: UITableViewCell {
     } else if let code26 = row.code26 {
       meta.append(code26)
     }
-    if let count = row.learnedCount {
-      meta.append(count > 0 ? "学习 ×\(count)" : "已造词")
+    // 状态 (置顶/手动/降权/删除) 跟在拼音后面, 胶囊留给次数。
+    switch row.suppression {
+    case .hidden: meta.append("已删除")
+    case .demoted: meta.append("已降权")
+    case nil:
+      if let level = row.level {
+        meta.append(level.displayName)
+      } else if row.isDisplayPinned {
+        meta.append("已置顶")
+      }
     }
     metaLabel.text = meta.joined(separator: " · ")
     metaLabel.isHidden = meta.isEmpty
 
     let badge: String?
-    switch row.suppression {
-    case .hidden: badge = "已删除"
-    case .demoted: badge = "已降权"
-    case nil:
-      if let level = row.level {
-        badge = level.displayName
-      } else if row.isDisplayPinned {
-        badge = "已置顶"
-      } else {
-        badge = nil
-      }
+    if let count = row.learnedCount {
+      badge = count > 0 ? "已打 \(count) 次" : "已造词"
+    } else if let level = row.level {
+      badge = level.displayName
+    } else if row.isDisplayPinned {
+      badge = "已置顶"
+    } else {
+      badge = nil
     }
     badgeLabel.text = badge.map { "  \($0)  " }
     badgeLabel.isHidden = badge == nil
+
+    // 相对时间用日志的真实上屏时间; 只有快照的旧词退回快照
+    // 时间 (近似), 两者都没有就不显示。
+    let date = row.lastUsedAt ?? row.overlayUpdatedAt ?? snapshotDate
+    timeLabel.text = date.map { Self.relativeTimeText(from: $0) }
+    timeLabel.isHidden = date == nil
+
     // 已删除/已降权的行整体退后, 一眼能分清状态。
     let dimmed = row.suppression != nil
     wordLabel.textColor = dimmed ? SettingsAppearance.ink3 : SettingsAppearance.ink
+
+    accessibilityLabel = [row.word, metaLabel.text, badge, timeLabel.text]
+      .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+  }
+
+  static func relativeTimeText(from date: Date, now: Date = Date()) -> String {
+    let seconds = max(0, now.timeIntervalSince(date))
+    switch seconds {
+    case ..<60:
+      return "刚刚"
+    case ..<3600:
+      return "\(Int(seconds / 60)) 分钟前"
+    case ..<86400:
+      return "\(Int(seconds / 3600)) 小时前"
+    case ..<86400 * 30:
+      return "\(Int(seconds / 86400)) 天前"
+    default:
+      let formatter = DateFormatter()
+      formatter.dateFormat = "M月d日"
+      return formatter.string(from: date)
+    }
   }
 }

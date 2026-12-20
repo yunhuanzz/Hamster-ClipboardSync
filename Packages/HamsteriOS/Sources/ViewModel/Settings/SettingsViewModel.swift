@@ -14,22 +14,15 @@ import UIKit
 
 public class SettingsViewModel: ObservableObject {
   private var cancelable = Set<AnyCancellable>()
+  /// 首次启动/迁移是否正在后台跑 (viewDidAppear 会重复调
+  /// loadAppData, 防重入)。
+  private static var isPreparingFirstLaunch = false
   private unowned let mainViewModel: MainViewModel
   private let rimeViewModel: RimeViewModel
 
   init(mainViewModel: MainViewModel, rimeViewModel: RimeViewModel) {
     self.mainViewModel = mainViewModel
     self.rimeViewModel = rimeViewModel
-  }
-
-  public var enableColorSchema: Bool {
-    get {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.enableColorSchema ?? false
-    }
-    set {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.enableColorSchema = newValue
-      HamsterAppDependencyContainer.shared.applicationConfiguration.keyboard?.enableColorSchema = newValue
-    }
   }
 
   public var enableAppleCloud: Bool {
@@ -144,7 +137,7 @@ public class SettingsViewModel: ObservableObject {
     [
       SettingSectionModel(
         title: "词库",
-        footer: "个人词库管学习到的记忆词 (置顶/提升/降权/删除); 我的词组是手动短语, 与个人词库覆盖层同一份文件, 改完要点\"重新部署\"才生效。",
+        footer: "个人词库管学习到的记忆词 (置顶/提升/降权/删除); 我的词组是手动短语, 改完自动生效。",
         items: [
           .init(
             icon: UIImage(systemName: "character.book.closed"),
@@ -192,8 +185,8 @@ public class SettingsViewModel: ObservableObject {
     ]
   }
 
-  /// "备份与同步"枢纽页: 原"更多"页里属于备份/同步/文件/RIME 的入口
-  /// 全部收进这里, 不再有单独的"更多"页。
+  /// "备份与同步"枢纽页: 软件备份 / iCloud / 文件管理。
+  /// (Wi-Fi 上传方案与 RIME 入口已删, build-100 反馈 PART B。)
   var backupHubSections: [SettingSectionModel] {
     [
       SettingSectionModel(
@@ -215,15 +208,9 @@ public class SettingsViewModel: ObservableObject {
         ]
       ),
       SettingSectionModel(
-        title: "导入与文件",
-        footer: "Wi-Fi 上传和文件管理都是局域网/本机通道, 不经过云端。",
+        title: "文件",
+        footer: "文件管理只浏览本机文件, 不经过云端。",
         items: [
-          .init(
-            icon: UIImage(systemName: "wifi"),
-            text: "Wi-Fi上传方案",
-            accessoryType: .disclosureIndicator,
-            navigationAction: { [unowned self] in navigate(to: .uploadInputSchema) }
-          ),
           .init(
             icon: UIImage(systemName: "folder"),
             text: "文件管理",
@@ -232,84 +219,85 @@ public class SettingsViewModel: ObservableObject {
           ),
         ]
       ),
-      SettingSectionModel(
-        title: "高级",
-        items: [
-          .init(
-            icon: UIImage(systemName: "r.square"),
-            text: "RIME",
-            accessoryType: .disclosureIndicator,
-            navigationLinkLabel: { "重新部署 / 日志 / 重置" },
-            navigationAction: { [unowned self] in navigate(to: .rime) }
-          ),
-        ]
-      ),
     ]
   }
 }
 extension SettingsViewModel {
-  /// 启动加载数据
+  /// 启动加载数据。首次启动不再阻塞 UI 等编译 (build-100 反馈):
+  /// CI 预部署包 (PrebuiltUserData.zip) 直接解压到沙盒 + App
+  /// Group, 键盘立刻可用; 预部署包缺失/损坏才回退后台部署,
+  /// 全程无「部署中」阻塞屏, 设置页照常操作。完成前 isFirstRunning
+  /// 不清, 中途杀 App 下次启动会重跑 (解压/部署都幂等)。
   func loadAppData() async throws {
-    // PATCH: 仓1.0版本处理
-    if let v1FirstRunning = UserDefaults.hamster._firstRunningForV1, v1FirstRunning == false {
-      await ProgressHUD.animate("迁移 1.0 配置中……", interaction: false)
+    let isV1Migration = UserDefaults.hamster._firstRunningForV1 == false
+    guard isV1Migration || UserDefaults.standard.isFirstRunning else { return }
+    guard !Self.isPreparingFirstLaunch else { return }
+    Self.isPreparingFirstLaunch = true
+    Task.detached(priority: .userInitiated) { [weak self] in
+      defer { Self.isPreparingFirstLaunch = false }
+      guard let self else { return }
+      do {
+        if isV1Migration {
+          try self.migrateFromV1()
+        } else {
+          try self.prepareFirstLaunch()
+        }
+      } catch {
+        Logger.statistics.error("load app data error: \(error.localizedDescription)")
+      }
+    }
+  }
 
-      var appConfig = HamsterAppDependencyContainer.shared.applicationConfiguration
+  /// 仓 1.0 迁移 (后台, 无阻塞 HUD)。
+  private func migrateFromV1() throws {
+    var appConfig = HamsterAppDependencyContainer.shared.applicationConfiguration
+    _setupConfigurationForV1Update(configuration: &appConfig)
+    var configuration = HamsterAppDependencyContainer.shared.configuration
+    configuration = try configuration.merge(with: appConfig, uniquingKeysWith: { _, appConfig in appConfig })
+    try rimeViewModel.rimeContext.deployment(configuration: &configuration)
+    UserDefaults.standard.isFirstRunning = false
+    UserDefaults.hamster._removeFirstRunningForV1()
+    HamsterAppDependencyContainer.shared.configuration = configuration
+    HamsterAppDependencyContainer.shared.applicationConfiguration = appConfig
+    Logger.statistics.info("v1 migration finished in background")
+  }
 
-      // 读取 1.0 配置参数
-      _setupConfigurationForV1Update(configuration: &appConfig)
+  /// 首次启动准备: 预部署解压优先, 回退后台部署。
+  private func prepareFirstLaunch() throws {
+    try FileManager.initSandboxBackupDirectory(override: true)
+    var configuration = HamsterAppDependencyContainer.shared.configuration
 
-      // merge 1.0 配置参数
-      var configuration = HamsterAppDependencyContainer.shared.configuration
-      configuration = try configuration.merge(with: appConfig, uniquingKeysWith: { _, appConfig in appConfig })
-
-      // 部署 RIME
-      try rimeViewModel.rimeContext.deployment(configuration: &configuration)
-
-      // 修改应用首次运行标志
+    if FileManager.installPrebuiltUserData() {
+      // SharedSupport (含 .gram) 同步到 App Group 供键盘读;
+      // 容器 init 已把 SharedSupport.zip 解压到沙盒。
+      try FileManager.initSandboxSharedSupportDirectory(override: false)
+      try LanguageModel.ensureGramFile()
+      try FileManager.syncSandboxSharedSupportDirectoryToAppGroup()
+      // 两套拼音方案开箱可选, current 跟布局走 (默认 26 键雾凇)。
+      rimeViewModel.rimeContext.setAvailableSchemas(QiziLayoutSchema.bundled.sorted())
+      rimeViewModel.rimeContext.applyLayoutSchema(
+        isNineGrid: QiziLayoutSchema.effectiveIsNineGrid(
+          useKeyboardType: configuration.keyboard?.useKeyboardType))
+      // 键盘读的配置 plist 两处都写 (部署路径本来会写)。
+      try? HamsterConfigurationRepositories.shared.saveToPropertyList(
+        config: configuration,
+        path: FileManager.sandboxUserDataDirectory.appendingPathComponent("/build/hamster.plist"))
+      try? HamsterConfigurationRepositories.shared.saveToPropertyList(
+        config: configuration,
+        path: FileManager.appGroupUserDataDirectoryURL.appendingPathComponent("/build/hamster.plist"))
+      UserDefaults.hamster.overrideRimeDirectory = true
       UserDefaults.standard.isFirstRunning = false
-
-      /// 删除 V1 标识
-      UserDefaults.hamster._removeFirstRunningForV1()
-
       HamsterAppDependencyContainer.shared.configuration = configuration
-      HamsterAppDependencyContainer.shared.applicationConfiguration = appConfig
-
-      await ProgressHUD.success("迁移完成", interaction: false, delay: 1.5)
+      Logger.statistics.info("first launch prepared from prebuilt user data, no deployment wait")
       return
     }
 
-    // 判断应用是否首次运行
-    guard UserDefaults.standard.isFirstRunning else { return }
-
-    // 判断是否首次运行
-    await ProgressHUD.animate("初次启动，需要编译输入方案，请耐心等待……", interaction: false)
-
-    // 首次启动始化输入方案目录
-    do {
-      try FileManager.initSandboxUserDataDirectory(override: true, unzip: true)
-      try FileManager.initSandboxBackupDirectory(override: true)
-    } catch {
-      Logger.statistics.error("rime init file directory error: \(error.localizedDescription)")
-      throw error
-    }
-
-    var configuration = HamsterAppDependencyContainer.shared.configuration
-
-    // 部署 RIME
+    // 回退: 预部署包不可用时后台部署 (仍不阻塞 UI)。
+    Logger.statistics.warning("prebuilt user data unavailable, deploying in background")
+    try FileManager.initSandboxUserDataDirectory(override: true, unzip: true)
     try rimeViewModel.rimeContext.deployment(configuration: &configuration)
-
-    // TODO: 内置雾凇方案，将默认选择方案改为雾凇拼音
-    let rimeSchema = RimeSchema(schemaId: "rime_ice", schemaName: "雾凇拼音")
-    rimeViewModel.rimeContext.selectSchemas = [rimeSchema]
-    rimeViewModel.rimeContext.currentSchema = rimeSchema
-
-    // 修改应用首次运行标志
     UserDefaults.standard.isFirstRunning = false
-
     HamsterAppDependencyContainer.shared.configuration = configuration
-
-    await ProgressHUD.success("部署完成", interaction: false, delay: 1.5)
   }
 
   /// 仓1.0迁移配置参数

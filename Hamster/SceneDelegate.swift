@@ -22,15 +22,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate, UISceneDelegate {
       window.makeKeyAndVisible()
     }
 
-    /// 外部导入 zip 文件
     if let url = connectionOptions.urlContexts.first?.url {
-      if url.pathExtension.lowercased() == "zip" {
-        Task {
-          HamsterAppDependencyContainer.shared.mainViewModel.navigationToInputSchema()
-          await HamsterAppDependencyContainer.shared.inputSchemaViewModel.importZipFile(fileURL: url)
-        }
-        return
-      }
 
       // url.query(): 获取 `URL` 查询参数
       // url.lastPathComponent 获取 `URL` 中 `/a/b` 中最后一个 b
@@ -45,7 +37,6 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate, UISceneDelegate {
        let shortItemType = ShortcutItemType(rawValue: shortItem.localizedTitle),
        shortItemType != .none
     {
-      HamsterAppDependencyContainer.shared.mainViewModel.navigationToRIME()
       HamsterAppDependencyContainer.shared.mainViewModel.execShortcutCommand(shortItemType)
     }
   }
@@ -61,15 +52,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate, UISceneDelegate {
       window.makeKeyAndVisible()
     }
 
-    /// 外部导入 zip 文件
     if let url = URLContexts.first?.url {
-      if url.pathExtension.lowercased() == "zip" {
-        Task {
-          HamsterAppDependencyContainer.shared.mainViewModel.navigationToInputSchema()
-          await HamsterAppDependencyContainer.shared.inputSchemaViewModel.importZipFile(fileURL: url)
-        }
-        return
-      }
 
       // url.query(): 获取 `URL` 查询参数
       // url.lastPathComponent 获取 `URL` 中 `/a/b` 中最后一个 b
@@ -90,7 +73,6 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate, UISceneDelegate {
 
     // 通过快捷方式打开
     if let shortItemType = ShortcutItemType(rawValue: shortcutItem.localizedTitle), shortItemType != .none {
-      HamsterAppDependencyContainer.shared.mainViewModel.navigationToRIME()
       HamsterAppDependencyContainer.shared.mainViewModel.execShortcutCommand(shortItemType)
     }
   }
@@ -109,11 +91,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate, UISceneDelegate {
 
   /// 应用注册 quick action
   func sceneWillResignActive(_ scene: UIScene) {
-    let application = UIApplication.shared
-    let rimeDeploy = UIApplicationShortcutItem(type: "RIME", localizedTitle: ShortcutItemType.rimeDeploy.rawValue)
-    let rimeSync = UIApplicationShortcutItem(type: "RIME", localizedTitle: ShortcutItemType.rimeSync.rawValue)
-//    let rimeReset = UIApplicationShortcutItem(type: "RIME", localizedTitle: ShortcutItemType.rimeReset.rawValue)
-    application.shortcutItems = [rimeDeploy, rimeSync]
+    UIApplication.shared.shortcutItems = []
   }
 
   func sceneWillEnterForeground(_ scene: UIScene) {

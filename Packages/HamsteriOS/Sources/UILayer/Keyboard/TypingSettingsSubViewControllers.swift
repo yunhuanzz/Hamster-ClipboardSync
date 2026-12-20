@@ -30,7 +30,7 @@ final class SpaceLongPressSettingsViewController: NibLessViewController {
   }
 }
 
-/// 模糊拼音: 8 组开关 + 重新部署按钮。
+/// 模糊拼音: 8 组开关。
 final class FuzzyPinyinSettingsViewController: NibLessViewController {
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
 

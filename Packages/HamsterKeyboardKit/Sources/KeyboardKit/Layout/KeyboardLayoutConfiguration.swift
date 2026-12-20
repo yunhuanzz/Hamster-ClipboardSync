@@ -75,10 +75,14 @@ public extension KeyboardLayoutConfiguration
     for context: KeyboardContext
   ) -> KeyboardLayoutConfiguration
   {
-    standard(
+    var config = standard(
       forDevice: context.isKeyboardFloating ? .phone : context.deviceType,
       screenSize: context.screenSize,
       orientation: context.interfaceOrientation)
+    // 偏好设置键盘高度: 只缩放行高, 键内距/圆角不动,
+    // 工具栏与候选栏高度也不动 (它们不走这里)。
+    config.rowHeight *= context.keyboardHeightScale
+    return config
   }
 
   /**

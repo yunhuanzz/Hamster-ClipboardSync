@@ -167,7 +167,24 @@ public struct KeyboardConfiguration: Codable, Hashable {
   /// 中文与数字之间自动加空格 (栖字设置: 键盘页, 默认 false)
   public var autoSpaceBetweenChineseAndNumber: Bool?
 
-  public init(useKeyboardType: String? = nil, disableSwipeLabel: Bool? = nil, upSwipeOnLeft: Bool? = nil, swipeLabelUpAndDownLayout: Bool? = nil, swipeLabelUpAndDownIrregularLayout: Bool? = nil, displayButtonBubbles: Bool? = nil, enableKeySounds: Bool? = nil, enableHapticFeedback: Bool? = nil, hapticFeedbackIntensity: Int? = nil, displaySemicolonButton: Bool? = nil, displayClassifySymbolButton: Bool? = nil, displaySpaceLeftButton: Bool? = nil, spaceLeftButtonProcessByRIME: Bool? = nil, keyValueOfSpaceLeftButton: String? = nil, displaySpaceRightButton: Bool? = nil, spaceRightButtonProcessByRIME: Bool? = nil, keyValueOfSpaceRightButton: String? = nil, displayChineseEnglishSwitchButton: Bool? = nil, chineseEnglishSwitchButtonIsOnLeftOfSpaceButton: Bool? = nil, enableNineGridOfNumericKeyboard: Bool? = nil, numberKeyProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, leftSymbolProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, rightSymbolProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, symbolsOfGridOfNumericKeyboard: [String]? = nil, lockShiftState: Bool? = nil, enableEmbeddedInputMode: Bool? = nil, widthOfOneHandedKeyboard: Int? = nil, symbolsOfCursorBack: [String]? = nil, symbolsOfReturnToMainKeyboard: [String]? = nil, symbolsOfChineseNineGridKeyboard: [String]? = nil, pairsOfSymbols: [String]? = nil, enableSymbolKeyboard: Bool? = nil, lockForSymbolKeyboard: Bool? = nil, enableColorSchema: Bool? = nil, useColorSchemaForLight: String? = nil, useColorSchemaForDark: String? = nil, colorSchemas: [KeyboardColorSchema]? = nil, enableLoadingTextForSpaceButton: Bool? = nil, loadingTextForSpaceButton: String? = nil, labelTextForSpaceButton: String? = nil, showCurrentInputSchemaNameForSpaceButton: Bool? = nil, showCurrentInputSchemaNameOnLoadingTextForSpaceButton: Bool? = nil, showUppercasedCharacterOnChineseKeyboard: Bool? = nil, enableButtonUnderBorder: Bool? = nil, displayEmojiButton: Bool? = nil, enableSwipeUpQuickInput: Bool? = nil, punctuationStyle: String? = nil, autoSpaceBetweenChineseAndEnglish: Bool? = nil, autoSpaceBetweenChineseAndNumber: Bool? = nil) {
+  /// 键盘高度缩放 (栖字偏好设置, build-100 反馈)
+  /// 1.0 为默认行高; 渲染时钳制在 0.85~1.20, 只缩放按键行高,
+  /// 工具栏/候选栏高度不变。nil = 1.0。
+  public var keyboardHeightScale: Double?
+
+  /// 候选字号 pt (栖字偏好设置, build-100 反馈)
+  /// nil = 默认 20; 渲染时钳制在 14~28。
+  /// 优先于旧 toolbar.candidateWordFontSize。
+  public var candidateFontSize: Double?
+
+  /// 键盘颜色主题 (栖字偏好设置, build-100 反馈)
+  /// nil/"default" = 冷灰默认 (候选墨色 + 发送键黑/白反转);
+  /// "green"/"blue"/"orange"/"purple"/"pink"/"teal" = 主题强调色,
+  /// 影响首选候选字色与发送/前往键底色 (深浅色各一档, 见 QiziTheme)。
+  /// 旧 colorSchemas 配色方案开启时优先于本主题。
+  public var qiziColorTheme: String?
+
+  public init(useKeyboardType: String? = nil, disableSwipeLabel: Bool? = nil, upSwipeOnLeft: Bool? = nil, swipeLabelUpAndDownLayout: Bool? = nil, swipeLabelUpAndDownIrregularLayout: Bool? = nil, displayButtonBubbles: Bool? = nil, enableKeySounds: Bool? = nil, enableHapticFeedback: Bool? = nil, hapticFeedbackIntensity: Int? = nil, displaySemicolonButton: Bool? = nil, displayClassifySymbolButton: Bool? = nil, displaySpaceLeftButton: Bool? = nil, spaceLeftButtonProcessByRIME: Bool? = nil, keyValueOfSpaceLeftButton: String? = nil, displaySpaceRightButton: Bool? = nil, spaceRightButtonProcessByRIME: Bool? = nil, keyValueOfSpaceRightButton: String? = nil, displayChineseEnglishSwitchButton: Bool? = nil, chineseEnglishSwitchButtonIsOnLeftOfSpaceButton: Bool? = nil, enableNineGridOfNumericKeyboard: Bool? = nil, numberKeyProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, leftSymbolProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, rightSymbolProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, symbolsOfGridOfNumericKeyboard: [String]? = nil, lockShiftState: Bool? = nil, enableEmbeddedInputMode: Bool? = nil, widthOfOneHandedKeyboard: Int? = nil, symbolsOfCursorBack: [String]? = nil, symbolsOfReturnToMainKeyboard: [String]? = nil, symbolsOfChineseNineGridKeyboard: [String]? = nil, pairsOfSymbols: [String]? = nil, enableSymbolKeyboard: Bool? = nil, lockForSymbolKeyboard: Bool? = nil, enableColorSchema: Bool? = nil, useColorSchemaForLight: String? = nil, useColorSchemaForDark: String? = nil, colorSchemas: [KeyboardColorSchema]? = nil, enableLoadingTextForSpaceButton: Bool? = nil, loadingTextForSpaceButton: String? = nil, labelTextForSpaceButton: String? = nil, showCurrentInputSchemaNameForSpaceButton: Bool? = nil, showCurrentInputSchemaNameOnLoadingTextForSpaceButton: Bool? = nil, showUppercasedCharacterOnChineseKeyboard: Bool? = nil, enableButtonUnderBorder: Bool? = nil, displayEmojiButton: Bool? = nil, enableSwipeUpQuickInput: Bool? = nil, punctuationStyle: String? = nil, autoSpaceBetweenChineseAndEnglish: Bool? = nil, autoSpaceBetweenChineseAndNumber: Bool? = nil, keyboardHeightScale: Double? = nil, candidateFontSize: Double? = nil, qiziColorTheme: String? = nil) {
     self.useKeyboardType = useKeyboardType
     self.disableSwipeLabel = disableSwipeLabel
     self.upSwipeOnLeft = upSwipeOnLeft
@@ -217,6 +234,9 @@ public struct KeyboardConfiguration: Codable, Hashable {
     self.punctuationStyle = punctuationStyle
     self.autoSpaceBetweenChineseAndEnglish = autoSpaceBetweenChineseAndEnglish
     self.autoSpaceBetweenChineseAndNumber = autoSpaceBetweenChineseAndNumber
+    self.keyboardHeightScale = keyboardHeightScale
+    self.candidateFontSize = candidateFontSize
+    self.qiziColorTheme = qiziColorTheme
   }
 
   public init(from decoder: Decoder) throws {
@@ -270,6 +290,9 @@ public struct KeyboardConfiguration: Codable, Hashable {
     self.punctuationStyle = try container.decodeIfPresent(String.self, forKey: .punctuationStyle)
     self.autoSpaceBetweenChineseAndEnglish = try container.decodeIfPresent(Bool.self, forKey: .autoSpaceBetweenChineseAndEnglish)
     self.autoSpaceBetweenChineseAndNumber = try container.decodeIfPresent(Bool.self, forKey: .autoSpaceBetweenChineseAndNumber)
+    self.keyboardHeightScale = try container.decodeIfPresent(Double.self, forKey: .keyboardHeightScale)
+    self.candidateFontSize = try container.decodeIfPresent(Double.self, forKey: .candidateFontSize)
+    self.qiziColorTheme = try container.decodeIfPresent(String.self, forKey: .qiziColorTheme)
   }
 
   enum CodingKeys: CodingKey {
@@ -322,6 +345,9 @@ public struct KeyboardConfiguration: Codable, Hashable {
     case punctuationStyle
     case autoSpaceBetweenChineseAndEnglish
     case autoSpaceBetweenChineseAndNumber
+    case keyboardHeightScale
+    case candidateFontSize
+    case qiziColorTheme
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -375,5 +401,8 @@ public struct KeyboardConfiguration: Codable, Hashable {
     try container.encodeIfPresent(self.punctuationStyle, forKey: .punctuationStyle)
     try container.encodeIfPresent(self.autoSpaceBetweenChineseAndEnglish, forKey: .autoSpaceBetweenChineseAndEnglish)
     try container.encodeIfPresent(self.autoSpaceBetweenChineseAndNumber, forKey: .autoSpaceBetweenChineseAndNumber)
+    try container.encodeIfPresent(self.keyboardHeightScale, forKey: .keyboardHeightScale)
+    try container.encodeIfPresent(self.candidateFontSize, forKey: .candidateFontSize)
+    try container.encodeIfPresent(self.qiziColorTheme, forKey: .qiziColorTheme)
   }
 }
