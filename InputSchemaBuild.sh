@@ -368,14 +368,22 @@ DYLD_LIBRARY_PATH="$WORK/.deps/lib:$WORK/.deps/dist/lib:$_deployer_lib:${DYLD_LI
 DYLD_FALLBACK_LIBRARY_PATH="$WORK/.deps/lib:$WORK/.deps/dist/lib:$_deployer_lib:${DYLD_FALLBACK_LIBRARY_PATH:-}" \
   "$rime_deployer" --build "$prebuilt_user" "$DST_PATH" || _deployer_status=$?
 echo "== prebuilt: rime_deployer exit status = $_deployer_status"
-for _bin in rime_ice.prism.bin t9.prism.bin rime_ice.table.bin t9.table.bin; do
+# 注意: 没有 t9.table.bin, 也永远不会有 (CI 103 实证: build/
+# 里有 rime_ice.prism/table + t9.prism.bin, 独缺 t9.table.bin,
+# 本清单误把它列为必需导致预部署整段被判失败)。t9.schema.yaml
+# 是 __include: rime_ice.schema.yaml:/ 后只覆盖 translator/prism: t9,
+# translator/dictionary 仍是继承来的 rime_ice, 所以九宫格与
+# 26 键共用同一份词典表 rime_ice.table.bin, 只各编一份 prism
+# (rime_ice.prism.bin / t9.prism.bin)。运行时
+# installPrebuiltUserData 也只校验两份顶层 prism。
+for _bin in rime_ice.prism.bin t9.prism.bin rime_ice.table.bin; do
   if [[ ! -f "$prebuilt_user/$_bin" && -f "$prebuilt_user/build/$_bin" ]]; then
     echo "== prebuilt: $_bin only in build/, copying to top level"
     cp "$prebuilt_user/build/$_bin" "$prebuilt_user/$_bin"
   fi
 done
 _missing=""
-for _required in rime_ice.prism.bin t9.prism.bin rime_ice.table.bin t9.table.bin \
+for _required in rime_ice.prism.bin t9.prism.bin rime_ice.table.bin \
     build/rime_ice.schema.yaml build/t9.schema.yaml; do
   if [[ ! -f "$prebuilt_user/$_required" ]]; then
     _missing="$_missing $_required"
