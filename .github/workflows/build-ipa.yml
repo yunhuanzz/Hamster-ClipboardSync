@@ -2,7 +2,7 @@ name: Build unsigned IPA
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'qizi-*']
   workflow_dispatch:
 
 permissions:
@@ -21,14 +21,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # The 4 large FileServer JS bundles (~1MB each) were not pushed to this
-      # repo (GitHub single-file push limit); restore all binary assets
-      # (PNG/PDF/fonts/JS) from upstream so the build has the complete tree.
       - name: Restore binary assets from upstream
         run: |
           git clone --depth 1 https://github.com/imfuxiao/Hamster.git /tmp/upstream-hamster
-          rsync -a --include='*.png' --include='*.jpg' --include='*.pdf' --include='*.ttf' --include='*.otf' --include='*.js' --include='*/' --exclude='*' /tmp/upstream-hamster/ ./
+          rsync -a --exclude='Hamster/Assets/Assets.xcassets/AppIcon.appiconset/' --include='*.png' --include='*.jpg' --include='*.pdf' --include='*.ttf' --include='*.otf' --include='*.js' --include='*/' --exclude='*' /tmp/upstream-hamster/ ./
           rm -rf /tmp/upstream-hamster
+
+      - name: Generate Qizi app icon
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 Tools/generate_qizi_icon.py
 
       - name: Download librime framework
         run: bash ./librimeFramework.sh
@@ -59,20 +61,20 @@ jobs:
           echo "App: $APP_PATH"
           mkdir -p Payload
           cp -r "$APP_PATH" Payload/
-          zip -r Hamster-ClipboardSync-unsigned.ipa Payload
-          ls -lh Hamster-ClipboardSync-unsigned.ipa
+          zip -r Qizi-unsigned.ipa Payload
+          ls -lh Qizi-unsigned.ipa
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Hamster-ClipboardSync-unsigned
-          path: Hamster-ClipboardSync-unsigned.ipa
+          name: Qizi-unsigned
+          path: Qizi-unsigned.ipa
           if-no-files-found: error
       - name: Publish IPA to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" Hamster-ClipboardSync-unsigned.ipa \
+          gh release create "$TAG" Qizi-unsigned.ipa \
             --title "Build ${{ github.run_number }}" \
             --notes "Unsigned IPA (commit ${{ github.sha }}). Sign with LCSign using the LiveContainer Development profile; do not change the Bundle ID and do not import entitlements."
