@@ -4,13 +4,15 @@
 //
 //  Created by Hamster on 2026/11/23.
 //
+//  栖字统一美术重刷: 顶部添加卡 (胶囊输入 + 墨色添加钮),
+//  列表行高放宽, 分组页脚说明。功能与回调不变:
+//  点一行编辑 (弹窗), 左滑删除。数据在共享 UserDefaults 的
+//  commonPhrases key, 键盘工具栏常用语面板读同一个 key。
+//
 
 import HamsterUIKit
 import UIKit
 
-/// 常用语设置页根视图: 顶部添加栏 (文本框 + 添加按钮), 下方列表。
-/// 点一行编辑 (弹窗), 左滑删除。数据存在共享 UserDefaults 的 commonPhrases key,
-/// 键盘工具栏的常用语面板直接读同一个 key。
 class CommonPhrasesRootView: NibLessView {
   private var phrases: [String] = []
 
@@ -25,37 +27,54 @@ class CommonPhrasesRootView: NibLessView {
     let textField = UITextField()
     textField.translatesAutoresizingMaskIntoConstraints = false
     textField.placeholder = "输入常用语"
-    textField.borderStyle = .roundedRect
+    textField.font = .systemFont(ofSize: 16)
+    textField.textColor = SettingsAppearance.ink
+    textField.backgroundColor = SettingsAppearance.capsuleBackgroundColor
+    textField.layer.cornerRadius = 14
+    textField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+    textField.leftViewMode = .always
+    textField.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+    textField.rightViewMode = .always
     textField.returnKeyType = .done
     textField.delegate = self
     return textField
   }()
 
   private lazy var addButton: UIButton = {
-    let button = UIButton(type: .system)
+    let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setTitle("添加", for: .normal)
-    button.titleLabel?.font = .systemFont(ofSize: 16, weight: .medium)
-    button.setTitleColor(SettingsAppearance.ink, for: .normal)
-    button.addTarget(self, action: #selector(addButtonTapped), for: .touchUpInside)
+    button.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+    button.backgroundColor = SettingsAppearance.ink
+    button.setTitleColor(SettingsAppearance.onInkTextColor, for: .normal)
+    button.layer.cornerRadius = 14
+    button.addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      QiziMotion.pressBounce(button)
+      self.addButtonTapped()
+    }, for: .touchUpInside)
     return button
   }()
 
-  private lazy var addBarView: UIView = {
-    let view = UIView()
-    view.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(phraseTextField)
-    view.addSubview(addButton)
+  private lazy var headerCard: UIView = {
+    let card = UIView()
+    card.translatesAutoresizingMaskIntoConstraints = false
+    card.backgroundColor = SettingsAppearance.cardBackgroundColor
+    card.layer.cornerRadius = 20
+    card.addSubview(phraseTextField)
+    card.addSubview(addButton)
     NSLayoutConstraint.activate([
-      phraseTextField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-      phraseTextField.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-      phraseTextField.heightAnchor.constraint(equalToConstant: 36),
-      addButton.leadingAnchor.constraint(equalTo: phraseTextField.trailingAnchor, constant: 12),
-      addButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-      addButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-      addButton.widthAnchor.constraint(equalToConstant: 52),
+      phraseTextField.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+      phraseTextField.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+      phraseTextField.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
+      phraseTextField.heightAnchor.constraint(equalToConstant: 48),
+      addButton.leadingAnchor.constraint(equalTo: phraseTextField.trailingAnchor, constant: 10),
+      addButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+      addButton.centerYAnchor.constraint(equalTo: phraseTextField.centerYAnchor),
+      addButton.heightAnchor.constraint(equalToConstant: 48),
+      addButton.widthAnchor.constraint(equalToConstant: 72),
     ])
-    return view
+    return card
   }()
 
   private lazy var tableView: UITableView = {
@@ -65,7 +84,20 @@ class CommonPhrasesRootView: NibLessView {
     tableView.delegate = self
     tableView.translatesAutoresizingMaskIntoConstraints = false
     SettingsAppearance.apply(to: tableView)
+    tableView.keyboardDismissMode = .onDrag
     return tableView
+  }()
+
+  private lazy var emptyLabel: UILabel = {
+    let label = UILabel()
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.text = "还没有常用语。\n添加后在键盘工具栏的常用语面板里点选上屏。"
+    label.font = .systemFont(ofSize: 15)
+    label.textColor = SettingsAppearance.ink3
+    label.textAlignment = .center
+    label.numberOfLines = 0
+    label.isHidden = true
+    return label
   }()
 
   override init(frame: CGRect) {
@@ -76,20 +108,24 @@ class CommonPhrasesRootView: NibLessView {
   }
 
   override func constructViewHierarchy() {
-    addSubview(addBarView)
+    addSubview(headerCard)
     addSubview(tableView)
+    addSubview(emptyLabel)
   }
 
   override func activateViewConstraints() {
     NSLayoutConstraint.activate([
-      addBarView.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
-      addBarView.leadingAnchor.constraint(equalTo: leadingAnchor),
-      addBarView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      addBarView.heightAnchor.constraint(equalToConstant: 52),
-      tableView.topAnchor.constraint(equalTo: addBarView.bottomAnchor),
+      headerCard.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 12),
+      headerCard.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+      headerCard.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+      tableView.topAnchor.constraint(equalTo: headerCard.bottomAnchor, constant: 4),
       tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
       tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
       tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      emptyLabel.centerXAnchor.constraint(equalTo: tableView.centerXAnchor),
+      emptyLabel.topAnchor.constraint(equalTo: tableView.topAnchor, constant: 48),
+      emptyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 32),
+      emptyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -32),
     ])
   }
 
@@ -99,10 +135,11 @@ class CommonPhrasesRootView: NibLessView {
 
   func reload(with phrases: [String]) {
     self.phrases = phrases
+    emptyLabel.isHidden = !phrases.isEmpty
     tableView.reloadData()
   }
 
-  @objc private func addButtonTapped() {
+  private func addButtonTapped() {
     guard let text = phraseTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
     phraseTextField.text = nil
     phraseTextField.resignFirstResponder()
@@ -118,13 +155,23 @@ extension CommonPhrasesRootView: UITableViewDataSource {
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
     let cell = tableView.dequeueReusableCell(withIdentifier: "CommonPhraseCell", for: indexPath)
     cell.applyQiziSettingsCellStyle()
+    cell.accessoryType = .disclosureIndicator
     var content = cell.defaultContentConfiguration()
     content.text = phrases[indexPath.row]
     content.textProperties.font = SettingsAppearance.rowTitleFont
     content.textProperties.color = SettingsAppearance.ink
-    content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20)
+    content.textProperties.numberOfLines = 3
+    content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 12)
     cell.contentConfiguration = content
     return cell
+  }
+
+  func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
+    SettingsAppearance.footerView(text: "常用语保存后即时生效: 键盘工具栏常用语面板点选上屏, 打字时也会按拼音/九键码补全整句。")
+  }
+
+  func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
+    UITableView.automaticDimension
   }
 
   func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {

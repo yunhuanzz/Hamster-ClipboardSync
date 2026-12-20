@@ -304,6 +304,7 @@ extension CandidatesPagingCollectionView {
       from: self,
       text: text,
       pinned: pinned,
+      alternatives: rimeContext.correctionAlternatives(),
       onForget: { [weak self] in _ = self?.rimeContext.forgetCandidateAt(index: index) },
       onTogglePin: { [weak self] in
         guard let self = self else { return }
@@ -312,6 +313,9 @@ extension CandidatesPagingCollectionView {
         } else {
           _ = self.rimeContext.pinCandidateAt(index: index)
         }
+      },
+      onSelectAlternative: { [weak self] displayIndex in
+        self?.rimeContext.selectCandidate(index: displayIndex)
       })
   }
 }

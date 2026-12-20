@@ -25,6 +25,10 @@ public extension KeyboardButton {
     }
     touchBeginTimestamp = touch.timestamp
     dragStartLocation = touch.location(in: self)
+    // 空格语音/移光标判定状态每按一次重置。
+    spaceCursorDragClaimed = false
+    spaceVoiceClaimed = false
+    spaceMaxDisplacement = 0
     tryTriggerLongPressAfterDelay()
     tryTriggerRepeatAfterDelay()
   }
@@ -48,6 +52,15 @@ public extension KeyboardButton {
       }
     }
 
+    // 空格听写接管了本次按压: 松开 = 上屏 (或取消后收尾),
+    // 不触发空格 release/上滑 0。
+    if item.action == .space, spaceVoiceClaimed {
+      spaceVoiceClaimed = false
+      swipeGestureHandle = nil
+      VoiceDictationController.shared.endDictation()
+      return
+    }
+
     // 取消状态不触发 .release
     if touch.phase != .cancelled {
       // 轻扫手势不触发 release
@@ -67,6 +80,11 @@ public extension KeyboardButton {
   }
 
   func tryHandleCancel() {
+    // 系统取消触摸 (来电/切 App): 听写直接丢弃, 不上屏。
+    if item.action == .space, spaceVoiceClaimed {
+      spaceVoiceClaimed = false
+      VoiceDictationController.shared.handleTouchCancelled()
+    }
     isPressed = false
     updateButtonStyle(isPressed: false)
     touchBeginTimestamp = nil
@@ -103,10 +121,10 @@ public extension KeyboardButton {
     }
   }
 
-  /// 上滑识别窗口: 空格/回退键有真实长按/重复行为, 窗口保持 longPressDelay (0.3s);
+  /// 上滑识别窗口: 空格/回退键有真实长按/重复行为, 窗口保持 longPressDelay (默认 0.35s);
   /// 字母/符号键长按无动作 (standardLongPressAction 只对空格返回非空,
   /// repeat 也只对回退键有意义), 放宽到 0.6s——慢速试探的上滑
-  /// (0.3s 内划不满 32pt) 否则会被当成点按, 表现为"上滑没反应"。
+  /// (窗口内划不满 32pt) 否则会被当成点按, 表现为"上滑没反应"。
   /// 这是英文上滑失效的第二种可能原因 (第一种见 SystemKeyboardLayoutProvider
   /// itemSwipes: 已保存的 alphabetic 配置上滑挡住了默认映射)。
   private var swipeRecognitionWindow: TimeInterval {
@@ -121,6 +139,47 @@ public extension KeyboardButton {
     guard let startLocation = dragStartLocation else { return }
     let currentPoint = touch.location(in: self)
     lastDragLocation = currentPoint
+
+    // MARK: 空格长按语音 / 移光标分流
+    // 判定规则: 按住达长按阈值且位移 <10pt = 语音听写;
+    // 位移先达 10pt (非上滑方向) = 移光标, 本次不再触发语音;
+    // 上滑方向留给原有空格上滑 (输入 0), 但同样抑制语音。
+    // 听写中: 上滑 ≥60pt 取消; 横向拖 ≥24pt 放弃听写转移光标
+    // (阈值比 10pt 大, 免得说话时手指轻微漂移误杀听写)。
+    if item.action == .space {
+      let dx = currentPoint.x - startLocation.x
+      let dy = currentPoint.y - startLocation.y
+      let displacement = sqrt(dx * dx + dy * dy)
+      spaceMaxDisplacement = max(spaceMaxDisplacement, displacement)
+
+      if spaceVoiceClaimed {
+        if VoiceDictationController.shared.isListening {
+          if -dy >= 60 {
+            VoiceDictationController.shared.cancelDictation()
+          } else if abs(dx) >= 24, abs(dx) > abs(dy) {
+            VoiceDictationController.shared.abandonDictationForCursorDrag()
+            spaceVoiceClaimed = false
+            claimSpaceCursorDrag()
+            dragAction(start: startLocation, current: currentPoint)
+          }
+        }
+        return
+      }
+
+      if spaceCursorDragClaimed {
+        // 已认领移光标: 识别窗口内也要立刻跟手移动
+        // (原流程窗口内只判轻扫, 光标要等窗口过后才动, 显得迟钝)。
+        dragAction(start: startLocation, current: currentPoint)
+        return
+      }
+
+      let isUpDominant = dy < 0 && abs(dy) > abs(dx)
+      if displacement >= 10, !isUpDominant {
+        claimSpaceCursorDrag()
+        dragAction(start: startLocation, current: currentPoint)
+        return
+      }
+    }
 
     /// 划动手势应在长按手势之前触发
     if let touchBeginTimestamp = touchBeginTimestamp, touch.timestamp - touchBeginTimestamp < swipeRecognitionWindow {
@@ -218,6 +277,10 @@ public extension KeyboardButton {
   func resetGestureState() {
     lastDragLocation = nil
     shouldApplyReleaseAction = true
+    spaceCursorDragClaimed = false
+    spaceMaxDisplacement = 0
+    // spaceVoiceClaimed 不在此清: 松开路径先消费它再走 endAction,
+    // 顺序上这里清掉也无妨, 但保留到下次按下重置更易推理。
   }
 
   func pressAction() {
@@ -230,10 +293,31 @@ public extension KeyboardButton {
     actionHandler.handle(.doubleTap, on: item.action)
   }
 
+  /// 认领移光标: 激活空格拖动 (不必等长按), 抑制 release 与轻扫。
+  func claimSpaceCursorDrag() {
+    spaceCursorDragClaimed = true
+    shouldApplyReleaseAction = false
+    swipeGestureHandle = nil
+    if let actionHandler = actionHandler as? StandardKeyboardActionHandler {
+      actionHandler.isSpaceDragGestureActive = true
+    }
+  }
+
   func longPressAction() {
     // 空格长按不需要应用 release
     shouldApplyReleaseAction = shouldApplyReleaseAction && item.action != .space
     Logger.statistics.debug("longPressAction()")
+    // 空格长按成立且几乎没移动: 先试语音听写。听写不可用
+    // (无完全访问/未授权/没填 Key 等, 控制器已提示原因) 时
+    // 回落原行为: 激活移光标拖动。此前长按空格只有震动、
+    // 无任何可见反馈, 是「长按空格没反应」的根源。
+    if item.action == .space,
+       !spaceCursorDragClaimed,
+       spaceMaxDisplacement < 10,
+       VoiceDictationController.shared.beginDictation(spaceButton: self) {
+      spaceVoiceClaimed = true
+      return
+    }
     actionHandler.handle(.longPress, on: item.action)
   }
 

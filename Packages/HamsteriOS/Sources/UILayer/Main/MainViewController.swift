@@ -31,8 +31,14 @@ protocol SubViewControllerFactory {
   func makeToolbarSettingsViewController() -> ToolbarSettingsViewController
   /// 词库与常用语枢纽页
   func makePhrasesHubViewController() -> PhrasesHubViewController
+  /// 个人词库页 (记忆词管理)
+  func makePersonalDictionaryViewController() -> PersonalDictionaryViewController
+  /// 剪贴板历史页
+  func makeClipboardHistoryViewController() -> ClipboardHistoryViewController
   /// 备份与同步枢纽页
   func makeBackupHubViewController() -> BackupHubViewController
+  /// 语音输入页
+  func makeVoiceSettingsViewController() -> VoiceSettingsViewController
 }
 
 open class MainViewController: UISplitViewController {
@@ -89,8 +95,17 @@ open class MainViewController: UISplitViewController {
   private lazy var phrasesHubViewController: PhrasesHubViewController
     = subViewControllerFactory.makePhrasesHubViewController()
 
+  private lazy var personalDictionaryViewController: PersonalDictionaryViewController
+    = subViewControllerFactory.makePersonalDictionaryViewController()
+
+  private lazy var clipboardHistoryViewController: ClipboardHistoryViewController
+    = subViewControllerFactory.makeClipboardHistoryViewController()
+
   private lazy var backupHubViewController: BackupHubViewController
     = subViewControllerFactory.makeBackupHubViewController()
+
+  private lazy var voiceSettingsViewController: VoiceSettingsViewController
+    = subViewControllerFactory.makeVoiceSettingsViewController()
 
   private lazy var primaryNavigationViewController: UINavigationController = {
     let vc = UINavigationController(rootViewController: settingsViewController)
@@ -199,6 +214,10 @@ extension MainViewController {
       presentCustomPhrasesViewController()
     case .phrases:
       presentPhrasesHubViewController()
+    case .personalDictionary:
+      presentPersonalDictionaryViewController()
+    case .clipboardHistory:
+      presentClipboardHistoryViewController()
     case .layoutDisplay:
       presentLayoutDisplayViewController()
     case .clipboardSync:
@@ -207,6 +226,8 @@ extension MainViewController {
       presentToolbarSettingsViewController()
     case .backupHub:
       presentBackupHubViewController()
+    case .voiceInput:
+      presentVoiceSettingsViewController()
     case .main:
       presentMainViewController()
     default:
@@ -270,6 +291,14 @@ extension MainViewController {
     presentViewController(phrasesHubViewController)
   }
 
+  func presentPersonalDictionaryViewController() {
+    presentViewController(personalDictionaryViewController)
+  }
+
+  func presentClipboardHistoryViewController() {
+    presentViewController(clipboardHistoryViewController)
+  }
+
   func presentLayoutDisplayViewController() {
     presentViewController(layoutDisplayViewController)
   }
@@ -284,6 +313,10 @@ extension MainViewController {
 
   func presentBackupHubViewController() {
     presentViewController(backupHubViewController)
+  }
+
+  func presentVoiceSettingsViewController() {
+    presentViewController(voiceSettingsViewController)
   }
 
   private func presentViewController(_ vc: UIViewController) {

@@ -213,7 +213,8 @@ class KeyboardToolbarView: NibLessView {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setImage(UIImage(systemName: "chevron.down"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 16, weight: .semibold), scale: .default), forImageIn: .normal)
+    button.accessibilityLabel = "展开复制内容"
+    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 16, weight: .medium), scale: .default), forImageIn: .normal)
     button.tintColor = .label
     button.addTarget(self, action: #selector(pasteRowExpandTapped), for: .touchUpInside)
     return button
@@ -239,6 +240,7 @@ class KeyboardToolbarView: NibLessView {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setImage(UIImage(systemName: "xmark"), for: .normal)
+    button.accessibilityLabel = "关闭粘贴提示"
     button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 14), scale: .default), forImageIn: .normal)
     button.tintColor = .label
     button.addTarget(self, action: #selector(pasteRowCloseTapped), for: .touchUpInside)
@@ -345,6 +347,7 @@ class KeyboardToolbarView: NibLessView {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setImage(UIImage(systemName: "doc.on.doc"), for: .normal)
+    button.accessibilityLabel = "打开复制内容"
     button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
     button.tintColor = .label
     button.backgroundColor = .clear
@@ -370,6 +373,7 @@ class KeyboardToolbarView: NibLessView {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.setImage(UIImage(systemName: "arrow.uturn.backward"), for: .normal)
+    button.accessibilityLabel = "撤回删除"
     button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
     button.tintColor = .label
     button.backgroundColor = .clear
@@ -683,6 +687,12 @@ class KeyboardToolbarView: NibLessView {
   private func applyQiziToolCircleStyle() {
     let buttons = [iconButton, dismissKeyboardButton, clipboardButton, phrasesButton,
                    switchLayoutButton, syncNowButton, settingsButton, managePhrasesButton]
+    // 纯图标按钮必须有 VoiceOver 标签 (accessibility.md › Vision)。
+    let labels = ["工具菜单", "收起键盘", "剪贴板", "常用语",
+                  "切换键盘布局", "立即同步剪贴板", "打开栖字设置", "管理常用语"]
+    for (button, label) in zip(buttons, labels) {
+      button.accessibilityLabel = label
+    }
     for button in buttons {
       button.backgroundColor = style.toolbarButtonBackgroundColor
       button.layer.cornerRadius = 20

@@ -29,17 +29,25 @@ public enum QiziTheme {
   public static func ink(dark: Bool) -> UIColor { rgb(dark ? 0xF2F2F4 : 0x1A1A1C) }
   /// 次文字（功能键/次选）
   public static func ink2(dark: Bool) -> UIColor { rgb(dark ? 0xC9C9D1 : 0x3C3C42) }
-  /// 提示文字（空格键字/设置副标题/分组标题）
-  public static func ink3(dark: Bool) -> UIColor { rgb(0x8A8A92) }
-  /// meta/禁用文字（设置行数值）
-  public static func ink4(dark: Bool) -> UIColor { rgb(dark ? 0x6E6E76 : 0xA6A6AE) }
-  /// 强调绿：仅同步成功/剪贴板同步，不作通用强调色
-  public static func accent(dark: Bool) -> UIColor { rgb(dark ? 0x0A9D52 : 0x07C160) }
+  /// 提示文字（空格键字/设置副标题/分组标题）。HIG 审计 2026-12-20:
+  /// 旧值 #8A8A92 在浅色画布上仅 2.65:1、深色卡片上 4.07:1, 均低于
+  /// 4.5:1 (accessibility.md › Vision); 改为浅 #5F5F68 (画布 4.88:1 /
+  /// 卡片 5.80:1)、深 #A6A6AE (卡片 5.77:1 / 画布 7.04:1), 仍是冷灰。
+  public static func ink3(dark: Bool) -> UIColor { rgb(dark ? 0xA6A6AE : 0x5F5F68) }
+  /// meta/禁用文字（设置行数值）。旧值浅 #A6A6AE 2.22:1 / 深 #6E6E76
+  /// 2.76:1 (卡片底) 不达标; 改浅 #6E6E76 (4.64:1)、深 #9C9CA4 (5.11:1)。
+  public static func ink4(dark: Bool) -> UIColor { rgb(dark ? 0x9C9CA4 : 0x6E6E76) }
+  /// 强调绿：仅同步成功/剪贴板同步，不作通用强调色。旧浅 #07C160 在
+  /// 卡片上 2.19:1、深 #0A9D52 3.95:1; 改浅 #05803D (4.63:1)、
+  /// 深 #22B573 (5.26:1), 仍为同一绿色相。
+  public static func accent(dark: Bool) -> UIColor { rgb(dark ? 0x22B573 : 0x05803D) }
   /// 发丝分隔线
   public static func hairline(dark: Bool) -> UIColor {
-    dark
-      ? UIColor(red: 1, green: 1, blue: 1, alpha: 0.07)
-      : UIColor(red: 26 / 255, green: 26 / 255, blue: 28 / 255, alpha: 0.06)
+    // 「增强对比度」开启时加深发丝线 (liquid-glass.md › Review checklist 5)。
+    let boosted = UIAccessibility.isDarkerSystemColorsEnabled
+    return dark
+      ? UIColor(red: 1, green: 1, blue: 1, alpha: boosted ? 0.22 : 0.07)
+      : UIColor(red: 26 / 255, green: 26 / 255, blue: 28 / 255, alpha: boosted ? 0.18 : 0.06)
   }
   /// 浅灰胶囊/分段控件轨道（候选首位浅色同此，深色见 firstCandidateCapsule）
   public static func capsule(dark: Bool) -> UIColor { rgb(dark ? 0x3A3A3C : 0xEFEFF2) }
@@ -96,6 +104,9 @@ public enum QiziMark {
 /// 调用方回落到原来的不透明底色。
 public enum QiziGlass {
   public static func makeEffectView(cornerRadius: CGFloat) -> UIVisualEffectView? {
+    // 「降低透明度」开启时不做玻璃, 调用方回落不透明底色
+    // (liquid-glass.md › Review checklist 5; materials.md › Liquid Glass)。
+    guard !UIAccessibility.isReduceTransparencyEnabled else { return nil }
     guard #available(iOS 26, *) else { return nil }
     guard let glassClass = NSClassFromString("UIGlassEffect") as? NSObject.Type else { return nil }
     // UIGlassEffect(style: .regular) 的 ObjC 入口 initWithStyle:, regular = 0。

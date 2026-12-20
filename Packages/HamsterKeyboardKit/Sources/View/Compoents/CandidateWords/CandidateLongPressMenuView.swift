@@ -17,6 +17,8 @@ import UIKit
 final class CandidateLongPressMenuView: UIView {
   private let onForget: () -> Void
   private let onTogglePin: () -> Void
+  private let alternatives: [(displayIndex: Int, text: String)]
+  private let onSelectAlternative: ((Int) -> Void)?
 
   private let dimView = UIButton(type: .custom)
   private let cardView = UIView()
@@ -27,8 +29,10 @@ final class CandidateLongPressMenuView: UIView {
     from sourceView: UIView,
     text: String,
     pinned: Bool,
+    alternatives: [(displayIndex: Int, text: String)] = [],
     onForget: @escaping () -> Void,
-    onTogglePin: @escaping () -> Void
+    onTogglePin: @escaping () -> Void,
+    onSelectAlternative: ((Int) -> Void)? = nil
   ) {
     // 找到键盘根视图 (最顶层 superview, 不含 UIWindow), 菜单盖在整个键盘上。
     var container: UIView = sourceView
@@ -36,7 +40,7 @@ final class CandidateLongPressMenuView: UIView {
       container = superview
     }
     container.subviews.compactMap { $0 as? CandidateLongPressMenuView }.forEach { $0.dismiss() }
-    let menu = CandidateLongPressMenuView(text: text, pinned: pinned, onForget: onForget, onTogglePin: onTogglePin)
+    let menu = CandidateLongPressMenuView(text: text, pinned: pinned, alternatives: alternatives, onForget: onForget, onTogglePin: onTogglePin, onSelectAlternative: onSelectAlternative)
     menu.translatesAutoresizingMaskIntoConstraints = false
     container.addSubview(menu)
     NSLayoutConstraint.activate([
@@ -48,9 +52,11 @@ final class CandidateLongPressMenuView: UIView {
     menu.animateIn()
   }
 
-  init(text: String, pinned: Bool, onForget: @escaping () -> Void, onTogglePin: @escaping () -> Void) {
+  init(text: String, pinned: Bool, alternatives: [(displayIndex: Int, text: String)], onForget: @escaping () -> Void, onTogglePin: @escaping () -> Void, onSelectAlternative: ((Int) -> Void)?) {
     self.onForget = onForget
     self.onTogglePin = onTogglePin
+    self.alternatives = alternatives
+    self.onSelectAlternative = onSelectAlternative
     super.init(frame: .zero)
     setup(text: text, pinned: pinned)
   }
@@ -103,7 +109,13 @@ final class CandidateLongPressMenuView: UIView {
     let pinButton = makeButton(title: pinned ? "取消置顶" : "置顶", color: UIColor.label, action: #selector(pinTapped))
     let cancelButton = makeButton(title: "取消", color: UIColor.systemBlue, action: #selector(dismissTapped))
 
-    let stack = UIStackView(arrangedSubviews: [titleLabel, makeSeparator(), forgetButton, makeSeparator(), pinButton, makeSeparator(), cancelButton])
+    var rows: [UIView] = [titleLabel]
+    if !alternatives.isEmpty {
+      rows.append(makeSeparator())
+      rows.append(makeAlternativesSection())
+    }
+    rows += [makeSeparator(), forgetButton, makeSeparator(), pinButton, makeSeparator(), cancelButton]
+    let stack = UIStackView(arrangedSubviews: rows)
     stack.axis = .vertical
     stack.translatesAutoresizingMaskIntoConstraints = false
     cardView.addSubview(stack)
@@ -117,6 +129,59 @@ final class CandidateLongPressMenuView: UIView {
       pinButton.heightAnchor.constraint(equalToConstant: 48),
       cancelButton.heightAnchor.constraint(equalToConstant: 48),
     ])
+  }
+
+  /// 整句备选区 (智能纠错): 标题行 + 可滚动备选列表 (最多
+  /// 180pt 高, 键盘高度内放得下)。每行点选走 onSelectAlternative
+  /// (显示下标), 先收菜单再选, 与忘词/置顶同序。
+  private func makeAlternativesSection() -> UIView {
+    let header = UILabel()
+    header.text = "整句备选"
+    header.font = UIFont.systemFont(ofSize: 13)
+    header.textColor = UIColor.secondaryLabel
+    header.textAlignment = .center
+    header.translatesAutoresizingMaskIntoConstraints = false
+    header.heightAnchor.constraint(equalToConstant: 28).isActive = true
+
+    let listStack = UIStackView()
+    listStack.axis = .vertical
+    listStack.translatesAutoresizingMaskIntoConstraints = false
+    for (row, alternative) in alternatives.enumerated() {
+      let button = UIButton(type: .system)
+      button.setTitle(alternative.text, for: .normal)
+      button.setTitleColor(UIColor.label, for: .normal)
+      button.titleLabel?.font = UIFont.systemFont(ofSize: 16)
+      button.titleLabel?.lineBreakMode = .byTruncatingTail
+      button.contentHorizontalAlignment = .center
+      button.tag = row
+      button.addTarget(self, action: #selector(alternativeTapped(_:)), for: .touchUpInside)
+      button.translatesAutoresizingMaskIntoConstraints = false
+      button.heightAnchor.constraint(equalToConstant: 40).isActive = true
+      listStack.addArrangedSubview(button)
+    }
+
+    let scrollView = UIScrollView()
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.addSubview(listStack)
+    NSLayoutConstraint.activate([
+      listStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+      listStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+      listStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+      listStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+      listStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
+      scrollView.heightAnchor.constraint(equalToConstant: min(180, CGFloat(alternatives.count) * 40)),
+    ])
+
+    let section = UIStackView(arrangedSubviews: [header, scrollView])
+    section.axis = .vertical
+    return section
+  }
+
+  @objc private func alternativeTapped(_ sender: UIButton) {
+    guard sender.tag >= 0, sender.tag < alternatives.count else { return }
+    let displayIndex = alternatives[sender.tag].displayIndex
+    dismiss()
+    onSelectAlternative?(displayIndex)
   }
 
   private func makeButton(title: String, color: UIColor, action: Selector) -> UIButton {

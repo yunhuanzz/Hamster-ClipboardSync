@@ -30,6 +30,7 @@ class SliderTableViewCell: NibLessTableViewCell {
   private let titleLabel: UILabel = {
     let label = UILabel(frame: .zero)
     label.font = SettingsAppearance.rowTitleFont
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = SettingsAppearance.ink
     label.setContentHuggingPriority(.defaultLow, for: .horizontal)
     label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -39,6 +40,7 @@ class SliderTableViewCell: NibLessTableViewCell {
   private let subtitleLabel: UILabel = {
     let label = UILabel()
     label.font = SettingsAppearance.sectionFont
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = SettingsAppearance.ink3
     label.numberOfLines = 0
     return label
@@ -47,6 +49,7 @@ class SliderTableViewCell: NibLessTableViewCell {
   private let valueLabel: UILabel = {
     let label = UILabel(frame: .zero)
     label.font = SettingsAppearance.rowSecondaryFont
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = SettingsAppearance.ink4
     label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
     label.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -104,11 +107,12 @@ class SliderTableViewCell: NibLessTableViewCell {
     contentView.addSubview(containerView)
     containerView.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
-      containerView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
+      containerView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
       contentView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: 12),
       containerView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
       containerView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
-      slider.heightAnchor.constraint(equalToConstant: 31),
+      // 命中高 44 (accessibility.md › Mobility), 轨道/滑块视觉不变。
+      slider.heightAnchor.constraint(equalToConstant: 44),
     ])
   }
 

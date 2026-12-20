@@ -21,9 +21,11 @@ import UIKit
 
 enum QiziMotion {
   /// 标准弹簧: 指示器滑动/开关拨动。
+  // 时长收紧 (motion.md › Best practices: 反馈动画简短精确;
+  // pro-max style minimal: 200-250ms 微交互): 默认 0.32s。
   static func spring(
-    duration: TimeInterval = 0.38,
-    damping: CGFloat = 0.82,
+    duration: TimeInterval = 0.32,
+    damping: CGFloat = 0.86,
     animations: @escaping () -> Void,
     completion: ((Bool) -> Void)? = nil
   ) {
@@ -46,12 +48,12 @@ enum QiziMotion {
   static func pressBounce(_ view: UIView) {
     guard !UIAccessibility.isReduceMotionEnabled else { return }
     UIView.animate(
-      withDuration: 0.12,
+      withDuration: 0.10,
       delay: 0,
       options: [.allowUserInteraction, .beginFromCurrentState],
       animations: { view.transform = CGAffineTransform(scaleX: 0.97, y: 0.97) }
     ) { _ in
-      spring(duration: 0.42, damping: 0.55) {
+      spring(duration: 0.32, damping: 0.72) {
         view.transform = .identity
       }
     }
@@ -64,9 +66,18 @@ enum QiziMotion {
 /// iOS 26 用 UIGlassEffect, 否则系统材质模糊。
 final class QiziGlassBackgroundView: UIView {
   private let effectView = UIVisualEffectView(effect: nil)
+  private var isInteractiveGlass = false
 
   init(cornerRadius: CGFloat, interactive: Bool = false) {
     super.init(frame: .zero)
+    isInteractiveGlass = interactive
+    // 「降低透明度」变化时即时切换玻璃/不透明底
+    // (liquid-glass.md › Review checklist 5)。
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(reduceTransparencyChanged),
+      name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+      object: nil)
     layer.cornerRadius = cornerRadius
     layer.borderWidth = 1
     layer.borderColor = SettingsAppearance.hairline.cgColor
@@ -90,7 +101,18 @@ final class QiziGlassBackgroundView: UIView {
       .resolvedColor(with: traitCollection).cgColor
   }
 
+  @objc private func reduceTransparencyChanged() {
+    applyEffect(interactive: isInteractiveGlass)
+  }
+
   private func applyEffect(interactive: Bool) {
+    if UIAccessibility.isReduceTransparencyEnabled {
+      // 不透明回退: 与设置卡片同色, 不再透出下层内容。
+      effectView.effect = nil
+      backgroundColor = SettingsAppearance.cardBackgroundColor
+      return
+    }
+    backgroundColor = .clear
     #if compiler(>=6.2)
       if #available(iOS 26.0, *) {
         // 液态玻璃: interactive 时点按有弹性形变与高光。
@@ -114,6 +136,10 @@ final class QiziToggle: UIControl {
   private let trackView: UIView = {
     let view = UIView()
     view.layer.cornerRadius = 16
+    // 关态轨道与卡片底对比仅约 1.05:1, 加发丝描边让轨道边界可辨
+    // (状态本身靠滑块位置区分, 不只靠颜色: toggles.md › Best practices)。
+    view.layer.borderWidth = 1
+    view.layer.borderColor = SettingsAppearance.hairline.cgColor
     view.isUserInteractionEnabled = false
     return view
   }()
@@ -150,10 +176,22 @@ final class QiziToggle: UIControl {
     CGSize(width: 52, height: 32)
   }
 
+  // 视觉 52x32 不变, 命中区扩到 60x44 (accessibility.md › Mobility:
+  // 默认 44x44pt); 扩出的部分落在行内边距上, 不与相邻控件重叠。
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    bounds.insetBy(dx: -4, dy: -6).contains(point)
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     trackView.frame = bounds
     layoutThumb()
+  }
+
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    trackView.layer.borderColor = SettingsAppearance.hairline
+      .resolvedColor(with: traitCollection).cgColor
   }
 
   func setOn(_ on: Bool, animated: Bool) {
@@ -181,6 +219,7 @@ final class QiziToggle: UIControl {
 
   private func refresh(animated: Bool) {
     accessibilityValue = isOn ? "开启" : "关闭"
+    accessibilityTraits = isOn ? [.button, .selected] : .button
     let apply = { [self] in
       trackView.backgroundColor = isOn
         ? SettingsAppearance.switchOnColor
@@ -188,7 +227,7 @@ final class QiziToggle: UIControl {
       layoutThumb()
     }
     if animated {
-      QiziMotion.spring(duration: 0.34, damping: 0.78, animations: apply)
+      QiziMotion.spring(duration: 0.28, damping: 0.82, animations: apply)
     } else {
       apply()
     }
@@ -205,7 +244,7 @@ final class QiziSegmentedControl: UIControl {
   private let indicatorView: UIView = {
     let view = UIView()
     view.backgroundColor = SettingsAppearance.ink
-    view.layer.cornerRadius = 15
+    view.layer.cornerRadius = 19
     view.isUserInteractionEnabled = false
     return view
   }()
@@ -215,13 +254,21 @@ final class QiziSegmentedControl: UIControl {
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = SettingsAppearance.capsuleBackgroundColor
-    layer.cornerRadius = 18
+    layer.cornerRadius = 22
+    layer.borderWidth = 1
+    layer.borderColor = SettingsAppearance.hairline.cgColor
     addSubview(indicatorView)
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
+  }
+
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    layer.borderColor = SettingsAppearance.hairline
+      .resolvedColor(with: traitCollection).cgColor
   }
 
   convenience init(titles: [String]) {
@@ -232,9 +279,10 @@ final class QiziSegmentedControl: UIControl {
   override var intrinsicContentSize: CGSize {
     // 导航栏 titleView 等无显式宽度的场景按标题估宽。
     let titleWidth = titles.reduce(CGFloat(0)) {
-      $0 + ($1 as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 14)]).width + 36
+      $0 + ($1 as NSString).size(withAttributes: [.font: SettingsAppearance.rowSecondaryFont]).width + 36
     }
-    return CGSize(width: max(120, titleWidth), height: 36)
+    // 高 44 满足默认触控目标 (accessibility.md › Mobility)。
+    return CGSize(width: max(120, titleWidth), height: 44)
   }
 
   func setTitles(_ newTitles: [String]) {
@@ -244,7 +292,9 @@ final class QiziSegmentedControl: UIControl {
     segmentButtons = titles.enumerated().map { index, title in
       let button = UIButton(type: .custom)
       button.setTitle(title, for: .normal)
-      button.titleLabel?.font = .systemFont(ofSize: 14)
+      button.titleLabel?.font = SettingsAppearance.rowSecondaryFont
+      button.titleLabel?.adjustsFontForContentSizeCategory = true
+      button.accessibilityLabel = title
       button.tag = index
       button.addTarget(self, action: #selector(segmentTapped(_:)), for: .touchUpInside)
       addSubview(button)
@@ -260,7 +310,7 @@ final class QiziSegmentedControl: UIControl {
     selectedIndex = index
     refreshTitleColors()
     if animated {
-      QiziMotion.spring(duration: 0.4, damping: 0.8) { [self] in
+      QiziMotion.spring(duration: 0.32, damping: 0.85) { [self] in
         layoutIndicator()
       }
     } else {
@@ -304,7 +354,9 @@ final class QiziSegmentedControl: UIControl {
       button.setTitleColor(
         isSelected ? SettingsAppearance.onInkTextColor : SettingsAppearance.ink2,
         for: .normal)
-      button.titleLabel?.font = .systemFont(ofSize: 14, weight: isSelected ? .medium : .regular)
+      button.titleLabel?.font = SettingsAppearance.scaledFont(
+        ofSize: 15, weight: isSelected ? .medium : .regular, textStyle: .subheadline)
+      button.accessibilityTraits = isSelected ? [.button, .selected] : .button
     }
   }
 
@@ -323,6 +375,8 @@ final class QiziSlider: UIControl {
     let view = UIView()
     view.backgroundColor = SettingsAppearance.capsuleBackgroundColor
     view.layer.cornerRadius = 4
+    view.layer.borderWidth = 1
+    view.layer.borderColor = SettingsAppearance.hairline.cgColor
     view.isUserInteractionEnabled = false
     return view
   }()
@@ -369,7 +423,7 @@ final class QiziSlider: UIControl {
     value = min(max(newValue, minimumValue), maximumValue)
     accessibilityValue = "\(Int(value.rounded()))"
     if animated {
-      QiziMotion.spring(duration: 0.4, damping: 0.85) { [self] in
+      QiziMotion.spring(duration: 0.32, damping: 0.88) { [self] in
         layoutTrack()
       }
     } else {
@@ -384,8 +438,9 @@ final class QiziSlider: UIControl {
 
   override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
     super.traitCollectionDidChange(previousTraitCollection)
-    thumbView.layer.borderColor = SettingsAppearance.hairline
-      .resolvedColor(with: traitCollection).cgColor
+    let border = SettingsAppearance.hairline.resolvedColor(with: traitCollection).cgColor
+    thumbView.layer.borderColor = border
+    trackView.layer.borderColor = border
   }
 
   private var fraction: CGFloat {
@@ -420,14 +475,14 @@ final class QiziSlider: UIControl {
   @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
     switch gesture.state {
     case .began:
-      QiziMotion.spring(duration: 0.3, damping: 0.6) { [self] in
+      QiziMotion.spring(duration: 0.24, damping: 0.75) { [self] in
         thumbView.transform = CGAffineTransform(scaleX: 1.18, y: 1.18)
       }
       updateValue(from: gesture)
     case .changed:
       updateValue(from: gesture)
     case .ended, .cancelled, .failed:
-      QiziMotion.spring(duration: 0.36, damping: 0.62) { [self] in
+      QiziMotion.spring(duration: 0.28, damping: 0.78) { [self] in
         thumbView.transform = .identity
       }
     default:

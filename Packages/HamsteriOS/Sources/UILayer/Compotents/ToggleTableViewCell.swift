@@ -72,6 +72,9 @@ class ToggleTableViewCell: NibLessTableViewCell {
       iconTintColor: item.iconBackgroundColor,
       title: item.text,
       subtitle: item.secondaryText)
+    // VoiceOver: 开关本身要报出它控制的设置名
+    // (accessibility.md › Vision; toggles.md › Best practices)。
+    switchView.accessibilityLabel = item.text
     if let toggleValue = item.toggleValue {
       switchView.setOn(toggleValue(), animated: false)
     }

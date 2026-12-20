@@ -127,18 +127,31 @@ public class SettingsViewModel: ObservableObject {
     ),
   ]
 
+  /// 词库枢纽页刷新信号 (清空学习数据后更新已学对数)。
+  public var reloadPhrasesHubSubject = PassthroughSubject<Bool, Never>()
+  public var reloadPhrasesHubPublished: AnyPublisher<Bool, Never> {
+    reloadPhrasesHubSubject.eraseToAnyPublisher()
+  }
+
   /// 首页卡片/枢纽页导航入口 (mainViewModel 是 private, 通过这里跳转子页)。
   func navigate(to subView: SettingsSubView) {
     mainViewModel.subViewSubject.send(subView)
   }
 
-  /// "词库与常用语"枢纽页: 我的词组 + 常用语两个真实入口
-  /// (常用语页此前在首页无入口、实际不可达, 这里恢复)。
+  /// "词库与常用语"枢纽页: 个人词库 (记忆词管理) + 我的词组 +
+  /// 常用语 + 剪贴板历史, 全部本地。
   var phrasesHubSections: [SettingSectionModel] {
     [
       SettingSectionModel(
-        footer: "我的词组改完要点\"重新部署\"才生效; 常用语保存后即时生效, 在键盘工具栏的常用语面板里使用。",
+        title: "词库",
+        footer: "个人词库管学习到的记忆词 (置顶/提升/降权/删除); 我的词组是手动短语, 与个人词库覆盖层同一份文件, 改完要点\"重新部署\"才生效。",
         items: [
+          .init(
+            icon: UIImage(systemName: "character.book.closed"),
+            text: "个人词库",
+            accessoryType: .disclosureIndicator,
+            navigationAction: { [unowned self] in navigate(to: .personalDictionary) }
+          ),
           .init(
             icon: UIImage(systemName: "book"),
             text: "我的词组",
@@ -146,10 +159,33 @@ public class SettingsViewModel: ObservableObject {
             navigationAction: { [unowned self] in navigate(to: .customPhrases) }
           ),
           .init(
+            icon: UIImage(systemName: "trash"),
+            text: "清空学习数据",
+            secondaryText: "智能候选排序学到的搭配, 纯本地",
+            type: .settings,
+            navigationLinkLabel: { "已学 \(ContextFreqStore.shared.pairCount) 对" },
+            buttonAction: { [unowned self] in
+              ContextFreqStore.shared.clearAll()
+              self.reloadPhrasesHubSubject.send(true)
+            }
+          ),
+        ]
+      ),
+      SettingSectionModel(
+        title: "常用语与剪贴板",
+        footer: "常用语保存后即时生效, 在键盘工具栏的常用语面板里使用; 剪贴板历史只存本机最近 20 条。",
+        items: [
+          .init(
             icon: UIImage(systemName: "text.bubble"),
             text: "常用语",
             accessoryType: .disclosureIndicator,
             navigationAction: { [unowned self] in navigate(to: .commonPhrases) }
+          ),
+          .init(
+            icon: UIImage(systemName: "list.bullet.clipboard"),
+            text: "剪贴板历史",
+            accessoryType: .disclosureIndicator,
+            navigationAction: { [unowned self] in navigate(to: .clipboardHistory) }
           ),
         ]
       ),

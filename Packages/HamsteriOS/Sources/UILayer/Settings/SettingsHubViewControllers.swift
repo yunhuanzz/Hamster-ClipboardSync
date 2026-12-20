@@ -20,7 +20,7 @@ public class PhrasesHubViewController: NibLessViewController {
 
   override public func loadView() {
     title = "词库与常用语"
-    view = SettingsListRootView { [unowned self] in
+    view = SettingsListRootView(reloadPublisher: settingsViewModel.reloadPhrasesHubPublished) { [unowned self] in
       settingsViewModel.phrasesHubSections
     }
   }

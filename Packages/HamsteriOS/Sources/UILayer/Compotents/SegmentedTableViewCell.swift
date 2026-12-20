@@ -49,7 +49,7 @@ class SegmentedTableViewCell: NibLessTableViewCell {
       segmentedControl.leadingAnchor.constraint(greaterThanOrEqualTo: titleView.trailingAnchor, constant: 12),
       contentView.trailingAnchor.constraint(equalTo: segmentedControl.trailingAnchor, constant: 20),
       segmentedControl.widthAnchor.constraint(equalToConstant: 196),
-      segmentedControl.heightAnchor.constraint(equalToConstant: 36),
+      segmentedControl.heightAnchor.constraint(equalToConstant: 44),
     ])
   }
 
@@ -75,6 +75,7 @@ class SegmentedTableViewCell: NibLessTableViewCell {
       iconTintColor: item.iconBackgroundColor,
       title: item.text,
       subtitle: item.secondaryText)
+    segmentedControl.accessibilityLabel = item.text
     // 段标题不变时 setTitles 内部直接返回, 不打断滑动动画。
     segmentedControl.setTitles(item.segmentedTitles)
     if let index = item.segmentedIndex?(), item.segmentedTitles.indices.contains(index),

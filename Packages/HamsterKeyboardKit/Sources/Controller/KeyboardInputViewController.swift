@@ -64,6 +64,10 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 内部节流、异步、失败静默, 不阻塞打字。需开启"允许完全访问"才生效。
     ClipboardSyncService.shared.syncOnKeyboardAppear()
 
+    // 长按空格语音: 预热隐藏 WKWebView 采集页面 (1x1 不可见,
+    // 不创建 AudioContext, 不碰音频焦点), 长按触发时免等加载。
+    VoiceDictationController.shared.attach(to: self)
+
     // fix: 屏幕边缘按键触摸延迟
     // https://stackoverflow.com/questions/39813245/touchesbeganwithevent-is-delayed-at-left-edge-of-screen
     // 注意：添加代码日志中会有警告
@@ -77,6 +81,36 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   override open func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
 //    viewWillHandleDictationResult()
+  }
+
+  override open func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    // 键盘收起: 正在听写则丢弃并立刻停麦, 不留后台录音。
+    VoiceDictationController.shared.detach()
+  }
+
+  /// 语音转写上屏 (VoiceDictationController 调用)。
+  /// 有未上屏拼音组字时先顶字上屏 (与 insertSymbol 同路:
+  /// 提交引擎当前首选/预览), 再整段插入转写文本, 不丢已打的拼音;
+  /// 无组字时走 insertPastedText 的整段直插 (不经 RIME 按键漏斗)。
+  open func commitVoiceText(_ text: String) {
+    guard !text.isEmpty else { return }
+    invalidateUndoDeleteSnapshot()
+    if !rimeContext.userInputKey.isEmpty {
+      if keyboardContext.enableEmbeddedInputMode {
+        textDocumentProxy.setMarkedText("", selectedRange: NSMakeRange(0, 0))
+      }
+      if keyboardContext.swipePaging {
+        if let firstCandidate = rimeContext.firstEngineSuggestion {
+          textDocumentProxy.insertText(firstCandidate.text)
+        }
+      } else if let commit = rimeContext.rimeContext?.commitTextPreview {
+        textDocumentProxy.insertText(commit)
+      }
+      rimeContext.reset()
+    }
+    textDocumentProxy.insertText(text)
+    performTextContextSync()
   }
 
   override open func viewDidLayoutSubviews() {

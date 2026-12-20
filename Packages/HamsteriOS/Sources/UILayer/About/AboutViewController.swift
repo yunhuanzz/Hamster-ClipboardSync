@@ -50,12 +50,14 @@ class AboutViewController: NibLessViewController, UIDocumentPickerDelegate {
 
     let name = UILabel()
     name.text = "栖字"
-    name.font = .systemFont(ofSize: 24, weight: .semibold)
+    name.font = SettingsAppearance.scaledFont(ofSize: 24, weight: .medium, textStyle: .title2)
+    name.adjustsFontForContentSizeCategory = true
     name.textColor = SettingsAppearance.ink
 
     let version = UILabel()
     version.text = AppInfo.appVersion
-    version.font = .systemFont(ofSize: 13)
+    version.font = SettingsAppearance.sectionFont
+    version.adjustsFontForContentSizeCategory = true
     version.textColor = SettingsAppearance.ink3
 
     let stack = UIStackView(arrangedSubviews: [mark, name, version])

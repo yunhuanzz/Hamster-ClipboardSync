@@ -42,12 +42,24 @@ public enum SettingsAppearance {
   /// 开关开启色: 墨色 (深色用 ink2, 免得近白轨道吞掉白色滑块)。
   public static let switchOnColor = dynamic { $0 ? QiziTheme.ink2(dark: true) : QiziTheme.ink(dark: false) }
 
+  /// Dynamic Type 缩放字体: 保持既定字阶 (16/15/13), 随系统字号缩放
+  /// (typography.md › Supporting Dynamic Type)。使用处需同时设
+  /// adjustsFontForContentSizeCategory = true 才会随设置变化刷新。
+  public static func scaledFont(
+    ofSize size: CGFloat,
+    weight: UIFont.Weight = .regular,
+    textStyle: UIFont.TextStyle = .body
+  ) -> UIFont {
+    UIFontMetrics(forTextStyle: textStyle)
+      .scaledFont(for: .systemFont(ofSize: size, weight: weight))
+  }
+
   /// 行主标题: 16 regular。
-  public static let rowTitleFont = UIFont.systemFont(ofSize: 16)
+  public static var rowTitleFont: UIFont { scaledFont(ofSize: 16) }
   /// 行数值/副标题: 15 regular。
-  public static let rowSecondaryFont = UIFont.systemFont(ofSize: 15)
+  public static var rowSecondaryFont: UIFont { scaledFont(ofSize: 15, textStyle: .subheadline) }
   /// 分组标题/页脚: 13 regular。
-  public static let sectionFont = UIFont.systemFont(ofSize: 13)
+  public static var sectionFont: UIFont { scaledFont(ofSize: 13, textStyle: .footnote) }
 
   /// 设置列表统一样式: 冷灰底 + 发丝线 + 自动行高 (普通行约 56)。
   public static func apply(to tableView: UITableView) {
@@ -57,7 +69,7 @@ public enum SettingsAppearance {
     tableView.separatorInset = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
     tableView.rowHeight = UITableView.automaticDimension
     tableView.estimatedRowHeight = 56
-    tableView.sectionHeaderTopPadding = 14
+    tableView.sectionHeaderTopPadding = 16
     tableView.tintColor = ink
   }
 
@@ -76,6 +88,7 @@ public enum SettingsAppearance {
     let label = UILabel()
     label.text = text
     label.font = sectionFont
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = ink3
     label.numberOfLines = 0
     label.translatesAutoresizingMaskIntoConstraints = false

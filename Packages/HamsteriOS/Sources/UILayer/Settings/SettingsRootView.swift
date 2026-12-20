@@ -2,9 +2,9 @@
 //  SettingsRootView.swift
 //
 //  栖字设置首页: 品牌头 + 键盘预览 hero 卡 + 固定快捷操作 (重新部署)
-//  + 两列大卡宫格 (8 卡, 每张都进真实页面)。
+//  + 两列大卡宫格 (9 卡, 每张都进真实页面)。
 //  美术与键盘同一套 QiziTheme: 冷灰画布、白卡、墨色图标,
-//  绿色只给剪贴板同步。未建成的功能 (语音/辅助/单机) 不再占卡,
+//  绿色只给剪贴板同步。未建成的功能 (辅助/单机) 不占卡,
 //  原"更多"页的入口已拆进各卡 (见 SettingsViewModel 枢纽页)。
 //
 
@@ -33,12 +33,13 @@ public class SettingsRootView: NibLessView {
     return stack
   }()
 
-  /// 8 张卡: (SF Symbol, 图标色, 标题, 副标题, 目标页)。
+  /// 9 张卡: (SF Symbol, 图标色, 标题, 副标题, 目标页)。
   private var cards: [(icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)] {
     [
       ("keyboard", SettingsAppearance.ink, "打字与拼音", "布局、词库、模糊拼音与符号", .keyboardSettings),
+      ("mic", SettingsAppearance.ink, "语音输入", "长按空格，Apple 离线与豆包", .voiceInput),
       ("doc.on.clipboard", SettingsAppearance.accent, "剪贴板与跨设备", "局域网同步到电脑，不上云", .clipboardSync),
-      ("text.bubble", SettingsAppearance.ink, "词库与常用语", "我的词组与常用语", .phrases),
+      ("text.bubble", SettingsAppearance.ink, "词库与常用语", "记忆词、我的词组与常用语", .phrases),
       ("textformat.size", SettingsAppearance.ink, "布局和显示", "候选栏、划动文本与配色", .layoutDisplay),
       ("speaker.wave.2", SettingsAppearance.ink, "按键效果", "按键音与震动", .feedback),
       ("slider.horizontal.3", SettingsAppearance.ink, "定制工具栏", "工具显示、排序与左右摆放", .toolbarSettings),
@@ -89,11 +90,14 @@ public class SettingsRootView: NibLessView {
     mark.heightAnchor.constraint(equalToConstant: 36).isActive = true
     let title = UILabel()
     title.text = "栖字"
-    title.font = .systemFont(ofSize: 28, weight: .semibold)
+    title.font = SettingsAppearance.scaledFont(ofSize: 28, weight: .medium, textStyle: .title1)
+    title.adjustsFontForContentSizeCategory = true
     title.textColor = SettingsAppearance.ink
     let subtitle = UILabel()
     subtitle.text = "字有栖处 · 本地打字，局域网同步"
-    subtitle.font = .systemFont(ofSize: 13)
+    subtitle.font = SettingsAppearance.sectionFont
+    subtitle.adjustsFontForContentSizeCategory = true
+    subtitle.numberOfLines = 0
     subtitle.textColor = SettingsAppearance.ink3
     let textStack = UIStackView(arrangedSubviews: [title, subtitle])
     textStack.axis = .vertical
@@ -115,7 +119,8 @@ public class SettingsRootView: NibLessView {
     button.onTap = { [unowned self] in
       Task { await rimeViewModel.rimeDeploy() }
     }
-    button.heightAnchor.constraint(equalToConstant: 64).isActive = true
+    // 最小高而非固定高: 大字号下不裁切 (typography.md › Supporting Dynamic Type)。
+    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
     return button
   }
 
@@ -129,6 +134,7 @@ public class SettingsRootView: NibLessView {
     card.layer.cornerRadius = 24
     card.clipsToBounds = true
     card.accessibilityLabel = "栖字键盘预览, 点按进入打字与拼音"
+    card.accessibilityTraits = .button
     card.addTarget(self, action: #selector(heroTapped), for: .touchUpInside)
 
     // 内层键盘画布
@@ -172,7 +178,7 @@ public class SettingsRootView: NibLessView {
   private func makeCandidateRow() -> UIView {
     let capsule = UILabel()
     capsule.text = "  生效吧  "
-    capsule.font = .systemFont(ofSize: 17, weight: .semibold)
+    capsule.font = .systemFont(ofSize: 17, weight: .medium)
     capsule.textColor = SettingsAppearance.ink
     capsule.backgroundColor = SettingsAppearance.cardBackgroundColor
     capsule.layer.cornerRadius = 18
@@ -333,7 +339,7 @@ public class SettingsRootView: NibLessView {
     button.onTap = { [unowned self] in
       settingsViewModel.navigate(to: card.destination)
     }
-    button.heightAnchor.constraint(equalToConstant: 136).isActive = true
+    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 136).isActive = true
     return button
   }
 }
@@ -352,7 +358,9 @@ private class SettingsHomeCardButton: UIControl {
   private let titleLabel: UILabel = {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 17, weight: .medium)
+    label.font = SettingsAppearance.scaledFont(ofSize: 17, weight: .medium, textStyle: .headline)
+    label.adjustsFontForContentSizeCategory = true
+    label.numberOfLines = 0
     label.textColor = SettingsAppearance.ink
     return label
   }()
@@ -360,9 +368,10 @@ private class SettingsHomeCardButton: UIControl {
   private let subtitleLabel: UILabel = {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 13)
+    label.font = SettingsAppearance.sectionFont
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = SettingsAppearance.ink3
-    label.numberOfLines = 2
+    label.numberOfLines = 0
     return label
   }()
 
@@ -398,6 +407,9 @@ private class SettingsHomeCardButton: UIControl {
     iconImageView.tintColor = tint
     titleLabel.text = title
     subtitleLabel.text = subtitle
+    // 整卡是一个按钮: VoiceOver 一次报标题+副标题 (accessibility.md › Vision)。
+    accessibilityLabel = "\(title)，\(subtitle)"
+    accessibilityTraits = .button
   }
 
   @objc private func tapped() {
@@ -427,14 +439,18 @@ private class SettingsHomeActionButton: UIControl {
 
   private let titleLabel: UILabel = {
     let label = UILabel()
-    label.font = .systemFont(ofSize: 17, weight: .medium)
+    label.font = SettingsAppearance.scaledFont(ofSize: 17, weight: .medium, textStyle: .headline)
+    label.adjustsFontForContentSizeCategory = true
+    label.numberOfLines = 0
     label.textColor = SettingsAppearance.ink
     return label
   }()
 
   private let subtitleLabel: UILabel = {
     let label = UILabel()
-    label.font = .systemFont(ofSize: 13)
+    label.font = SettingsAppearance.sectionFont
+    label.adjustsFontForContentSizeCategory = true
+    label.numberOfLines = 0
     label.textColor = SettingsAppearance.ink3
     return label
   }()
@@ -474,6 +490,8 @@ private class SettingsHomeActionButton: UIControl {
     iconImageView.image = icon?.withRenderingMode(.alwaysTemplate)
     titleLabel.text = title
     subtitleLabel.text = subtitle
+    accessibilityLabel = "\(title)，\(subtitle)"
+    accessibilityTraits = .button
   }
 
   @objc private func tapped() {

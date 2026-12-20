@@ -222,6 +222,14 @@ public class RimeContext {
   @MainActor
   private var pendingCommitCode = ""
 
+  /// 本次组字期间选中过的最差显示名次 (1-based, 栖字上下文学习
+  /// 闸①): selectCandidate 按显示序记, 空格/回车上屏按高亮
+  /// 名次记; 分段选词时任一段选了非首选, 整句上屏都算纠正
+  /// 选中、要学习。syncContext 上屏分支消费后清掉; nil = 本次
+  /// 组字没选过候选 (标点顶字等), 按名次 1 处理不学习。
+  @MainActor
+  private var pendingSelectionRank: Int?
+
   @MainActor @Published
   public var rimeContext: IRimeContext? = nil
 
@@ -280,6 +288,9 @@ public extension RimeContext {
     self.prefixCandidateInput = ""
     self.prefixCandidateTail = ""
     self.prefixCandidateFullInput = ""
+    // 组字没了, 本次组字的选中名次随之失效 (上屏分支在 reset
+    // 之前已消费它学习, 见 syncContext)。
+    self.pendingSelectionRank = nil
     Rime.shared.cleanComposition()
   }
 
@@ -358,6 +369,11 @@ public extension RimeContext {
 
     // 中英状态同步
     await setAsciiMode(Rime.shared.isAsciiMode())
+
+    // 栖字个人词库: 处理主 App 删除记忆词时排的 forget 队列。
+    // 必须在键盘进程里做 (主 App 不能动 App Group 的 userdb),
+    // 引擎刚启动、无组字时处理最安全。队列为空时零开销。
+    await MainActor.run { processPendingForgetCandidates() }
   }
 
   /// RIME 关闭
@@ -1124,6 +1140,24 @@ public extension RimeContext {
       }
       return
     }
+    // Emoji 联想 (index == -2, 不在引擎菜单里): 点选上屏
+    // 「首选 + emoji」并清组字, 不经引擎 commit (该词不进
+    // userdb 学习, 与常用语补全点选同理)。只能点选触发,
+    // 空格/顶字走 firstEngineSuggestion 不碰它。
+    if index >= 0, index < suggestions.count, suggestions[index].index == -2 {
+      let emoji = suggestions[index].text
+      let word = firstEngineSuggestion?.text ?? ""
+      reset()
+      previousCommitText = word + emoji
+      onApplyAssociationText?(word + emoji)
+      return
+    }
+    // 记选中名次 (上下文学习闸①): 显示序里引擎候选的序位
+    // (常用语补全/emoji 不占名次)。分段选词保留最差名次。
+    if index >= 0, index < suggestions.count, suggestions[index].index >= 0 {
+      let rank = suggestions[..<index].filter { $0.index >= 0 }.count + 1
+      pendingSelectionRank = max(pendingSelectionRank ?? rank, rank)
+    }
     // 常用语补全 (index == -1, 不在引擎菜单里): 不能按引擎下标选。
     // 先清状态 (reset 会清掉组字/候选/补全记录), 再回调给 VC 写文档
     // (中文: 清 marked 再插整条短语; 英文/数字: 先删已输入的前缀再插)。
@@ -1330,6 +1364,11 @@ public extension RimeContext {
     // 再让引擎处理; 这次按键若提交, syncContext 会用快照记下 (码, 词)。
     pendingCommitCode = Rime.shared.getInputKeys()
     lastCommit = nil
+    // 空格/回车上屏 = 选中高亮候选, 记其显示名次 (上下文
+    // 学习闸①; 高亮被置顶/上下文重排移过时名次仍是显示序)。
+    if text == " " || text == "\n" || text == "\r" {
+      recordHighlightedSelectionRank()
+    }
     // 由rime处理全部符号
     let handled = Rime.shared.inputKey(text)
 
@@ -1510,6 +1549,9 @@ public extension RimeContext {
   func tryHandleInputCode(_ code: Int32, modifier: Int32 = 0) -> Bool {
     pendingCommitCode = Rime.shared.getInputKeys()
     lastCommit = nil
+    if code == XK_space || code == XK_Return {
+      recordHighlightedSelectionRank()
+    }
     // 由rime处理全部符号
     let handled = Rime.shared.inputKeyCode(code, modifier: modifier)
     // 处理失败则返回 inputText
@@ -1566,6 +1608,17 @@ public extension RimeContext {
         if let prev = prevCommit, prev != commitText {
           AssociationStore.recordLearnedPair(previous: prev, next: commitText)
         }
+        // 栖字上下文学习 (智能候选排序开时才学; 关 = 停学停排):
+        // 名次取本次组字选中过的最差显示名次, 没选过按 1
+        // (闸①不计数, 误上屏首选不自我强化)。必须在 reset()
+        // 之前消费, reset 会清 pendingSelectionRank。
+        if UserDefaults.hamster.smartCandidateRankingEnabled {
+          ContextFreqStore.shared.learn(
+            commitText: commitText,
+            rank: pendingSelectionRank ?? 1,
+            previousText: prevCommit)
+        }
+        pendingSelectionRank = nil
         self.reset()
         self.showAssociationSuggestions(afterCommit: commitText)
         return
@@ -1621,7 +1674,122 @@ public extension RimeContext {
     self.prefixCandidateInput = ""
     self.prefixCandidateTail = ""
     self.prefixCandidateFullInput = ""
-    self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: applyPinnedCandidates(candidates, code: Rime.shared.getInputKeys(), moveHighlight: true)))
+    // 候选管线顺序: 上下文重排 (智能候选排序) -> 置顶/降权/
+    // 删除 (置顶优先于上下文) -> Emoji 联想追加 -> 常用语
+    // 补全挂最前。显示与引擎下标靠 CandidateSuggestion.index
+    // 映射, 点选/忘词/置顶都已按 index 走, 重排不串位。
+    let prefix = (previousCommitText ?? "") + committedPrefixText()
+    let reranked = applyContextRerank(candidates, prefix: prefix)
+    let pinned = applyPinnedCandidates(reranked, code: Rime.shared.getInputKeys(), moveHighlight: true)
+    let withEmoji = appendingEmojiAssociation(to: pinned)
+    self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: withEmoji))
+    // 重排/置顶后显示首位可能不是引擎 #1: 把引擎高亮对齐到
+    // 显示首位, 空格上屏的才是用户看到的首选 (只改高亮,
+    // 不提交不学习; 已对齐时无操作)。
+    alignEngineHighlightToDisplayFirst()
+  }
+
+  /// 记高亮候选的显示名次 (空格/回车上屏用)。高亮标志是
+  /// candidateListLimit 按菜单高亮算的 isAutocomplete, 置顶/
+  /// 重排移动高亮后 applyPinnedCandidates/align 会重算它。
+  @MainActor
+  private func recordHighlightedSelectionRank() {
+    var rank = 0
+    for suggestion in suggestions where suggestion.index >= 0 {
+      rank += 1
+      if suggestion.isAutocomplete {
+        pendingSelectionRank = max(pendingSelectionRank ?? rank, rank)
+        return
+      }
+    }
+  }
+
+  /// 全局有界上下文重排 (step7 规格): 只动前 10 名、只动
+  /// 「吃完整段剩余输入」的候选、score>0 才提升 (负分沉底)。
+  /// 引擎没有候选跨度 API, 「吃完整段」用长度代理: 不短于
+  /// 前 10 名最长候选的一半 (分别什么时候 6 字 vs 首选
+  /// 的那个什么时候 7 字可动; 分别 2 字的分段候选不动,
+  /// 固定槽位)。智能候选排序关时原样返回, 行为与
+  /// build-73 完全一致。
+  @MainActor
+  private func applyContextRerank(_ candidates: [CandidateSuggestion], prefix: String) -> [CandidateSuggestion] {
+    guard UserDefaults.hamster.smartCandidateRankingEnabled, candidates.count > 1 else {
+      return candidates
+    }
+    let headCount = min(10, candidates.count)
+    let head = Array(candidates[..<headCount])
+    let maxLength = head.map { $0.text.count }.max() ?? 0
+    guard maxLength >= 3 else { return candidates }
+    let store = ContextFreqStore.shared
+    let scored = head.enumerated().map { offset, candidate in
+      (offset: offset, candidate: candidate, score: store.score(candidate: candidate.text, prefix: prefix))
+    }
+    guard scored.contains(where: { $0.score != 0 }) else { return candidates }
+    let eligibleSlots = scored.filter { $0.candidate.text.count * 2 >= maxLength }.map { $0.offset }
+    let eligibleSorted = scored
+      .filter { eligibleSlots.contains($0.offset) }
+      .sorted { $0.score != $1.score ? $0.score > $1.score : $0.offset < $1.offset }
+    var result = candidates
+    for (slot, item) in zip(eligibleSlots, eligibleSorted) {
+      result[slot] = item.candidate
+    }
+    return result
+  }
+
+  /// Emoji 联想追加 (默认关): 首选含关键词时把 emoji 追加在
+  /// 前 10 名之后 (候选不足 10 时追加末尾), 不动引擎候选
+  /// 相对顺序。index = -2 标记, 点选走 selectCandidate 的
+  /// emoji 分支。
+  @MainActor
+  private func appendingEmojiAssociation(to candidates: [CandidateSuggestion]) -> [CandidateSuggestion] {
+    guard UserDefaults.hamster.emojiAssociationEnabled,
+          let first = candidates.first(where: { $0.index >= 0 }),
+          let emoji = EmojiAssociation.emoji(forCandidateText: first.text) else {
+      return candidates
+    }
+    var result = candidates
+    let insertAt = min(10, result.count)
+    result.insert(
+      CandidateSuggestion(index: -2, label: "", text: emoji, isAutocomplete: false, subtitle: "Emoji"),
+      at: insertAt)
+    return result
+  }
+
+  /// 把引擎高亮对齐到显示首位引擎候选 (空格上屏一致性)。
+  /// 高亮已在目标上时无操作; 对齐后重算 isAutocomplete 标志。
+  @MainActor
+  private func alignEngineHighlightToDisplayFirst() {
+    guard externalSuggestionsKind == .none,
+          let first = suggestions.first(where: { $0.index >= 0 }),
+          first.index != 0 else { return }
+    let menu = Rime.shared.context().menu
+    let current = menu.map { Int($0.pageSize * $0.pageNo + $0.highlightedCandidateIndex) } ?? -1
+    guard current != first.index else { return }
+    let landed = moveEngineHighlightTo(first.index)
+    guard landed == first.index else {
+      Logger.statistics.info("context rerank: highlight align to \(first.index) failed (landed \(landed)), display reordered only")
+      return
+    }
+    suggestions = suggestions.map { suggestion in
+      var s = suggestion
+      if s.index >= 0 {
+        s.isAutocomplete = (s.index == first.index)
+      }
+      return s
+    }
+  }
+
+  /// 智能纠错整句备选 (长按候选菜单用): 当前显示序第 2-10
+  /// 名引擎候选 (整句备选), 返回 (显示下标, 文字)。开关关
+  /// 或外部建议时为空。点选走 selectCandidate(显示下标),
+  /// 只换当前组字, 绝不改已上屏文字。
+  @MainActor
+  public func correctionAlternatives() -> [(displayIndex: Int, text: String)] {
+    guard UserDefaults.hamster.smartCorrectionEnabled,
+          externalSuggestionsKind == .none else { return [] }
+    let engine = suggestions.enumerated().filter { $0.element.index >= 0 }
+    guard engine.count > 1 else { return [] }
+    return engine.dropFirst().prefix(9).map { (displayIndex: $0.offset, text: $0.element.text) }
   }
 
   /// 把常用语补全项挂到引擎候选前面 (没有时原样返回)。
@@ -1827,6 +1995,11 @@ public extension RimeContext {
   func undoLastCommit() -> Bool {
     guard let commit = lastCommit else { return false }
     lastCommit = nil
+    // 上下文学习闸③: 退格删掉刚上屏的词, 撤销它那次学习
+    // 事件 (智能候选排序关时停学, 不写)。
+    if UserDefaults.hamster.smartCandidateRankingEnabled {
+      ContextFreqStore.shared.undoLast()
+    }
     // (第 15 轮) 刚提交的词被删了, 联想链也断开。
     previousCommitText = nil
     reset()
@@ -1859,6 +2032,8 @@ public extension RimeContext {
     guard externalSuggestionsKind == .none else { return false }
     guard index >= 0, index < suggestions.count else { return false }
     let text = suggestions[index].text
+    // 置顶与降权/删除互斥: 键盘里重新置顶 = 撤销个人词库的抑制。
+    UserDefaults.hamster.unsuppressCandidate(code: effectiveCandidateCode, text: text)
     UserDefaults.hamster.pinCandidate(code: effectiveCandidateCode, text: text)
     syncContext()
     return true
@@ -1914,6 +2089,11 @@ public extension RimeContext {
     // 的置顶一并清除 (忘掉的词不应还置顶)。
     flushUserDictionary()
     UserDefaults.hamster.unpinCandidate(code: code, text: text)
+    // 上下文学习闸②: 忘掉的词负计数, 之后重排时沉底
+    // (智能候选排序关时停学, 不写)。
+    if UserDefaults.hamster.smartCandidateRankingEnabled {
+      ContextFreqStore.shared.delete(text: text)
+    }
     restoreInput(fullInput)
     Logger.statistics.info("forgetCandidate: forgot '\(text)' for code '\(code)'")
     return true
@@ -1929,45 +2109,123 @@ public extension RimeContext {
     syncContext()
   }
 
-  /// 置顶只在显示层生效: 把当前候选里属于同一输入码的置顶词按最近置顶
-  /// 在前挪到最前面, 其余顺序不动。
+  /// 置顶/降权/删除只在显示层生效 (栖字个人词库):
+  /// - 置顶: 属于同一输入码的置顶词按最近置顶在前挪到最前面;
+  /// - 降权 (demoted): 沉到候选末尾;
+  /// - 删除 (hidden): 从候选里摘掉, 除非它是唯一候选 (免得无词可选)。
   /// moveHighlight 为 true 时 (正常候选栏), 还会把引擎高亮绝对移到
-  /// 置顶词上 (Home 回 0 再 Down, 见 moveEngineHighlightTo), 这样空
-  /// 格上屏的也是置顶词 (只改高亮, 不提交、不学习)。没置顶时原样返回,
-  /// 不碰引擎。
+  /// 显示首位上 (Home 回 0 再 Down, 见 moveEngineHighlightTo), 这样
+  /// 空格上屏的也是显示首位 (只改高亮, 不提交、不学习)。三者都没
+  /// 命中时原样返回, 不碰引擎。
   /// 前缀候选模式传 moveHighlight: false: 引擎里是完整输入、菜单为空,
   /// 高亮无处可移。
   @MainActor
   private func applyPinnedCandidates(_ candidates: [CandidateSuggestion], code: String, moveHighlight: Bool) -> [CandidateSuggestion] {
     guard !code.isEmpty, !candidates.isEmpty else { return candidates }
     let pinnedTexts = UserDefaults.hamster.pinnedCandidates.filter { $0.code == code }.map { $0.text }
-    guard !pinnedTexts.isEmpty else { return candidates }
+    let suppressed = UserDefaults.hamster.suppressedCandidates.filter { $0.code == code }
+    guard !pinnedTexts.isEmpty || !suppressed.isEmpty else { return candidates }
+
     var rest = candidates
+    // 删除 (hidden) 先摘: 与置顶同词时删除赢 (pinCandidateAt 已清抑制,
+    // 这里是双保险, 防止旧数据两边都有)。
+    let hiddenTexts = suppressed.filter { $0.mode == .hidden }.map { $0.text }
+    if !hiddenTexts.isEmpty, rest.count > 1 {
+      let visible = rest.filter { !hiddenTexts.contains($0.text) }
+      if !visible.isEmpty { rest = visible }
+    }
+    // 降权 (demoted) 沉底, 相对顺序保持引擎原序。
+    let demotedTexts = suppressed.filter { $0.mode == .demoted }.map { $0.text }
+    var demoted: [CandidateSuggestion] = []
+    if !demotedTexts.isEmpty {
+      demoted = rest.filter { demotedTexts.contains($0.text) }
+      rest = rest.filter { !demotedTexts.contains($0.text) }
+    }
+    // 置顶挪到最前 (已删除/已降权的词不在 rest 里, 自然不会被置顶)。
     var pinned: [CandidateSuggestion] = []
     for text in pinnedTexts {
       if let i = rest.firstIndex(where: { $0.text == text }) {
         pinned.append(rest.remove(at: i))
       }
     }
-    guard !pinned.isEmpty else { return candidates }
-    var ordered = pinned + rest
-    if moveHighlight {
-      let target = ordered[0].index
+    let ordered = pinned + rest + demoted
+    guard ordered.map({ $0.index }) != candidates.map({ $0.index }) else { return candidates }
+    if moveHighlight, let first = ordered.first {
+      let target = first.index
       if target != 0 {
         let landed = moveEngineHighlightTo(target)
         if landed == target {
           // 高亮标志按移动后的结果重算 (原来按旧高亮算的已经过期)。
-          ordered = ordered.map { suggestion in
+          return ordered.map { suggestion in
             var s = suggestion
             s.isAutocomplete = (s.index == target)
             return s
           }
-        } else {
-          Logger.statistics.info("pin: highlight move to \(target) failed (landed \(landed)), display reordered only")
         }
+        Logger.statistics.info("pin: highlight move to \(target) failed (landed \(landed)), display reordered only")
       }
     }
     return ordered
+  }
+
+  /// 处理主 App 个人词库删除排的 forget 队列 (栖字个人词库):
+  /// 逐条把输入码敲进引擎、找到候选、走既有 forget 流程清
+  /// userdb 学习记录, 再清组字恢复无输入状态。
+  /// - 只处理与当前方案匹配的码: 数字码要 t9 方案, 字母码要
+  ///   非 t9 方案; 不匹配的留队, 等切到对应键盘再处理。
+  /// - 删除的词在显示层是 hidden, 先临时解除抑制才找得到候选,
+  ///   处理完恢复抑制 (forget 只清学习分, 隐藏状态由用户恢复)。
+  /// - 找不到候选/forget 失败: attempts+1, 满 3 次放弃出队
+  ///   (词可能已被忘掉或只在简拼码下出现; 隐藏仍生效)。
+  /// - 分页模式 (useContextPaging) 下 suggestions 不走引擎菜单,
+  ///   本流程无从下手, 整队留待非分页时处理, 不烧 attempts。
+  /// 每次启动最多处理 10 条, 免得拖慢键盘弹出。
+  @MainActor
+  func processPendingForgetCandidates() {
+    guard isRunning, !useContextPaging, !asciiMode else { return }
+    let queue = UserDefaults.hamster.pendingForgetCandidates
+    guard !queue.isEmpty else { return }
+    let schemaId = currentSchema?.schemaId ?? ""
+    var processed = 0
+    for item in queue {
+      guard processed < 10 else { break }
+      let isDigitCode = item.code.allSatisfy { $0.isNumber }
+      if isDigitCode != (schemaId == "t9") { continue }
+      processed += 1
+
+      let suppression = UserDefaults.hamster.suppressionMode(code: item.code, text: item.text)
+      if suppression != nil {
+        UserDefaults.hamster.unsuppressCandidate(code: item.code, text: item.text)
+      }
+      reset()
+      for key in item.code {
+        _ = Rime.shared.inputKey(String(key))
+      }
+      syncContext()
+      var forgot = false
+      if let index = suggestions.firstIndex(where: { $0.text == item.text && $0.index >= 0 }) {
+        forgot = forgetCandidateAt(index: index)
+      }
+      reset()
+      syncContext()
+      if let suppression {
+        UserDefaults.hamster.suppressCandidate(code: item.code, text: item.text, mode: suppression)
+      }
+      if forgot {
+        UserDefaults.hamster.dequeuePendingForget(code: item.code, text: item.text)
+        Logger.statistics.info("pendingForget: forgot '\(item.text)' for code '\(item.code)'")
+      } else {
+        var updated = UserDefaults.hamster.pendingForgetCandidates
+        if let i = updated.firstIndex(where: { $0.code == item.code && $0.text == item.text }) {
+          updated[i].attempts += 1
+          if updated[i].attempts >= 3 {
+            updated.remove(at: i)
+            Logger.statistics.info("pendingForget: giving up '\(item.text)' for code '\(item.code)' after 3 attempts (hidden state kept)")
+          }
+          UserDefaults.hamster.pendingForgetCandidates = updated
+        }
+      }
+    }
   }
 
   /// 把引擎高亮绝对移到 target (只改高亮, 不提交、不学习):
@@ -2028,7 +2286,19 @@ public extension RimeContext {
   /// “首选高亮”的视觉一致。
   @MainActor
   func showAssociationSuggestions(afterCommit text: String) {
-    let nexts = AssociationStore.suggestions(after: text)
+    // 下文联想开关 (默认开): 关 = 上屏后不挂联想, 候选栏
+    // 保持清空。与智能候选排序独立。
+    guard UserDefaults.hamster.associationSuggestionsEnabled else { return }
+    var nexts = AssociationStore.suggestions(after: text)
+    // 上下文续接预测 (智能候选排序开时): 按刚上屏文字尾2字
+    // 查 ContextFreqStore 续接, 补在联想对子之后去重。
+    if UserDefaults.hamster.smartCandidateRankingEnabled {
+      for prediction in ContextFreqStore.shared.predictions(after: text)
+      where !nexts.contains(prediction) {
+        nexts.append(prediction)
+      }
+      nexts = Array(nexts.prefix(AssociationStore.maxSuggestions))
+    }
     guard !nexts.isEmpty else { return }
     let items = nexts.enumerated().map { offset, next in
       CandidateSuggestion(index: -1, label: "", text: next, isAutocomplete: offset == 0)

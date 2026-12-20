@@ -112,10 +112,11 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
   }
 
   /// 长按触发时长 (毫秒, 250-600): 写 swipe.longPressDelay (秒)。
-  /// 配置里没写时按 hamster.yaml 的 0.3 秒显示。
+  /// 配置里没写时按默认 0.35 秒显示 (与键盘侧兜底一致)。
+  /// 语音页的滑杆与这里共用同一配置。
   public var spaceLongPressDelayMs: Int {
     get {
-      let seconds = HamsterAppDependencyContainer.shared.configuration.swipe?.longPressDelay ?? 0.3
+      let seconds = HamsterAppDependencyContainer.shared.configuration.swipe?.longPressDelay ?? 0.35
       return min(600, max(250, Int((seconds * 1000).rounded())))
     }
     set {
@@ -814,10 +815,10 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
           .init(
             icon: UIImage(systemName: "hand.tap"),
             text: "长按空格键",
-            secondaryText: "长按空格后左右滑动移动光标",
+            secondaryText: "拖动移动光标, 长按不放语音听写",
             accessoryType: .disclosureIndicator,
             type: .navigation,
-            navigationLinkLabel: { "移动光标" },
+            navigationLinkLabel: { "光标 / 语音" },
             navigationAction: { [unowned self] in
               self.subViewSubject.send(.spaceLongPress)
             }),
@@ -866,6 +867,49 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             },
             navigationAction: { [unowned self] in
               self.subViewSubject.send(.fuzzyPinyin)
+            }),
+        ]),
+      .init(
+        title: "智能输入",
+        footer: "智能候选排序根据你打过的搭配调整候选顺序, 纯本地学习, 不上云、不进备份; 关掉停学停排, 已学数据保留, 点「清空学习数据」彻底删掉。拼音词库为雾凇拼音 (万象整栈评测未过门, 不提供切换)。",
+        items: [
+          .init(
+            icon: UIImage(systemName: "wand.and.stars"),
+            text: "智能候选排序",
+            secondaryText: "纠正选中一次, 下次同搭配直接排前面 (默认关)",
+            type: .toggle,
+            toggleValue: { UserDefaults.hamster.smartCandidateRankingEnabled },
+            toggleHandled: { UserDefaults.hamster.smartCandidateRankingEnabled = $0 }),
+          .init(
+            icon: UIImage(systemName: "arrow.turn.down.right"),
+            text: "下文联想",
+            secondaryText: "上屏后在候选栏给出下一段联想",
+            type: .toggle,
+            toggleValue: { UserDefaults.hamster.associationSuggestionsEnabled },
+            toggleHandled: { UserDefaults.hamster.associationSuggestionsEnabled = $0 }),
+          .init(
+            icon: UIImage(systemName: "checkmark.bubble"),
+            text: "智能纠错",
+            secondaryText: "组字时长按候选, 查看整句备选 (不改已上屏文字)",
+            type: .toggle,
+            toggleValue: { UserDefaults.hamster.smartCorrectionEnabled },
+            toggleHandled: { UserDefaults.hamster.smartCorrectionEnabled = $0 }),
+          .init(
+            icon: UIImage(systemName: "face.smiling"),
+            text: "Emoji 联想",
+            secondaryText: "首选含开心/谢谢等词时, 候选末尾追加 emoji (默认关)",
+            type: .toggle,
+            toggleValue: { UserDefaults.hamster.emojiAssociationEnabled },
+            toggleHandled: { UserDefaults.hamster.emojiAssociationEnabled = $0 }),
+          .init(
+            icon: UIImage(systemName: "trash"),
+            text: "清空学习数据",
+            secondaryText: "删掉智能候选排序学到的全部搭配",
+            type: .settings,
+            navigationLinkLabel: { "已学 \(ContextFreqStore.shared.pairCount) 对" },
+            buttonAction: { [unowned self] in
+              ContextFreqStore.shared.clearAll()
+              self.reloadSettingsListSubject.send(true)
             }),
         ]),
       .init(
@@ -1028,12 +1072,12 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
   }
 
   /// 长按空格键子页: 移动光标灵敏度 + 长按触发时长。
-  /// 语音触发将随语音原型上线, 这里只在页脚说明, 不放假开关。
+  /// 长按不移动触发语音听写 (设置在首页「语音输入」卡)。
   var spaceLongPressSettings: [SettingSectionModel] {
     [
       .init(
         title: "移动光标",
-        footer: "长按空格键后左右滑动即可移动光标。灵敏度数值越小, 滑动同样距离光标移动越多。长按空格触发语音将随语音原型上线。",
+        footer: "按下空格就横向拖动即可移动光标; 按住不放则进入语音听写 (引擎与权限在首页「语音输入」里设置)。灵敏度数值越小, 滑动同样距离光标移动越多。",
         items: [
           .init(
             text: "灵敏度",
@@ -1048,7 +1092,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             }),
           .init(
             text: "长按触发时长",
-            secondaryText: "按住空格多久后进入移动光标",
+            secondaryText: "按住空格多久后进入语音听写",
             type: .step,
             textValue: { [unowned self] in "\(spaceLongPressDelayMs) ms" },
             minValue: 250,

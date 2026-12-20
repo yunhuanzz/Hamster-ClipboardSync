@@ -40,6 +40,7 @@ final class PinyinLayoutPickerView: UIView {
     let titleLabel = UILabel()
     titleLabel.text = "拼音键盘布局"
     titleLabel.font = SettingsAppearance.sectionFont
+    titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = SettingsAppearance.ink3
     titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -79,8 +80,10 @@ final class PinyinLayoutPickerView: UIView {
 }
 
 /// 一张布局缩略图卡片: 白卡底 + 迷你键格 + 底部名称。
-/// 选中时: 液态玻璃底 (旧系统材质模糊) + 墨色描边 + 对勾徽标,
-/// 切换带弹簧动画, 与设置页其它控件同一套动效。
+/// 选中时: 墨色描边 + 对勾徽标 + 底色加深一档。HIG 审计
+/// 2026-12-20: 原选中态用液态玻璃铺满整张内容卡, 违反
+/// liquid-glass.md › Review checklist 1 (玻璃只在浮动功能层,
+/// 不进内容卡片), 改为不透明底色区分。
 private final class PinyinLayoutCardView: UIView {
   var onTap: (() -> Void)?
 
@@ -92,14 +95,6 @@ private final class PinyinLayoutCardView: UIView {
     view.backgroundColor = SettingsAppearance.cardBackgroundColor
     view.layer.cornerRadius = 20
     view.isUserInteractionEnabled = false
-    view.translatesAutoresizingMaskIntoConstraints = false
-    return view
-  }()
-
-  /// 选中时的玻璃底 (液态玻璃/材质回退)。
-  private let glassBackgroundView: QiziGlassBackgroundView = {
-    let view = QiziGlassBackgroundView(cornerRadius: 20, interactive: true)
-    view.alpha = 0
     view.translatesAutoresizingMaskIntoConstraints = false
     return view
   }()
@@ -137,12 +132,12 @@ private final class PinyinLayoutCardView: UIView {
     let titleLabel = UILabel()
     titleLabel.text = title
     titleLabel.font = SettingsAppearance.rowTitleFont
+    titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = SettingsAppearance.ink
     titleLabel.textAlignment = .center
     titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
     addSubview(solidBackgroundView)
-    addSubview(glassBackgroundView)
     addSubview(rowsStack)
     addSubview(titleLabel)
     addSubview(checkBadge)
@@ -151,10 +146,6 @@ private final class PinyinLayoutCardView: UIView {
       solidBackgroundView.leadingAnchor.constraint(equalTo: leadingAnchor),
       solidBackgroundView.trailingAnchor.constraint(equalTo: trailingAnchor),
       solidBackgroundView.bottomAnchor.constraint(equalTo: bottomAnchor),
-      glassBackgroundView.topAnchor.constraint(equalTo: topAnchor),
-      glassBackgroundView.leadingAnchor.constraint(equalTo: leadingAnchor),
-      glassBackgroundView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      glassBackgroundView.bottomAnchor.constraint(equalTo: bottomAnchor),
       rowsStack.topAnchor.constraint(equalTo: topAnchor, constant: 14),
       rowsStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
       rowsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
@@ -204,17 +195,18 @@ private final class PinyinLayoutCardView: UIView {
     accessibilityTraits = isSelectedLayout ? [.button, .selected] : .button
 
     let apply = { [self] in
-      // 选中: 玻璃底显现, 实心底退到半透明给玻璃透出画布色;
-      // 未选中: 回到实心白卡。
-      glassBackgroundView.alpha = isSelectedLayout ? 1 : 0
-      solidBackgroundView.alpha = isSelectedLayout ? 0.45 : 1
+      // 选中: 底色换成胶囊灰一档 + 墨色描边 + 对勾 (不只靠颜色);
+      // 未选中: 实心白卡。
+      solidBackgroundView.backgroundColor = isSelectedLayout
+        ? SettingsAppearance.capsuleBackgroundColor
+        : SettingsAppearance.cardBackgroundColor
       checkBadge.alpha = isSelectedLayout ? 1 : 0
       checkBadge.transform = isSelectedLayout
         ? .identity
         : CGAffineTransform(scaleX: 0.4, y: 0.4)
     }
     if animated {
-      QiziMotion.spring(duration: 0.42, damping: 0.72, animations: apply)
+      QiziMotion.spring(duration: 0.32, damping: 0.82, animations: apply)
     } else {
       apply()
     }

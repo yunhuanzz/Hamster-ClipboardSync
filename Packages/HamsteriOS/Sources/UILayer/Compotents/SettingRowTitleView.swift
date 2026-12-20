@@ -24,6 +24,7 @@ final class SettingRowTitleView: UIView {
   private let titleLabel: UILabel = {
     let label = UILabel()
     label.font = SettingsAppearance.rowTitleFont
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = SettingsAppearance.ink
     label.numberOfLines = 0
     return label
@@ -32,6 +33,7 @@ final class SettingRowTitleView: UIView {
   private let subtitleLabel: UILabel = {
     let label = UILabel()
     label.font = SettingsAppearance.sectionFont
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = SettingsAppearance.ink3
     label.numberOfLines = 0
     return label
@@ -80,6 +82,8 @@ final class SettingRowTitleView: UIView {
   func configure(icon: UIImage?, iconTintColor: UIColor? = nil, title: String?, subtitle: String?, titleColor: UIColor? = nil) {
     iconView.image = icon
     iconView.isHidden = icon == nil
+    // 行图标是装饰, 标题已表达含义, 不让 VoiceOver 单独朗读。
+    iconView.isAccessibilityElement = false
     iconView.tintColor = iconTintColor ?? SettingsAppearance.ink
     titleLabel.text = title
     titleLabel.textColor = titleColor ?? SettingsAppearance.ink

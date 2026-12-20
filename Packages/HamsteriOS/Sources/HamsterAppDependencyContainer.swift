@@ -483,7 +483,19 @@ extension HamsterAppDependencyContainer: SubViewControllerFactory {
     PhrasesHubViewController(settingsViewModel: settingsViewModel)
   }
 
+  func makePersonalDictionaryViewController() -> PersonalDictionaryViewController {
+    PersonalDictionaryViewController()
+  }
+
+  func makeClipboardHistoryViewController() -> ClipboardHistoryViewController {
+    ClipboardHistoryViewController()
+  }
+
   func makeBackupHubViewController() -> BackupHubViewController {
     BackupHubViewController(settingsViewModel: settingsViewModel)
+  }
+
+  func makeVoiceSettingsViewController() -> VoiceSettingsViewController {
+    VoiceSettingsViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
   }
 }

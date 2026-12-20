@@ -385,6 +385,58 @@ public extension UserDefaults {
     Logger.statistics.info("clipboard sync server migrated from BWG to LAN defaults")
   }
 
+  // MARK: - 智能输入 (栖字上下文学习, step7 rig 过门)
+
+  /// 智能候选排序 (默认关, 真机验收后定默认): 门控上下文学习
+  /// (ContextFreqStore) + 全局有界重排总开关。关 = 停学停排,
+  /// 已学数据保留; 纯本地, 不进同步/备份导出。
+  public var smartCandidateRankingEnabled: Bool {
+    get { bool(forKey: Self.smartCandidateRankingEnabledKey) }
+    set { set(newValue, forKey: Self.smartCandidateRankingEnabledKey) }
+  }
+
+  /// 下文联想 (默认开, 与既有联想词行为一致): 上屏后在候选栏
+  /// 给下一段联想 (内置/学到的联想对子 + 上下文续接预测)。
+  /// 与智能候选排序独立; 关 = 上屏后候选栏保持清空。
+  public var associationSuggestionsEnabled: Bool {
+    get {
+      if object(forKey: Self.associationSuggestionsEnabledKey) != nil {
+        return bool(forKey: Self.associationSuggestionsEnabledKey)
+      }
+      return true
+    }
+    set { set(newValue, forKey: Self.associationSuggestionsEnabledKey) }
+  }
+
+  /// 智能纠错 (默认开): 组字中长按候选出现「整句备选」列表
+  /// (引擎前 2-10 名整句候选), 点选替换当前组字; 绝不自动
+  /// 改已上屏文字。关 = 长按菜单不显示备选区, 候选本身不变。
+  public var smartCorrectionEnabled: Bool {
+    get {
+      if object(forKey: Self.smartCorrectionEnabledKey) != nil {
+        return bool(forKey: Self.smartCorrectionEnabledKey)
+      }
+      return true
+    }
+    set { set(newValue, forKey: Self.smartCorrectionEnabledKey) }
+  }
+
+  /// Emoji 联想 (默认关): 组字时首选含关键词 (开心/谢谢/猫…)
+  /// 则在候选末尾追加对应 emoji, 点选上屏「首选 + emoji」。
+  /// 只追加不重排, 不影响候选顺序。
+  public var emojiAssociationEnabled: Bool {
+    get { bool(forKey: Self.emojiAssociationEnabledKey) }
+    set { set(newValue, forKey: Self.emojiAssociationEnabledKey) }
+  }
+
+  /// 上下文学习数据清空代次: 主 App 点「清空学习数据」时 +1,
+  /// 键盘进程的 ContextFreqStore 发现代次变化就丢弃内存副本,
+  /// 防止旧副本把已清数据重新写回文件。
+  public var contextFreqClearEpoch: Int {
+    get { integer(forKey: Self.contextFreqClearEpochKey) }
+    set { set(newValue, forKey: Self.contextFreqClearEpochKey) }
+  }
+
   /// 是否启用剪贴板同步 (默认关闭)
   var clipboardSyncEnabled: Bool {
     get { bool(forKey: Self.clipboardSyncEnabledKey) }
@@ -634,6 +686,118 @@ public extension UserDefaults {
   /// (code, text) 是否已置顶。
   public func isCandidatePinned(code: String, text: String) -> Bool {
     pinnedCandidates.contains { $0.code == code && $0.text == text }
+  }
+
+  // MARK: - 降权/删除候选 (栖字个人词库)
+
+  /// 显示层抑制方式: demoted = 沉到候选末尾 (降权),
+  /// hidden = 不出现在候选里 (删除; 唯一候选时仍保留, 免得无词可选)。
+  /// custom_phrase 覆盖层做不到降权 (initial_quality 99, 写任何
+  /// 权重都只会更靠前), 所以降权/删除走显示层, 与置顶同层、
+  /// 同样只按 (原始输入码, 词) 精确匹配, 不动 userdb 学习分。
+  public enum SuppressionMode: String, Codable, Equatable {
+    case demoted
+    case hidden
+  }
+
+  /// 一条抑制记录: code 是原始输入键 (九宫格数字串 / 全键盘字母串)。
+  public struct SuppressedCandidate: Codable, Equatable {
+    public var code: String
+    public var text: String
+    public var mode: SuppressionMode
+  }
+
+  /// 抑制列表, 最多保留 200 条 (最近操作在前)。
+  public var suppressedCandidates: [SuppressedCandidate] {
+    get {
+      if let data = data(forKey: Self.suppressedCandidatesKey),
+         let array = try? JSONDecoder().decode([SuppressedCandidate].self, from: data) {
+        return array
+      }
+      return []
+    }
+    set {
+      if let data = try? JSONEncoder().encode(Array(newValue.prefix(Self.suppressedCandidatesMaxCount))) {
+        set(data, forKey: Self.suppressedCandidatesKey)
+      }
+    }
+  }
+
+  /// 抑制 (code, text): 已在列表里的更新方式并移到最前。
+  public func suppressCandidate(code: String, text: String, mode: SuppressionMode) {
+    guard !code.isEmpty, !text.isEmpty else { return }
+    var list = suppressedCandidates.filter { !($0.code == code && $0.text == text) }
+    list.insert(SuppressedCandidate(code: code, text: text, mode: mode), at: 0)
+    suppressedCandidates = list
+  }
+
+  /// 取消抑制 (code, text)。
+  public func unsuppressCandidate(code: String, text: String) {
+    suppressedCandidates = suppressedCandidates.filter { !($0.code == code && $0.text == text) }
+  }
+
+  /// (code, text) 的抑制方式, 无抑制时 nil。
+  public func suppressionMode(code: String, text: String) -> SuppressionMode? {
+    suppressedCandidates.first { $0.code == code && $0.text == text }?.mode
+  }
+
+  // MARK: - 待 forget 队列 (栖字个人词库删除)
+
+  /// 一条待清学习记录: 主 App 删除记忆词时排队, 键盘扩展下次
+  /// 启动时用 delete_candidate 通道处理 (主 App 不能动 App Group
+  /// 的 userdb, 见 PersonalDictionaryStore 文件头)。
+  /// attempts 是键盘侧已尝试次数, 找不到候选满 3 次就放弃出队
+  /// (显示层隐藏仍在, 词不会再出现)。
+  public struct PendingForgetCandidate: Codable, Equatable {
+    public var code: String
+    public var text: String
+    public var attempts: Int
+  }
+
+  /// 待 forget 队列, 最多保留 100 条。
+  public var pendingForgetCandidates: [PendingForgetCandidate] {
+    get {
+      if let data = data(forKey: Self.pendingForgetCandidatesKey),
+         let array = try? JSONDecoder().decode([PendingForgetCandidate].self, from: data) {
+        return array
+      }
+      return []
+    }
+    set {
+      if let data = try? JSONEncoder().encode(Array(newValue.prefix(Self.pendingForgetCandidatesMaxCount))) {
+        set(data, forKey: Self.pendingForgetCandidatesKey)
+      }
+    }
+  }
+
+  public func enqueuePendingForget(code: String, text: String) {
+    guard !code.isEmpty, !text.isEmpty else { return }
+    var list = pendingForgetCandidates.filter { !($0.code == code && $0.text == text) }
+    list.append(PendingForgetCandidate(code: code, text: text, attempts: 0))
+    pendingForgetCandidates = list
+  }
+
+  public func dequeuePendingForget(code: String, text: String) {
+    pendingForgetCandidates = pendingForgetCandidates.filter { !($0.code == code && $0.text == text) }
+  }
+
+  /// 个人词库覆盖层元数据 (置顶/提升/手动词的来源与原权重)。
+  /// 存共享 UserDefaults 而不是 App Group 文件: 部署时沙盒 ->
+  /// App Group 是镜像同步, 只存在于 App Group 的文件会被当陈旧
+  /// 文件删掉 (custom_phrase.txt 靠部署前预拷贝才幸免)。
+  public var personalWordOverlays: [PersonalWordOverlay] {
+    get {
+      if let data = data(forKey: Self.personalWordOverlaysKey),
+         let array = try? JSONDecoder().decode([PersonalWordOverlay].self, from: data) {
+        return array
+      }
+      return []
+    }
+    set {
+      if let data = try? JSONEncoder().encode(Array(newValue.prefix(Self.personalWordOverlaysMaxCount))) {
+        set(data, forKey: Self.personalWordOverlaysKey)
+      }
+    }
   }
 
   // MARK: - 联想词学习对子 (第 15 轮第 2 项 a)
@@ -1208,6 +1372,11 @@ extension UserDefaults {
 
   // MARK: - 剪贴板同步 (ClipboardSync)
 
+  private static let smartCandidateRankingEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.smartCandidateRankingEnabled"
+  private static let associationSuggestionsEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.associationSuggestionsEnabled"
+  private static let smartCorrectionEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.smartCorrectionEnabled"
+  private static let emojiAssociationEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.emojiAssociationEnabled"
+  private static let contextFreqClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.contextFreqClearEpoch"
   private static let clipboardSyncEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncEnabled"
   private static let clipboardSyncServerURLKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncServerURL"
   private static let clipboardSyncUsernameKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncUsername"
@@ -1226,6 +1395,12 @@ extension UserDefaults {
   private static let tempImageFoldedChangeCountKey = "com.ihsiao.apps.Hamster.UserDefault.keys.tempImageFoldedChangeCount"
   private static let pinnedCandidatesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.pinnedCandidates"
   private static let pinnedCandidatesMaxCount = 50
+  private static let suppressedCandidatesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.suppressedCandidates"
+  private static let suppressedCandidatesMaxCount = 200
+  private static let pendingForgetCandidatesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.pendingForgetCandidates"
+  private static let pendingForgetCandidatesMaxCount = 100
+  private static let personalWordOverlaysKey = "com.ihsiao.apps.Hamster.UserDefault.keys.personalWordOverlays"
+  private static let personalWordOverlaysMaxCount = 500
   private static let learnedAssociationsKey = "com.ihsiao.apps.Hamster.UserDefault.keys.learnedAssociations"
   private static let learnedAssociationsMaxCount = 50
   private static let ignoredEnglishWordsKey = "com.ihsiao.apps.Hamster.UserDefault.keys.ignoredEnglishWords"

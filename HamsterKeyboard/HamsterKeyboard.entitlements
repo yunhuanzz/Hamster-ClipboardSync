@@ -6,5 +6,9 @@
 	<array>
 		<string>group.com.SideStore.SideStore.FXSHN6DRCU</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>group.com.SideStore.SideStore.FXSHN6DRCU</string>
+	</array>
 </dict>
 </plist>

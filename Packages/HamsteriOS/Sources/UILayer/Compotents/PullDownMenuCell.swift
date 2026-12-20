@@ -30,6 +30,7 @@ public class PullDownMenuCell: NibLessTableViewCell {
     let valueButton = UIButton(type: .custom)
     valueButton.setTitleColor(SettingsAppearance.ink4, for: .normal)
     valueButton.titleLabel?.font = SettingsAppearance.rowSecondaryFont
+    valueButton.titleLabel?.adjustsFontForContentSizeCategory = true
     valueButton.contentHorizontalAlignment = .trailing
     valueButton.translatesAutoresizingMaskIntoConstraints = false
     valueButton.tintColor = SettingsAppearance.ink4
@@ -83,6 +84,11 @@ public class PullDownMenuCell: NibLessTableViewCell {
         subtitle: item.secondaryText)
     }
     valueButton.setTitle(state.settingItemModel?.textValue?(), for: .normal)
+    // VoiceOver 把设置名与当前值一起报 (按钮标题只有值)。
+    if let item = state.settingItemModel {
+      valueButton.accessibilityLabel = item.text
+      valueButton.accessibilityValue = item.textValue?()
+    }
     if let actions = state.settingItemModel?.pullDownMenuActionsBuilder?() {
       valueButton.menu = UIMenu(title: "", children: actions)
       valueButton.showsMenuAsPrimaryAction = true

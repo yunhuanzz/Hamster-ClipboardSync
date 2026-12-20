@@ -1,0 +1,310 @@
+//
+//  ContextFreqStore.swift
+//
+//  栖字门控上下文学习 (step7 rig 过门: 813 例重复打 1 次后失败
+//  30 -> 18, broke 0; 万象整栈不过门不换, 留雾凇)。机制与 rig
+//  原型 context_proto.py 一致:
+//
+//  - 接续计数 counts[(前2字, 后2字)] 沿上屏文本滑动;
+//  - 四闸: ①选中时已是 #1 不计数 (误上屏不自我强化);
+//    ②删词 (长按忘掉) 负计数; ③上屏后退格撤销上次学习事件;
+//    ④每上下文最多 10 个续接 (manual 豁免);
+//  - 重排在 RimeContext.applyContextRerank: 前 10 候选内全局
+//    有界重排 (不用万象的同字数分组——那会挡住「分别什么时候」,
+//    首选 7 字 vs 目标 6 字), score = Σ log1p(count), 负计数
+//    按 -0.5*log1p 扣分。不生成新候选, top10 外救不了。
+//
+//  存储: App Group 容器根目录 context-freq.json (不在
+//  InputSchema/SharedSupport/Rime 镜像同步目录内, 部署不会把
+//  它当陈旧文件删掉)。本地 only: 不进同步、不进备份导出
+//  (备份只拷 InputSchema 目录), 设置里一键清空。总量 <= 50k
+//  对 LRU 淘汰, 月衰减减半 (加载时懒执行)。
+//
+//  开关语义: 智能候选排序默认关; 关 = 停学停排 (钩子在
+//  RimeContext 里先查开关), 数据保留。清空走 clearAll():
+//  删文件 + UserDefaults 代次 +1, 键盘进程发现代次变化就
+//  丢弃内存副本, 防止旧副本把已清数据写回。
+//
+
+import Foundation
+import HamsterKit
+
+/// 上下文接续计数存储 (纯逻辑 + JSON 落盘, 不碰 UIKit/RIME)。
+public final class ContextFreqStore {
+  public static let shared = ContextFreqStore()
+
+  /// 每上下文续接上限 (闸④, manual 豁免)。
+  static let maxContinuationsPerContext = 10
+  /// 总对数上限, 超出按 lastUsed LRU 淘汰 (manual 最后淘汰)。
+  static let maxTotalPairs = 50_000
+  /// 衰减周期: 每满 30 天计数减半。
+  static let decayInterval: TimeInterval = 30 * 24 * 3600
+
+  struct Entry: Codable {
+    var count: Double
+    var manual: Bool
+    var lastUsed: TimeInterval
+  }
+
+  private struct FileFormat: Codable {
+    var version: Int
+    var lastDecay: TimeInterval
+    var entries: [String: [String: Entry]]
+  }
+
+  private let lock = NSLock()
+  private let saveQueue = DispatchQueue(label: "qizi.context-freq.save", qos: .utility)
+  private var entries: [String: [String: Entry]] = [:]
+  private var lastDecay: TimeInterval = 0
+  private var loaded = false
+  private var loadedEpoch = -1
+  /// 最近一次学习事件记下的对子 (闸③退格撤销只认这一次)。
+  private var lastLearnedPairs: [(String, String)] = []
+
+  /// App Group 容器根目录下的文件 (见文件头: 避开镜像同步目录)。
+  static var fileURL: URL? {
+    FileManager.default
+      .containerURL(forSecurityApplicationGroupIdentifier: HamsterConstants.appGroupName)?
+      .appendingPathComponent("context-freq.json")
+  }
+
+  public init() {}
+
+  // MARK: - 对子切分 (与 rig 原型 pairs() 一致)
+
+  /// 沿文本滑动的 (前2字, 后2字) 对子: >=4 字逐字滑动,
+  /// 3 字一对 (前2, 后1), <3 字无对子。
+  static func pairs(in text: String) -> [(String, String)] {
+    let chars = Array(text)
+    if chars.count >= 4 {
+      return (0 ... chars.count - 4).map {
+        (String(chars[$0 ..< $0 + 2]), String(chars[$0 + 2 ..< $0 + 4]))
+      }
+    }
+    if chars.count == 3 {
+      return [(String(chars[0 ..< 2]), String(chars[2 ..< 3]))]
+    }
+    return []
+  }
+
+  // MARK: - 学习 / 负计数 / 撤销
+
+  /// 记一次上屏学习。rank 是选中时的显示名次 (1-based):
+  /// 闸① rank == 1 不计数 (只把上次事件清空, 退格撤销不会
+  /// 误撤更早的事件)。previousText 是上一段上屏文字, 跨段
+  /// 对子 (其尾2字 -> 本段头2字) 一并记。返回记下的对子数。
+  @discardableResult
+  public func learn(commitText: String, rank: Int, previousText: String?, manual: Bool = false) -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    ensureLoadedLocked()
+    guard rank > 1 else {
+      lastLearnedPairs = []
+      return 0
+    }
+    var keys = Self.pairs(in: commitText)
+    if let previousText, previousText.count >= 2, commitText.count >= 2 {
+      keys.insert((String(previousText.suffix(2)), String(commitText.prefix(2))), at: 0)
+    }
+    let now = Date().timeIntervalSince1970
+    var recorded: [(String, String)] = []
+    for (prev, next) in keys {
+      // 闸④: 非 manual 新续接超过每上下文上限就跳过这一对。
+      if entries[prev]?[next] == nil, !manual {
+        let continuations = entries[prev]?.values.filter { $0.count > 0 }.count ?? 0
+        if continuations >= Self.maxContinuationsPerContext { continue }
+      }
+      var entry = entries[prev]?[next] ?? Entry(count: 0, manual: manual, lastUsed: now)
+      entry.count += 1
+      entry.manual = entry.manual || manual
+      entry.lastUsed = now
+      entries[prev, default: [:]][next] = entry
+      recorded.append((prev, next))
+    }
+    lastLearnedPairs = recorded
+    if !recorded.isEmpty {
+      evictIfNeededLocked()
+      saveLocked()
+    }
+    return recorded.count
+  }
+
+  /// 闸②: 删词负计数 (长按忘掉成功后调用)。
+  public func delete(text: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    ensureLoadedLocked()
+    let now = Date().timeIntervalSince1970
+    var changed = false
+    for (prev, next) in Self.pairs(in: text) {
+      var entry = entries[prev]?[next] ?? Entry(count: 0, manual: false, lastUsed: now)
+      entry.count -= 1
+      entry.lastUsed = now
+      entries[prev, default: [:]][next] = entry
+      changed = true
+    }
+    if changed { saveLocked() }
+  }
+
+  /// 闸③: 撤销最近一次学习事件 (上屏后退格删掉刚上屏的词)。
+  public func undoLast() {
+    lock.lock()
+    defer { lock.unlock() }
+    ensureLoadedLocked()
+    guard !lastLearnedPairs.isEmpty else { return }
+    let now = Date().timeIntervalSince1970
+    for (prev, next) in lastLearnedPairs {
+      guard var entry = entries[prev]?[next] else { continue }
+      entry.count -= 1
+      entry.lastUsed = now
+      entries[prev]?[next] = entry
+    }
+    lastLearnedPairs = []
+    saveLocked()
+  }
+
+  // MARK: - 打分 / 预测
+
+  /// 候选的上下文分: 候选内部对子 + (已上屏前缀尾2字 ->
+  /// 候选头2字) 跨段对子, Σ log1p(正计数) - 0.5*log1p(负计数)。
+  public func score(candidate: String, prefix: String) -> Double {
+    lock.lock()
+    defer { lock.unlock() }
+    ensureLoadedLocked()
+    var keys = Self.pairs(in: candidate)
+    if prefix.count >= 2, candidate.count >= 2 {
+      keys.insert((String(prefix.suffix(2)), String(candidate.prefix(2))), at: 0)
+    }
+    var total = 0.0
+    for (prev, next) in keys {
+      guard let count = entries[prev]?[next]?.count else { continue }
+      if count > 0 {
+        total += log1p(count)
+      } else if count < 0 {
+        total -= 0.5 * log1p(-count)
+      }
+    }
+    return total
+  }
+
+  /// 下文联想预测: 给定刚上屏文字, 按其尾2字查续接, 计数
+  /// 降序返回最多 limit 条 (只给正计数)。
+  public func predictions(after committedText: String, limit: Int = 3) -> [String] {
+    lock.lock()
+    defer { lock.unlock() }
+    ensureLoadedLocked()
+    guard committedText.count >= 2 else { return [] }
+    let context = String(committedText.suffix(2))
+    guard let continuations = entries[context] else { return [] }
+    return continuations
+      .filter { $0.value.count > 0 }
+      .sorted { $0.value.count > $1.value.count }
+      .prefix(limit)
+      .map { $0.key }
+  }
+
+  /// 已学对子总数 (设置页「清空学习数据」行显示)。
+  public var pairCount: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    ensureLoadedLocked()
+    return entries.values.reduce(0) { $0 + $1.count }
+  }
+
+  /// 一键清空: 内存 + 文件 + 代次 +1 (通知另一进程丢弃副本)。
+  public func clearAll() {
+    lock.lock()
+    entries = [:]
+    lastLearnedPairs = []
+    lastDecay = Date().timeIntervalSince1970
+    loaded = true
+    UserDefaults.hamster.contextFreqClearEpoch += 1
+    loadedEpoch = UserDefaults.hamster.contextFreqClearEpoch
+    lock.unlock()
+    saveQueue.async {
+      if let url = Self.fileURL {
+        try? FileManager.default.removeItem(at: url)
+      }
+    }
+  }
+
+  // MARK: - 加载 / 衰减 / 淘汰 / 落盘
+
+  private func ensureLoadedLocked() {
+    let epoch = UserDefaults.hamster.contextFreqClearEpoch
+    if loaded, epoch == loadedEpoch { return }
+    // 代次变化 = 另一进程清空过: 丢弃内存副本, 从空开始
+    // (文件已被对方删除; 即使还在, 也不许读回来)。
+    if loaded, epoch != loadedEpoch {
+      entries = [:]
+      lastLearnedPairs = []
+      lastDecay = Date().timeIntervalSince1970
+      loadedEpoch = epoch
+      return
+    }
+    loaded = true
+    loadedEpoch = epoch
+    guard let url = Self.fileURL,
+          let data = try? Data(contentsOf: url),
+          let file = try? JSONDecoder().decode(FileFormat.self, from: data) else {
+      lastDecay = Date().timeIntervalSince1970
+      return
+    }
+    entries = file.entries
+    lastDecay = file.lastDecay
+    applyDecayLocked()
+  }
+
+  /// 月衰减懒执行: 每满一个周期计数减半, 衰减到近乎 0 的
+  /// 对子删掉 (负计数同理向 0 收)。
+  private func applyDecayLocked() {
+    let now = Date().timeIntervalSince1970
+    guard lastDecay > 0, now - lastDecay >= Self.decayInterval else { return }
+    let periods = Int((now - lastDecay) / Self.decayInterval)
+    let factor = pow(0.5, Double(periods))
+    for (prev, continuations) in entries {
+      var kept: [String: Entry] = [:]
+      for (next, var entry) in continuations {
+        entry.count *= factor
+        if abs(entry.count) >= 0.05 {
+          kept[next] = entry
+        }
+      }
+      entries[prev] = kept.isEmpty ? nil : kept
+    }
+    lastDecay += Double(periods) * Self.decayInterval
+    saveLocked()
+  }
+
+  private func evictIfNeededLocked() {
+    var total = entries.values.reduce(0) { $0 + $1.count }
+    guard total > Self.maxTotalPairs else { return }
+    // LRU: lastUsed 最旧先淘汰, manual 排在最后淘汰。
+    var flat: [(prev: String, next: String, manual: Bool, lastUsed: TimeInterval)] = []
+    for (prev, continuations) in entries {
+      for (next, entry) in continuations {
+        flat.append((prev, next, entry.manual, entry.lastUsed))
+      }
+    }
+    flat.sort {
+      if $0.manual != $1.manual { return !$0.manual }
+      return $0.lastUsed < $1.lastUsed
+    }
+    for item in flat {
+      if total <= Self.maxTotalPairs { break }
+      entries[item.prev]?[item.next] = nil
+      if entries[item.prev]?.isEmpty == true { entries[item.prev] = nil }
+      total -= 1
+    }
+  }
+
+  /// 异步原子落盘 (键盘进程不能卡在写文件上)。
+  private func saveLocked() {
+    let file = FileFormat(version: 1, lastDecay: lastDecay, entries: entries)
+    saveQueue.async {
+      guard let url = Self.fileURL,
+            let data = try? JSONEncoder().encode(file) else { return }
+      try? data.write(to: url, options: .atomic)
+    }
+  }
+}

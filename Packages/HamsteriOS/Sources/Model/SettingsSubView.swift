@@ -42,8 +42,14 @@ public enum SettingsSubView: String {
   /// 我的词组页面
   case customPhrases
 
-  /// 词库与常用语枢纽页 (我的词组 + 常用语)
+  /// 词库与常用语枢纽页 (个人词库 + 我的词组 + 常用语 + 剪贴板历史)
   case phrases
+
+  /// 个人词库页面 (记忆词管理)
+  case personalDictionary
+
+  /// 剪贴板历史页面
+  case clipboardHistory
 
   /// 布局和显示页面 (候选栏外观、拼音显示位置、键盘配色等)
   case layoutDisplay
@@ -56,6 +62,9 @@ public enum SettingsSubView: String {
 
   /// 备份与同步枢纽页 (软件备份/iCloud/Wi-Fi上传/文件管理/RIME)
   case backupHub
+
+  /// 语音输入页面 (长按空格听写: 引擎/权限/豆包 Key/长按时长)
+  case voiceInput
 
   /// 关于页面
   case about
