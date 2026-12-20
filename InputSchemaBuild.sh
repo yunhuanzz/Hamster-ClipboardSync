@@ -307,26 +307,67 @@ default_custom = ["patch:", "  schema_list:"] + [f"    - schema: {s}" for s in s
 print(f"prebuilt custom.yaml written, schemas: {schemas}")
 PYEOF
 
+# build-101 在本段失败且日志不足以定位 (deployer 找不到 /
+# deployer 非零退出 / 产物位置不对三种都长一个样)。下面每步
+# 都打标记: deployer 在 .deps 任意层级找, 非零退出不直接
+# set -e 死掉 (某个附带方案编失败时 rime_ice/t9 可能已编好),
+# 先验产物再决定成败; 产物顶层与 build/ 两处都认 (两个历史
+# 写法, 运行时 installPrebuiltUserData 查顶层 prism, 缺顶层
+# 就从 build/ 补拷); 真缺产物时打印完整清单再失败。
+echo "== prebuilt: locating rime_deployer under $WORK/.deps"
 rime_deployer=""
 for _candidate in "$WORK/.deps/bin/rime_deployer" "$WORK/.deps/dist/bin/rime_deployer"; do
-  if [[ -x "$_candidate" ]]; then
+  if [[ -f "$_candidate" ]]; then
     rime_deployer="$_candidate"
     break
   fi
 done
 if [[ -z "$rime_deployer" ]]; then
-  echo "ERROR: rime_deployer not found under .deps, cannot prebuild user data" >&2
+  rime_deployer="$(find "$WORK/.deps" -name rime_deployer -type f 2>/dev/null | head -1)"
+fi
+if [[ -z "$rime_deployer" ]]; then
+  echo "ERROR: rime_deployer not found anywhere under .deps, cannot prebuild user data" >&2
+  ls -la "$WORK/.deps" "$WORK/.deps/bin" "$WORK/.deps/dist/bin" >&2 || true
   exit 1
 fi
-DYLD_FALLBACK_LIBRARY_PATH="$WORK/.deps/lib:$WORK/.deps/dist/lib:$DYLD_FALLBACK_LIBRARY_PATH" \
-  "$rime_deployer" --build "$prebuilt_user" "$DST_PATH"
+chmod +x "$rime_deployer" || true
+echo "== prebuilt: rime_deployer = $rime_deployer"
+file "$rime_deployer" || true
+if command -v otool > /dev/null 2>&1; then
+  otool -L "$rime_deployer" || true
+fi
+_deployer_lib="$(dirname "$rime_deployer")/../lib"
+echo "== prebuilt: running rime_deployer --build $prebuilt_user $DST_PATH"
+_deployer_status=0
+DYLD_LIBRARY_PATH="$WORK/.deps/lib:$WORK/.deps/dist/lib:$_deployer_lib:${DYLD_LIBRARY_PATH:-}" \
+DYLD_FALLBACK_LIBRARY_PATH="$WORK/.deps/lib:$WORK/.deps/dist/lib:$_deployer_lib:${DYLD_FALLBACK_LIBRARY_PATH:-}" \
+  "$rime_deployer" --build "$prebuilt_user" "$DST_PATH" || _deployer_status=$?
+echo "== prebuilt: rime_deployer exit status = $_deployer_status"
+for _bin in rime_ice.prism.bin t9.prism.bin rime_ice.table.bin t9.table.bin; do
+  if [[ ! -f "$prebuilt_user/$_bin" && -f "$prebuilt_user/build/$_bin" ]]; then
+    echo "== prebuilt: $_bin only in build/, copying to top level"
+    cp "$prebuilt_user/build/$_bin" "$prebuilt_user/$_bin"
+  fi
+done
+_missing=""
 for _required in rime_ice.prism.bin t9.prism.bin rime_ice.table.bin t9.table.bin \
     build/rime_ice.schema.yaml build/t9.schema.yaml; do
   if [[ ! -f "$prebuilt_user/$_required" ]]; then
-    echo "ERROR: prebuilt user data missing $_required" >&2
-    exit 1
+    _missing="$_missing $_required"
   fi
 done
+if [[ -n "$_missing" ]]; then
+  echo "ERROR: prebuilt user data missing:$_missing (rime_deployer exit status $_deployer_status)" >&2
+  echo "--- $prebuilt_user:" >&2
+  ls -la "$prebuilt_user" >&2 || true
+  echo "--- $prebuilt_user/build:" >&2
+  ls -la "$prebuilt_user/build" >&2 || true
+  exit 1
+fi
+if [[ "$_deployer_status" != "0" ]]; then
+  echo "WARNING: rime_deployer exited $_deployer_status but rime_ice/t9 artifacts are complete, continuing" >&2
+fi
+echo "== prebuilt: rime_ice/t9 artifacts verified"
 # installation.yaml/user.yaml 是 deployer 在 CI 机器上生成的
 # (installation_id 等), 不能随包发给所有用户, 运行时引擎会
 # 在本机重新生成。
@@ -335,5 +376,12 @@ rm -f "$prebuilt_user/installation.yaml" "$prebuilt_user/user.yaml"
   cd "$prebuilt_user"
   zip -r PrebuiltUserData.zip . -x '*/LOCK' '.git/*' > /dev/null
 )
+if [[ ! -s "$prebuilt_user/PrebuiltUserData.zip" ]]; then
+  echo "ERROR: PrebuiltUserData.zip was not produced in $prebuilt_user" >&2
+  ls -la "$prebuilt_user" >&2 || true
+  exit 1
+fi
+zip -T "$prebuilt_user/PrebuiltUserData.zip" > /dev/null
 cp "$prebuilt_user/PrebuiltUserData.zip" "$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/"
+echo "== prebuilt: PrebuiltUserData.zip produced"
 ls -lh "$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/PrebuiltUserData.zip"
