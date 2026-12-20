@@ -218,12 +218,37 @@ fi
 # App Group, 键盘立刻可用, 不再现场编译。包缺失/损坏时
 # 运行时回退后台部署 (SettingsViewModel.prepareFirstLaunch)。
 #
+# 本段可选但大声 (build-101/102 本段失败堵住整包, 且 CI
+# 日志拿不到、只看得到 exit code): 整段输出捕获到
+# $OUTPUT/prebuilt.log, 失败时把末尾 ~30 行转义后发
+# ::warning:: + ::error title=prebuilt:: annotation 到
+# run 页面, 然后放一个占位空 zip 继续出包 (exit 0)。
+# 占位必须存在: pbxproj 的 Copy Rime SharedSupport phase
+# 引用 Resources/SharedSupport/PrebuiltUserData.zip,
+# 文件缺失 xcodebuild 直接失败。运行时
+# installPrebuiltUserData 对空 zip 解压无 prism 返回
+# false, 回退后台部署, 不阻断 UI。
+#
 # 补丁文件 (rime_ice.custom.yaml / t9.custom.yaml) 必须与运行时
 # deployment() 打出来的一致, 否则 librime checksum 对不上、
 # 首次手动部署会重编 (不致命但失去预部署意义)。补丁行直接从
 # Swift 源码抽取 (LanguageModel / SupplementalDictionary /
 # T9SyllableInitials 的字面量数组 + marker), 条数断言防漂移:
 # Swift 侧改了条数这里立刻失败, 提醒同步核对。
+prebuilt_user="$OUTPUT/prebuilt-user"
+prebuilt_log="$OUTPUT/prebuilt.log"
+prebuilt_zip_dst="$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/PrebuiltUserData.zip"
+mkdir -p "$OUTPUT" "$(dirname "$prebuilt_zip_dst")"
+# 先删旧包: 本段失败时不能把上次的陈旧 zip 当成本次产物出厂,
+# 失败分支会放占位空 zip。
+rm -f "$prebuilt_zip_dst"
+# 整段跑在子 shell 里捕获输出。不能用 if/|| 条件上下文跑:
+# 那样 errexit 在整个子 shell 内被抑制 (即使里面 set -e),
+# 中途失败会继续往下跑、假装成功。set +e 后普通调用 +
+# 手动取 $? 才能让子 shell 内的 set -e 真正生效 (已实测)。
+set +e
+(
+set -e
 prebuilt_user="$OUTPUT/prebuilt-user"
 rm -rf "$prebuilt_user"
 mkdir -p "$prebuilt_user"
@@ -385,3 +410,33 @@ zip -T "$prebuilt_user/PrebuiltUserData.zip" > /dev/null
 cp "$prebuilt_user/PrebuiltUserData.zip" "$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/"
 echo "== prebuilt: PrebuiltUserData.zip produced"
 ls -lh "$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/PrebuiltUserData.zip"
+) >"$prebuilt_log" 2>&1
+prebuilt_status=$?
+set -e
+if [[ "$prebuilt_status" == "0" && ! -s "$prebuilt_zip_dst" ]]; then
+  echo "ERROR: prebuilt segment exited 0 but $prebuilt_zip_dst is missing/empty" >>"$prebuilt_log"
+  prebuilt_status=1
+fi
+# 成功失败都把捕获的日志打回 CI 日志, 不丢诊断信息。
+cat "$prebuilt_log"
+if [[ "$prebuilt_status" != "0" ]]; then
+  # annotation 转义: % -> %25, 控制字符 (含 \r/ESC) 删掉,
+  # 换行 -> %0A。末尾 30 行且总长封顶, 免得 annotation 被截断
+  # 时丢掉最关键的尾部。
+  _prebuilt_tail="$(tail -n 30 "$prebuilt_log" | tail -c 4000 | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/%/%25/g' | awk 'BEGIN { ORS = "" } { print $0 "%0A" }')" || _prebuilt_tail="(prebuilt log unreadable)"
+  echo "::warning title=prebuilt::PrebuiltUserData.zip failed (exit $prebuilt_status); shipping without prebuilt user data, first launch falls back to background deployment. Placeholder empty zip placed at Resources/SharedSupport/PrebuiltUserData.zip so the Copy Rime SharedSupport phase does not fail."
+  echo "::error title=prebuilt::prebuilt segment failed (exit $prebuilt_status), last lines of prebuilt.log:%0A${_prebuilt_tail}"
+  # 删残包, 两处都放占位空 zip: Resources/ 那份供 pbxproj
+  # Copy phase, .tmp/prebuilt-user/ 那份供 workflow /
+  # ci_post_clone 的 cp 步骤 (它们也已改成可选)。
+  # 空 zip 是合法 zip (仅 EOCD 记录), 运行时解压后查不到
+  # prism 返回 false 回退后台部署。
+  rm -f "$prebuilt_user/PrebuiltUserData.zip" "$prebuilt_zip_dst"
+  mkdir -p "$prebuilt_user" "$(dirname "$prebuilt_zip_dst")"
+  for _placeholder in "$prebuilt_user/PrebuiltUserData.zip" "$prebuilt_zip_dst"; do
+    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").close()' "$_placeholder" 2>/dev/null \
+      || printf 'PK\005\006\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >"$_placeholder"
+  done
+  echo "== prebuilt: placeholder empty zip in place, continuing build without prebuilt user data"
+  ls -lh "$prebuilt_zip_dst"
+fi

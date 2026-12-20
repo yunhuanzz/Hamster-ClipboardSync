@@ -25,4 +25,6 @@ mkdir -p $OUTPUT
 bash ${CI_PRIMARY_REPOSITORY_PATH}/InputSchemaBuild.sh
 cp ${CI_PRIMARY_REPOSITORY_PATH}/.tmp/SharedSupport/SharedSupport.zip $OUTPUT
 cp ${CI_PRIMARY_REPOSITORY_PATH}/.tmp/.rime-ice/rime-ice.zip $OUTPUT
-cp ${CI_PRIMARY_REPOSITORY_PATH}/.tmp/prebuilt-user/PrebuiltUserData.zip $OUTPUT
+# 预部署可选: 失败时 InputSchemaBuild.sh 已在 $OUTPUT 放占位空 zip,
+# 这里 cp 失败不能堵住构建 (运行时回退后台部署)。
+cp ${CI_PRIMARY_REPOSITORY_PATH}/.tmp/prebuilt-user/PrebuiltUserData.zip $OUTPUT || true

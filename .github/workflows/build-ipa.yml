@@ -43,7 +43,13 @@ jobs:
           mkdir -p Resources/SharedSupport
           cp .tmp/SharedSupport/SharedSupport.zip Resources/SharedSupport/ || true
           cp .tmp/.rime-ice/rime-ice.zip Resources/SharedSupport/ || true
-          cp .tmp/prebuilt-user/PrebuiltUserData.zip Resources/SharedSupport/
+          # Prebuilt is optional-but-loud: InputSchemaBuild.sh
+          # leaves a placeholder empty zip in Resources/SharedSupport
+          # (and .tmp/prebuilt-user) when prebuilding fails, so this
+          # copy must not fail the build; runtime falls back to
+          # background deployment. ls shows real (~MB) vs placeholder (22B).
+          cp .tmp/prebuilt-user/PrebuiltUserData.zip Resources/SharedSupport/ || true
+          ls -lh Resources/SharedSupport/PrebuiltUserData.zip || true
 
       - name: Build unsigned .app
         run: |
