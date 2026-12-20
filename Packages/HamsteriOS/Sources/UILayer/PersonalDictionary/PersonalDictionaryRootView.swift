@@ -374,7 +374,7 @@ final class PersonalWordCell: UITableViewCell {
       return "\(Int(seconds / 60)) 分钟前"
     case ..<86400:
       return "\(Int(seconds / 3600)) 小时前"
-    case ..<86400 * 30:
+    case ..<2592000:
       return "\(Int(seconds / 86400)) 天前"
     default:
       let formatter = DateFormatter()
