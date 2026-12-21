@@ -46,6 +46,10 @@ class SymbolQuickStripView: NibLessView {
 
   private var symbolButtons: [UIButton] = []
 
+  /// 按压放大气泡, 与符号网格同一枚 (加到父视图符号面板上;
+  /// 快符条在面板最顶部, 气泡自动翻到按钮下方)。
+  private let pressBubble = SymbolPressBubbleView()
+
   init(style: NonStandardKeyboardStyle, actionHandler: KeyboardActionHandler, keyboardContext: KeyboardContext) {
     self.style = style
     self.actionHandler = actionHandler
@@ -73,6 +77,7 @@ class SymbolQuickStripView: NibLessView {
       button.addTarget(self, action: #selector(symbolTouchDown(_:)), for: .touchDown)
       button.addTarget(self, action: #selector(symbolTouchUp(_:)), for: .touchUpInside)
       button.addTarget(self, action: #selector(symbolTouchCancelled(_:)), for: [.touchUpOutside, .touchCancel, .touchDragExit])
+      button.addTarget(self, action: #selector(symbolTouchDragEnter(_:)), for: .touchDragEnter)
       button.widthAnchor.constraint(equalToConstant: 40).isActive = true
       button.heightAnchor.constraint(equalToConstant: 32).isActive = true
       symbolButtons.append(button)
@@ -108,19 +113,31 @@ class SymbolQuickStripView: NibLessView {
     self.style = style
     setupAppearance()
   }
+
+  override func willMove(toWindow newWindow: UIWindow?) {
+    super.willMove(toWindow: newWindow)
+    if newWindow == nil {
+      pressBubble.hide(animated: false)
+    }
+  }
 }
 
 extension SymbolQuickStripView {
-  /// 按下: 与 SymbolsView 的 shouldSelectItemAt 相同, 先发 press。
+  /// 按下: 与 SymbolsView 的 shouldSelectItemAt 相同, 先发 press,
+  /// 同时浮出放大气泡 (快符条在面板顶部, 气泡翻到按钮下方)。
   @objc private func symbolTouchDown(_ sender: UIButton) {
     sender.backgroundColor = style.pressedBackgroundColor
     let symbol = Symbol(char: Self.quickSymbols[sender.tag])
+    if let container = superview {
+      pressBubble.show(symbol: symbol.char, anchoredTo: sender, in: container)
+    }
     actionHandler.handle(.press, on: .symbol(symbol))
   }
 
   /// 松开: 与 SymbolsView 的 didSelectItemAt 相同, 未锁定时先回键盘再上屏。
   @objc private func symbolTouchUp(_ sender: UIButton) {
     sender.backgroundColor = .clear
+    pressBubble.hide(anchoredTo: sender, animated: false)
     let symbol = Symbol(char: Self.quickSymbols[sender.tag])
     if !keyboardContext.classifySymbolKeyboardLockState {
       actionHandler.handle(.release, on: .returnLastKeyboard)
@@ -130,5 +147,16 @@ extension SymbolQuickStripView {
 
   @objc private func symbolTouchCancelled(_ sender: UIButton) {
     sender.backgroundColor = .clear
+    pressBubble.hide(anchoredTo: sender)
+  }
+
+  /// 滑出又滑回按钮: 只恢复按下视觉 (底色 + 气泡),
+  /// press 已在 touchDown 发过, 不重复发。
+  @objc private func symbolTouchDragEnter(_ sender: UIButton) {
+    sender.backgroundColor = style.pressedBackgroundColor
+    if let container = superview {
+      pressBubble.show(
+        symbol: Self.quickSymbols[sender.tag], anchoredTo: sender, in: container)
+    }
   }
 }

@@ -16,6 +16,8 @@ class SymbolsView: UICollectionView {
   let viewModel: ClassifySymbolicViewModel
   var subscriptions = Set<AnyCancellable>()
   private var diffableDataSource: UICollectionViewDiffableDataSource<Int, Symbol>!
+  /// 按压放大气泡 (加到父视图符号面板上, 见 SymbolPressBubbleView)。
+  private let pressBubble = SymbolPressBubbleView()
 
   init(style: NonStandardKeyboardStyle, keyboardContext: KeyboardContext, actionHandler: KeyboardActionHandler, viewModel: ClassifySymbolicViewModel) {
     self.style = style
@@ -51,6 +53,15 @@ class SymbolsView: UICollectionView {
     fatalError("init(coder:) has not been implemented")
   }
 
+  override func willMove(toWindow newWindow: UIWindow?) {
+    super.willMove(toWindow: newWindow)
+    // 面板离场 (切回主键盘/收起键盘) 时气泡一并收掉,
+    // 它挂在父视图上, 不随本视图自动消失。
+    if newWindow == nil {
+      pressBubble.hide(animated: false)
+    }
+  }
+
   func setupAppearance() {
     // 背景透明, 由 ClassifySymbolicKeyboard 提供整块不透明底色
     // (第 10 轮第 5 条: 旧 style.backgroundColor 与键盘根底色深浅不一,
@@ -74,6 +85,7 @@ class SymbolsView: UICollectionView {
     viewModel.$currentCategory
       .receive(on: DispatchQueue.main)
       .sink { [unowned self] in
+        pressBubble.hide(animated: false)
         diffableDataSource.apply(makeSnapshot(symbols: $0.symbols), animatingDifferences: false)
         self.scrollToItem(at: IndexPath(item: 0, section: 0), at: .top, animated: false)
       }
@@ -108,6 +120,30 @@ class SymbolsView: UICollectionView {
 }
 
 extension SymbolsView: UICollectionViewDelegate {
+  /// 按下高亮即浮出放大气泡; 拖动换格时 highlight 跟着换,
+  /// 气泡换字换位不重播动画 (见 SymbolPressBubbleView.show)。
+  func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
+    guard let cell = collectionView.cellForItem(at: indexPath),
+          let container = superview else { return }
+    let item = diffableDataSource.snapshot(for: indexPath.section).items[indexPath.item]
+    pressBubble.show(symbol: item.char, anchoredTo: cell, in: container)
+  }
+
+  func collectionView(_ collectionView: UICollectionView, didUnhighlightItemAt indexPath: IndexPath) {
+    // 格子已滚出/被复用时拿不到 cell, 无条件收, 免得气泡悬空。
+    guard let cell = collectionView.cellForItem(at: indexPath) else {
+      pressBubble.hide()
+      return
+    }
+    pressBubble.hide(anchoredTo: cell)
+  }
+
+  /// 开始滚动即收气泡 (按下拖动滚动时 highlight 也会取消,
+  /// 这里兜底, 不让气泡跟着内容飘)。
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    pressBubble.hide()
+  }
+
   func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
     let item = diffableDataSource.snapshot(for: indexPath.section).items[indexPath.item]
     actionHandler.handle(.press, on: .symbol(item))
@@ -115,6 +151,8 @@ extension SymbolsView: UICollectionViewDelegate {
   }
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+    // 选中即收 (未锁定时马上回主键盘, 不留气泡残影)。
+    pressBubble.hide(animated: false)
     guard let _ = collectionView.cellForItem(at: indexPath) else { return }
     let item = diffableDataSource.snapshot(for: indexPath.section).items[indexPath.item]
     collectionView.deselectItem(at: indexPath, animated: true)
