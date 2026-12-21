@@ -115,11 +115,115 @@ final class InputStatisticsStoreTest: XCTestCase {
     let csv = InputStatisticsStore.exportCSV(events: [
       event(word: "你,好", code: "64426", rank: 1),
     ])
-    let lines = csv.split(separator: "\n").map(String.init)
-    XCTAssertEqual(lines.count, 2)
+    let lines = csv.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     XCTAssertTrue(lines[0].hasPrefix("id,timestamp,day,code,pinyin,word,rank,"))
     XCTAssertTrue(lines[1].contains("\"你,好\""))
     XCTAssertTrue(lines[1].contains(",candidate"))
+    // 第二节 flaggedCandidates 表头恒在 (无标记时只有表头)。
+    XCTAssertTrue(lines.contains("flaggedCandidates"))
+    XCTAssertTrue(lines.contains(
+      "id,timestamp,day,code,layout,previousWord,candidates,chosenWord,chosenRank,outcome,resolvedAt"))
+  }
+
+  private func flagged(
+    code: String = "64426", chosen: String? = nil, rank: Int? = nil,
+    outcome: String = "pending"
+  ) -> FlaggedCandidate {
+    FlaggedCandidate(
+      timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+      code: code, candidates: ["你好", "你号", "拟好"], layout: "9",
+      previousWord: "福建省", chosenWord: chosen, chosenRank: rank,
+      outcome: outcome,
+      resolvedAt: outcome == "pending"
+        ? nil : Date(timeIntervalSince1970: 1_700_000_060))
+  }
+
+  func testParseLinesFoldsFlagResolution() throws {
+    let snapshot = flagged()
+    let encoder = JSONEncoder()
+    struct Line: Codable {
+      var recordType: String
+      var targetId: String?
+      var at: Date?
+      var flagged: FlaggedCandidate?
+      var chosenWord: String?
+      var chosenRank: Int?
+      var cancelled: Bool?
+    }
+    let lines = try [
+      String(data: encoder.encode(Line(
+        recordType: "flag", targetId: nil, at: nil, flagged: snapshot,
+        chosenWord: nil, chosenRank: nil, cancelled: nil)), encoding: .utf8)!,
+      String(data: encoder.encode(Line(
+        recordType: "flagResolution", targetId: snapshot.id, at: Date(),
+        flagged: nil, chosenWord: "你号", chosenRank: 2, cancelled: false)),
+        encoding: .utf8)!,
+      // 孤儿定稿 (目标已被清空) 跳过, 不崩不造假行。
+      String(data: encoder.encode(Line(
+        recordType: "flagResolution", targetId: "missing", at: Date(),
+        flagged: nil, chosenWord: "x", chosenRank: 1, cancelled: false)),
+        encoding: .utf8)!,
+    ]
+    let parsed = InputStatisticsStore.parseAllLines(lines.joined(separator: "\n"))
+    XCTAssertEqual(parsed.flaggedCandidates.count, 1)
+    XCTAssertEqual(parsed.flaggedCandidates.first?.outcome, "committed")
+    XCTAssertEqual(parsed.flaggedCandidates.first?.chosenWord, "你号")
+    XCTAssertEqual(parsed.flaggedCandidates.first?.chosenRank, 2)
+    XCTAssertEqual(parsed.flaggedCandidates.first?.candidates, ["你好", "你号", "拟好"])
+    XCTAssertEqual(parsed.flaggedCandidates.first?.previousWord, "福建省")
+  }
+
+  func testParseLinesFlagCancelledAndCap() throws {
+    let encoder = JSONEncoder()
+    struct Line: Codable {
+      var recordType: String
+      var targetId: String?
+      var at: Date?
+      var flagged: FlaggedCandidate?
+      var chosenWord: String?
+      var chosenRank: Int?
+      var cancelled: Bool?
+    }
+    var lines: [String] = []
+    for index in 0..<(InputStatisticsStore.maxFlaggedCandidates + 5) {
+      let snapshot = flagged(code: "code\(index)")
+      lines.append(String(data: try encoder.encode(Line(
+        recordType: "flag", targetId: nil, at: nil, flagged: snapshot,
+        chosenWord: nil, chosenRank: nil, cancelled: nil)), encoding: .utf8)!)
+      if index == InputStatisticsStore.maxFlaggedCandidates + 4 {
+        lines.append(String(data: try encoder.encode(Line(
+          recordType: "flagResolution", targetId: snapshot.id, at: Date(),
+          flagged: nil, chosenWord: nil, chosenRank: nil, cancelled: true)),
+          encoding: .utf8)!)
+      }
+    }
+    let parsed = InputStatisticsStore.parseAllLines(lines.joined(separator: "\n"))
+    XCTAssertEqual(
+      parsed.flaggedCandidates.count, InputStatisticsStore.maxFlaggedCandidates)
+    XCTAssertEqual(parsed.flaggedCandidates.first?.code, "code5")
+    XCTAssertEqual(parsed.flaggedCandidates.last?.outcome, "cancelled")
+    XCTAssertNil(parsed.flaggedCandidates.last?.chosenWord)
+  }
+
+  func testExportFlaggedCandidatesJSONAndCSV() throws {
+    let item = flagged(chosen: "你号", rank: 2, outcome: "committed")
+    let data = try XCTUnwrap(InputStatisticsStore.exportJSON(
+      events: [], suppressedWords: [], flaggedCandidates: [item]))
+    let object = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: data) as? [String: Any])
+    XCTAssertEqual(object["flaggedCount"] as? Int, 1)
+    let flaggedList = try XCTUnwrap(object["flaggedCandidates"] as? [[String: Any]])
+    XCTAssertEqual(flaggedList.first?["code"] as? String, "64426")
+    XCTAssertEqual(flaggedList.first?["candidates"] as? [String], ["你好", "你号", "拟好"])
+    XCTAssertEqual(flaggedList.first?["chosenWord"] as? String, "你号")
+    XCTAssertEqual(flaggedList.first?["chosenRank"] as? Int, 2)
+    XCTAssertEqual(flaggedList.first?["outcome"] as? String, "committed")
+    XCTAssertEqual(flaggedList.first?["previousWord"] as? String, "福建省")
+    XCTAssertEqual(flaggedList.first?["layout"] as? String, "9")
+
+    let csv = InputStatisticsStore.exportCSV(events: [], flaggedCandidates: [item])
+    XCTAssertTrue(csv.contains("你好|你号|拟好"))
+    XCTAssertTrue(csv.contains(",你号,2,committed,"))
   }
 
   func testExportJSONContainsRankBasisAndDay() throws {
@@ -132,7 +236,7 @@ final class InputStatisticsStoreTest: XCTestCase {
       ]))
     let object = try XCTUnwrap(
       JSONSerialization.jsonObject(with: data) as? [String: Any])
-    XCTAssertEqual(object["schemaVersion"] as? Int, 1)
+    XCTAssertEqual(object["schemaVersion"] as? Int, 2)
     XCTAssertEqual(object["eventCount"] as? Int, 1)
     let events = try XCTUnwrap(object["events"] as? [[String: Any]])
     XCTAssertEqual(events.first?["word"] as? String, "你好")

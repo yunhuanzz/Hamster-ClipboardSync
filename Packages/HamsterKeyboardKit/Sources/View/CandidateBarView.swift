@@ -121,6 +121,59 @@ public class CandidateBarView: NibLessView {
     return button
   }()
 
+  /// 坏候选标记旗帜钮 (展开候选时出现, 收起时宽 0 不占
+  /// 候选区): 与展开/收起圆钮同语言 (28pt 玻璃圆), 位于
+  /// 其左侧。展开找词正是候选有问题的时候, 旗帜在这里
+  /// 最顺手; 收起态不常驻, 免得挤候选宽度。点按标记
+  /// 当前这组候选 (快照进输入统计导出), 不打断组字。
+  lazy var flagStateView: UIView = {
+    let view = UIView(frame: .zero)
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.backgroundColor = .clear
+    view.isHidden = true
+    view.accessibilityLabel = "标记这组候选有问题"
+    view.accessibilityTraits = .button
+    view.addSubview(flagCircleButton)
+
+    NSLayoutConstraint.activate([
+      flagCircleButton.widthAnchor.constraint(equalToConstant: Self.controlCircleDiameter),
+      flagCircleButton.heightAnchor.constraint(equalToConstant: Self.controlCircleDiameter),
+      flagCircleButton.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      flagCircleButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+    ])
+
+    view.addGestureRecognizer(
+      UITapGestureRecognizer(target: self, action: #selector(flagCandidatesTapped)))
+    return view
+  }()
+
+  lazy var flagCircleButton: UIButton = {
+    let button = UIButton(type: .custom)
+    button.translatesAutoresizingMaskIntoConstraints = false
+    button.backgroundColor = style.toolbarButtonBackgroundColor
+    button.tintColor = style.candidateTextColor
+    button.layer.cornerRadius = Self.controlCircleDiameter / 2
+    button.layer.cornerCurve = .continuous
+    button.clipsToBounds = true
+    let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold, scale: .default)
+    button.setImage(UIImage(systemName: "flag", withConfiguration: config), for: .normal)
+    button.isUserInteractionEnabled = false
+    if let glassView = QiziGlass.makeEffectView(cornerRadius: Self.controlCircleDiameter / 2) {
+      glassView.translatesAutoresizingMaskIntoConstraints = false
+      button.insertSubview(glassView, at: 0)
+      NSLayoutConstraint.activate([
+        glassView.topAnchor.constraint(equalTo: button.topAnchor),
+        glassView.bottomAnchor.constraint(equalTo: button.bottomAnchor),
+        glassView.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+        glassView.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+      ])
+    }
+    return button
+  }()
+
+  /// 旗帜钮容器宽约束: 展开 44 (热区), 收起 0。
+  private var flagStateWidthConstraint: NSLayoutConstraint?
+
   // MARK: - 计算属性
 
   /// 布局配置
@@ -143,7 +196,22 @@ public class CandidateBarView: NibLessView {
   func setupContentView() {
     constructViewHierarchy()
     activateViewConstraints()
+    if keyboardContext.swipePaging {
+      // 旗帜钮宽约束单独持有, 展开/收起时切 44/0。
+      let width = flagStateView.widthAnchor.constraint(equalToConstant: 0)
+      width.isActive = true
+      flagStateWidthConstraint = width
+    }
     setupAppearance()
+    // 坏候选标记第二入口: 长按拼音行 (候选栏顶部编码区)。
+    // 手势挂在候选栏本体, delegate 只放行拼音行高度带内
+    // 的触摸, 与候选长按菜单 (候选行内) / 横滑翻页 /
+    // 下滑展开互不重叠; 内嵌模式无拼音行, 永不放行。
+    let flagLongPress = UILongPressGestureRecognizer(
+      target: self, action: #selector(flagCandidatesLongPressed(_:)))
+    flagLongPress.minimumPressDuration = 0.5
+    flagLongPress.delegate = self
+    addGestureRecognizer(flagLongPress)
     // 下文联想/英文纠错展示时, 右侧展开箭头变 ✕ (点按关掉
     // 本次联想, 候选栏收起回工具栏); 引擎候选时恢复箭头。
     // 联想只有几条, 展开分页对它没有意义, ✕ 是唯一需要的动作。
@@ -151,6 +219,13 @@ public class CandidateBarView: NibLessView {
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in
         self?.refreshStateImage()
+        self?.refreshFlagButtonVisibility()
+      }
+      .store(in: &cancellables)
+    keyboardContext.$candidatesViewState
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.refreshFlagButtonVisibility()
       }
       .store(in: &cancellables)
   }
@@ -163,6 +238,7 @@ public class CandidateBarView: NibLessView {
     }
     if keyboardContext.swipePaging {
       addSubview(candidatesArea)
+      addSubview(flagStateView)
       addSubview(controlStateView)
     } else {
       addSubview(candidatesPagingArea)
@@ -192,7 +268,11 @@ public class CandidateBarView: NibLessView {
           candidatesView.topAnchor.constraint(equalTo: topAnchor),
           candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
           candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
-          candidatesView.trailingAnchor.constraint(equalTo: controlStateView.leadingAnchor),
+          candidatesView.trailingAnchor.constraint(equalTo: flagStateView.leadingAnchor),
+
+          flagStateView.trailingAnchor.constraint(equalTo: controlStateView.leadingAnchor),
+          flagStateView.topAnchor.constraint(equalTo: topAnchor),
+          flagStateView.heightAnchor.constraint(equalToConstant: controlStateHeight),
 
           controlStateView.widthAnchor.constraint(equalToConstant: Self.controlHitWidth),
           controlStateView.topAnchor.constraint(equalTo: topAnchor),
@@ -219,7 +299,11 @@ public class CandidateBarView: NibLessView {
           candidatesView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
           candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
           candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
-          candidatesView.trailingAnchor.constraint(equalTo: controlStateView.leadingAnchor),
+          candidatesView.trailingAnchor.constraint(equalTo: flagStateView.leadingAnchor),
+
+          flagStateView.trailingAnchor.constraint(equalTo: controlStateView.leadingAnchor),
+          flagStateView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
+          flagStateView.heightAnchor.constraint(equalToConstant: controlStateHeight),
 
           controlStateView.widthAnchor.constraint(equalToConstant: Self.controlHitWidth),
           controlStateView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
@@ -248,6 +332,8 @@ public class CandidateBarView: NibLessView {
     phoneticLabel.textColor = style.phoneticTextColor
     controlCircleButton.tintColor = style.candidateTextColor
     controlCircleButton.backgroundColor = style.toolbarButtonBackgroundColor
+    flagCircleButton.tintColor = style.candidateTextColor
+    flagCircleButton.backgroundColor = style.toolbarButtonBackgroundColor
 
     if keyboardContext.swipePaging {
       candidatesArea.setupStyle(style)
@@ -299,5 +385,120 @@ public class CandidateBarView: NibLessView {
     return state == .collapse
       ? UIImage(systemName: "chevron.down", withConfiguration: config)
       : UIImage(systemName: "chevron.up", withConfiguration: config)
+  }
+
+  // MARK: - 坏候选标记
+
+  /// 旗帜钮只在展开候选且引擎候选展示时出现 (联想/纠错
+  /// 态标记无意义); 收起时宽 0, 候选区恢复全宽。
+  private func refreshFlagButtonVisibility() {
+    guard keyboardContext.swipePaging else { return }
+    let visible = !keyboardContext.candidatesViewState.isCollapse()
+      && rimeContext.externalSuggestionsKind == .none
+    flagStateView.isHidden = !visible
+    flagStateWidthConstraint?.constant = visible ? Self.controlHitWidth : 0
+  }
+
+  @objc private func flagCandidatesTapped() {
+    flagCurrentCandidates()
+  }
+
+  @objc private func flagCandidatesLongPressed(_ gesture: UILongPressGestureRecognizer) {
+    guard gesture.state == .began else { return }
+    flagCurrentCandidates()
+  }
+
+  /// 标记当前这组候选: 成功才震动 + toast, 无候选/外部
+  /// 建议时静默无操作 (不假装标记成功)。组字不中断,
+  /// 随后选词或取消时快照自动定稿。
+  private func flagCurrentCandidates() {
+    guard rimeContext.flagCurrentCandidates() else { return }
+    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    showFlagToast()
+  }
+
+  /// 标记确认 toast: 键盘顶部居中胶囊, 不拦截触摸,
+  /// 2 秒淡出; 新标记顶掉旧 toast。
+  private func showFlagToast() {
+    var container: UIView = self
+    while let superview = container.superview, !(superview is UIWindow) {
+      container = superview
+    }
+    container.subviews
+      .compactMap { $0 as? FlaggedCandidateToastView }
+      .forEach { $0.removeFromSuperview() }
+    let toast = FlaggedCandidateToastView()
+    toast.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(toast)
+    NSLayoutConstraint.activate([
+      toast.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+      toast.topAnchor.constraint(equalTo: container.topAnchor, constant: 56),
+      toast.leadingAnchor.constraint(
+        greaterThanOrEqualTo: container.leadingAnchor, constant: 16),
+      toast.trailingAnchor.constraint(
+        lessThanOrEqualTo: container.trailingAnchor, constant: -16),
+    ])
+    toast.alpha = 0
+    UIView.animate(withDuration: 0.18) { toast.alpha = 1 }
+    UIView.animate(
+      withDuration: 0.25, delay: 2.0, options: [.beginFromCurrentState]
+    ) {
+      toast.alpha = 0
+    } completion: { _ in
+      toast.removeFromSuperview()
+    }
+  }
+}
+
+extension CandidateBarView: UIGestureRecognizerDelegate {
+  /// 拼音行长按只认编码区高度带内的触摸: 候选行内的
+  /// 长按归候选菜单, 展开圆钮/旗帜钮的点按不受影响。
+  public func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch
+  ) -> Bool {
+    // 内嵌模式无拼音行, 长按入口关闭 (展开态旗帜钮仍在)。
+    guard !keyboardContext.enableEmbeddedInputMode else { return false }
+    let location = touch.location(in: self)
+    return location.y <= phoneticLabel.frame.maxY
+  }
+}
+
+/// 坏候选标记确认胶囊 (已标记, 导出统计时带上)。
+private final class FlaggedCandidateToastView: UIView {
+  init() {
+    super.init(frame: .zero)
+    isUserInteractionEnabled = false
+    backgroundColor = QiziIcons.ink
+    layer.cornerRadius = 18
+    layer.cornerCurve = .continuous
+    clipsToBounds = true
+    accessibilityLabel = "已标记，导出统计时带上"
+
+    let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold, scale: .default)
+    let icon = UIImageView(image: UIImage(systemName: "flag.fill", withConfiguration: config))
+    icon.tintColor = QiziIcons.canvas
+    icon.contentMode = .scaleAspectFit
+    let label = UILabel()
+    label.text = "已标记，导出统计时带上"
+    label.font = .systemFont(ofSize: 14, weight: .medium)
+    label.textColor = QiziIcons.canvas
+    let row = UIStackView(arrangedSubviews: [icon, label])
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 6
+    row.isUserInteractionEnabled = false
+    row.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(row)
+    NSLayoutConstraint.activate([
+      row.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+      row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+      row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+      row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
   }
 }

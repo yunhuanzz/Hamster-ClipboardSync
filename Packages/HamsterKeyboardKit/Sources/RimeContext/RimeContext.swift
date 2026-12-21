@@ -326,6 +326,21 @@ public class RimeContext {
   @MainActor
   private var statsLastCommit: (id: String, remainingText: String, at: Date)?
 
+  /// 坏候选标记: 当前组字里标记过、还没定稿的快照。
+  /// 标记当刻已落盘 (pending), 从这次组字选词上屏时
+  /// recordStatsEvent 补 chosen 定稿, 组字被取消 (reset)
+  /// 时记 cancelled; 同时只挂一条, 再标记先把旧的记
+  /// cancelled。内部 reset+重敲 (忘记记忆 restoreInput、
+  /// 边栏替换旧路径) 不算取消, 靠
+  /// suppressFlagCancelOnReset 放行。
+  @MainActor
+  private var pendingFlaggedCandidate: FlaggedCandidate?
+
+  /// 内部 reset+重敲期间为 true: reset() 不把待定稿
+  /// 标记记 cancelled (组字马上原样/换音节恢复)。
+  @MainActor
+  private var suppressFlagCancelOnReset = false
+
   /// 引擎有候选、但显示层全摘光了 (permanent 忘记摘掉唯一/
   /// 全部候选)。此时引擎高亮还停在被忘词上, 空格送进引擎
   /// 会把它 commit 上屏并重新学习, 所以 tryHandleInputCode
@@ -374,6 +389,9 @@ public extension RimeContext {
   /// RIME Context 状态重置
   @MainActor
   func reset() {
+    // 坏候选标记定稿判定用 (见函数尾): 本次 reset 是否
+    // 发生在末段点选的提交分支里。
+    let inFlightSegmentSelection = pendingSegmentSelection != nil
     self.pageIndex = 0
     self.userInputKey = ""
     self.selectCandidatePinyin = nil
@@ -400,6 +418,14 @@ public extension RimeContext {
     // 防整段提交重复记的账本; 提交分支在 reset 前已消费)。
     self.recordedSegmentsThisComposition = []
     self.pendingSegmentSelection = nil
+    // 坏候选标记: 组字没了还没选词 = 取消定稿。例外:
+    // 末段点选的提交分支先 reset、随后 recordSegmentSelection
+    // 才记选词事件 (pendingSegmentSelection 在场, 但上面
+    // 刚被清掉, 故用 inFlightSegmentSelection 在清之前判),
+    // 与内部 reset+重敲 (suppressFlagCancelOnReset)。
+    if !suppressFlagCancelOnReset, !inFlightSegmentSelection {
+      resolvePendingFlaggedCandidate(chosenWord: nil, chosenRank: nil, cancelled: true)
+    }
     Rime.shared.cleanComposition()
   }
 
@@ -1567,6 +1593,21 @@ public extension RimeContext {
     word: String, code: String, pinyin: String?, rank: Int?, source: String,
     predictionHit: Bool = false
   ) {
+    // 坏候选标记定稿: 从标记的组字选词上屏 (分段点选/
+    // 整段/顶字) 补 chosen; 常用语/emoji/联想上屏说明
+    // 这次组字被别的路收尾, 记 cancelled。放在
+    // shouldRecord 守卫之前: 选中英文候选也算选中。
+    // 标记不受统计开关控制, 这里也不看开关。
+    if pendingFlaggedCandidate != nil {
+      if source == "candidate" || source == "whole" || source == "direct" {
+        let cleaned = LearnedWordJournal.cleanedWord(word)
+        resolvePendingFlaggedCandidate(
+          chosenWord: cleaned.isEmpty ? word : cleaned,
+          chosenRank: rank, cancelled: false)
+      } else {
+        resolvePendingFlaggedCandidate(chosenWord: nil, chosenRank: nil, cancelled: true)
+      }
+    }
     let pageFlips = statsPageFlipsThisComposition
     statsPageFlipsThisComposition = 0
     var predictionShown = predictionHit
@@ -1598,6 +1639,69 @@ public extension RimeContext {
   @MainActor
   public func noteCandidatePageFlip() {
     statsPageFlipsThisComposition += 1
+  }
+
+  /// 标记当前这组候选有问题 (候选栏展开态旗帜钮/长按
+  /// 拼音行调): 快照输入码 + 显示序前 10 名引擎候选 +
+  /// 布局 + 上一段上屏词, 当刻落盘 (pending), 随后选词/
+  /// 取消时定稿 (见 pendingFlaggedCandidate)。外部建议
+  /// (联想/纠错) 与无引擎候选时不标记, 返回 false 让
+  /// 调用方不弹 toast 假装成功。同时只挂一条待定稿:
+  /// 已有未定稿的先记 cancelled 再挂新的。
+  @MainActor
+  public func flagCurrentCandidates() -> Bool {
+    guard externalSuggestionsKind == .none else { return false }
+    let engineCandidates = suggestions.filter { $0.index >= 0 }
+    let code = effectiveCandidateCode
+    guard !engineCandidates.isEmpty, !code.isEmpty else { return false }
+    resolvePendingFlaggedCandidate(chosenWord: nil, chosenRank: nil, cancelled: true)
+    let committedPrefix = committedPrefixText()
+    let flagged = FlaggedCandidate(
+      code: LearnedWordJournal.normalizedCode(code),
+      candidates: engineCandidates.prefix(10).map { $0.text },
+      layout: currentSchema?.schemaId == "t9" ? "9" : "26",
+      previousWord: !committedPrefix.isEmpty
+        ? committedPrefix : freshPreviousCommitText())
+    pendingFlaggedCandidate = flagged
+    InputStatisticsStore.recordFlaggedCandidate(flagged)
+    return true
+  }
+
+  /// 顶字上屏但不走 recordStatsEvent 的路 (九键符号顶
+  /// 首选/emoji 顶首选) 在 reset 前调: 把待定稿标记按
+  /// 选中该词定稿, 免得 reset 误记 cancelled。无待定稿
+  /// 时无操作。
+  @MainActor
+  public func noteFlaggedCandidateCommitted(word: String) {
+    guard pendingFlaggedCandidate != nil else { return }
+    let cleaned = LearnedWordJournal.cleanedWord(word)
+    resolvePendingFlaggedCandidate(
+      chosenWord: cleaned.isEmpty ? word : cleaned,
+      chosenRank: 1, cancelled: false)
+  }
+
+  /// 待定稿标记落定稿行并清掉。选中词在快照前 10 名里
+  /// 时名次记快照名次 (反馈要的是「标记时它排第几」),
+  /// 不在才用传入的选词显示名次。标记超过 10 分钟才
+  /// 定稿视为组字早已换了 (键盘收起又打开之类), 记
+  /// cancelled 不乱挂 chosen。
+  @MainActor
+  private func resolvePendingFlaggedCandidate(
+    chosenWord: String?, chosenRank: Int?, cancelled: Bool
+  ) {
+    guard let pending = pendingFlaggedCandidate else { return }
+    pendingFlaggedCandidate = nil
+    let stale = Date().timeIntervalSince(pending.timestamp) > 600
+    if cancelled || stale || chosenWord == nil {
+      InputStatisticsStore.resolveFlaggedCandidate(
+        id: pending.id, chosenWord: nil, chosenRank: nil, cancelled: true)
+      return
+    }
+    let snapshotRank = pending.candidates.firstIndex(of: chosenWord ?? "")
+      .map { $0 + 1 }
+    InputStatisticsStore.resolveFlaggedCandidate(
+      id: pending.id, chosenWord: chosenWord,
+      chosenRank: snapshotRank ?? chosenRank, cancelled: false)
   }
 
   /// 无组字退格前调 (VC deleteBackward): 30 秒内退格删的
@@ -1988,7 +2092,10 @@ public extension RimeContext {
       Logger.statistics.warning("sidebar tap flush committed prefix='\(committedPrefix)' to document before replace")
       onFlushCommittedTextBeforeSidebarReplace?(committedPrefix)
     }
+    // 边栏替换后重敲剩余输入, 组字延续: 待定稿坏候选标记不算取消。
+    suppressFlagCancelOnReset = true
     reset()  // 清掉组字与 selectCandidatePinyin; 已选的词上面已落盘
+    suppressFlagCancelOnReset = false
     // (Round 18c) 一次性替换: 新 API 一次设进整串输入、只跑一次翻译,
     // 不再逐键重敲 (9 键 10 音节 rig 4030ms -> 360ms)。
     // 不可用时 (旧框架) 回退到逐键重敲, 行为与原来一致。
@@ -2716,7 +2823,10 @@ public extension RimeContext {
   /// 忘/删操作后恢复打字状态: 清掉当前组字, 把原输入码重新敲回去, 同步一次。
   @MainActor
   private func restoreInput(_ fullInput: String) {
+    // 忘记记忆后原样重敲恢复组字: 待定稿坏候选标记不算取消。
+    suppressFlagCancelOnReset = true
     reset()
+    suppressFlagCancelOnReset = false
     for key in fullInput {
       _ = Rime.shared.inputKey(String(key))
     }

@@ -51,6 +51,18 @@
 //  键盘进程刷盘前发现代次变了就丢弃内存里未刷的旧事件,
 //  防止已清数据被写回。
 //
+//  坏候选标记 (FlaggedCandidate): 用户在候选栏点旗帜钮
+//  (展开候选时) 或长按拼音行, 把当前这组候选快照下来
+//  (输入码/前 10 名/布局/上一段上屏词), 随后从这次组字
+//  选词上屏时把选中词与名次补进快照, 取消组字则记
+//  cancelled。标记是用户显式动作, 不受输入统计开关
+//  控制 (关统计停的是自动记录; 主动标记还被开关吞掉
+//  只会让人以为标记成功了却没数据), 但存储/清空/导出
+//  与统计共用同一文件与代次, 最多保留最近 500 条。
+//  快照标记当刻即落盘 (outcome=pending), 定稿以
+//  flagResolution 行追加折叠 (同 correction 口径):
+//  键盘进程被杀时快照不丢, 只是 outcome 停在 pending。
+//
 
 import Foundation
 import os
@@ -115,6 +127,60 @@ public struct InputStatisticsEvent: Codable, Equatable, Identifiable {
   }
 }
 
+/// 一条坏候选标记快照 (用户主动标记, 见文件头)。
+public struct FlaggedCandidate: Codable, Equatable, Identifiable {
+  public var id: String
+  /// 标记时刻。
+  public var timestamp: Date
+  /// 标记当天的本地日期 yyyy-MM-dd (导出分桶)。
+  public var day: String
+  /// 标记时的原始输入码: 九宫格数字串 / 26 键字母串
+  /// (前缀候选模式为前缀码, 与候选实际对应的码一致)。
+  public var code: String
+  /// 标记时显示序前 10 名引擎候选 (常用语/emoji 不入列)。
+  public var candidates: [String]
+  /// "9" 九宫格 / "26" 全键盘。
+  public var layout: String
+  /// 上一段上屏词 (组字内已选定前缀优先, 否则联想链上一段);
+  /// 没有为 nil。调排序时看上下文用。
+  public var previousWord: String?
+  /// 最终从这次组字选中的词; 未定稿/取消为 nil。
+  public var chosenWord: String?
+  /// 选中词名次: 在快照前 10 名里就记快照名次, 不在
+  /// (翻页/续打后选的) 记选词时的显示名次; 取消为 nil。
+  public var chosenRank: Int?
+  /// pending 未定稿 / committed 已选词 / cancelled 取消组字。
+  public var outcome: String
+  /// 定稿时刻; pending 为 nil。
+  public var resolvedAt: Date?
+
+  public init(
+    id: String = UUID().uuidString,
+    timestamp: Date = Date(),
+    day: String? = nil,
+    code: String,
+    candidates: [String],
+    layout: String,
+    previousWord: String? = nil,
+    chosenWord: String? = nil,
+    chosenRank: Int? = nil,
+    outcome: String = "pending",
+    resolvedAt: Date? = nil
+  ) {
+    self.id = id
+    self.timestamp = timestamp
+    self.day = day ?? InputStatisticsStore.dayString(for: timestamp)
+    self.code = code
+    self.candidates = candidates
+    self.layout = layout
+    self.previousWord = previousWord
+    self.chosenWord = chosenWord
+    self.chosenRank = chosenRank
+    self.outcome = outcome
+    self.resolvedAt = resolvedAt
+  }
+}
+
 /// 聚合统计 (统计页展示口径, 见文件头)。
 public struct InputStatisticsSummary: Equatable {
   /// 总上屏事件数。
@@ -159,6 +225,8 @@ public struct InputStatisticsLowRankWord: Equatable, Identifiable {
 public enum InputStatisticsStore {
   /// 最多保留的上屏事件数 (超出丢最旧的)。
   public static let maxEvents = 20_000
+  /// 最多保留的坏候选标记数 (超出丢最旧的)。
+  public static let maxFlaggedCandidates = 500
   /// 入队即刷盘 (见文件头: 不攒批); 队列忙时多条自然合并
   /// 成一次追加。flushDelay 是兜底路径, 正常走不到。
   static let flushBatchSize = 1
@@ -297,6 +365,22 @@ public enum InputStatisticsStore {
     var eventCount: Int
     var events: [ExportEvent]
     var suppressedWords: [SuppressedWord]
+    var flaggedCount: Int
+    var flaggedCandidates: [ExportFlaggedCandidate]
+  }
+
+  private struct ExportFlaggedCandidate: Codable {
+    var id: String
+    var timestamp: String
+    var day: String
+    var code: String
+    var candidates: [String]
+    var layout: String
+    var previousWord: String?
+    var chosenWord: String?
+    var chosenRank: Int?
+    var outcome: String
+    var resolvedAt: String?
   }
 
   private struct ExportEvent: Codable {
@@ -317,15 +401,18 @@ public enum InputStatisticsStore {
 
   /// 导出 JSON: 带 schemaVersion 与名次口径说明, 时间 ISO8601,
   /// day 为上屏当天本地日期 (按天分桶), suppressedWords 为
-  /// 当前抑制列表 (含 permanent 忘记条目)。
+  /// 当前抑制列表 (含 permanent 忘记条目), flaggedCandidates
+  /// 为坏候选标记快照 (schemaVersion 2 起; chosenRank 口径
+  /// 见 FlaggedCandidate)。
   public static func exportJSON(
     events: [InputStatisticsEvent],
     suppressedWords: [SuppressedWord] = currentSuppressedWords(),
+    flaggedCandidates: [FlaggedCandidate] = [],
     exportedAt: Date = Date()
   ) -> Data? {
     let iso = ISO8601DateFormatter()
     let file = ExportFile(
-      schemaVersion: 1,
+      schemaVersion: 2,
       exportedAt: iso.string(from: exportedAt),
       rankBasis: "1-based display rank; 1 = first candidate",
       eventCount: events.count,
@@ -337,14 +424,29 @@ public enum InputStatisticsStore {
           predictionShown: $0.predictionShown, predictionHit: $0.predictionHit,
           layout: $0.layout, source: $0.source)
       },
-      suppressedWords: suppressedWords)
+      suppressedWords: suppressedWords,
+      flaggedCount: flaggedCandidates.count,
+      flaggedCandidates: flaggedCandidates.map {
+        ExportFlaggedCandidate(
+          id: $0.id, timestamp: iso.string(from: $0.timestamp), day: $0.day,
+          code: $0.code, candidates: $0.candidates, layout: $0.layout,
+          previousWord: $0.previousWord, chosenWord: $0.chosenWord,
+          chosenRank: $0.chosenRank, outcome: $0.outcome,
+          resolvedAt: $0.resolvedAt.map { iso.string(from: $0) })
+      })
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     return try? encoder.encode(file)
   }
 
-  /// 导出 CSV: 一行一事件, 列与 JSON 一致。
-  public static func exportCSV(events: [InputStatisticsEvent]) -> String {
+  /// 导出 CSV: 第一节一行一事件, 列与 JSON 一致; 空行后
+  /// 第二节 flaggedCandidates 一行一标记 (candidates 以
+  /// "|" 连接保序), 与 JSON 同名字段。两节各有表头,
+  /// 按节拆开即可分别读表。
+  public static func exportCSV(
+    events: [InputStatisticsEvent],
+    flaggedCandidates: [FlaggedCandidate] = []
+  ) -> String {
     let iso = ISO8601DateFormatter()
     var lines = [
       "id,timestamp,day,code,pinyin,word,rank,pageFlips,backspaceCorrections,predictionShown,predictionHit,layout,source",
@@ -367,6 +469,26 @@ public enum InputStatisticsStore {
       ]
       lines.append(fields.map(csvEscaped).joined(separator: ","))
     }
+    lines.append("")
+    lines.append("flaggedCandidates")
+    lines.append(
+      "id,timestamp,day,code,layout,previousWord,candidates,chosenWord,chosenRank,outcome,resolvedAt")
+    for flagged in flaggedCandidates {
+      let fields = [
+        flagged.id,
+        iso.string(from: flagged.timestamp),
+        flagged.day,
+        flagged.code,
+        flagged.layout,
+        flagged.previousWord ?? "",
+        flagged.candidates.joined(separator: "|"),
+        flagged.chosenWord ?? "",
+        flagged.chosenRank.map(String.init) ?? "",
+        flagged.outcome,
+        flagged.resolvedAt.map { iso.string(from: $0) } ?? "",
+      ]
+      lines.append(fields.map(csvEscaped).joined(separator: ","))
+    }
     return lines.joined(separator: "\n") + "\n"
   }
 
@@ -384,15 +506,33 @@ public enum InputStatisticsStore {
     var event: InputStatisticsEvent?
     var targetId: String?
     var at: Date?
+    /// flag 行的快照 (旧文件无此字段, 解码为 nil)。
+    var flagged: FlaggedCandidate? = nil
+    /// flagResolution 行的选中词/名次/是否取消。
+    var chosenWord: String? = nil
+    var chosenRank: Int? = nil
+    var cancelled: Bool? = nil
   }
 
   /// 解析 JSONL 文本: commit 行成事件, correction 行折叠进
   /// 目标事件的 backspaceCorrections; 坏行跳过 (一行坏不毁全表)。
   /// 只留最近 maxEvents 条。
   static func parseLines(_ content: String) -> [InputStatisticsEvent] {
+    parseAllLines(content).events
+  }
+
+  /// 同 parseLines, 一并解析坏候选标记: flag 行成快照,
+  /// flagResolution 行折叠定稿 (目标不存在的孤儿定稿行
+  /// 跳过, 如清空后键盘补写的定稿); 只留最近
+  /// maxFlaggedCandidates 条标记。
+  static func parseAllLines(
+    _ content: String
+  ) -> (events: [InputStatisticsEvent], flaggedCandidates: [FlaggedCandidate]) {
     let decoder = JSONDecoder()
     var events: [InputStatisticsEvent] = []
     var indexById: [String: Int] = [:]
+    var flaggedCandidates: [FlaggedCandidate] = []
+    var flaggedIndexById: [String: Int] = [:]
     for line in content.split(separator: "\n", omittingEmptySubsequences: true) {
       guard let data = line.data(using: .utf8),
             let stored = try? decoder.decode(StoredLine.self, from: data) else { continue }
@@ -404,6 +544,23 @@ public enum InputStatisticsStore {
       case "correction":
         guard let targetId = stored.targetId, let index = indexById[targetId] else { continue }
         events[index].backspaceCorrections += 1
+      case "flag":
+        guard let flagged = stored.flagged else { continue }
+        flaggedIndexById[flagged.id] = flaggedCandidates.count
+        flaggedCandidates.append(flagged)
+      case "flagResolution":
+        guard let targetId = stored.targetId,
+              let index = flaggedIndexById[targetId] else { continue }
+        if stored.cancelled == true {
+          flaggedCandidates[index].outcome = "cancelled"
+          flaggedCandidates[index].chosenWord = nil
+          flaggedCandidates[index].chosenRank = nil
+        } else {
+          flaggedCandidates[index].outcome = "committed"
+          flaggedCandidates[index].chosenWord = stored.chosenWord
+          flaggedCandidates[index].chosenRank = stored.chosenRank
+        }
+        flaggedCandidates[index].resolvedAt = stored.at
       default:
         continue
       }
@@ -411,7 +568,10 @@ public enum InputStatisticsStore {
     if events.count > maxEvents {
       events = Array(events.suffix(maxEvents))
     }
-    return events
+    if flaggedCandidates.count > maxFlaggedCandidates {
+      flaggedCandidates = Array(flaggedCandidates.suffix(maxFlaggedCandidates))
+    }
+    return (events, flaggedCandidates)
   }
 
   private static func encodeLine(_ stored: StoredLine) -> Data? {
@@ -427,6 +587,10 @@ public enum InputStatisticsStore {
   private static var pendingLines: [Data] = []
   private static var pendingFlushWorkItem: DispatchWorkItem?
   private static var knownClearEpoch: Int?
+  /// 本进程已追加的标记行数 (只在 queue 上访问): 每满
+  /// 50 行触发一次压缩, 把标记数压回上限内——统计关时
+  /// 文件涨不到大小阈值, 只靠大小阈值标记会无限追加。
+  private static var flagLinesAppended = 0
 
   /// 记一条上屏事件。开关关时直接丢弃; 主线程只做一次
   /// UserDefaults 读 + 入队, IO 在后台队列合并刷盘。
@@ -446,9 +610,36 @@ public enum InputStatisticsStore {
     enqueue(line)
   }
 
-  private static func enqueue(_ line: Data) {
+  /// 记一条坏候选标记快照 (outcome=pending, 定稿另追加)。
+  /// 用户显式动作, 不受输入统计开关控制 (见文件头)。
+  public static func recordFlaggedCandidate(_ flagged: FlaggedCandidate) {
+    guard let line = encodeLine(
+      StoredLine(recordType: "flag", event: nil, targetId: nil, at: nil, flagged: flagged))
+    else { return }
+    enqueue(line, isFlagLine: true)
+  }
+
+  /// 标记定稿: 从这次组字选了词 (chosenWord/chosenRank)
+  /// 或取消组字 (cancelled=true, chosen 置空)。同样不受
+  /// 统计开关控制; 目标快照已被清空时定稿行成孤儿,
+  /// 解析时跳过。
+  public static func resolveFlaggedCandidate(
+    id: String, chosenWord: String?, chosenRank: Int?, cancelled: Bool
+  ) {
+    guard let line = encodeLine(
+      StoredLine(
+        recordType: "flagResolution", event: nil, targetId: id, at: Date(),
+        chosenWord: cancelled ? nil : chosenWord,
+        chosenRank: cancelled ? nil : chosenRank,
+        cancelled: cancelled))
+    else { return }
+    enqueue(line, isFlagLine: true)
+  }
+
+  private static func enqueue(_ line: Data, isFlagLine: Bool = false) {
     queue.async {
       dropPendingIfCleared()
+      if isFlagLine { flagLinesAppended += 1 }
       pendingLines.append(line)
       if pendingLines.count >= flushBatchSize {
         flushPending()
@@ -502,25 +693,34 @@ public enum InputStatisticsStore {
       Logger.statistics.error("input statistics append failed: \(error.localizedDescription)")
       return
     }
-    compactIfNeeded(at: url)
+    compactIfNeeded(at: url, force: flagLinesAppended > 0 && flagLinesAppended % 50 == 0)
   }
 
-  /// 文件涨过阈值时只留最近 maxEvents 条重写 (correction
-  /// 已折叠, 重写后全是 commit 行)。只在 queue 上调。
-  private static func compactIfNeeded(at url: URL) {
+  /// 文件涨过阈值 (或标记行攒满 50) 时只留最近 maxEvents
+  /// 条事件 + maxFlaggedCandidates 条标记重写 (correction/
+  /// flagResolution 已折叠, 重写后全是 commit/flag 行,
+  /// 标记行带折叠后的 outcome)。只在 queue 上调。
+  private static func compactIfNeeded(at url: URL, force: Bool = false) {
     let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-    guard size > compactionThresholdBytes else { return }
-    let events = loadEvents(from: url)
+    guard force || size > compactionThresholdBytes else { return }
+    let loaded = loadAll(from: url)
     var data = Data()
-    for event in events {
+    for event in loaded.events {
       if let line = encodeLine(
         StoredLine(recordType: "commit", event: event, targetId: nil, at: nil)) {
         data.append(line)
       }
     }
+    for flagged in loaded.flaggedCandidates {
+      if let line = encodeLine(
+        StoredLine(recordType: "flag", event: nil, targetId: nil, at: nil, flagged: flagged)) {
+        data.append(line)
+      }
+    }
     do {
       try data.write(to: url, options: .atomic)
-      Logger.statistics.info("input statistics compacted to \(events.count) events")
+      Logger.statistics.info(
+        "input statistics compacted to \(loaded.events.count) events, \(loaded.flaggedCandidates.count) flagged")
     } catch {
       Logger.statistics.error("input statistics compaction failed: \(error.localizedDescription)")
     }
@@ -528,19 +728,28 @@ public enum InputStatisticsStore {
 
   // MARK: - 读取 / 清空
 
-  private static func loadEvents(from url: URL) -> [InputStatisticsEvent] {
-    guard let content = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-    return parseLines(content)
+  private static func loadAll(
+    from url: URL
+  ) -> (events: [InputStatisticsEvent], flaggedCandidates: [FlaggedCandidate]) {
+    guard let content = try? String(contentsOf: url, encoding: .utf8) else { return ([], []) }
+    return parseAllLines(content)
   }
 
   /// 读全部事件 (最近 maxEvents 条, correction 已折叠)。
   /// 文件 IO, 调用方放后台队列; 键盘打字路径不读。
   public static func load() -> [InputStatisticsEvent] {
+    loadAll().events
+  }
+
+  /// 读全部事件 + 坏候选标记 (标记最近
+  /// maxFlaggedCandidates 条, 定稿已折叠)。同 load 口径。
+  public static func loadAll(
+  ) -> (events: [InputStatisticsEvent], flaggedCandidates: [FlaggedCandidate]) {
     // 本进程未刷的事件先刷掉, 统计页看到的是全的
     // (主 App 里通常为空, 键盘进程不调 load)。
     queue.sync { flushPending() }
-    guard let url = fileURL else { return [] }
-    return loadEvents(from: url)
+    guard let url = fileURL else { return ([], []) }
+    return loadAll(from: url)
   }
 
   /// 清空全部统计: 代次 +1 (键盘进程丢弃未刷旧事件) + 删文件。

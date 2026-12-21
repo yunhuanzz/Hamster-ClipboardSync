@@ -440,6 +440,8 @@ class EmojisKeyboard: NibLessView {
     if !rimeContext.userInputKey.isEmpty {
       if let first = rimeContext.firstEngineSuggestion {
         keyboardContext.textDocumentProxy.insertText(first.text)
+        // 坏候选标记: 顶字上屏算选中首选, reset 前先定稿。
+        rimeContext.noteFlaggedCandidateCommitted(word: first.text)
       }
       rimeContext.reset()
     }
