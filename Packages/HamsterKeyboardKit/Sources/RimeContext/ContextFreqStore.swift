@@ -54,6 +54,14 @@ public final class ContextFreqStore {
 
   private let lock = NSLock()
   private let saveQueue = DispatchQueue(label: "qizi.context-freq.save", qos: .utility)
+  /// 待执行的攒批落盘 (lock 保护): learn 每上屏一次就全量
+  /// 编码 entries (上限 5 万对) 丢 saveQueue, 快速打字时
+  /// utility 队列积压一串全量编码与主线程抢 CPU (不跟手
+  /// 复查)。改 0.8 秒攒批: 窗口内多次学习只编码落盘一次,
+  /// 快照在触发时取最新 entries。进程被杀最多丢 0.8 秒的
+  /// 上下文计数, 可接受。
+  private var pendingSaveWorkItem: DispatchWorkItem?
+  private static let saveCoalesceDelay: TimeInterval = 0.8
   private var entries: [String: [String: Entry]] = [:]
   private var lastDecay: TimeInterval = 0
   private var loaded = false
@@ -168,9 +176,21 @@ public final class ContextFreqStore {
   /// 候选的上下文分: 候选内部对子 + (已上屏前缀尾2字 ->
   /// 候选头2字) 跨段对子, Σ log1p(正计数) - 0.5*log1p(负计数)。
   public func score(candidate: String, prefix: String) -> Double {
+    scores(candidates: [candidate], prefix: prefix).first ?? 0
+  }
+
+  /// 一批候选一次打分 (不跟手): applyContextRerank 每键给
+  /// 前 10 名打分, 旧实现逐个调 score = 每候选一次加锁 +
+  /// 一次 UserDefaults 代次读 (ensureLoadedLocked)。批量版
+  /// 全程只加锁/查代次一次, 分数口径与逐个 score 一致。
+  public func scores(candidates: [String], prefix: String) -> [Double] {
     lock.lock()
     defer { lock.unlock() }
     ensureLoadedLocked()
+    return candidates.map { scoreLocked(candidate: $0, prefix: prefix) }
+  }
+
+  private func scoreLocked(candidate: String, prefix: String) -> Double {
     var keys = Self.pairs(in: candidate)
     if prefix.count >= 2, candidate.count >= 2 {
       keys.insert((String(prefix.suffix(2)), String(candidate.prefix(2))), at: 0)
@@ -214,6 +234,8 @@ public final class ContextFreqStore {
   /// 一键清空: 内存 + 文件 + 代次 +1 (通知另一进程丢弃副本)。
   public func clearAll() {
     lock.lock()
+    pendingSaveWorkItem?.cancel()
+    pendingSaveWorkItem = nil
     entries = [:]
     lastLearnedPairs = []
     lastDecay = Date().timeIntervalSince1970
@@ -298,13 +320,25 @@ public final class ContextFreqStore {
     }
   }
 
-  /// 异步原子落盘 (键盘进程不能卡在写文件上)。
+  /// 攒批异步原子落盘 (键盘进程不能卡在写文件上, 见
+  /// pendingSaveWorkItem)。调用时持 lock; 快照在 saveQueue
+  /// 触发时回 lock 取最新 entries——clearAll 的删文件也走
+  /// saveQueue 串行: 先删后触发则快照是清空后的空表 (写
+  /// 空文件无害), 先触发后删则删掉刚写的, 都不会把已清
+  /// 数据写回。
   private func saveLocked() {
-    let file = FileFormat(version: 1, lastDecay: lastDecay, entries: entries)
-    saveQueue.async {
+    pendingSaveWorkItem?.cancel()
+    let workItem = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.lock.lock()
+      let file = FileFormat(version: 1, lastDecay: self.lastDecay, entries: self.entries)
+      self.pendingSaveWorkItem = nil
+      self.lock.unlock()
       guard let url = Self.fileURL,
             let data = try? JSONEncoder().encode(file) else { return }
       try? data.write(to: url, options: .atomic)
     }
+    pendingSaveWorkItem = workItem
+    saveQueue.asyncAfter(deadline: .now() + Self.saveCoalesceDelay, execute: workItem)
   }
 }

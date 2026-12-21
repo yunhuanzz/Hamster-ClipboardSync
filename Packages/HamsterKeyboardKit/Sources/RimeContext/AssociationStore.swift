@@ -120,9 +120,13 @@ public enum AssociationStore {
   /// 提交福建省时厦门市排第一。
   public static func suggestions(after committedText: String) -> [String] {
     guard isCJKText(committedText) else { return [] }
-    let key = lookupKey(for: committedText)
+    // 学到的对子只取一次 (不跟手): 旧实现 lookupKey 按后缀
+    // 长度逐个重读 learnedAssociations、learnedNextLines 再读
+    // 一遍, 每次上屏主线程反复解码整表。
+    let learned = UserDefaults.hamster.learnedAssociations
+    let key = lookupKey(for: committedText, learned: learned)
     guard let key else { return [] }
-    var result = learnedNextLines(for: key)
+    var result = learnedNextLines(for: key, learned: learned)
     for next in bundledNextLines[key] ?? [] where !result.contains(next) {
       result.append(next)
     }
@@ -141,9 +145,11 @@ public enum AssociationStore {
   // MARK: - private
 
   /// 查表用的 key: 整段优先, 否则最长后缀。
-  private static func lookupKey(for committedText: String) -> String? {
+  private static func lookupKey(
+    for committedText: String, learned: [UserDefaults.LearnedAssociation]
+  ) -> String? {
     if bundledNextLines[committedText] != nil
-      || UserDefaults.hamster.learnedAssociations.contains(where: { $0.prev == committedText && $0.count >= minLearnedCount }) {
+      || learned.contains(where: { $0.prev == committedText && $0.count >= minLearnedCount }) {
       return committedText
     }
     let chars = Array(committedText)
@@ -151,7 +157,7 @@ public enum AssociationStore {
     for length in (2..<chars.count).reversed() {
       let suffix = String(chars.suffix(length))
       if bundledNextLines[suffix] != nil
-        || UserDefaults.hamster.learnedAssociations.contains(where: { $0.prev == suffix && $0.count >= minLearnedCount }) {
+        || learned.contains(where: { $0.prev == suffix && $0.count >= minLearnedCount }) {
         return suffix
       }
     }
@@ -159,8 +165,10 @@ public enum AssociationStore {
   }
 
   /// 学到的下一句 (出现 >= minLearnedCount 次的, 按次数倒序)。
-  private static func learnedNextLines(for key: String) -> [String] {
-    UserDefaults.hamster.learnedAssociations
+  private static func learnedNextLines(
+    for key: String, learned: [UserDefaults.LearnedAssociation]
+  ) -> [String] {
+    learned
       .filter { $0.prev == key && $0.count >= minLearnedCount }
       .sorted { $0.count > $1.count }
       .map { $0.next }

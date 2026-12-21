@@ -23,10 +23,10 @@ class SymbolQuickStripView: NibLessView {
   /// 顶部条符号 (微信同款顺序)。
   static let quickSymbols = ["“", "”", "+", "-", ".", "%", "×", "/", "…", "，", "。", "？", "！", "、", "：", "；"]
 
-  /// 符号字号与网格 SymbolCell 一致 (17pt), 但这里是 UIButton
-  /// 显式指定; 字重与文字同粗 (build-114 反馈)。
+  /// 符号字号与符号网格一致 (20pt, 2026-12-21 格子字形一起放大),
+  /// 但这里是 UIButton 显式指定; 字重与文字同粗 (build-114 反馈)。
   private static let symbolFont = UIFont.systemFont(
-    ofSize: 17, weight: QiziTheme.symbolWeight)
+    ofSize: 20, weight: QiziTheme.symbolWeight)
 
   private lazy var scrollView: UIScrollView = {
     let scrollView = UIScrollView()
@@ -78,8 +78,9 @@ class SymbolQuickStripView: NibLessView {
       button.addTarget(self, action: #selector(symbolTouchUp(_:)), for: .touchUpInside)
       button.addTarget(self, action: #selector(symbolTouchCancelled(_:)), for: [.touchUpOutside, .touchCancel, .touchDragExit])
       button.addTarget(self, action: #selector(symbolTouchDragEnter(_:)), for: .touchDragEnter)
-      button.widthAnchor.constraint(equalToConstant: 40).isActive = true
-      button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+      // 点按区随字号放大 (条高 40pt 内取 44x36, 少误触)。
+      button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+      button.heightAnchor.constraint(equalToConstant: 36).isActive = true
       symbolButtons.append(button)
       stackView.addArrangedSubview(button)
     }

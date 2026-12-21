@@ -40,10 +40,15 @@
 //  存储: App Group 容器根目录 input-statistics.jsonl
 //  (不在 InputSchema 镜像同步目录内, 部署不会删它,
 //  与 learned-words.json / context-freq.json 同款)。
-//  JSON Lines 追加写: 键盘侧只把事件丢进后台串行队列
-//  落盘 (主线程零 IO, 每键零开销, 只在上屏时记; 单条
-//  追加只是几百字节, 不攒批——攒批的话键盘被挂起时
-//  最近几条会迟迟不落盘, 切回主 App 看统计是旧的)。退格纠错是上屏之后才
+//  JSON Lines 追加写: 键盘侧只把事件丢进后台串行队列,
+//  编码+落盘都在队列上 (主线程零 IO 零编码, 每键零开销,
+//  只在上屏时记)。落盘 0.3 秒攒批合并 (不跟手复查: 旧实现
+//  每条事件立刻 open/seek/write/close 一次文件, 快速分段
+//  选词时后台队列被文件操作塞满与主线程抢 CPU; 攒批窗口
+//  只有 0.3 秒, 切回主 App 看统计时 load() 先同步刷掉
+//  未落盘的, 不会看到旧数据; 键盘恰在窗口内被杀最多丢
+//  最近几条统计, 可接受)。坏候选标记是用户显式动作,
+//  仍入队即刷盘不攒批。退格纠错是上屏之后才
 //  发生的事, 以 correction 记录追加, 读取时折叠回目标
 //  事件, 不回写改旧行。最多保留最近 20000 条上屏事件,
 //  文件涨过阈值时在后台队列压缩重写。清空走代次
@@ -227,10 +232,10 @@ public enum InputStatisticsStore {
   public static let maxEvents = 20_000
   /// 最多保留的坏候选标记数 (超出丢最旧的)。
   public static let maxFlaggedCandidates = 500
-  /// 入队即刷盘 (见文件头: 不攒批); 队列忙时多条自然合并
-  /// 成一次追加。flushDelay 是兜底路径, 正常走不到。
-  static let flushBatchSize = 1
-  static let flushDelay: TimeInterval = 4
+  /// 攒批刷盘 (见文件头): 攒满 flushBatchSize 条或首条入队
+  /// 后 flushDelay 秒, 先到者触发一次追加; 标记行入队即刷。
+  static let flushBatchSize = 20
+  static let flushDelay: TimeInterval = 0.3
   /// 文件超过这个大小时压缩 (只留最近 maxEvents 条)。
   static let compactionThresholdBytes = 5 * 1024 * 1024
 
@@ -243,11 +248,21 @@ public enum InputStatisticsStore {
 
   // MARK: - 纯逻辑 (可测)
 
-  public static func dayString(for date: Date) -> String {
+  /// day 格式化器缓存 (不跟手): 每条事件 init 都新建
+  /// DateFormatter 是已知的主线程耗时大户 (locale/格式解析),
+  /// 上屏路径每段一次。DateFormatter 的 string(from:) 线程
+  /// 安全 (iOS 7+), 全局共用一份; 时区取系统默认, 与旧
+  /// 实现每次新建的口径一致 (用户改时区后进程重启自然生效,
+  /// 键盘进程存活期间改时区 day 可能差一天, 仅影响导出分桶)。
+  private static let dayFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.dateFormat = "yyyy-MM-dd"
-    return formatter.string(from: date)
+    return formatter
+  }()
+
+  public static func dayString(for date: Date) -> String {
+    dayFormatter.string(from: date)
   }
 
   /// 这次上屏该不该记: 词含汉字才记 (英文/数字/标点直输
@@ -593,30 +608,25 @@ public enum InputStatisticsStore {
   private static var flagLinesAppended = 0
 
   /// 记一条上屏事件。开关关时直接丢弃; 主线程只做一次
-  /// UserDefaults 读 + 入队, IO 在后台队列合并刷盘。
+  /// UserDefaults 读 + 入队, JSON 编码与 IO 都在后台队列
+  /// (旧实现 encodeLine 在主线程每段选词跑一次)。
   public static func record(_ event: InputStatisticsEvent) {
     guard UserDefaults.hamster.inputStatisticsEnabled else { return }
-    guard let line = encodeLine(StoredLine(recordType: "commit", event: event, targetId: nil, at: nil))
-    else { return }
-    enqueue(line)
+    enqueue(StoredLine(recordType: "commit", event: event, targetId: nil, at: nil))
   }
 
   /// 记一次上屏后退格纠错 (折叠进目标事件, 见文件头)。
   public static func recordBackspaceCorrection(eventId: String) {
     guard UserDefaults.hamster.inputStatisticsEnabled else { return }
-    guard let line = encodeLine(
-      StoredLine(recordType: "correction", event: nil, targetId: eventId, at: Date()))
-    else { return }
-    enqueue(line)
+    enqueue(StoredLine(recordType: "correction", event: nil, targetId: eventId, at: Date()))
   }
 
   /// 记一条坏候选标记快照 (outcome=pending, 定稿另追加)。
   /// 用户显式动作, 不受输入统计开关控制 (见文件头)。
   public static func recordFlaggedCandidate(_ flagged: FlaggedCandidate) {
-    guard let line = encodeLine(
-      StoredLine(recordType: "flag", event: nil, targetId: nil, at: nil, flagged: flagged))
-    else { return }
-    enqueue(line, isFlagLine: true)
+    enqueue(
+      StoredLine(recordType: "flag", event: nil, targetId: nil, at: nil, flagged: flagged),
+      isFlagLine: true)
   }
 
   /// 标记定稿: 从这次组字选了词 (chosenWord/chosenRank)
@@ -626,22 +636,25 @@ public enum InputStatisticsStore {
   public static func resolveFlaggedCandidate(
     id: String, chosenWord: String?, chosenRank: Int?, cancelled: Bool
   ) {
-    guard let line = encodeLine(
+    enqueue(
       StoredLine(
         recordType: "flagResolution", event: nil, targetId: id, at: Date(),
         chosenWord: cancelled ? nil : chosenWord,
         chosenRank: cancelled ? nil : chosenRank,
-        cancelled: cancelled))
-    else { return }
-    enqueue(line, isFlagLine: true)
+        cancelled: cancelled),
+      isFlagLine: true)
   }
 
-  private static func enqueue(_ line: Data, isFlagLine: Bool = false) {
+  private static func enqueue(_ stored: StoredLine, isFlagLine: Bool = false) {
     queue.async {
       dropPendingIfCleared()
+      // 编码在队列上做, 主线程不碰 JSONEncoder。
+      guard let line = encodeLine(stored) else { return }
       if isFlagLine { flagLinesAppended += 1 }
       pendingLines.append(line)
-      if pendingLines.count >= flushBatchSize {
+      // 标记行入队即刷 (快照当刻落盘的承诺, 见文件头);
+      // 普通事件攒批: 满批或 flushDelay 到期先到者刷。
+      if isFlagLine || pendingLines.count >= flushBatchSize {
         flushPending()
       } else {
         scheduleFlush()
@@ -670,6 +683,7 @@ public enum InputStatisticsStore {
 
   /// 追加落盘。只在 queue 上调。
   private static func flushPending() {
+    pendingFlushWorkItem?.cancel()
     pendingFlushWorkItem = nil
     dropPendingIfCleared()
     guard !pendingLines.isEmpty else { return }

@@ -100,10 +100,18 @@ class SymbolsVerticalView: NibLessView {
     setupAppearance()
   }
 
+  /// 内容是否超出列高可滚动 (恰好 4 格时不可滚, 点选意图无歧义)。
+  var isContentScrollable: Bool {
+    symbolsVerticalListView.contentSize.height > symbolsVerticalListView.bounds.height + 0.5
+  }
+
   /// 选完拼音后把列表滚回顶部: 下一个音节的列表从头看, 不用用户自己滑回去。
   /// 立即复位 (不动画): 列表重建后立刻在顶部, 快速连续点选也不会停在半路。
   /// 先 layoutIfNeeded() 保证新内容尺寸已算好, 再置 contentOffset。
   func resetScrollToTop() {
+    // 已在顶部 (绝大多数点选) 直接返回: layoutIfNeeded 是同步强制
+    // 布局, 每次刷新都跑会把点选后的同帧更新拖慢。
+    guard symbolsVerticalListView.contentOffset != .zero else { return }
     symbolsVerticalListView.layoutIfNeeded()
     symbolsVerticalListView.setContentOffset(.zero, animated: false)
   }
@@ -158,6 +166,13 @@ private class SymbolsVerticalListView: UICollectionView {
     self.diffalbeDataSource = makeDataSource()
     self.showsVerticalScrollIndicator = false
     self.alwaysBounceVertical = false
+    // 左栏点选即时响应 (build-124 反馈: 点拼音慢半拍): 本列是
+    // UIScrollView, delaysContentTouches 默认 true 会先扣住触摸等
+    // 滚动判定, 按下高亮/反馈被拖后, 与按键 touchesBegan 即触发
+    // 形成落差。关掉延迟按下即高亮; canCancelContentTouches 保持
+    // true, 真拖动时滚动仍能取消这次点选 (列表超 4 格可滚)。
+    self.delaysContentTouches = false
+    self.canCancelContentTouches = true
 
     setupAppearance()
 

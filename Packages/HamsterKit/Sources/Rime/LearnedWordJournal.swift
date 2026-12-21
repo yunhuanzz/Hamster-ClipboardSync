@@ -35,6 +35,18 @@
 //    共享 defaults, 记忆词页脚诊断行直接可见, 不用猜是
 //    键盘没调、被拒、还是容器不可达。
 //
+//  不跟手复查 (build-12x): record/undo/remove 以前全在主线程
+//  同步做「读整文件+解码+兜底解码+合并, save 再读整文件+
+//  解码查坏+全量编码+原子写整文件」——上限 2000 条约
+//  250KB, 每段选词/每次上屏都来一遍, 是上屏瞬间卡顿的
+//  头号嫌疑。现在全部丢后台串行队列: 内存缓存条目 (不再
+//  每记一条重读重解), 落盘 0.2 秒攒批合并 (快速分段选词
+//  多段只写一次), 主线程零 IO。跨进程一致性靠文件戳
+//  (mtime+size+兜底戳): 主 App 删词改了文件, 键盘队列下
+//  一次操作前发现戳变了就重读, 不会用旧缓存把删掉的词
+//  写回去。load() 走队列同步取缓存 (先排队等未落盘的
+//  修改应用完), 主 App 读到的仍是最新合并结果。
+//
 
 import Foundation
 import os
@@ -78,7 +90,19 @@ public enum LearnedWordJournal {
       .appendingPathComponent("learned-words.json")
   }
 
-  private static let lock = NSLock()
+  /// 全部读写串行队列 (见文件头不跟手复查)。以下缓存状态
+  /// 只在 queue 上访问。
+  private static let queue = DispatchQueue(label: "qizi.learned-words", qos: .utility)
+  private static var cachedEntries: [LearnedWordJournalEntry]?
+  /// 缓存对应的文件戳: (mtime, size, 兜底写入戳)。戳变 =
+  /// 另一进程改过, 重读; 自己写完更新戳, 不误判。
+  private static var cachedStamp: (modified: Date?, size: Int, fallbackDate: Double)?
+  /// 已排了攒批保存 (窗口内不重复排)。
+  private static var saveScheduled = false
+  /// 缓存有未落盘修改 (flush 后攒批定时器再触发时靠它空转)。
+  private static var hasUnsavedChanges = false
+  /// 落盘攒批窗口: 快速分段选词多段合并成一次全量写。
+  private static let saveCoalesceDelay: TimeInterval = 0.2
 
   // 兜底存储与诊断的共享 defaults 键 (键盘写、主 App 读)。
   private static let fallbackDataKey = "com.ihsiao.apps.Hamster.learnedWordsJournalFallback"
@@ -206,21 +230,65 @@ public enum LearnedWordJournal {
     return entries
   }
 
+  /// 当前文件戳 (只在 queue 上调): stat 一次, 比整文件
+  /// 读+解码便宜几个数量级。
+  private static func currentStamp() -> (modified: Date?, size: Int, fallbackDate: Double) {
+    var modified: Date?
+    var size = 0
+    if let url = fileURL,
+       let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) {
+      modified = values.contentModificationDate
+      size = values.fileSize ?? 0
+    }
+    return (modified, size, UserDefaults.hamster.double(forKey: fallbackDateKey))
+  }
+
+  /// 缓存保鲜 (只在 queue 上调): 首次或文件戳变了 (另一
+  /// 进程改过) 才整文件重读合并; 戳没变直接用缓存。
+  /// 有未落盘修改时缓存比文件新, 不能被重读盖掉——此时
+  /// 戳变化只可能是自己上次落盘或外部写入与未落盘修改
+  /// 撞车, 保本地修改优先 (外部删词会在下一次落盘后
+  /// 由戳对齐, 最坏一条已删词多活一轮, 与旧实现竞态
+  /// 窗口同量级)。
+  private static func refreshCacheLocked() {
+    let stamp = currentStamp()
+    if cachedEntries != nil, hasUnsavedChanges {
+      return
+    }
+    if cachedEntries != nil,
+       let cached = cachedStamp,
+       cached.modified == stamp.modified, cached.size == stamp.size,
+       cached.fallbackDate == stamp.fallbackDate {
+      return
+    }
+    cachedEntries = merging(loadFileEntries(), loadFallbackEntries())
+    cachedStamp = stamp
+  }
+
+  /// 读全部条目 (文件 + 兜底合并)。走队列同步: 排在未
+  /// 落盘修改之后执行, 读到的含刚记的词; 调用方是主 App
+  /// 页面/诊断, 不在打字路径上。
   public static func load() -> [LearnedWordJournalEntry] {
-    merging(loadFileEntries(), loadFallbackEntries())
+    queue.sync {
+      refreshCacheLocked()
+      return cachedEntries ?? []
+    }
   }
 
   /// 落盘: 优先 App Group 容器文件; 容器不可达/写失败时落
   /// 共享 UserDefaults 兜底并记错误 (主 App load 时合并两路,
   /// 页面照样看得到)。文件写成功则清兜底, 免得已删条目从
-  /// 兜底里复活。返回是否写进了容器文件。
+  /// 兜底里复活。返回是否写进了容器文件。只在 queue 上调。
+  /// checkCorrupt: 文件自上次读/写后被外部改过时才重读查坏
+  /// (旧实现每次 save 都整文件读+解码一遍查坏, 纯浪费)。
   @discardableResult
-  private static func save(_ entries: [LearnedWordJournalEntry]) -> Bool {
+  private static func save(_ entries: [LearnedWordJournalEntry], checkCorrupt: Bool) -> Bool {
     guard let data = try? JSONEncoder().encode(entries) else { return false }
     if let url = fileURL {
       do {
         // 坏文件留底: 存在但解不开时先改名, 不直接覆盖。
-        if let existing = try? Data(contentsOf: url), !existing.isEmpty,
+        if checkCorrupt,
+           let existing = try? Data(contentsOf: url), !existing.isEmpty,
            (try? JSONDecoder().decode([LearnedWordJournalEntry].self, from: existing)) == nil {
           let backup = url.deletingLastPathComponent()
             .appendingPathComponent("learned-words.corrupt-\(Int(Date().timeIntervalSince1970)).json")
@@ -244,18 +312,53 @@ public enum LearnedWordJournal {
     return false
   }
 
-  /// 键盘上屏时记一条。同步小文件读写 (千级条目 JSON),
-  /// 与 ContextFreqStore 的落盘量级一致, 不卡打字。
-  /// 每次调用先打「最近上屏」诊断戳 (60 秒节流): 页面 0 条时
-  /// 能分清是键盘根本没调到这里, 还是调了但被拒/写不进。
-  public static func record(word: String, code: String, pinyin: String?) {
-    noteCommitSeen()
-    guard shouldRecord(word: word, code: code) else { return }
-    lock.lock()
-    let entries = recording(word: word, code: code, pinyin: pinyin, at: Date(), into: load())
-    save(entries)
-    lock.unlock()
+  /// 排一次攒批落盘 (只在 queue 上调): 窗口内多次修改
+  /// 只写一次, 写的是最新缓存; 写完发 Darwin 通知刷主 App。
+  private static func scheduleSaveLocked() {
+    hasUnsavedChanges = true
+    guard !saveScheduled else { return }
+    saveScheduled = true
+    queue.asyncAfter(deadline: .now() + saveCoalesceDelay) {
+      performSaveLocked()
+    }
+  }
+
+  private static func performSaveLocked() {
+    saveScheduled = false
+    guard hasUnsavedChanges, let entries = cachedEntries else { return }
+    hasUnsavedChanges = false
+    // 文件在缓存之后被外部改过 (戳对不上) 才查坏留底。
+    let stamp = currentStamp()
+    let externallyChanged = cachedStamp.map {
+      $0.modified != stamp.modified || $0.size != stamp.size
+    } ?? true
+    save(entries, checkCorrupt: externallyChanged)
+    cachedStamp = currentStamp()
     postDidChange()
+  }
+
+  /// 立刻刷掉未落盘修改 (键盘收起/进程将挂起时可调;
+  /// 不调也只是晚 saveCoalesceDelay 秒落盘)。
+  public static func flushPendingWrites() {
+    queue.sync {
+      if hasUnsavedChanges { performSaveLocked() }
+    }
+  }
+
+  /// 键盘上屏时记一条。主线程只入队 (见文件头不跟手复查);
+  /// 诊断戳与 shouldRecord 判定也在队列上, 语义不变:
+  /// 每次调用先打「最近上屏」诊断戳 (60 秒节流), 页面 0 条
+  /// 时能分清是键盘根本没调到这里, 还是调了但被拒/写不进。
+  public static func record(word: String, code: String, pinyin: String?) {
+    let at = Date()
+    queue.async {
+      noteCommitSeen()
+      guard shouldRecord(word: word, code: code) else { return }
+      refreshCacheLocked()
+      cachedEntries = recording(
+        word: word, code: code, pinyin: pinyin, at: at, into: cachedEntries ?? [])
+      scheduleSaveLocked()
+    }
   }
 
   private static func noteCommitSeen() {
@@ -309,32 +412,31 @@ public enum LearnedWordJournal {
       lastError: UserDefaults.hamster.string(forKey: lastErrorKey))
   }
 
-  /// 退格撤销学习时同步撤销日志计数。
+  /// 退格撤销学习时撤销日志计数 (队列上做, 与 record 同序:
+  /// 刚记的词立刻退格撤销, 队列串行保证先记后撤)。
   public static func undo(word: String, code: String) {
-    lock.lock()
-    let before = load()
-    let after = undoing(word: word, code: code, in: before)
-    if after != before {
-      save(after)
-    }
-    lock.unlock()
-    if after != before {
-      postDidChange()
+    queue.async {
+      refreshCacheLocked()
+      let before = cachedEntries ?? []
+      let after = undoing(word: word, code: code, in: before)
+      guard after != before else { return }
+      cachedEntries = after
+      scheduleSaveLocked()
     }
   }
 
   /// 删除记忆词时清掉它的日志条目 (按词 + 任一原始码匹配)。
+  /// 队列上做; 主 App 删完立刻 load() 会排在删除之后,
+  /// 读到的已不含该词。
   public static func remove(word: String, codes: [String]) {
-    lock.lock()
-    let before = load()
-    let normalizedCodes = Set(codes.map { normalizedCode($0) })
-    let after = before.filter { !($0.word == cleanedWord(word) && normalizedCodes.contains($0.code)) }
-    if after.count != before.count {
-      save(after)
-    }
-    lock.unlock()
-    if after.count != before.count {
-      postDidChange()
+    queue.async {
+      refreshCacheLocked()
+      let before = cachedEntries ?? []
+      let normalizedCodes = Set(codes.map { normalizedCode($0) })
+      let after = before.filter { !($0.word == cleanedWord(word) && normalizedCodes.contains($0.code)) }
+      guard after.count != before.count else { return }
+      cachedEntries = after
+      scheduleSaveLocked()
     }
   }
 

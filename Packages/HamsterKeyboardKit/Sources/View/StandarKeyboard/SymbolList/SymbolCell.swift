@@ -26,11 +26,14 @@ private extension UICellConfigurationState {
 
 /// 符号单元格
 class SymbolCell: UICollectionViewListCell {
+  /// 默认字号 (九宫格左侧符号栏); 符号菜单传更大的 fontSize。
+  static let defaultFontSize: CGFloat = 15
+
   public var symbol: String? = nil
   private var style: NonStandardKeyboardStyle? = nil
 
   /// 白色圆角键底 (第 11 轮第 3 条: 微信符号菜单的键是白色圆角键,
-  /// 不是扁平文字)。格子 40x40, 键底内缩 2pt, 圆角与按键一致。
+  /// 不是扁平文字)。键底内缩 2pt, 圆角与按键一致。
   /// 第 12 轮第 2 条: 白键只属于符号菜单 (SymbolsView); 九宫格左侧
   /// 符号栏 (SymbolsVerticalView) 复用本 cell, 默认不画白键, 保持
   /// 第 11 轮之前的透明扁平样式 (底色由列表背景透出来)。
@@ -69,11 +72,14 @@ class SymbolCell: UICollectionViewListCell {
     label.textAlignment = .center
     label.lineBreakMode = .byTruncatingTail
     label.numberOfLines = 1
-//    label.adjustsFontSizeToFitWidth = true
-//    label.minimumScaleFactor = 0.2
-    // 15pt 与键面功能字同档 (build-105 字号统一, 原 labelFontSize 17);
+    // 多字符符号 (sin/mol/……) 在大字号下自动缩到格宽内, 不截断;
+    // 单字符符号不受影响。
+    label.adjustsFontSizeToFitWidth = true
+    label.minimumScaleFactor = 0.55
+    // 默认 15pt 与键面功能字同档 (build-105 字号统一);
+    // 符号菜单经 updateWithSymbol 传 20pt 大字号。
     // 符号字重与文字同粗 (build-114 反馈)。
-    label.font = UIFont.systemFont(ofSize: 15, weight: QiziTheme.symbolWeight)
+    label.font = UIFont.systemFont(ofSize: SymbolCell.defaultFontSize, weight: QiziTheme.symbolWeight)
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()
@@ -128,11 +134,13 @@ class SymbolCell: UICollectionViewListCell {
     _ symbol: String,
     style: NonStandardKeyboardStyle,
     showsKeyBackground: Bool = false,
-    showsSeparator: Bool = false
+    showsSeparator: Bool = false,
+    fontSize: CGFloat = SymbolCell.defaultFontSize
   ) {
     self.symbol = symbol
     self.style = style
     self.showsKeyBackground = showsKeyBackground
+    symbolLabel.font = UIFont.systemFont(ofSize: fontSize, weight: QiziTheme.symbolWeight)
     separatorView.isHidden = !showsSeparator || showsKeyBackground
     // 键底圆角与键盘按键一致; 圆角只裁自己的底色, 不裁子视图。
     keyBackgroundView.layer.cornerRadius = style.cornerRadius
@@ -184,6 +192,7 @@ class SymbolCell: UICollectionViewListCell {
 
   override func prepareForReuse() {
     symbolLabel.text = ""
+    symbolLabel.font = UIFont.systemFont(ofSize: Self.defaultFontSize, weight: QiziTheme.symbolWeight)
     showsKeyBackground = false
     separatorView.isHidden = true
   }

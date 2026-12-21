@@ -14,6 +14,9 @@ import Yams
 /// JSON 全量重新解码 (上限 50/200/500 条)。以原始 Data 为键
 /// 缓存解码结果: 数据没变直接返回, 主 App 在另一进程改了
 /// 数据时 Data 不同、自动失效重解, 语义与直读完全一致。
+/// build-12x 不跟手复查补上第四份: learnedAssociations 以前
+/// 没走缓存, 每次上屏 recordLearnedAssociation 解两遍 +
+/// suggestions 查表按后缀长度逐个再解, 全在主线程。
 private final class JSONListDecodeCache {
   static let shared = JSONListDecodeCache()
   private let lock = NSLock()
@@ -820,15 +823,35 @@ public extension UserDefaults {
   public static func suppressionCodeMatches(
     storedCode: String, matchCodes: [String], mode: SuppressionMode
   ) -> Bool {
+    suppressionCodeMatches(
+      storedCode: storedCode, mode: mode,
+      prepared: SuppressionMatchCodes(matchCodes: matchCodes))
+  }
+
+  /// 一次候选渲染的匹配码预处理 (不跟手): 归一化/九键规范形
+  /// 只算一次。旧实现 suppressionCodeMatches 对抑制表每一条
+  /// 都把 matchCodes 重新归一化+折叠一遍 (字符串分配 × 表长
+  /// × 每键), 表长到几百条时纯属浪费; 语义与逐条现算一致。
+  public struct SuppressionMatchCodes {
+    let normalized: [String]
+    let canonical: [String]
+
+    public init(matchCodes: [String]) {
+      normalized = matchCodes.map { UserDefaults.normalizedCandidateCode($0) }
+      canonical = matchCodes.map { UserDefaults.canonicalCandidateCode($0) }
+    }
+  }
+
+  public static func suppressionCodeMatches(
+    storedCode: String, mode: SuppressionMode, prepared: SuppressionMatchCodes
+  ) -> Bool {
     let stored = mode == .permanent
       ? canonicalCandidateCode(storedCode)
       : normalizedCandidateCode(storedCode)
     guard !stored.isEmpty else { return false }
-    return matchCodes.contains { rawMatchCode in
-      let matchCode = mode == .permanent
-        ? canonicalCandidateCode(rawMatchCode)
-        : normalizedCandidateCode(rawMatchCode)
-      return stored == matchCode
+    let matchCodes = mode == .permanent ? prepared.canonical : prepared.normalized
+    return matchCodes.contains { matchCode in
+      stored == matchCode
         || (matchCode.count >= 2 && stored.hasPrefix(matchCode))
         || (stored.count >= 2 && matchCode.hasPrefix(stored))
     }
@@ -995,17 +1018,20 @@ public extension UserDefaults {
   }
 
   /// 学到的联想对子列表, 最多保留 50 条 (最近记的在前)。
+  /// 走 JSONListDecodeCache (与置顶/抑制/覆盖层同款): 上屏
+  /// 路径每段都要读它记对子、查联想, 不缓存就是主线程反复
+  /// 全量解码。
   public var learnedAssociations: [LearnedAssociation] {
     get {
-      if let data = data(forKey: Self.learnedAssociationsKey),
-         let array = try? JSONDecoder().decode([LearnedAssociation].self, from: data) {
-        return array
-      }
-      return []
+      JSONListDecodeCache.shared.decode(
+        [LearnedAssociation].self, key: Self.learnedAssociationsKey,
+        data: data(forKey: Self.learnedAssociationsKey))
     }
     set {
-      if let data = try? JSONEncoder().encode(Array(newValue.prefix(Self.learnedAssociationsMaxCount))) {
+      let value = Array(newValue.prefix(Self.learnedAssociationsMaxCount))
+      if let data = try? JSONEncoder().encode(value) {
         set(data, forKey: Self.learnedAssociationsKey)
+        JSONListDecodeCache.shared.store(key: Self.learnedAssociationsKey, data: data, value: value)
       }
     }
   }
@@ -1013,8 +1039,10 @@ public extension UserDefaults {
   /// 记一次 (prev -> next): 已有就 count+1 并移到最前, 否则插到最前。
   public func recordLearnedAssociation(previous prev: String, next: String) {
     guard !prev.isEmpty, !next.isEmpty, prev != next else { return }
-    let count = (learnedAssociations.first { $0.prev == prev && $0.next == next }?.count ?? 0) + 1
-    var list = learnedAssociations.filter { !($0.prev == prev && $0.next == next) }
+    // 只取一次列表 (旧实现取两遍 = 两次全量解码)。
+    let existing = learnedAssociations
+    let count = (existing.first { $0.prev == prev && $0.next == next }?.count ?? 0) + 1
+    var list = existing.filter { !($0.prev == prev && $0.next == next) }
     list.insert(LearnedAssociation(prev: prev, next: next, count: count), at: 0)
     learnedAssociations = list
   }

@@ -77,15 +77,22 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
   /// 不占网格纵向空间 (键盘区只有四行键高, 纵向最紧)。
   private let gridContainer = UIView()
 
-  private lazy var pageScrollView: UIScrollView = {
-    let scrollView = UIScrollView()
+  private lazy var pageScrollView: QiziMenuPageScrollView = {
+    let scrollView = QiziMenuPageScrollView()
     scrollView.isPagingEnabled = true
     scrollView.showsHorizontalScrollIndicator = false
     scrollView.showsVerticalScrollIndicator = false
     // 点按高亮不等滚动判定 (delays 关), 横滑时取消格子触摸
     // (canCancel 开): 点按即时回执与横滑翻页互不打架。
+    // 但 canCancel 单独不够: touchesShouldCancel(in:) 默认对
+    // UIControl 返回 false, 格子是 UIControl 子类, pan 永远
+    // 取消不了格子触摸, 从格子上起手横滑不翻页 (只有缝隙
+    // 这种非控件区域能滑)。QiziMenuPageScrollView 覆写该
+    // 方法恒返回 true, 横移过 pan 阈值后 pan 赢、格子收到
+    // touchesCancelled, 点按随之取消 (格子侧另有位移守卫)。
     scrollView.delaysContentTouches = false
     scrollView.canCancelContentTouches = true
+    scrollView.panGestureRecognizer.cancelsTouchesInView = true
     scrollView.delegate = self
     scrollView.translatesAutoresizingMaskIntoConstraints = false
     return scrollView
@@ -350,6 +357,10 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
   }
 
   @objc private func tileTapped(_ sender: MenuTileButton) {
+    // 手势仲裁第二道守卫: 横移过阈值 (翻页) 或长按后松手
+    // 都不是点按, 即使 touchUpInside 仍被派发也不执行。
+    // 正常路径下 pan 已取消格子触摸, 这里只是兜底。
+    guard sender.consumeTapIfValid() else { return }
     onSelect?(sender.tileID)
   }
 
@@ -365,6 +376,11 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
       stops: adjustment.stops, selectedIndex: adjustment.selectedIndex)
     adjustmentView.isHidden = false
     pageControl.isUserInteractionEnabled = false
+    // 档位条不在 scrollView 内、横拖是选档不是翻页: 调节层
+    // 期间禁用分页 pan 并关网格交互, 过渡动画中横滑也不会
+    // 跟档位条抢触摸或误点淡出中的格子。返回网格时恢复。
+    pageScrollView.panGestureRecognizer.isEnabled = false
+    gridContainer.isUserInteractionEnabled = false
     if QiziMotion.reduceMotion {
       adjustmentView.alpha = 0
       UIView.animate(withDuration: QiziMotion.closeDuration) {
@@ -399,6 +415,8 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
     collapseButton.setImage(
       QiziIcons.image(QiziIcons.collapseUp, size: 18), for: .normal)
     gridContainer.isHidden = false
+    gridContainer.isUserInteractionEnabled = true
+    pageScrollView.panGestureRecognizer.isEnabled = true
     pageControl.isUserInteractionEnabled = true
     if QiziMotion.reduceMotion {
       gridContainer.alpha = 0
@@ -438,6 +456,20 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
   }
 }
 
+/// 工具菜单分页 scrollView: 唯一职责是让横滑 pan 能取消
+/// 格子 (UIControl) 的触摸。UIScrollView 默认
+/// touchesShouldCancel(in:) 对 UIControl 返回 false, 于是
+/// canCancelContentTouches=true 对格子不生效: 从格子上起手
+/// 横滑时 pan 拿不到触摸、不翻页, 只有从格子缝隙 (非控件
+/// 视图) 起手才滑得动。恒返回 true 后, 横移过 pan 阈值即
+/// 翻页并给格子发 touchesCancelled 取消点按; 原地快速松手
+/// pan 不识别, 格子 touchUpInside 正常触发。
+private class QiziMenuPageScrollView: UIScrollView {
+  override func touchesShouldCancel(in view: UIView) -> Bool {
+    true
+  }
+}
+
 /// 具名档位条: 一条胶囊轨道等分档位, 选中档墨 pill
 /// + 反白字 (与格子已启用态同一语言), 其余次墨字; 点选与横拖都按 x 落到最近档,
 /// 跨档即回调 (拖动中实时生效, 不等松手)。档位名直接写在
@@ -452,6 +484,10 @@ private class QiziStopSlider: UIControl {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    // 独占触摸: 横拖选档期间不让第二根手指/其他手势插进来;
+    // 档位条在分页 scrollView 之外, 调节层期间分页 pan 已
+    // 被面板禁用 (见 showAdjustment), 横拖只选档不翻页。
+    isExclusiveTouch = true
     backgroundColor = QiziIcons.capsuleBackground
     layer.cornerCurve = .continuous
     pillView.backgroundColor = QiziIcons.selectedTintBackground
@@ -561,6 +597,17 @@ private class QiziStopSlider: UIControl {
 private class MenuTileButton: UIControl {
   var tileID: String = ""
 
+  /// 手势仲裁: 点按 = 原地快速松手。位移过阈值 (横滑翻页
+  /// 或拖离) 或按住达长按时长后松手, 都不再算点按。
+  /// 阈值与 scrollView pan 的识别 slop 同量级 (约 10pt):
+  /// pan 先识别翻页并取消本格触摸, 这里的标记是兜底守卫,
+  /// 防拖回格内松手时 touchUpInside 仍派发误触发。
+  private static let tapMoveThreshold: CGFloat = 10
+  private static let longPressDuration: TimeInterval = 0.5
+  private var touchStartLocation: CGPoint = .zero
+  private var touchStartTimestamp: TimeInterval = 0
+  private var tapCancelledByMove = false
+
   private let circleView = UIView()
   private let iconImageView = UIImageView()
   private var circleSizeConstraint: NSLayoutConstraint?
@@ -572,6 +619,7 @@ private class MenuTileButton: UIControl {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    isExclusiveTouch = true
     circleView.translatesAutoresizingMaskIntoConstraints = false
     circleView.layer.cornerCurve = .continuous
     circleView.isUserInteractionEnabled = false
@@ -706,6 +754,54 @@ private class MenuTileButton: UIControl {
       apply()
     }
     accessibilityLabel = tile.subtitle.map { "\(tile.title)，\($0)" } ?? tile.title
+  }
+
+  // MARK: - 手势仲裁 (点按 vs 横滑翻页/长按)
+
+  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    // 位移在窗口坐标系量: 翻页时格子随内容移动, 用格子自身
+    // 坐标会把滚动位移也算进手指位移。
+    touchStartLocation = touch.location(in: nil)
+    touchStartTimestamp = touch.timestamp
+    tapCancelledByMove = false
+    return super.beginTracking(touch, with: event)
+  }
+
+  override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    updateTapCancellation(for: touch)
+    return super.continueTracking(touch, with: event)
+  }
+
+  override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+    if let touch { updateTapCancellation(for: touch) }
+    super.endTracking(touch, with: event)
+  }
+
+  override func cancelTracking(with event: UIEvent?) {
+    // pan 翻页取消触摸走这里: 本次点按作废, 高亮随之清除。
+    tapCancelledByMove = true
+    super.cancelTracking(with: event)
+  }
+
+  private func updateTapCancellation(for touch: UITouch) {
+    let location = touch.location(in: nil)
+    let dx = location.x - touchStartLocation.x
+    let dy = location.y - touchStartLocation.y
+    if hypot(dx, dy) > Self.tapMoveThreshold {
+      tapCancelledByMove = true
+    }
+  }
+
+  /// 面板在 touchUpInside 时调用: 本次触摸是否算点按
+  /// (未位移过阈值且未按成长按)。无触摸记录时 (如辅助
+  /// 功能激活直接派发 touchUpInside) 放行。
+  func consumeTapIfValid() -> Bool {
+    let heldLong = touchStartTimestamp > 0
+      && CACurrentMediaTime() - touchStartTimestamp >= Self.longPressDuration
+    let valid = !tapCancelledByMove && !heldLong
+    tapCancelledByMove = false
+    touchStartTimestamp = 0
+    return valid
   }
 
   override var isHighlighted: Bool {

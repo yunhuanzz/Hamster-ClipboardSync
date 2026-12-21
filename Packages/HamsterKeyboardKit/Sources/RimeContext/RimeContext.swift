@@ -13,6 +13,14 @@ import RimeKit
 
 /// RIME 运行时上下文
 public class RimeContext {
+  /// 拼音首字母 -> 九键数字 (overlayMatches 简拼匹配用)。
+  private static let pinyinInitialDigitMap: [Character: Character] = [
+    "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3",
+    "g": "4", "h": "4", "i": "4", "j": "5", "k": "5", "l": "5",
+    "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
+    "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
+  ]
+
   /// 最大候选词数量
   public private(set) lazy var maximumNumberOfCandidateWords: Int = 100
 
@@ -2353,8 +2361,10 @@ public extension RimeContext {
     let maxLength = head.map { $0.text.count }.max() ?? 0
     guard maxLength >= 3 else { return candidates }
     let store = ContextFreqStore.shared
+    // 批量打分: 一次加锁/代次检查给前 10 名 (不跟手)。
+    let batchScores = store.scores(candidates: head.map { $0.text }, prefix: prefix)
     let scored = head.enumerated().map { offset, candidate in
-      (offset: offset, candidate: candidate, score: store.score(candidate: candidate.text, prefix: prefix))
+      (offset: offset, candidate: candidate, score: batchScores[offset])
     }
     guard scored.contains(where: { $0.score != 0 }) else { return candidates }
     let eligibleSlots = scored.filter { $0.candidate.text.count * 2 >= maxLength }.map { $0.offset }
@@ -2872,13 +2882,9 @@ public extension RimeContext {
     let initials = overlay.pinyin.split(separator: " ").compactMap { $0.first }
     guard initials.count >= 2 else { return false }
     let letterInitials = String(initials)
-    let digitMap: [Character: Character] = [
-      "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3",
-      "g": "4", "h": "4", "i": "4", "j": "5", "k": "5", "l": "5",
-      "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
-      "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
-    ]
-    let digitInitials = String(initials.compactMap { digitMap[$0] })
+    // digitMap 是静态表 (不跟手): 旧实现每条 overlay 每键
+    // 现建一个 26 项字典。
+    let digitInitials = String(initials.compactMap { Self.pinyinInitialDigitMap[$0] })
     return matchCodes.contains(letterInitials) || matchCodes.contains(digitInitials)
   }
 
@@ -2889,9 +2895,13 @@ public extension RimeContext {
   private func suppressedEntries(
     matchCodes: [String]
   ) -> [UserDefaults.SuppressedCandidate] {
-    UserDefaults.hamster.suppressedCandidates.filter {
+    let all = UserDefaults.hamster.suppressedCandidates
+    guard !all.isEmpty else { return [] }
+    // 匹配码归一化/规范形只算一次, 不随表长逐条重算 (不跟手)。
+    let prepared = UserDefaults.SuppressionMatchCodes(matchCodes: matchCodes)
+    return all.filter {
       UserDefaults.suppressionCodeMatches(
-        storedCode: $0.code, matchCodes: matchCodes, mode: $0.mode)
+        storedCode: $0.code, mode: $0.mode, prepared: prepared)
     }
   }
 
@@ -2937,20 +2947,22 @@ public extension RimeContext {
     // 在被忘词上, 空格送进引擎会把它 commit 上屏并重新
     // 学习——allDisplayCandidatesSuppressed 标记此状态,
     // tryHandleInputCode 吞掉空格 (见该处)。
-    let permanentTexts = suppressed.filter { $0.mode == .permanent }.map { $0.text }
+    // Set 查表 (不跟手): 候选上限 100, 数组 contains 是
+    // 100 × 抑制条数的线性扫, 每键一遍。
+    let permanentTexts = Set(suppressed.filter { $0.mode == .permanent }.map { $0.text })
     if !permanentTexts.isEmpty {
       rest = rest.filter { !permanentTexts.contains($0.text) }
     }
     // 删除 (hidden) 再摘: 与置顶同词时删除赢。唯一候选
     // 保留规则在 permanent 摘完之后评估 (剩一个 hidden
     // 候选时仍给用户留词可选)。
-    let hiddenTexts = suppressed.filter { $0.mode == .hidden }.map { $0.text }
+    let hiddenTexts = Set(suppressed.filter { $0.mode == .hidden }.map { $0.text })
     if !hiddenTexts.isEmpty, rest.count > 1 {
       let visible = rest.filter { !hiddenTexts.contains($0.text) }
       if !visible.isEmpty { rest = visible }
     }
     // 降权 (demoted) 沉底, 相对顺序保持引擎原序。
-    let demotedTexts = suppressed.filter { $0.mode == .demoted }.map { $0.text }
+    let demotedTexts = Set(suppressed.filter { $0.mode == .demoted }.map { $0.text })
     var demoted: [CandidateSuggestion] = []
     if !demotedTexts.isEmpty {
       demoted = rest.filter { demotedTexts.contains($0.text) }
@@ -2960,13 +2972,15 @@ public extension RimeContext {
     // 已降权的词不在 rest 里, 自然不会被置顶), 覆盖层提升
     // 紧随置顶组。
     var pinned: [CandidateSuggestion] = []
-    for text in pinnedTexts + overlayPinnedTexts where !pinned.contains(where: { $0.text == text }) {
+    var pinnedSeen = Set<String>()
+    for text in pinnedTexts + overlayPinnedTexts where pinnedSeen.insert(text).inserted {
       if let i = rest.firstIndex(where: { $0.text == text }) {
         pinned.append(rest.remove(at: i))
       }
     }
     var boosted: [CandidateSuggestion] = []
-    for text in overlayBoostedTexts where !boosted.contains(where: { $0.text == text }) {
+    var boostedSeen = Set<String>()
+    for text in overlayBoostedTexts where boostedSeen.insert(text).inserted {
       if let i = rest.firstIndex(where: { $0.text == text }) {
         boosted.append(rest.remove(at: i))
       }

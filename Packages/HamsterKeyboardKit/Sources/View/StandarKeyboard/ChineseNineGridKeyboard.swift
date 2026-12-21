@@ -184,10 +184,16 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
         return
       }
     }
-    var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
-    snapshot.appendSections([0])
-    snapshot.appendItems(pinyinList, toSection: 0)
-    symbolsListView.diffalbeDataSource.apply(snapshot, animatingDifferences: false)
+    // 列表没变就不重刷: 点选后本类已同步刷新一次, Combine 的
+    // receive(on: .main) 异步 sink 随后还会再来一次, 以及每键
+    // 输入拼音列表不变时, 都在这里跳过 snapshot apply 的主线程
+    // 开销 (滚回顶部仍要做, 见下)。
+    if symbolsListView.diffalbeDataSource.snapshot().itemIdentifiers != pinyinList {
+      var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+      snapshot.appendSections([0])
+      snapshot.appendItems(pinyinList, toSection: 0)
+      symbolsListView.diffalbeDataSource.apply(snapshot, animatingDifferences: false)
+    }
     // 选完拼音后列表重建 (下一音节): 滚回顶部, 从头看, 不用手动滑回去。
     symbolsListView.resetScrollToTop()
   }
@@ -367,16 +373,37 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
 }
 
 public extension ChineseNineGridKeyboard {
-  func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+  /// 按下即反馈 (与按键 touchesBegan 同步): 列表不可滚时点选
+  /// 意图无歧义, 音效/震动在按下瞬间给, 不等抬手; 可滚时按下
+  /// 可能只是滚动起点, 反馈留到抬手确认选中 (shouldSelect),
+  /// 免得每次滚左栏都震一下。选中动作本身仍在抬手 (didSelect):
+  /// 若按下即换拼音, 滚列表的起始格会被误选且列表当场重建,
+  /// 超 4 格的拼音就再也滚不到了。
+  func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
+    guard !symbolsListView.isContentScrollable else { return }
     let symbol = symbolsListView.diffalbeDataSource.snapshot(for: indexPath.section).items[indexPath.item]
     actionHandler.handle(.press, on: .symbol(.init(char: symbol)))
+  }
+
+  func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+    // 不可滚时反馈已在按下 (didHighlight) 给过, 这里不重复。
+    if symbolsListView.isContentScrollable {
+      let symbol = symbolsListView.diffalbeDataSource.snapshot(for: indexPath.section).items[indexPath.item]
+      actionHandler.handle(.press, on: .symbol(.init(char: symbol)))
+    }
     return true
   }
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-    collectionView.deselectItem(at: indexPath, animated: true)
+    collectionView.deselectItem(at: indexPath, animated: false)
 
     guard let _ = collectionView.cellForItem(at: indexPath) else { return }
+
+    // 点选后左栏同帧刷新到下一音节/默认符号, 不等 userInputKey
+    // 经 Combine receive(on: .main) 的异步跳 (那会晚一轮 runloop
+    // 才换列表, 是抬手后慢半拍的一部分); 异步 sink 随后到达时
+    // 列表相同, refreshSidebarSymbols 里直接跳过。
+    defer { refreshSidebarSymbols(userInputKey: rimeContext.userInputKey) }
 
     // 符号处理
     let symbol = symbolsListView.diffalbeDataSource.snapshot(for: indexPath.section).items[indexPath.item]
