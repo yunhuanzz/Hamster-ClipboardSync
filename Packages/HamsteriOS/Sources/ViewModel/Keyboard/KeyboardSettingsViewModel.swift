@@ -864,13 +864,13 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
       let effectiveID = LayoutDictionary.effectiveBinding(for: .rimeIce)
       DispatchQueue.main.async {
         guard let self else { return }
-        isWarmingDictionaryCache = false
-        let changed = cachedDictionaryOptions != options
-          || cachedEffectiveDictionaryID != effectiveID
-        cachedDictionaryOptions = options
-        cachedEffectiveDictionaryID = effectiveID
+        self.isWarmingDictionaryCache = false
+        let changed = self.cachedDictionaryOptions != options
+          || self.cachedEffectiveDictionaryID != effectiveID
+        self.cachedDictionaryOptions = options
+        self.cachedEffectiveDictionaryID = effectiveID
         if changed {
-          reloadSettingsListSubject.send(true)
+          self.reloadSettingsListSubject.send(true)
         }
       }
     }
@@ -888,9 +888,9 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     DispatchQueue.global(qos: .utility).async { [weak self] in
       let count = ContextFreqStore.shared.pairCount
       DispatchQueue.main.async {
-        guard let self, cachedLearnedPairCount != count else { return }
-        cachedLearnedPairCount = count
-        reloadSettingsListSubject.send(true)
+        guard let self, self.cachedLearnedPairCount != count else { return }
+        self.cachedLearnedPairCount = count
+        self.reloadSettingsListSubject.send(true)
       }
     }
   }
@@ -944,8 +944,8 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             navigationLinkLabel: { [unowned self] in learnedPairCountText },
             buttonAction: { [unowned self] in
               ContextFreqStore.shared.clearAll()
-              cachedLearnedPairCount = 0
-              reloadSettingsListSubject.send(true)
+              self.cachedLearnedPairCount = 0
+              self.reloadSettingsListSubject.send(true)
             }),
         ]),
       .init(
@@ -984,8 +984,8 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
                   ) { [unowned self] _ in
                     LayoutDictionary.setBinding(option.id, for: .rimeIce)
                     LayoutDictionary.setBinding(option.id, for: .t9)
-                    cachedEffectiveDictionaryID = option.id
-                    reloadSettingsListSubject.send(true)
+                    self.cachedEffectiveDictionaryID = option.id
+                    self.reloadSettingsListSubject.send(true)
                   }
                 }
             }),
@@ -1312,7 +1312,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
         toggleValue: { [unowned self] in displayChineseEnglishSwitchButton },
         toggleHandled: { [unowned self] in
           displayChineseEnglishSwitchButton = $0
-          reloadSettingsListSubject.send(true)
+          self.reloadSettingsListSubject.send(true)
         }),
     ]
     if displayChineseEnglishSwitchButton {
@@ -1333,7 +1333,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
         toggleValue: { [unowned self] in displaySpaceLeftButton },
         toggleHandled: { [unowned self] in
           displaySpaceLeftButton = $0
-          reloadSettingsListSubject.send(true)
+          self.reloadSettingsListSubject.send(true)
         }),
     ]
     if displaySpaceLeftButton {
@@ -1362,7 +1362,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
         toggleValue: { [unowned self] in displaySpaceRightButton },
         toggleHandled: { [unowned self] in
           displaySpaceRightButton = $0
-          reloadSettingsListSubject.send(true)
+          self.reloadSettingsListSubject.send(true)
         }))
     if displaySpaceRightButton {
       spaceSideItems.append(contentsOf: [

@@ -464,9 +464,9 @@ final class QiziSlider: UIControl {
       width: bounds.width, height: trackHeight)
     fillView.frame = CGRect(
       x: 0, y: (bounds.height - trackHeight) / 2,
-      width: centerX, height: trackHeight)
+      width: thumbCenterX, height: trackHeight)
     thumbView.frame = CGRect(
-      x: centerX - thumbSize / 2,
+      x: thumbCenterX - thumbSize / 2,
       y: (bounds.height - thumbSize) / 2,
       width: thumbSize, height: thumbSize)
     thumbView.layer.shadowPath =
@@ -694,15 +694,15 @@ final class QiziSteppedSlider: UIControl {
 
   private func layoutTrack() {
     let trackHeight: CGFloat = 8
-    let centerX = centerX(for: selectedIndex)
+    let thumbCenterX = centerX(for: selectedIndex)
     trackView.frame = CGRect(
       x: 0, y: trackCenterY - trackHeight / 2,
       width: bounds.width, height: trackHeight)
     fillView.frame = CGRect(
       x: 0, y: trackCenterY - trackHeight / 2,
-      width: centerX, height: trackHeight)
+      width: thumbCenterX, height: trackHeight)
     thumbView.frame = CGRect(
-      x: centerX - thumbSize / 2,
+      x: thumbCenterX - thumbSize / 2,
       y: trackCenterY - thumbSize / 2,
       width: thumbSize, height: thumbSize)
     thumbView.layer.shadowPath =
