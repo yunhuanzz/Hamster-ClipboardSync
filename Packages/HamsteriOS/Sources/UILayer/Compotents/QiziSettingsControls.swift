@@ -251,13 +251,6 @@ final class QiziSegmentedControl: UIControl {
   private(set) var titles: [String] = []
   private(set) var selectedIndex: Int = 0
 
-  /// 每档刻度标签的字号 (与 steps 等长才生效)。候选字号滑杆
-  /// 用它让档位词本身随字号档位变大变小, 不再另放预览词行
-  /// (build-114 反馈)。nil = 全部 12pt 统一字阶。
-  var tickLabelPointSizes: [CGFloat]? {
-    didSet { refresh(animated: false); setNeedsLayout() }
-  }
-
   private let indicatorView: UIView = {
     let view = UIView()
     view.backgroundColor = SettingsAppearance.ink
@@ -567,6 +560,13 @@ final class QiziSteppedSlider: UIControl {
   }
 
   private(set) var selectedIndex: Int = 0
+
+  /// 每档刻度标签的字号 (与 steps 等长才生效)。候选字号滑杆
+  /// 用它让档位词本身随字号档位变大变小, 不再另放预览词行
+  /// (build-114 反馈)。nil = 全部 12pt 统一字阶。
+  var tickLabelPointSizes: [CGFloat]? {
+    didSet { refresh(animated: false); setNeedsLayout() }
+  }
 
   var selectedStep: QiziSliderStep? {
     steps.indices.contains(selectedIndex) ? steps[selectedIndex] : nil
