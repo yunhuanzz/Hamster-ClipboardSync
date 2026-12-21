@@ -3,9 +3,9 @@
 //
 //  栖字设置首页: 品牌头 + 键盘预览 hero 卡 + 两列大卡宫格
 //  (7 卡, 每张都进真实页面; 无部署快捷操作, 内部自动生效)。
-//  美术与键盘同一套 QiziTheme: 冷灰画布、白卡、墨色线条图标
-//  (7 卡同一套 SF 线条图标同一墨色, 剪贴板不再单独用绿色
-//  填充图, build-112 反馈)。未建成的功能 (辅助/单机) 不占卡,
+//  美术与键盘同一套 QiziTheme: 冷灰画布、白卡; 卡片图标用
+//  B 版圆润填充自绘集 (与工具栏同一套, 关于卡无对应枚保持
+//  SF info.circle)。未建成的功能 (辅助/单机) 不占卡,
 //  原"更多"页的入口已拆进各卡 (见 SettingsViewModel 枢纽页)。
 //
 
@@ -33,15 +33,16 @@ public class SettingsRootView: NibLessView {
     return stack
   }()
 
-  /// 7 张卡: (SF Symbol, 图标色, 标题, 副标题, 目标页)。
+  /// 7 张卡: (图标 id, 图标色, 标题, 副标题, 目标页)。
+  /// 图标 id 先查 QiziIconSet (B 版填充), 查不到回退 SF Symbol。
   private var cards: [(icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)] {
     [
       ("keyboard", SettingsAppearance.ink, "打字与拼音", "布局、词库、模糊拼音与符号", .keyboardSettings),
       ("mic", SettingsAppearance.ink, "语音输入", "长按空格，Apple 离线与豆包", .voiceInput),
       ("clipboard", SettingsAppearance.ink, "剪贴板与跨设备", "局域网同步到电脑，不上云", .clipboardSync),
-      ("text.bubble", SettingsAppearance.ink, "词库与常用语", "记忆词、我的词组与常用语", .phrases),
-      ("slider.horizontal.3", SettingsAppearance.ink, "偏好设置", "高度、候选字号、配色与工具栏", .preferences),
-      ("arrow.triangle.2.circlepath", SettingsAppearance.ink, "备份与同步", "软件备份与 iCloud", .backupHub),
+      ("phrases", SettingsAppearance.ink, "词库与常用语", "记忆词、我的词组与常用语", .phrases),
+      ("customize", SettingsAppearance.ink, "偏好设置", "高度、候选字号、配色与工具栏", .preferences),
+      ("syncNow", SettingsAppearance.ink, "备份与同步", "软件备份与 iCloud", .backupHub),
       ("info.circle", SettingsAppearance.ink, "关于栖字", "版本、许可证与开源库", .about),
     ]
   }
@@ -157,7 +158,7 @@ public class SettingsRootView: NibLessView {
   }
 
   /// 工具栏行: 左栖字标记圆钮, 右剪贴板/常用语/收起圆钮,
-  /// 35pt 白圆 + 墨色线图标, 与键盘现行工具栏一致
+  /// 35pt 白圆 + B 版填充图标, 与键盘现行工具栏一致
   /// (build-105「小而美」圆钮)。中间留空, 不堆假工具。
   private func makeToolbarRow() -> UIView {
     func circleButton(icon: UIImage?) -> UIView {
@@ -181,19 +182,13 @@ public class SettingsRootView: NibLessView {
       ])
       return circle
     }
-    func symbol(_ name: String) -> UIImage? {
-      UIImage(
-        systemName: name,
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))
-    }
-
     let spacer = UIView()
     let row = UIStackView(arrangedSubviews: [
-      circleButton(icon: QiziMark.image(size: 17)),
+      circleButton(icon: QiziMark.image(size: 17, bold: true)),
       spacer,
-      circleButton(icon: symbol("clipboard")),
-      circleButton(icon: symbol("text.bubble")),
-      circleButton(icon: symbol("chevron.down")),
+      circleButton(icon: QiziIcons.image(QiziIcons.clipboard, size: 17)),
+      circleButton(icon: QiziIcons.image(QiziIcons.phrases, size: 17)),
+      circleButton(icon: QiziIcons.image(QiziIcons.dismissKeyboard, size: 17)),
     ])
     row.axis = .horizontal
     row.spacing = 8
@@ -278,7 +273,7 @@ public class SettingsRootView: NibLessView {
       [.text("GHI", isLetter: true), .text("JKL", isLetter: true),
        .text("MNO", isLetter: true), .text("重输", isLetter: false)],
       [.text("PQRS", isLetter: true), .text("TUV", isLetter: true),
-       .text("WXYZ", isLetter: true), .icon("face.smiling")],
+       .text("WXYZ", isLetter: true), .icon("emojiKey")],
     ]
     for row in rows {
       let rowStack = UIStackView()
@@ -366,12 +361,16 @@ public class SettingsRootView: NibLessView {
         label.textColor = SettingsAppearance.ink2
       }
     case .icon(let name):
-      // 退格/表情是墨色线图标, 不是文字/彩色 emoji。
+      // 退格是墨色线图标, 表情键是 B 版实心圆脸 (与键盘一致),
+      // 都不是文字/彩色 emoji。
       container.backgroundColor = SettingsAppearance.cardBackgroundColor
-      let imageView = UIImageView(image: UIImage(
-        systemName: name,
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)))
-      imageView.tintColor = SettingsAppearance.ink2
+      let imageView = UIImageView(image: name == "emojiKey"
+        ? QiziIcons.image("emojiKey", size: 24)
+        : UIImage(
+          systemName: name,
+          withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)))
+      imageView.tintColor = name == "emojiKey"
+        ? SettingsAppearance.ink : SettingsAppearance.ink2
       imageView.contentMode = .scaleAspectFit
       imageView.translatesAutoresizingMaskIntoConstraints = false
       container.addSubview(imageView)
@@ -429,7 +428,7 @@ public class SettingsRootView: NibLessView {
 
   private func makeCardButton(_ card: (icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)) -> UIControl {
     let button = SettingsHomeCardButton()
-    let icon = UIImage(
+    let icon = QiziIcons.image(card.icon, size: 30) ?? UIImage(
       systemName: card.icon,
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .regular))
     button.configure(icon: icon, tint: card.tint, title: card.title, subtitle: card.subtitle)

@@ -84,7 +84,7 @@ public class KeyboardSettingsViewController: NibLessViewController {
 
     let button = UIButton(type: .custom)
     var configuration = UIButton.Configuration.plain()
-    configuration.image = UIImage(systemName: "keyboard")
+    configuration.image = QiziIcons.image(QiziIcons.switchLayout, size: 20)
     configuration.imagePadding = 8
     configuration.title = "预览键盘"
     configuration.baseForegroundColor = SettingsAppearance.ink

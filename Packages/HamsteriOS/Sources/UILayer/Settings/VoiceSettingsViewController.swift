@@ -102,9 +102,8 @@ public class VoiceSettingsViewController: NibLessViewController {
 
   private func makeIntroCard() -> UIView {
     let card = makeCard()
-    let icon = UIImageView(image: UIImage(
-      systemName: "mic",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .regular)))
+    // B 版语音图标 (灰胶囊 + 粗托架), 与工具栏同一枚。
+    let icon = UIImageView(image: QiziIcons.image(QiziIcons.mic, size: 30))
     icon.tintColor = SettingsAppearance.ink
     icon.contentMode = .scaleAspectFit
     icon.widthAnchor.constraint(equalToConstant: 32).isActive = true

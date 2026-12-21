@@ -922,7 +922,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             toggleValue: { UserDefaults.hamster.smartCorrectionEnabled },
             toggleHandled: { UserDefaults.hamster.smartCorrectionEnabled = $0 }),
           .init(
-            icon: UIImage(systemName: "face.smiling"),
+            icon: QiziIcons.image("emojiKey", size: 20),
             text: "Emoji 联想",
             secondaryText: "首选含开心/谢谢等词时, 候选末尾追加 emoji (默认关)",
             type: .toggle,
@@ -1012,7 +1012,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
         footer: Self.enableKeyboardAutomaticallyLowercaseRemark,
         items: [
           .init(
-            icon: UIImage(systemName: "face.smiling"),
+            icon: QiziIcons.image("emojiKey", size: 20),
             text: "显示表情按钮",
             secondaryText: "键盘上显示表情入口",
             type: .toggle,
@@ -1030,7 +1030,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
               displayButtonBubbles = $0
             }),
           .init(
-            icon: UIImage(systemName: "arrow.up.circle"),
+            icon: QiziIcons.image(QiziIcons.swipeUp, size: 20),
             text: "上拨快捷输入",
             secondaryText: "向上轻扫按键快速输入数字或符号",
             type: .toggle,

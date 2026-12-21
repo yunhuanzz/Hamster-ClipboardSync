@@ -68,7 +68,7 @@ public class SettingsViewModel: ObservableObject {
       footer: "键盘每次弹出时同步一次: 上传本机剪贴板, 再下载服务器最新内容。需在系统设置中为栖字开启「允许完全访问」, 否则无法读取剪贴板与联网。注意: iOS 14 起每次读取剪贴板都会在屏幕顶部弹出提示横幅, 这是系统行为。",
       items: [
         .init(
-          icon: UIImage(systemName: "clipboard"),
+          icon: QiziIcons.image(QiziIcons.clipboard, size: 20),
           text: "启用剪贴板同步",
           type: .toggle,
           toggleValue: { [unowned self] in clipboardSyncEnabled },
@@ -174,7 +174,7 @@ public class SettingsViewModel: ObservableObject {
         footer: "常用语保存后即时生效, 在键盘工具栏的常用语面板里使用; 剪贴板历史只存本机最近 20 条。",
         items: [
           .init(
-            icon: UIImage(systemName: "text.bubble"),
+            icon: QiziIcons.image(QiziIcons.phrases, size: 20),
             text: "常用语",
             accessoryType: .disclosureIndicator,
             navigationAction: { [unowned self] in navigate(to: .commonPhrases) }

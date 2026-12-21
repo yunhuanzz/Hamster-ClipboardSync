@@ -76,7 +76,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var iconButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziMark.image(size: 17), for: .normal) // 栖字标记菜单钮 (细线小一号, 与工具图标同语言)
+    button.setImage(QiziMark.image(size: 17, bold: true), for: .normal) // 栖字标记菜单钮 (B 版加粗笔画, 与填充工具图标同重量)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(menuButtonTouchDownAction), for: .touchDown)

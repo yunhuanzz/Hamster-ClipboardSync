@@ -115,9 +115,9 @@ public enum QiziTheme {
   }
 }
 
-/// 栖字图标语言 (build-109 反馈 PART C 重做): 全部工具/菜单/
-/// 表情分类/设置镜像共用自绘线图标集 QiziIconSet (24 网格、
-/// 单一线宽、圆头, 规范见该文件头), 不再用 SF Symbols 拼凑
+/// 栖字图标语言: 工具栏/工具菜单 16 枚 B 版圆润填充
+/// (用户 2026-12-21 选定), 其余自绘线图标, 共用 QiziIconSet
+/// (24 网格, 规范见该文件头), 不再用 SF Symbols 拼凑
 /// (同一层级粗细/光学尺寸不一致, 用户: 简陋)。这里的常量是
 /// 图标 id (= QiziIconSet 的名字), 设置页 ToolbarSettingsRootView
 /// 的映射表与这里一一对应, 改名同步改那边。
@@ -182,16 +182,20 @@ public enum QiziIcons {
 }
 
 /// 栖字标记：抽象「字」——墨点 + 宝盖弧顶 + 一横 + 中竖钩。
-/// 与 App 图标同一几何（24 网格、等粗圆头），工具栏菜单钮用线条版。
+/// 与 App 图标同一几何（24 网格、等粗圆头）。工具栏菜单钮用
+/// B 版加粗笔画 (bold, 与填充图标同重量); 品牌头大尺寸用
+/// 原细线版, 不显笨重。
 public enum QiziMark {
-  public static func image(size: CGFloat = 21, color: UIColor = .label) -> UIImage {
+  public static func image(
+    size: CGFloat = 21, color: UIColor = .label, bold: Bool = false
+  ) -> UIImage {
     let scale = size / 24
     let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
     let image = renderer.image { ctx in
       let cg = ctx.cgContext
       cg.setStrokeColor(color.cgColor)
-      // 细线版 (build-105: 与工具栏 light 图标同一线宽语言)
-      cg.setLineWidth(1.55 * scale)
+      // B 版菜单标记加粗到 2.6/24 (照预览), 品牌头保持 1.55。
+      cg.setLineWidth((bold ? 2.6 : 1.55) * scale)
       cg.setLineCap(.round)
       cg.setLineJoin(.round)
       func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * scale, y: y * scale) }

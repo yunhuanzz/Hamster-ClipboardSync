@@ -240,7 +240,7 @@ class ToolbarSettingsRootView: NibLessView {
 
     var arranged: [UIView] = []
     if keyboardSettingsViewModel.displayAppIconButton {
-      arranged.append(makeCircleButton(icon: QiziMark.image(size: 17), label: "菜单"))
+      arranged.append(makeCircleButton(icon: QiziMark.image(size: 17, bold: true), label: "菜单"))
     }
     arranged.append(contentsOf: leftTools.map {
       makeCircleButton(icon: QiziIcons.image($0.systemImage, size: 17), label: $0.title)
