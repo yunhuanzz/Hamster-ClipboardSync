@@ -116,7 +116,14 @@ class PersonalDictionaryViewController: NibLessViewController {
   }
 
   private func render() {
-    let filtered = filteredRows()
+    // 已忘记 (permanent) 单独成区, 不混进记忆词列表与计数。
+    let mainRows = allRows.filter { $0.suppression != .permanent }
+    let forgottenRows = searchFiltered(
+      allRows.filter { $0.suppression == .permanent }
+    ).sorted {
+      ($0.suppressionUpdatedAt ?? .distantPast) > ($1.suppressionUpdatedAt ?? .distantPast)
+    }
+    let filtered = filteredRows(from: mainRows)
     let emptyText: String?
     if filtered.isEmpty {
       emptyText = searchText.isEmpty
@@ -128,7 +135,8 @@ class PersonalDictionaryViewController: NibLessViewController {
     rootView.diagnosticText = Self.diagnosticLine()
     rootView.reload(
       rows: filtered,
-      totalCount: allRows.count,
+      forgottenRows: forgottenRows,
+      totalCount: mainRows.count,
       snapshotDate: snapshot?.snapshotDate,
       emptyText: emptyText)
   }
@@ -157,17 +165,19 @@ class PersonalDictionaryViewController: NibLessViewController {
     return parts.joined(separator: " · ")
   }
 
-  private func filteredRows() -> [PersonalWordRow] {
-    var rows = allRows
+  private func searchFiltered(_ input: [PersonalWordRow]) -> [PersonalWordRow] {
     let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
-    if !query.isEmpty {
-      rows = rows.filter { row in
-        row.word.contains(query)
-          || (row.pinyin?.contains(query) ?? false)
-          || (row.code26?.contains(query) ?? false)
-          || (row.codeT9?.contains(query) ?? false)
-      }
+    guard !query.isEmpty else { return input }
+    return input.filter { row in
+      row.word.contains(query)
+        || (row.pinyin?.contains(query) ?? false)
+        || (row.code26?.contains(query) ?? false)
+        || (row.codeT9?.contains(query) ?? false)
     }
+  }
+
+  private func filteredRows(from input: [PersonalWordRow]) -> [PersonalWordRow] {
+    var rows = searchFiltered(input)
     switch sort {
     case .recent:
       rows.sort {
@@ -224,7 +234,9 @@ class PersonalDictionaryViewController: NibLessViewController {
       message: actionSheetMessage(for: row),
       preferredStyle: .actionSheet)
     if row.suppression != nil {
-      sheet.addAction(UIAlertAction(title: "恢复", style: .default) { [weak self] _ in
+      sheet.addAction(UIAlertAction(
+        title: row.suppression == .permanent ? "恢复 (重新出现在候选里)" : "恢复",
+        style: .default) { [weak self] _ in
         self?.perform { PersonalDictionaryStore.restore(row) }
       })
     } else {
@@ -274,6 +286,7 @@ class PersonalDictionaryViewController: NibLessViewController {
     switch row.suppression {
     case .demoted: parts.append("已降权")
     case .hidden: parts.append("已删除 (隐藏中)")
+    case .permanent: parts.append("已忘记 (永久隐藏, 恢复后学习从零开始)")
     case nil: break
     }
     return parts.joined(separator: " · ")

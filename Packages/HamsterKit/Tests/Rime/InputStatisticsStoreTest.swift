@@ -128,6 +128,7 @@ final class InputStatisticsStoreTest: XCTestCase {
       suppressedWords: [
         .init(word: "错词", code: "cuoci", mode: "hidden"),
         .init(word: "降权词", code: "jiangquanci", mode: "demoted"),
+        .init(word: "忘掉词", code: "wangdiaoci", mode: "permanent"),
       ]))
     let object = try XCTUnwrap(
       JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -138,7 +139,9 @@ final class InputStatisticsStoreTest: XCTestCase {
     XCTAssertEqual(events.first?["rank"] as? Int, 1)
     XCTAssertNotNil(events.first?["day"])
     let suppressed = try XCTUnwrap(object["suppressedWords"] as? [[String: Any]])
-    XCTAssertEqual(suppressed.count, 2)
+    XCTAssertEqual(suppressed.count, 3)
+    XCTAssertEqual(suppressed.last?["word"] as? String, "忘掉词")
+    XCTAssertEqual(suppressed.last?["mode"] as? String, "permanent")
     XCTAssertEqual(suppressed.first?["word"] as? String, "错词")
     XCTAssertEqual(suppressed.first?["code"] as? String, "cuoci")
     XCTAssertEqual(suppressed.first?["mode"] as? String, "hidden")

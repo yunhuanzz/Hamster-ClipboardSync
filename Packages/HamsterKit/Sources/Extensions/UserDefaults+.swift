@@ -738,26 +738,106 @@ public extension UserDefaults {
     pinnedCandidates.contains { $0.code == code && $0.text == text }
   }
 
-  // MARK: - 降权/删除候选 (栖字个人词库)
+  // MARK: - 降权/删除/忘记候选 (栖字个人词库)
 
-  /// 显示层抑制方式: demoted = 沉到候选末尾 (降权),
-  /// hidden = 不出现在候选里 (删除; 唯一候选时仍保留, 免得无词可选)。
+  /// 显示层抑制方式:
+  /// - demoted = 沉到候选末尾 (降权);
+  /// - hidden = 不出现在候选里 (个人词库删除; 唯一候选时仍
+  ///   保留, 免得无词可选);
+  /// - permanent = 长按候选「忘记记忆」的永久抑制: 无条件
+  ///   不出现 (唯一候选也摘掉, 用户明确说了忘掉它), 跨九键/
+  ///   26 键生效 (见 canonicalCandidateCode), 直到用户在
+  ///   个人词库「已忘记」区恢复。存 App Group 共享
+  ///   UserDefaults, 升级/换版本不丢; 只有卸载 App 才清。
   /// custom_phrase 覆盖层做不到降权 (initial_quality 99, 写任何
-  /// 权重都只会更靠前), 所以降权/删除走显示层, 与置顶同层、
-  /// 同样只按 (原始输入码, 词) 精确匹配, 不动 userdb 学习分。
+  /// 权重都只会更靠前), 所以降权/删除/忘记走显示层, 与置顶
+  /// 同层, 按 (输入码, 词) 匹配 (见 suppressionCodeMatches),
+  /// 不动 userdb 学习分 (忘记另走 delete_candidate 清学习)。
+  /// 注意降级兼容: 不认识 permanent 的旧版本解码整表失败会
+  /// 把抑制列表读成空 (且旧版本一旦写入即覆盖), 不支持降级。
   public enum SuppressionMode: String, Codable, Equatable {
     case demoted
     case hidden
+    case permanent
   }
 
-  /// 一条抑制记录: code 是原始输入键 (九宫格数字串 / 全键盘字母串)。
+  /// 一条抑制记录: code 是归一化输入码 (九宫格数字串 / 全键盘
+  /// 字母串, 无分隔符, 见 normalizedCandidateCode)。
+  /// updatedAt 是最近一次抑制时间 (个人词库「已忘记」排序/
+  /// 展示用); 旧版本写入的记录没有这个字段, 解码为 nil。
   public struct SuppressedCandidate: Codable, Equatable {
     public var code: String
     public var text: String
     public var mode: SuppressionMode
+    public var updatedAt: Date?
+
+    public init(code: String, text: String, mode: SuppressionMode, updatedAt: Date? = nil) {
+      self.code = code
+      self.text = text
+      self.mode = mode
+      self.updatedAt = updatedAt
+    }
   }
 
-  /// 抑制列表, 最多保留 200 条 (最近操作在前)。
+  /// 输入码归一化: 小写、只留字母数字 (去掉拼音分隔符 ' 与
+  /// 空格)。与 LearnedWordJournal.normalizedCode 同口径,
+  /// 保证日志/抑制/置顶三处记的码能对上。
+  public static func normalizedCandidateCode(_ code: String) -> String {
+    LearnedWordJournal.normalizedCode(code)
+  }
+
+  /// 输入码的九键规范形: 归一化后字母按九宫格键位折成数字
+  /// (abc->2 ... wxyz->9), 数字原样。26 键码 nihao 与九键码
+  /// 64426 折成同一个规范形, permanent 抑制靠它跨布局生效:
+  /// 在一种布局忘掉的词, 换另一种布局打同一读音也不出现。
+  /// 折叠有损 (ni 与 mi 同为 64), 但匹配还要求词面完全相等,
+  /// 所以误伤面只剩「同一词在同键位异读音下出现」——那本来
+  /// 就是同一词, 隐藏符合忘记的本意; 多音字异读音键位不同
+  /// (行 xing=9464 / hang=4264) 不受影响。
+  public static func canonicalCandidateCode(_ code: String) -> String {
+    String(normalizedCandidateCode(code).map { ch -> Character in
+      switch ch {
+      case "a", "b", "c": return "2"
+      case "d", "e", "f": return "3"
+      case "g", "h", "i": return "4"
+      case "j", "k", "l": return "5"
+      case "m", "n", "o": return "6"
+      case "p", "q", "r", "s": return "7"
+      case "t", "u", "v": return "8"
+      case "w", "x", "y", "z": return "9"
+      default: return ch
+      }
+    })
+  }
+
+  /// 抑制记录的码是否命中当前输入码集合 (词面相等由调用方
+  /// 另行保证)。关系: 相等, 或互为前缀 (至少 2 位)——简拼
+  /// (nh 打你好)、只打了前缀 (ni)、组字已选定前段 (完整码
+  /// 含已选段的码) 时抑制仍生效, 与置顶的 displayState
+  /// 匹配同口径 (build-109)。demoted/hidden 按归一化码比
+  /// (不跨布局, 保持既有语义: 个人词库降权/删除本来就双码
+  /// 各记一条); permanent 按九键规范形比, 一条跨两布局。
+  public static func suppressionCodeMatches(
+    storedCode: String, matchCodes: [String], mode: SuppressionMode
+  ) -> Bool {
+    let stored = mode == .permanent
+      ? canonicalCandidateCode(storedCode)
+      : normalizedCandidateCode(storedCode)
+    guard !stored.isEmpty else { return false }
+    return matchCodes.contains { rawMatchCode in
+      let matchCode = mode == .permanent
+        ? canonicalCandidateCode(rawMatchCode)
+        : normalizedCandidateCode(rawMatchCode)
+      return stored == matchCode
+        || (matchCode.count >= 2 && stored.hasPrefix(matchCode))
+        || (stored.count >= 2 && matchCode.hasPrefix(stored))
+    }
+  }
+
+  /// 抑制列表, 最多保留 1000 条 (最近操作在前)。超限时先
+  /// 淘汰最旧的 demoted/hidden, permanent 最后才淘汰——
+  /// 「永久」不能因为降权了几个词就被挤掉 (上限本身只是
+  /// 防无限增长的兜底, 正常使用碰不到)。
   public var suppressedCandidates: [SuppressedCandidate] {
     get {
       JSONListDecodeCache.shared.decode(
@@ -765,7 +845,22 @@ public extension UserDefaults {
         data: data(forKey: Self.suppressedCandidatesKey))
     }
     set {
-      let value = Array(newValue.prefix(Self.suppressedCandidatesMaxCount))
+      var value = newValue
+      if value.count > Self.suppressedCandidatesMaxCount {
+        var overflow = value.count - Self.suppressedCandidatesMaxCount
+        // 列表最近在前, 从尾部 (最旧) 先删非 permanent。
+        var index = value.count - 1
+        while overflow > 0, index >= 0 {
+          if value[index].mode != .permanent {
+            value.remove(at: index)
+            overflow -= 1
+          }
+          index -= 1
+        }
+        if overflow > 0 {
+          value = Array(value.prefix(Self.suppressedCandidatesMaxCount))
+        }
+      }
       if let data = try? JSONEncoder().encode(value) {
         set(data, forKey: Self.suppressedCandidatesKey)
         JSONListDecodeCache.shared.store(key: Self.suppressedCandidatesKey, data: data, value: value)
@@ -773,22 +868,59 @@ public extension UserDefaults {
     }
   }
 
-  /// 抑制 (code, text): 已在列表里的更新方式并移到最前。
+  /// 抑制 (code, text): 码先归一化; 已在列表里的更新方式并
+  /// 移到最前。注意只替换同归一化码的旧记录: permanent 的
+  /// 部分码记录 (如 ni) 与后来同词的完整码降权记录 (nihao)
+  /// 会并存, 过滤时 permanent 优先 (见 RimeContext 显示层);
+  /// 降权/删除/置顶/手动加词的入口都先 unsuppress 清掉相关
+  /// 记录, 不会走到并存。
   public func suppressCandidate(code: String, text: String, mode: SuppressionMode) {
-    guard !code.isEmpty, !text.isEmpty else { return }
-    var list = suppressedCandidates.filter { !($0.code == code && $0.text == text) }
-    list.insert(SuppressedCandidate(code: code, text: text, mode: mode), at: 0)
+    let normalized = Self.normalizedCandidateCode(code)
+    guard !normalized.isEmpty, !text.isEmpty else { return }
+    var list = suppressedCandidates.filter {
+      !(Self.normalizedCandidateCode($0.code) == normalized && $0.text == text)
+    }
+    list.insert(
+      SuppressedCandidate(code: normalized, text: text, mode: mode, updatedAt: Date()),
+      at: 0)
     suppressedCandidates = list
   }
 
-  /// 取消抑制 (code, text)。
+  /// 取消抑制: 清掉同词、且码与 code 命中同一抑制范围
+  /// (suppressionCodeMatches) 的全部记录。不能只按码精确
+  /// 相等清: permanent 可能记在部分码/另一布局的码上
+  /// (ni 或 64426), 恢复/置顶时手里的码是 nihao, 精确清
+  /// 掉不了, 词就永远回不来。命中范围要求码互为前缀或
+  /// 规范形互为前缀 + 词面相等, 不会误清异读音的记录。
   public func unsuppressCandidate(code: String, text: String) {
-    suppressedCandidates = suppressedCandidates.filter { !($0.code == code && $0.text == text) }
+    suppressedCandidates = suppressedCandidates.filter { entry in
+      !(entry.text == text
+        && Self.suppressionCodeMatches(
+          storedCode: entry.code, matchCodes: [code], mode: entry.mode))
+    }
   }
 
-  /// (code, text) 的抑制方式, 无抑制时 nil。
+  /// (code, text) 的抑制方式, 无抑制时 nil。按命中范围查
+  /// (同 unsuppressCandidate 的理由); 多条命中时 permanent
+  /// 优先, 其次 hidden, 再 demoted (与显示层过滤的优先级
+  /// 一致)。
   public func suppressionMode(code: String, text: String) -> SuppressionMode? {
-    suppressedCandidates.first { $0.code == code && $0.text == text }?.mode
+    let modes = suppressedCandidates
+      .filter {
+        $0.text == text
+          && Self.suppressionCodeMatches(
+            storedCode: $0.code, matchCodes: [code], mode: $0.mode)
+      }
+      .map { $0.mode }
+    if modes.contains(.permanent) { return .permanent }
+    if modes.contains(.hidden) { return .hidden }
+    return modes.first
+  }
+
+  /// 全部 permanent 抑制记录 (个人词库「已忘记」区/统计
+  /// 导出用), 最近忘记在前 (列表本身即此序)。
+  public var permanentlySuppressedCandidates: [SuppressedCandidate] {
+    suppressedCandidates.filter { $0.mode == .permanent }
   }
 
   // MARK: - 待 forget 队列 (栖字个人词库删除)
@@ -1475,7 +1607,7 @@ extension UserDefaults {
   private static let pinnedCandidatesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.pinnedCandidates"
   private static let pinnedCandidatesMaxCount = 50
   private static let suppressedCandidatesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.suppressedCandidates"
-  private static let suppressedCandidatesMaxCount = 200
+  private static let suppressedCandidatesMaxCount = 1000
   private static let pendingForgetCandidatesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.pendingForgetCandidates"
   private static let pendingForgetCandidatesMaxCount = 100
   private static let personalWordOverlaysKey = "com.ihsiao.apps.Hamster.UserDefault.keys.personalWordOverlays"

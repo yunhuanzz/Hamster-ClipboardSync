@@ -24,10 +24,12 @@
 //     (personalWordOverlays; 不存 App Group 文件——部署的镜像
 //     同步会删掉只在 App Group 的文件), 这样取消置顶时能还原
 //     用户原本在「我的词组」里的条目, 不误删。
-//  3. 降权/删除: custom_phrase 做不到降权——initial_quality 99
+//  3. 降权/删除/忘记: custom_phrase 做不到降权——initial_quality 99
 //     意味着任何覆盖条目都会压过学习词, 写低权重只会更靠前。
-//     所以降权/删除走显示层 (UserDefaults.suppressedCandidates:
-//     降权=沉到候选末尾, 删除=隐藏) 立即生效; 删除另排进
+//     所以降权/删除/忘记走显示层 (UserDefaults.suppressedCandidates:
+//     降权=沉到候选末尾, 删除=隐藏, 键盘长按「忘记记忆」=
+//     permanent 永久隐藏且跨九键/26 键, 本页「已忘记」区
+//     恢复) 立即生效; 删除另排进
 //     forget 队列 (UserDefaults.pendingForgetCandidates), 由键盘
 //     扩展在下次启动时用既有 delete_candidate 通道清掉 userdb
 //     里的学习记录——主 App 不能动 App Group 的 userdb (键盘进程
@@ -139,8 +141,11 @@ public struct PersonalWordRow: Equatable, Identifiable {
   public let overlayUpdatedAt: Date?
   /// 显示层置顶 (含键盘里长按置顶的; 覆盖层置顶也会同步置上)。
   public let isDisplayPinned: Bool
-  /// 显示层抑制: .demoted 沉底 / .hidden 隐藏 (删除)。
+  /// 显示层抑制: .demoted 沉底 / .hidden 隐藏 (删除) /
+  /// .permanent 已忘记 (键盘长按忘记记忆, 本页「已忘记」区)。
   public let suppression: UserDefaults.SuppressionMode?
+  /// 抑制记录时间 (「已忘记」区排序/展示用); 旧记录为 nil。
+  public let suppressionUpdatedAt: Date?
 
   public var id: String { "\(word)|\(pinyin ?? codeT9 ?? code26 ?? "")" }
 
@@ -518,7 +523,20 @@ public enum PersonalDictionaryStore {
       let code26 = draft.code26 ?? draft.pinyin?.replacingOccurrences(of: " ", with: "")
       let codes = [code26, draft.codeT9].compactMap { $0 }
       let isPinned = pinned.contains { $0.text == draft.word && codes.contains($0.code) }
-      let suppression = suppressed.first { $0.text == draft.word && codes.contains($0.code) }?.mode
+      // 抑制按命中范围归到行上 (不能只认码精确相等):
+      // permanent 可能记在部分码 (ni) 或另一布局码上,
+      // 精确匹配会让这行看起来没被抑制、另起一行重复展示。
+      // 多条命中按 permanent > hidden > demoted 取 (与
+      // 显示层过滤优先级一致)。
+      let matchedSuppressions = suppressed.filter {
+        $0.text == draft.word
+          && UserDefaults.suppressionCodeMatches(
+            storedCode: $0.code, matchCodes: codes, mode: $0.mode)
+      }
+      let suppressionEntry = matchedSuppressions.first { $0.mode == .permanent }
+        ?? matchedSuppressions.first { $0.mode == .hidden }
+        ?? matchedSuppressions.first
+      let suppression = suppressionEntry?.mode
       return PersonalWordRow(
         word: draft.word,
         pinyin: draft.pinyin,
@@ -530,13 +548,17 @@ public enum PersonalDictionaryStore {
         level: draft.level,
         overlayUpdatedAt: draft.overlayUpdatedAt,
         isDisplayPinned: isPinned,
-        suppression: suppression)
+        suppression: suppression,
+        suppressionUpdatedAt: suppressionEntry?.updatedAt)
     }
 
     // 只剩显示层状态的行 (键盘里置顶/设置里删除后快照已无此词):
     // 仍要展示, 否则用户没法取消置顶/恢复删除。
     let represented = Set(rows.map { "\($0.word)|\($0.code26 ?? "")|\($0.codeT9 ?? "")" })
-    func appendDisplayOnlyRow(word: String, code: String, isPinned: Bool, suppression: UserDefaults.SuppressionMode?) {
+    func appendDisplayOnlyRow(
+      word: String, code: String, isPinned: Bool,
+      suppression: UserDefaults.SuppressionMode?, suppressionUpdatedAt: Date? = nil
+    ) {
       let isDigits = code.allSatisfy { $0.isNumber }
       let row = PersonalWordRow(
         word: word,
@@ -549,10 +571,20 @@ public enum PersonalDictionaryStore {
         level: nil,
         overlayUpdatedAt: nil,
         isDisplayPinned: isPinned,
-        suppression: suppression)
+        suppression: suppression,
+        suppressionUpdatedAt: suppressionUpdatedAt)
       let marker = "\(row.word)|\(row.code26 ?? "")|\(row.codeT9 ?? "")"
-      if !represented.contains(marker),
-         !rows.contains(where: { $0.word == word && $0.rawCodes.contains(code) }) {
+      // 已有同词行且其码与本记录命中同一抑制范围时不重复
+      // 起行 (合并行上面已按命中范围标了抑制状态)。
+      let alreadyRepresented = rows.contains { existing in
+        existing.word == word
+          && (existing.rawCodes.contains(code)
+            || (suppression.map {
+              UserDefaults.suppressionCodeMatches(
+                storedCode: code, matchCodes: existing.rawCodes, mode: $0)
+            } ?? false))
+      }
+      if !represented.contains(marker), !alreadyRepresented {
         rows.append(row)
       }
     }
@@ -560,7 +592,9 @@ public enum PersonalDictionaryStore {
       appendDisplayOnlyRow(word: pin.text, code: pin.code, isPinned: true, suppression: nil)
     }
     for item in suppressed {
-      appendDisplayOnlyRow(word: item.text, code: item.code, isPinned: false, suppression: item.mode)
+      appendDisplayOnlyRow(
+        word: item.text, code: item.code, isPinned: false,
+        suppression: item.mode, suppressionUpdatedAt: item.updatedAt)
     }
 
     return (rows, snapshot)
@@ -643,6 +677,11 @@ public enum PersonalDictionaryStore {
     if row.level != nil {
       try removeOverlay(for: row)
     }
+    // 先清同词相关抑制 (含部分码/异布局记的 permanent),
+    // 否则旧 permanent 还在, 降权了也照样不出现。
+    for code in row.rawCodes {
+      UserDefaults.hamster.unsuppressCandidate(code: code, text: row.word)
+    }
     for code in row.rawCodes {
       UserDefaults.hamster.unpinCandidate(code: code, text: row.word)
       UserDefaults.hamster.suppressCandidate(code: code, text: row.word, mode: .demoted)
@@ -658,6 +697,10 @@ public enum PersonalDictionaryStore {
     if row.level != nil {
       try removeOverlay(for: row)
     }
+    // 同 demote: 先清相关抑制 (含 permanent), 再记 hidden。
+    for code in row.rawCodes {
+      UserDefaults.hamster.unsuppressCandidate(code: code, text: row.word)
+    }
     for code in row.rawCodes {
       UserDefaults.hamster.unpinCandidate(code: code, text: row.word)
       UserDefaults.hamster.suppressCandidate(code: code, text: row.word, mode: .hidden)
@@ -669,7 +712,10 @@ public enum PersonalDictionaryStore {
     Logger.statistics.info("personal dictionary: deleted '\(row.word)' codes=\(row.rawCodes), forget queued")
   }
 
-  /// 恢复: 清抑制 + 撤 forget 队列 (还没被键盘处理的话)。
+  /// 恢复: 清抑制 (含 permanent 忘记; unsuppress 按命中
+  /// 范围清, 部分码/异布局记的记录也清得掉) + 撤 forget
+  /// 队列 (还没被键盘处理的话)。学习记录在忘记/删除时已
+  /// 清, 恢复后词重新出现、学习从零开始。
   public static func restore(_ row: PersonalWordRow) {
     for code in row.rawCodes {
       UserDefaults.hamster.unsuppressCandidate(code: code, text: row.word)

@@ -26,6 +26,9 @@ enum PersonalDictionarySort: Int {
 
 class PersonalDictionaryRootView: NibLessView {
   private var rows: [PersonalWordRow] = []
+  /// 已忘记 (permanent 永久抑制) 行, 单独成区展示/恢复,
+  /// 不混在记忆词列表里 (它们已不在候选里出现)。
+  private var forgottenRows: [PersonalWordRow] = []
   private var snapshotDate: Date?
 
   var onSearchTextChanged: ((String) -> Void)?
@@ -141,8 +144,12 @@ class PersonalDictionaryRootView: NibLessView {
 
   // MARK: 对外刷新
 
-  func reload(rows: [PersonalWordRow], totalCount: Int, snapshotDate: Date?, emptyText: String?) {
+  func reload(
+    rows: [PersonalWordRow], forgottenRows: [PersonalWordRow] = [],
+    totalCount: Int, snapshotDate: Date?, emptyText: String?
+  ) {
     self.rows = rows
+    self.forgottenRows = forgottenRows
     self.snapshotDate = snapshotDate
     countLabel.text = "共 \(totalCount) 条记忆词"
     self.emptyText = emptyText
@@ -161,29 +168,81 @@ class PersonalDictionaryRootView: NibLessView {
 }
 
 extension PersonalDictionaryRootView: UITableViewDataSource {
+  /// section 0 = 记忆词, section 1 (有已忘记词时) = 已忘记。
+  private func rowsInSection(_ section: Int) -> [PersonalWordRow] {
+    section == 0 ? rows : forgottenRows
+  }
+
+  func numberOfSections(in tableView: UITableView) -> Int {
+    forgottenRows.isEmpty ? 1 : 2
+  }
+
   func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-    rows.count
+    rowsInSection(section).count
   }
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
     let cell = tableView.dequeueReusableCell(withIdentifier: "PersonalWordCell", for: indexPath)
+    let sectionRows = rowsInSection(indexPath.section)
     guard let cell = cell as? PersonalWordCell,
-          rows.indices.contains(indexPath.row)
+          sectionRows.indices.contains(indexPath.row)
     else { return cell }
-    cell.configure(with: rows[indexPath.row], snapshotDate: snapshotDate)
+    cell.configure(with: sectionRows[indexPath.row], snapshotDate: snapshotDate)
     return cell
   }
 
+  func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+    guard section == 1, !forgottenRows.isEmpty else { return nil }
+    return SettingsAppearance.headerView(title: "已忘记 · 永久隐藏 (\(forgottenRows.count))")
+  }
+
+  func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+    // 无标题区 (记忆词区) 返回 automaticDimension + nil 视图,
+    // 保持 insetGrouped 默认间距, 与改版前一致。
+    UITableView.automaticDimension
+  }
+
   func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
+    let isLastSection = section == numberOfSections(in: tableView) - 1
+    // 空状态只挂记忆词区; 说明页脚只挂最后一区, 两区时
+    // 不重复。单区时保持原合成页脚 (空状态 + 说明)。
+    if section == 0, let emptyText, !isLastSection {
+      return Self.emptyStateView(text: emptyText)
+    }
+    guard isLastSection else { return nil }
     let footer = """
     打字时选过的词会自动记在这里, 不用手动刷新。置顶/提升/手动加词写入自定义短语覆盖层 \
     (与「我的词组」同一份), 改完自动在后台重新部署编进词库; 置顶另在显示层立即排到首位。\
-    降权沉到候选末尾, 删除直接隐藏并在下次打开键盘时清掉学习记录。全部数据只存本机, 不上云。
+    降权沉到候选末尾, 删除直接隐藏并在下次打开键盘时清掉学习记录。键盘里长按候选选\
+    「忘记记忆」的词永久隐藏 (九键/26 键都生效), 在本页「已忘记」区左滑或点按即可恢复, \
+    恢复后重新出现、学习从零开始。全部数据只存本机, 不上云。
     """ + (diagnosticText.map { "\n\($0)" } ?? "")
-    if let emptyText {
+    if section == 0, let emptyText {
       return SettingsAppearance.emptyStateFooterView(emptyText: emptyText, footerText: footer)
     }
     return SettingsAppearance.footerView(text: footer)
+  }
+
+  /// 记忆词区空状态 (居中 ink3, 与合成页脚的空状态同款;
+  /// 有「已忘记」区时说明页脚在最后一区, 这里只放空状态)。
+  private static func emptyStateView(text: String) -> UIView {
+    let label = UILabel()
+    label.text = text
+    label.font = SettingsAppearance.scaledFont(ofSize: 15, textStyle: .subheadline)
+    label.adjustsFontForContentSizeCategory = true
+    label.textColor = SettingsAppearance.ink3
+    label.textAlignment = .center
+    label.numberOfLines = 0
+    label.translatesAutoresizingMaskIntoConstraints = false
+    let container = UIView()
+    container.addSubview(label)
+    NSLayoutConstraint.activate([
+      label.topAnchor.constraint(equalTo: container.topAnchor, constant: 40),
+      label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
+      label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
+      label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
+    ])
+    return container
   }
 
   func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
@@ -192,16 +251,24 @@ extension PersonalDictionaryRootView: UITableViewDataSource {
 }
 
 extension PersonalDictionaryRootView: UITableViewDelegate {
+  private func row(at indexPath: IndexPath) -> PersonalWordRow? {
+    let sectionRows = indexPath.section == 0 ? rows : forgottenRows
+    guard sectionRows.indices.contains(indexPath.row) else { return nil }
+    return sectionRows[indexPath.row]
+  }
+
   func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
     tableView.deselectRow(at: indexPath, animated: true)
-    onSelectRow?(rows[indexPath.row])
+    if let row = row(at: indexPath) {
+      onSelectRow?(row)
+    }
   }
 
   func tableView(
     _ tableView: UITableView,
     trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
   ) -> UISwipeActionsConfiguration? {
-    let row = rows[indexPath.row]
+    guard let row = row(at: indexPath) else { return nil }
     var actions: [UIContextualAction] = []
     if row.suppression != nil {
       actions.append(UIContextualAction(style: .normal, title: "恢复") { [weak self] _, _, done in
@@ -227,8 +294,8 @@ extension PersonalDictionaryRootView: UITableViewDelegate {
     _ tableView: UITableView,
     leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath
   ) -> UISwipeActionsConfiguration? {
-    let row = rows[indexPath.row]
-    guard row.suppression == nil, row.level != .pinned else { return nil }
+    guard let row = row(at: indexPath),
+          row.suppression == nil, row.level != .pinned else { return nil }
     let pin = UIContextualAction(style: .normal, title: "置顶") { [weak self] _, _, done in
       self?.onSwipeAction?("pin", row)
       done(true)
@@ -327,6 +394,7 @@ final class PersonalWordCell: UITableViewCell {
     switch row.suppression {
     case .hidden: meta.append("已删除")
     case .demoted: meta.append("已降权")
+    case .permanent: meta.append("已忘记 · 永久隐藏")
     case nil:
       if let level = row.level {
         meta.append(level.displayName)
@@ -338,7 +406,10 @@ final class PersonalWordCell: UITableViewCell {
     metaLabel.isHidden = meta.isEmpty
 
     let badge: String?
-    if let count = row.learnedCount {
+    if row.suppression == .permanent {
+      // 已忘记不显示旧次数胶囊 (学习已清, 恢复从零记)。
+      badge = nil
+    } else if let count = row.learnedCount {
       badge = count > 0 ? "已打 \(count) 次" : "已造词"
     } else if let level = row.level {
       badge = level.displayName
@@ -352,7 +423,9 @@ final class PersonalWordCell: UITableViewCell {
 
     // 相对时间用日志的真实上屏时间; 只有快照的旧词退回快照
     // 时间 (近似), 两者都没有就不显示。
-    let date = row.lastUsedAt ?? row.overlayUpdatedAt ?? snapshotDate
+    let date = row.suppression == .permanent
+      ? (row.suppressionUpdatedAt ?? row.lastUsedAt)
+      : (row.lastUsedAt ?? row.overlayUpdatedAt ?? snapshotDate)
     timeLabel.text = date.map { Self.relativeTimeText(from: $0) }
     timeLabel.isHidden = date == nil
 

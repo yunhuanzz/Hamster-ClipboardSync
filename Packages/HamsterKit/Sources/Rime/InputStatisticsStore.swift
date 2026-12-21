@@ -265,9 +265,8 @@ public enum InputStatisticsStore {
   // MARK: - 导出
 
   /// 导出 JSON 里的抑制词一条 (suppressedWords)。
-  /// mode: "hidden" 删除隐藏 / "demoted" 降权沉底 (现有
-  /// 个人词库显示层抑制); 忘记记忆的永久抑制落地后以
-  /// mode="permanent" 并入同一字段, 导出 schema 不用再变。
+  /// mode: "hidden" 删除隐藏 / "demoted" 降权沉底 /
+  /// "permanent" 长按忘记记忆的永久抑制。
   public struct SuppressedWord: Codable, Equatable {
     public var word: String
     /// 原始输入码 (九宫格数字串 / 26 键字母串)。
@@ -281,11 +280,10 @@ public enum InputStatisticsStore {
     }
   }
 
-  /// 当前抑制列表 (导出用)。
-  /// TODO(忘记记忆永久抑制): 永久抑制存储落地后, 把它的
-  /// 条目以 mode="permanent" 合并进这里返回 (与现有
-  /// suppressedCandidates 去重), 导出字段 suppressedWords
-  /// 已就位, 调用方与 schema 都不用改。
+  /// 当前抑制列表 (导出用): 直接映射 suppressedCandidates,
+  /// permanent 忘记条目同表存储、mode="permanent" 自然并入,
+  /// 无需另行合并去重 (同归一化码+词在表内唯一; 个人词库
+  /// 降权/删除双码各一条的既有口径不变)。
   public static func currentSuppressedWords() -> [SuppressedWord] {
     UserDefaults.hamster.suppressedCandidates.map {
       SuppressedWord(word: $0.text, code: $0.code, mode: $0.mode.rawValue)
@@ -319,7 +317,7 @@ public enum InputStatisticsStore {
 
   /// 导出 JSON: 带 schemaVersion 与名次口径说明, 时间 ISO8601,
   /// day 为上屏当天本地日期 (按天分桶), suppressedWords 为
-  /// 当前抑制列表 (见 currentSuppressedWords 的 TODO)。
+  /// 当前抑制列表 (含 permanent 忘记条目)。
   public static func exportJSON(
     events: [InputStatisticsEvent],
     suppressedWords: [SuppressedWord] = currentSuppressedWords(),

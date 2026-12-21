@@ -326,6 +326,14 @@ public class RimeContext {
   @MainActor
   private var statsLastCommit: (id: String, remainingText: String, at: Date)?
 
+  /// 引擎有候选、但显示层全摘光了 (permanent 忘记摘掉唯一/
+  /// 全部候选)。此时引擎高亮还停在被忘词上, 空格送进引擎
+  /// 会把它 commit 上屏并重新学习, 所以 tryHandleInputCode
+  /// 在此状态吞掉空格。applyPinnedCandidates 每次同步重算,
+  /// reset 清除, nextPage 追加到可见候选时清除。
+  @MainActor
+  private var allDisplayCandidatesSuppressed = false
+
   @MainActor @Published
   public var rimeContext: IRimeContext? = nil
 
@@ -373,6 +381,7 @@ public extension RimeContext {
     // 个过期快照, 点选校验只看 get_input 后缀 (提交后仍返回完整原始
     // 串), 拦不住它 (Bug A 的另一半)。
     self.lastSidebarRemainder = nil
+    self.allDisplayCandidatesSuppressed = false
     self.suggestions.removeAll(keepingCapacity: false)
     self.phraseCompletion = nil
     self.phraseCompletionInput = ""
@@ -2002,6 +2011,16 @@ public extension RimeContext {
    */
   @MainActor
   func tryHandleInputCode(_ code: Int32, modifier: Int32 = 0) -> Bool {
+    // 候选被 permanent 忘记摘光时吞掉空格: 引擎高亮还停在
+    // 被忘词上, 空格送进引擎会把它 commit 上屏并重新学习,
+    // 「忘记」就白忘了。组字保留, 用户退格改码或继续打字
+    // (码变了同步会重算标记) 即可; 回车不拦 (引擎回车提交
+    // 的是组字原文, 不是候选, 是合法逃生口)。
+    if code == XK_space, allDisplayCandidatesSuppressed,
+       externalSuggestionsKind == .none {
+      Logger.statistics.info("space swallowed: all candidates permanently suppressed")
+      return true
+    }
     pendingCommitCode = Rime.shared.getInputKeys()
     lastCommit = nil
     if code == XK_space || code == XK_Return {
@@ -2328,6 +2347,13 @@ public extension RimeContext {
       self.phraseCompletionInput = ""
       return nil
     }
+    // 常用语补全不走候选显示过滤: 同词已被 permanent 忘记
+    // 时不从补全旁路顶回来 (按当前输入码命中范围判)。
+    guard !isPermanentlySuppressed(text: phrase, code: typed) else {
+      self.phraseCompletion = nil
+      self.phraseCompletionInput = ""
+      return nil
+    }
     self.phraseCompletion = (phrase: phrase, typedLength: typed.count, deletePrefixCount: 0)
     self.phraseCompletionInput = typed
     return CandidateSuggestion(index: -1, label: "", text: phrase, isAutocomplete: true, subtitle: "常用语")
@@ -2343,7 +2369,8 @@ public extension RimeContext {
     guard !typedInput.isEmpty,
           let phrase = PhraseAutocomplete.completion(
             forTypedInput: typedInput, kind: kind, phrases: UserDefaults.hamster.commonPhrases
-          ) else {
+          ),
+          !isPermanentlySuppressed(text: phrase, code: typedInput) else {
       clearPhraseCompletion()
       return
     }
@@ -2374,8 +2401,31 @@ public extension RimeContext {
     if let menu = rimeContext?.menu {
       highlightIndex = Int(menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
     }
-    let candidates = self.candidateListLimit(index: candidateIndex, highlightIndex: highlightIndex, count: maximumNumberOfCandidateWords)
+    let rawCandidates = self.candidateListLimit(index: candidateIndex, highlightIndex: highlightIndex, count: maximumNumberOfCandidateWords)
+    // 翻页追加不走 applyPinnedCandidates, 以前 hidden/demoted
+    // 在第二页会原样冒出来; permanent 更不能。追加批次里
+    // permanent/hidden 直接摘 (唯一候选保留规则只对首屏
+    // 评估, 翻页时首屏已有候选或已被摘光), demoted 不在
+    // 批次内沉底 (跨页沉底无意义, 保持引擎序)。
+    var matchCodes = [Rime.shared.getInputKeys()]
+    let remainingKeys = sidebarRemainder().remainingKeys
+    if !remainingKeys.isEmpty, remainingKeys != matchCodes[0] {
+      matchCodes.append(remainingKeys)
+    }
+    let suppressed = suppressedEntries(matchCodes: matchCodes)
+    let removedTexts = Set(
+      suppressed.filter { $0.mode == .permanent || $0.mode == .hidden }.map { $0.text })
+    let candidates = removedTexts.isEmpty
+      ? rawCandidates
+      : rawCandidates.filter { !removedTexts.contains($0.text) }
     if !candidates.isEmpty {
+      // 首屏被摘光、翻页才有可见候选时, 把引擎高亮对齐到
+      // 追加批次首位再解除空格拦截; 对齐失败就保持拦截
+      // (空格宁可无反应, 不能 commit 被忘词), 点选仍可用。
+      if allDisplayCandidatesSuppressed, let first = candidates.first,
+         moveEngineHighlightTo(first.index) == first.index {
+        allDisplayCandidatesSuppressed = false
+      }
       self.suggestions.append(contentsOf: candidates)
       // 输入统计: 横滑到底加载下一批候选算一次翻页。
       noteCandidatePageFlip()
@@ -2459,17 +2509,27 @@ public extension RimeContext {
     return suggestions[displayIndex].index
   }
 
-  /// 长按候选词 -> 忘掉 (b): 删掉 text 在 userdb 里的学习记录。
+  /// 长按候选词 -> 忘记记忆 (b): 永久抑制 + 删学习记录。
   /// index 是当前 suggestions 里的显示下标。成功返回 true。
-  /// 语义 (librime 源码 + 活验证): delete_candidate 删的是当前高亮
-  /// (selected_index) 的候选, 不是 index 参数本身——所以先用 Down 键
-  /// 把高亮移到目标上 (Down 只改 selected_index, 不提交、不学习),
-  /// 再双重核对 (绝对下标 + 文字) 无误后才删; 删完 F24 落盘, 再 reset +
-  /// 重输原输入码恢复打字状态。删的是 userdb 里的学习分, 词典原词不受
-  /// 影响 (如 好的 的 #1 来自词典 + derive 规则, 忘不掉它); 忘掉后
-  /// 再选一次同一词会重新学回来。
+  /// permanent=true (长按菜单默认): 先把 (归一化输入码, 词)
+  /// 记进显示层永久抑制 (UserDefaults.suppressedCandidates
+  /// .permanent, App Group 持久化, 升级不丢, 跨九键/26 键),
+  /// 候选立刻消失且以后同码不再出现——词典原词也一样, 这是
+  /// delete_candidate 做不到的 (它只删 userdb 学习分, 词典
+  /// 词如 好的 的 #1 来自词典 + derive 规则, 删完还会回来)。
+  /// 恢复入口在个人词库「已忘记」区, 恢复后学习从零开始。
+  /// permanent=false 只清学习记录、不记抑制: 个人词库删除的
+  /// forget 队列走这条 (隐藏状态由队列流程自己保存/恢复)。
+  /// 退格撤销上次提交 (undoLastCommit) 更不能记抑制——删错
+  /// 一次就把词永久拉黑是灾难, 它直接调核心流程默认 false。
+  /// delete_candidate 语义 (librime 源码 + 活验证): 删的是
+  /// 当前高亮 (selected_index) 的候选, 不是 index 参数本身
+  /// ——所以先用 Down 键把高亮移到目标上 (Down 只改
+  /// selected_index, 不提交、不学习), 再双重核对 (绝对下标
+  /// + 文字) 无误后才删; 删完 F24 落盘, 再 reset + 重输原
+  /// 输入码恢复打字状态。
   @MainActor
-  func forgetCandidateAt(index: Int) -> Bool {
+  func forgetCandidateAt(index: Int, permanent: Bool = true) -> Bool {
     // 外部建议 (第 15 轮) 没有引擎菜单/userdb 学习可忘。
     guard externalSuggestionsKind == .none else { return false }
     guard index >= 0, index < suggestions.count else { return false }
@@ -2491,7 +2551,8 @@ public extension RimeContext {
       }
       syncContext()
     }
-    return forgetCandidateInCurrentMenu(text: text, code: code, fullInput: fullInput)
+    return forgetCandidateInCurrentMenu(
+      text: text, code: code, fullInput: fullInput, permanent: permanent)
   }
 
   /// 退格撤销上次提交的学习 (a): 刚提交的词又被退格删掉时调用。
@@ -2551,7 +2612,10 @@ public extension RimeContext {
     guard externalSuggestionsKind == .none else { return false }
     guard index >= 0, index < suggestions.count else { return false }
     let text = suggestions[index].text
-    // 置顶与降权/删除互斥: 键盘里重新置顶 = 撤销个人词库的抑制。
+    // 置顶与降权/删除/忘记互斥: 键盘里重新置顶 = 撤销抑制
+    // (含 permanent; unsuppress 按命中范围清, 部分码/异
+    // 布局记的忘记记录也清得掉)。被忘记的词在候选里看不见,
+    // 实际走不到这里置顶, 这是数据一致性双保险。
     UserDefaults.hamster.unsuppressCandidate(code: effectiveCandidateCode, text: text)
     UserDefaults.hamster.pinCandidate(code: effectiveCandidateCode, text: text)
     syncContext()
@@ -2578,15 +2642,44 @@ public extension RimeContext {
     return UserDefaults.hamster.isCandidatePinned(code: effectiveCandidateCode, text: suggestions[index].text)
   }
 
-  /// 在当前菜单里忘掉 text 的学习记录 (核心流程, 调用前引擎须已显示
-  /// 该 text 所在的菜单)。fullInput 是忘完后要重输恢复的完整输入码。
+  /// 在当前菜单里忘掉 text (核心流程, 调用前引擎须已显示
+  /// 该 text 所在的菜单)。fullInput 是忘完后要重输恢复的
+  /// 完整输入码。
+  /// permanent=true 时永久抑制先落盘、且不依赖
+  /// delete_candidate 成败: 词典原词在 userdb 里可能根本
+  /// 没有学习记录可删, delete 失败/高亮对不上都不能让
+  /// 「忘记记忆」落空——抑制按 (码, 词) 精确记, 没有删错
+  /// 词的风险。delete 仍尽力做, 清掉已有学习分, 这样将来
+  /// 恢复时学习从零开始。返回 true 表示抑制已记下。
+  /// permanent=false 保持旧语义: delete 成功才算忘掉。
   @MainActor
-  private func forgetCandidateInCurrentMenu(text: String, code: String, fullInput: String) -> Bool {
+  private func forgetCandidateInCurrentMenu(
+    text: String, code: String, fullInput: String, permanent: Bool = false
+  ) -> Bool {
+    if permanent {
+      UserDefaults.hamster.suppressCandidate(code: code, text: text, mode: .permanent)
+      // 忘掉的词不应还置顶 (同码置顶清掉; 异布局码的置顶
+      // 在显示过滤里输给 permanent, 不会把它顶回来)。
+      UserDefaults.hamster.unpinCandidate(code: code, text: text)
+      // 上屏日志一并清 (本码 + 九键规范形码, 覆盖另一布局
+      // 记的日志), 个人词库次数随之归零, 恢复后从零记。
+      // 部分码忘记 (ni) 时日志的完整码对不上, 清不掉也无妨:
+      // 日志只是展示镜像, 抑制状态以 suppressedCandidates
+      // 为准, 「已忘记」区照样列得出、恢复得了。
+      LearnedWordJournal.remove(
+        word: text,
+        codes: [code, UserDefaults.canonicalCandidateCode(code)])
+      // 上下文学习闸②: 忘掉的词负计数 (智能候选排序关时
+      // 停学, 不写)。
+      if UserDefaults.hamster.smartCandidateRankingEnabled {
+        ContextFreqStore.shared.delete(text: text)
+      }
+    }
     // 在当前菜单里找到 text 的下标 (前缀序幕后菜单变了, 下标可能变)。
     guard let displayIndex = suggestions.firstIndex(where: { $0.text == text }) else {
       Logger.statistics.info("forgetCandidate: '\(text)' not in current menu, nothing to forget")
       restoreInput(fullInput)
-      return false
+      return permanent
     }
     // delete_candidate 删的是高亮候选: 把高亮绝对移到目标的引擎下标上。
     // 注意显示下标 ≠ 引擎下标 (置顶会重排显示), 目标用候选自带的 engine index。
@@ -2597,24 +2690,26 @@ public extension RimeContext {
     guard landed == targetEngineIndex, highlightedText == text else {
       Logger.statistics.info("forgetCandidate: highlight mismatch (want \(targetEngineIndex) '\(text)', got \(landed) '\(highlightedText ?? "")'), abort")
       restoreInput(fullInput)
-      return false
+      return permanent
     }
     guard Rime.shared.deleteCandidate(index: targetEngineIndex) else {
       Logger.statistics.info("forgetCandidate: delete_candidate unavailable or failed for '\(text)'")
       restoreInput(fullInput)
-      return false
+      return permanent
     }
     // 删除写进同一批事务, 不 F24 会被下一批吞掉/丢掉; 同 (code, text)
     // 的置顶一并清除 (忘掉的词不应还置顶)。
     flushUserDictionary()
     UserDefaults.hamster.unpinCandidate(code: code, text: text)
     // 上下文学习闸②: 忘掉的词负计数, 之后重排时沉底
-    // (智能候选排序关时停学, 不写)。
-    if UserDefaults.hamster.smartCandidateRankingEnabled {
+    // (智能候选排序关时停学, 不写)。permanent 时上面已记过,
+    // 这里不重复负计数。
+    if !permanent, UserDefaults.hamster.smartCandidateRankingEnabled {
       ContextFreqStore.shared.delete(text: text)
     }
     restoreInput(fullInput)
-    Logger.statistics.info("forgetCandidate: forgot '\(text)' for code '\(code)'")
+    Logger.statistics.info(
+      "forgetCandidate: forgot '\(text)' for code '\(code)' permanent=\(permanent)")
     return true
   }
 
@@ -2628,10 +2723,14 @@ public extension RimeContext {
     syncContext()
   }
 
-  /// 置顶/降权/删除只在显示层生效 (栖字个人词库):
+  /// 置顶/降权/删除/忘记只在显示层生效 (栖字个人词库):
   /// - 置顶: 属于同一输入码的置顶词按最近置顶在前挪到最前面;
   /// - 降权 (demoted): 沉到候选末尾;
-  /// - 删除 (hidden): 从候选里摘掉, 除非它是唯一候选 (免得无词可选)。
+  /// - 删除 (hidden): 从候选里摘掉, 除非它是唯一候选 (免得无词可选);
+  /// - 忘记 (permanent): 无条件摘掉, 唯一候选也摘 (用户长按
+  ///   明确忘掉的词不能因为没别的候选就又冒出来; 组字还在,
+  ///   退格改码即可), 且跨九键/26 键 (规范形匹配, 见
+  ///   UserDefaults.suppressionCodeMatches)。
   /// moveHighlight 为 true 时 (正常候选栏), 还会把引擎高亮绝对移到
   /// 显示首位上 (Home 回 0 再 Down, 见 moveEngineHighlightTo), 这样
   /// 空格上屏的也是显示首位 (只改高亮, 不提交、不学习)。三者都没
@@ -2673,8 +2772,32 @@ public extension RimeContext {
     return matchCodes.contains(letterInitials) || matchCodes.contains(digitInitials)
   }
 
+  /// 命中当前输入码集合的抑制记录。抑制按方式分开匹配:
+  /// demoted/hidden 归一化码 (不跨布局, 既有语义),
+  /// permanent 九键规范形 (跨布局)。
+  @MainActor
+  private func suppressedEntries(
+    matchCodes: [String]
+  ) -> [UserDefaults.SuppressedCandidate] {
+    UserDefaults.hamster.suppressedCandidates.filter {
+      UserDefaults.suppressionCodeMatches(
+        storedCode: $0.code, matchCodes: matchCodes, mode: $0.mode)
+    }
+  }
+
+  /// (码, 词) 是否被 permanent 忘记抑制 (常用语补全等旁路
+  /// 展示用: 它们不走 applyPinnedCandidates, 不查就会把
+  /// 忘掉的词从旁路顶回来)。
+  @MainActor
+  private func isPermanentlySuppressed(text: String, code: String) -> Bool {
+    guard !code.isEmpty else { return false }
+    return suppressedEntries(matchCodes: [code])
+      .contains { $0.mode == .permanent && $0.text == text }
+  }
+
   @MainActor
   private func applyPinnedCandidates(_ candidates: [CandidateSuggestion], code: String, moveHighlight: Bool) -> [CandidateSuggestion] {
+    allDisplayCandidatesSuppressed = false
     guard !code.isEmpty, !candidates.isEmpty else { return candidates }
     var matchCodes = [code]
     if !isShowingPrefixCandidates {
@@ -2686,8 +2809,7 @@ public extension RimeContext {
     let pinnedTexts = UserDefaults.hamster.pinnedCandidates
       .filter { displayStateCodeMatches(storedCode: $0.code, matchCodes: matchCodes) }
       .map { $0.text }
-    let suppressed = UserDefaults.hamster.suppressedCandidates
-      .filter { displayStateCodeMatches(storedCode: $0.code, matchCodes: matchCodes) }
+    let suppressed = suppressedEntries(matchCodes: matchCodes)
     // 覆盖层置顶/提升也在显示层立即生效 (不只靠 custom_phrase
     // 部署后的引擎权重): 置顶进置顶组, 提升紧随其后。
     let overlays = PersonalDictionaryStore.loadOverlays()
@@ -2699,8 +2821,19 @@ public extension RimeContext {
       || !overlayPinnedTexts.isEmpty || !overlayBoostedTexts.isEmpty else { return candidates }
 
     var rest = candidates
-    // 删除 (hidden) 先摘: 与置顶同词时删除赢 (pinCandidateAt 已清抑制,
-    // 这里是双保险, 防止旧数据两边都有)。
+    // 忘记 (permanent) 最先无条件摘: 与置顶/提升同词时忘记
+    // 赢 (forget/pin 入口已互清, 这里是双保险, 防旧数据
+    // 两边都有)。摘完可能一个候选都不剩: 此时引擎高亮还停
+    // 在被忘词上, 空格送进引擎会把它 commit 上屏并重新
+    // 学习——allDisplayCandidatesSuppressed 标记此状态,
+    // tryHandleInputCode 吞掉空格 (见该处)。
+    let permanentTexts = suppressed.filter { $0.mode == .permanent }.map { $0.text }
+    if !permanentTexts.isEmpty {
+      rest = rest.filter { !permanentTexts.contains($0.text) }
+    }
+    // 删除 (hidden) 再摘: 与置顶同词时删除赢。唯一候选
+    // 保留规则在 permanent 摘完之后评估 (剩一个 hidden
+    // 候选时仍给用户留词可选)。
     let hiddenTexts = suppressed.filter { $0.mode == .hidden }.map { $0.text }
     if !hiddenTexts.isEmpty, rest.count > 1 {
       let visible = rest.filter { !hiddenTexts.contains($0.text) }
@@ -2729,6 +2862,8 @@ public extension RimeContext {
       }
     }
     let ordered = pinned + boosted + rest + demoted
+    // 引擎候选被显示层摘光 (permanent): 标记空格拦截状态。
+    allDisplayCandidatesSuppressed = ordered.isEmpty
     guard ordered.map({ $0.index }) != candidates.map({ $0.index }) else { return candidates }
     if moveHighlight, let first = ordered.first {
       let target = first.index
@@ -2784,7 +2919,9 @@ public extension RimeContext {
       syncContext()
       var forgot = false
       if let index = suggestions.firstIndex(where: { $0.text == item.text && $0.index >= 0 }) {
-        forgot = forgetCandidateAt(index: index)
+        // 队列只清学习记录, 不记 permanent: 抑制状态 (hidden
+        // 或用户后来长按忘记的 permanent) 由下面保存/恢复。
+        forgot = forgetCandidateAt(index: index, permanent: false)
       }
       reset()
       syncContext()
@@ -2887,6 +3024,14 @@ public extension RimeContext {
     for prediction in ContextFreqStore.shared.predictions(after: text)
     where !nexts.contains(prediction) {
       nexts.append(prediction)
+    }
+    // 联想没有输入码上下文, permanent 只能按词面判: 用户
+    // 明确忘记过的词不再以联想形式冒出来 (候选抑制本身
+    // 仍是按码的, 这里只是不主动推荐)。
+    let forgottenTexts = Set(
+      UserDefaults.hamster.permanentlySuppressedCandidates.map { $0.text })
+    if !forgottenTexts.isEmpty {
+      nexts = nexts.filter { !forgottenTexts.contains($0) }
     }
     nexts = Array(nexts.prefix(AssociationStore.maxSuggestions))
     guard !nexts.isEmpty else { return }
