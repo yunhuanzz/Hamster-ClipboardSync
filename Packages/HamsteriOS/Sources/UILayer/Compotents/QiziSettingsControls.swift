@@ -251,6 +251,13 @@ final class QiziSegmentedControl: UIControl {
   private(set) var titles: [String] = []
   private(set) var selectedIndex: Int = 0
 
+  /// 每档刻度标签的字号 (与 steps 等长才生效)。候选字号滑杆
+  /// 用它让档位词本身随字号档位变大变小, 不再另放预览词行
+  /// (build-114 反馈)。nil = 全部 12pt 统一字阶。
+  var tickLabelPointSizes: [CGFloat]? {
+    didSet { refresh(animated: false); setNeedsLayout() }
+  }
+
   private let indicatorView: UIView = {
     let view = UIView()
     view.backgroundColor = SettingsAppearance.ink
@@ -718,7 +725,8 @@ final class QiziSteppedSlider: UIControl {
         width: 5, height: 5)
     }
     // 标签以刻度为中心, 首尾两档夹回 bounds 内不裁字。
-    let labelHeight: CGFloat = 18
+    // 自定义字号时标签行按最大档字号留高, 大档不裁字。
+    let labelHeight: CGFloat = max(18, (tickLabelPointSizes?.max() ?? 12) + 6)
     for (index, label) in tickLabels.enumerated() {
       let width = max(36, label.intrinsicContentSize.width + 8)
       let x = min(max(centerX(for: index) - width / 2, 0), max(0, bounds.width - width))
@@ -739,8 +747,10 @@ final class QiziSteppedSlider: UIControl {
     }
     for (index, label) in tickLabels.enumerated() {
       let isSelected = index == selectedIndex
+      let pointSize = (tickLabelPointSizes?.count == steps.count)
+        ? tickLabelPointSizes![index] : 12
       label.font = SettingsAppearance.scaledFont(
-        ofSize: 12, weight: isSelected ? .medium : .regular, textStyle: .footnote)
+        ofSize: pointSize, weight: isSelected ? .semibold : .regular, textStyle: .footnote)
       label.textColor = isSelected ? SettingsAppearance.ink : SettingsAppearance.ink3
     }
     if animated {

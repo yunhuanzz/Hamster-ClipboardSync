@@ -11,13 +11,10 @@ import Foundation
 /// (build-100 反馈 PART B: 输入方案/上传方案/RIME/布局和显示/
 /// 键盘配色/按键效果 路由已删, 无死路由; 配色与按键效果并入偏好设置)
 public enum SettingsSubView: String {
-  /// 文件管理页面
-  case finder
-
   /// 打字与拼音枢纽页 (键盘布局/符号/数字)
   case keyboardSettings
 
-  /// 偏好设置页面 (键盘高度/候选字号/按键声音/震动/键盘配色)
+  /// 偏好设置页面 (键盘高度/候选字号/按键声音/震动/键盘配色/定制工具栏)
   case preferences
 
   /// iCloud页面
@@ -44,10 +41,7 @@ public enum SettingsSubView: String {
   /// 剪贴板与跨设备页面 (剪贴板同步设置)
   case clipboardSync
 
-  /// 定制工具栏页面 (菜单按钮 + 工具镜像)
-  case toolbarSettings
-
-  /// 备份与同步枢纽页 (软件备份/iCloud/文件管理)
+  /// 备份与同步枢纽页 (软件备份/iCloud)
   case backupHub
 
   /// 语音输入页面 (长按空格听写: 引擎/权限/豆包 Key/长按时长)

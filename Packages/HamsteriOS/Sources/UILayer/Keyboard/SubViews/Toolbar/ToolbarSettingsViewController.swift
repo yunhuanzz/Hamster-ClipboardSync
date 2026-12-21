@@ -2,8 +2,8 @@
 //  ToolbarSettingsViewController.swift
 //  Hamster
 //
-//  "定制工具栏"页 (首页卡片落地页): 菜单按钮开关 + 工具镜像。
-//  右上角「编辑」进入拖动排序。
+//  "定制工具栏"页 (偏好设置入口, build-114 反馈):
+//  预览 + 菜单开关 + 点按增删/拖手柄排序, 无编辑模式。
 //
 
 import HamsterUIKit
@@ -11,7 +11,6 @@ import UIKit
 
 public class ToolbarSettingsViewController: NibLessViewController {
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
-  private var rootView: ToolbarSettingsRootView?
 
   init(keyboardSettingsViewModel: KeyboardSettingsViewModel) {
     self.keyboardSettingsViewModel = keyboardSettingsViewModel
@@ -20,14 +19,6 @@ public class ToolbarSettingsViewController: NibLessViewController {
 
   override public func loadView() {
     title = "定制工具栏"
-    let rootView = ToolbarSettingsRootView(keyboardSettingsViewModel: keyboardSettingsViewModel)
-    self.rootView = rootView
-    view = rootView
-    navigationItem.rightBarButtonItem = editButtonItem
-  }
-
-  override public func setEditing(_ editing: Bool, animated: Bool) {
-    super.setEditing(editing, animated: animated)
-    rootView?.tableView.setEditing(editing, animated: animated)
+    view = ToolbarSettingsRootView(keyboardSettingsViewModel: keyboardSettingsViewModel)
   }
 }

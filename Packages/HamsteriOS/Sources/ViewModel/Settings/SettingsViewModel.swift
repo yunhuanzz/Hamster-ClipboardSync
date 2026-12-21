@@ -154,11 +154,16 @@ public class SettingsViewModel: ObservableObject {
           .init(
             icon: UIImage(systemName: "trash"),
             text: "清空学习数据",
-            secondaryText: "智能候选排序学到的搭配, 纯本地",
+            secondaryText: "智能候选排序与下文联想学到的搭配, 纯本地",
             type: .settings,
-            navigationLinkLabel: { "已学 \(ContextFreqStore.shared.pairCount) 对" },
+            // 与打字与拼音页同一计数: 上下文对子 + 联想对子,
+            // 只算前者恒为 0 (见 KeyboardSettingsViewModel)。
+            navigationLinkLabel: {
+              "已学 \(ContextFreqStore.shared.pairCount + UserDefaults.hamster.learnedAssociations.count) 对"
+            },
             buttonAction: { [unowned self] in
               ContextFreqStore.shared.clearAll()
+              UserDefaults.hamster.learnedAssociations = []
               self.reloadPhrasesHubSubject.send(true)
             }
           ),
@@ -185,7 +190,8 @@ public class SettingsViewModel: ObservableObject {
     ]
   }
 
-  /// "备份与同步"枢纽页: 软件备份 / iCloud / 文件管理。
+  /// "备份与同步"枢纽页: 软件备份 / iCloud。
+  /// 文件管理入口已删 (build-114 反馈: 无意义), 本地文件不经设置页浏览。
   /// (Wi-Fi 上传方案与 RIME 入口已删, build-100 反馈 PART B。)
   var backupHubSections: [SettingSectionModel] {
     [
@@ -204,18 +210,6 @@ public class SettingsViewModel: ObservableObject {
             accessoryType: .disclosureIndicator,
             navigationLinkLabel: { [unowned self] in enableAppleCloud ? "启用" : "禁用" },
             navigationAction: { [unowned self] in navigate(to: .iCloud) }
-          ),
-        ]
-      ),
-      SettingSectionModel(
-        title: "文件",
-        footer: "文件管理只浏览本机文件, 不经过云端。",
-        items: [
-          .init(
-            icon: UIImage(systemName: "folder"),
-            text: "文件管理",
-            accessoryType: .disclosureIndicator,
-            navigationAction: { [unowned self] in navigate(to: .finder) }
           ),
         ]
       ),

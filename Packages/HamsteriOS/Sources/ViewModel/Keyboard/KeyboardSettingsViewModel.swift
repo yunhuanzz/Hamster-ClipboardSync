@@ -13,25 +13,15 @@ import ProgressHUD
 import UIKit
 
 public enum KeyboardSettingsSubView {
-  case numberNineGrid
   case symbols
-  case symbolKeyboard
-  case keyboardLayout
   /// 长按空格键 (灵敏度 + 长按触发时长)。
   case spaceLongPress
   /// 模糊拼音 (8 组开关)。
   case fuzzyPinyin
   /// 符号配置 (9 键左侧符号列编辑)。
   case symbolConfig
-  /// 26 键按键设置 (原键盘布局列表左滑入口)。
-  case chinese26Keys
   /// 预览键盘 (试打输入框)。
   case keyboardPreview
-}
-
-public enum NumberNineGridTabView {
-  case settings
-  case symbols
 }
 
 public enum KeyboardLayoutSegmentAction {
@@ -726,12 +716,6 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     subViewSubject.eraseToAnyPublisher()
   }
 
-  /// 数字九宫格页面切换
-  private let numberNineGridSubviewSwitchSubject = CurrentValueSubject<NumberNineGridTabView, Never>(.settings)
-  public var numberNineGridSubviewSwitchPublished: AnyPublisher<NumberNineGridTabView, Never> {
-    numberNineGridSubviewSwitchSubject.eraseToAnyPublisher()
-  }
-
   /// 符号设置页面切换
   private let symbolSettingsSubviewSwitchSubject = CurrentValueSubject<Int, Never>(0)
   public var symbolSettingsSubviewPublished: AnyPublisher<Int, Never> {
@@ -886,9 +870,15 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
   }
 
   /// 后台刷新已学对数 (回枢纽页时调), 变了才 reload。
+  /// 计数 = 智能候选排序的上下文对子 + 下文联想对子: 前者只在
+  /// 智能候选排序开且选中名次 >1 时才学 (默认关, 正常分段选词
+  /// 恒为 0), 真正一直在积累的是分段即记的联想对子
+  /// (learnedAssociations); 只算前者会永远显示「已学 0 对」
+  /// (build-114 反馈根因)。
   func refreshLearnedPairCount() {
     DispatchQueue.global(qos: .utility).async { [weak self] in
       let count = ContextFreqStore.shared.pairCount
+        + UserDefaults.hamster.learnedAssociations.count
       DispatchQueue.main.async {
         guard let self, self.cachedLearnedPairCount != count else { return }
         self.cachedLearnedPairCount = count
@@ -897,7 +887,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     }
   }
 
-  // MARK: - 设置项 (栖字 8 卡归组, 见 settings-audit)
+  // MARK: - 设置项 (栖字首页卡归组, 见 settings-audit)
 
   /// "打字与拼音"枢纽页 (首页卡片落地页): 表头是拼音键盘布局
   /// 选择器 (PinyinLayoutPickerView), 下面依次是智能输入 (智能
@@ -908,7 +898,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     return [
       .init(
         title: "智能输入",
-        footer: "智能候选排序纯本地学习, 不上云、不进备份; 默认关, 关掉停学停排, 已学数据保留, 点「清空学习数据」彻底删掉。",
+        footer: "智能候选排序与下文联想都纯本地学习, 不上云、不进备份; 智能候选排序默认关, 关掉停学停排, 已学数据保留, 点「清空学习数据」把两者一起彻底删掉。",
         items: [
           .init(
             icon: UIImage(systemName: "wand.and.stars"),
@@ -941,11 +931,12 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
           .init(
             icon: UIImage(systemName: "trash"),
             text: "清空学习数据",
-            secondaryText: "删掉智能候选排序学到的全部搭配",
+            secondaryText: "删掉智能候选排序与下文联想学到的全部搭配",
             type: .settings,
             navigationLinkLabel: { [unowned self] in learnedPairCountText },
             buttonAction: { [unowned self] in
               ContextFreqStore.shared.clearAll()
+              UserDefaults.hamster.learnedAssociations = []
               self.cachedLearnedPairCount = 0
               self.reloadSettingsListSubject.send(true)
             }),
@@ -1065,15 +1056,6 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             toggleHandled: { [unowned self] in
               swipePaging = $0
             }),
-          .init(
-            icon: UIImage(systemName: "keyboard"),
-            text: "26 键按键",
-            secondaryText: "大写字母、分号键、符号键与空格两侧键",
-            accessoryType: .disclosureIndicator,
-            type: .navigation,
-            navigationAction: { [unowned self] in
-              self.subViewSubject.send(.chinese26Keys)
-            }),
         ]),
       .init(
         title: "符号与数字",
@@ -1109,15 +1091,17 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             navigationAction: { [unowned self] in
               self.subViewSubject.send(.symbols)
             }),
+          // 原「分类符号键盘」子页只有一个开关 + 恢复常用符号,
+          // 与数字九宫格/26 键按键页同属无意义子页 (build-114
+          // 反馈): 开关内联到这一行, 子页删除, 配置键不变。
           .init(
             icon: UIImage(systemName: "square.grid.3x3"),
             text: "分类符号键盘",
-            secondaryText: "按分类整页浏览符号",
-            accessoryType: .disclosureIndicator,
-            type: .navigation,
-            navigationLinkLabel: { [unowned self] in enableSymbolKeyboard ? "启用" : "禁用" },
-            navigationAction: { [unowned self] in
-              self.subViewSubject.send(.symbolKeyboard)
+            secondaryText: "符号键打开按分类整页浏览的符号键盘",
+            type: .toggle,
+            toggleValue: { [unowned self] in enableSymbolKeyboard },
+            toggleHandled: { [unowned self] in
+              enableSymbolKeyboard = $0
             }),
           .init(
             icon: UIImage(systemName: "number.square"),
@@ -1127,15 +1111,6 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             toggleValue: { [unowned self] in enableNineGridOfNumericKeyboard },
             toggleHandled: { [unowned self] in
               enableNineGridOfNumericKeyboard = $0
-            }),
-          .init(
-            icon: UIImage(systemName: "gearshape"),
-            text: "数字九宫格设置",
-            secondaryText: "数字与符号的高级选项",
-            accessoryType: .disclosureIndicator,
-            type: .navigation,
-            navigationAction: { [unowned self] in
-              self.subViewSubject.send(.numberNineGrid)
             }),
         ]),
       .init(
@@ -1393,107 +1368,6 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     ]
   }
 
-  /// "定制工具栏"页的菜单开关一节 (工具镜像列表由 ToolbarSettingsRootView
-  /// 直接读 UserDefaults 工具栏数据渲染)。
-  /// 候选字号在偏好设置, 划动分页在打字与拼音;
-  /// 启用候选工具栏/收起图标/候选项序号已删除
-  /// (恒开/恒显/恒隐藏, 见容器里的 normalizeRemovedSettings)。
-  var toolbarMenuSettings: [SettingSectionModel] {
-    [
-      .init(
-        title: "菜单按钮",
-        footer: "工具栏最左侧的栖字标记按钮, 点开是工具菜单 (剪贴板、常用语、切换布局、定制工具栏等)。关掉后工具栏只剩下面的工具与最右侧的收起键。",
-        items: [
-          .init(
-            text: "显示菜单按钮",
-            type: .toggle,
-            toggleValue: { [unowned self] in displayAppIconButton },
-            toggleHandled: { [unowned self] in
-              displayAppIconButton = $0
-            }),
-        ]),
-    ]
-  }
-
-  /// 数字九宫格设置页 (高级行 + 符号列表重置)。
-  /// 启用开关只在打字与拼音页「数字 9 键」一行, 这里不重复。
-  var numberNineGridSettings: [SettingSectionModel] {
-    [
-      .init(
-        title: "高级",
-        footer: "交给输入引擎处理时, 数字/符号先组字再上屏; 一般保持关闭, 符号直接上屏。",
-        items: [
-          .init(
-            text: "数字键交给输入引擎处理",
-            type: .toggle,
-            toggleValue: { [unowned self] in numberKeyProcessByRimeOnNineGridOfNumericKeyboard },
-            toggleHandled: { [unowned self] in
-              numberKeyProcessByRimeOnNineGridOfNumericKeyboard = $0
-            }),
-          .init(
-            text: "左侧符号交给输入引擎处理",
-            type: .toggle,
-            toggleValue: { [unowned self] in leftSymbolProcessByRimeOnNineGridOfNumericKeyboard },
-            toggleHandled: { [unowned self] in
-              leftSymbolProcessByRimeOnNineGridOfNumericKeyboard = $0
-            }),
-          .init(
-            text: "右侧符号交给输入引擎处理",
-            type: .toggle,
-            toggleValue: { [unowned self] in rightSymbolProcessByRimeOnNineGridOfNumericKeyboard },
-            toggleHandled: { [unowned self] in
-              rightSymbolProcessByRimeOnNineGridOfNumericKeyboard = $0
-            }),
-        ]),
-      .init(
-        items: [
-          .init(
-            text: "符号列表 - 恢复默认值",
-            textTintColor: .systemRed,
-            type: .button,
-            buttonAction: { [unowned self] in
-              Task {
-                guard let defaultConfiguration = HamsterAppDependencyContainer.shared.defaultConfiguration else {
-                  throw "获取系统默认配置失败"
-                }
-                if let defaultSymbolsOfGridOfNumericKeyboard = defaultConfiguration.keyboard?.symbolsOfGridOfNumericKeyboard {
-                  self.symbolsOfGridOfNumericKeyboard = defaultSymbolsOfGridOfNumericKeyboard
-                  resetSignSubject.send(true)
-                  await ProgressHUD.success("重置成功")
-                }
-              }
-            }),
-        ]),
-    ]
-  }
-
-  var symbolKeyboardSettings: [SettingSectionModel] {
-    [
-      .init(
-        footer: "分类符号键盘是符号键打开的整页符号键盘; 键盘上的符号入口键位在 26 键设置里。",
-        items: [
-          .init(
-            text: "启用分类符号键盘",
-            type: .toggle,
-            toggleValue: { [unowned self] in enableSymbolKeyboard },
-            toggleHandled: { [unowned self] in
-              enableSymbolKeyboard = $0
-            }),
-        ]),
-      .init(
-        items: [
-          .init(
-            text: "常用符号 - 恢复默认值",
-            textTintColor: .systemRed,
-            type: .button,
-            buttonAction: {
-              MostRecentSymbolProvider().reset()
-              await ProgressHUD.success("重置成功", interaction: false, delay: 1.5)
-            }),
-        ]),
-    ]
-  }
-
   // MARK: - Initialization
 
   public init() {}
@@ -1510,14 +1384,6 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
 // MARK: - target-action
 
 extension KeyboardSettingsViewModel {
-  @objc func numberNineGridSegmentedControlChange(_ sender: QiziSegmentedControl) {
-    if sender.selectedIndex == 0 {
-      numberNineGridSubviewSwitchSubject.send(.settings)
-      return
-    }
-    numberNineGridSubviewSwitchSubject.send(.symbols)
-  }
-
   @objc func changeTableEditModel() {
     symbolTableIsEditing.toggle()
   }

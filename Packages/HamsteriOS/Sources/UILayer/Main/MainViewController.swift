@@ -11,7 +11,6 @@ import UIKit
 
 protocol SubViewControllerFactory {
   func makeSettingsViewController() -> SettingsViewController
-  func makeFinderViewController() -> FinderViewController
   func makeKeyboardSettingsViewController() -> KeyboardSettingsViewController
   /// 偏好设置页
   func makePreferencesViewController() -> PreferencesViewController
@@ -22,8 +21,6 @@ protocol SubViewControllerFactory {
   func makeCustomPhrasesViewController() -> CustomPhrasesViewController
   /// 剪贴板与跨设备页 (剪贴板同步设置)
   func makeClipboardSyncSettingsViewController() -> ClipboardSyncSettingsViewController
-  /// 定制工具栏页 (菜单按钮 + 工具镜像)
-  func makeToolbarSettingsViewController() -> ToolbarSettingsViewController
   /// 词库与常用语枢纽页
   func makePhrasesHubViewController() -> PhrasesHubViewController
   /// 个人词库页 (记忆词管理)
@@ -40,9 +37,6 @@ open class MainViewController: UISplitViewController {
   private let mainViewModel: MainViewModel
   private let subViewControllerFactory: SubViewControllerFactory
   private let settingsViewController: SettingsViewController
-
-  private lazy var finderViewController: FinderViewController
-    = subViewControllerFactory.makeFinderViewController()
 
   private lazy var keyboardSettingsViewController: KeyboardSettingsViewController
     = subViewControllerFactory.makeKeyboardSettingsViewController()
@@ -67,10 +61,6 @@ open class MainViewController: UISplitViewController {
 
   private lazy var clipboardSyncSettingsViewController: ClipboardSyncSettingsViewController
     = subViewControllerFactory.makeClipboardSyncSettingsViewController()
-
-  /// 定制工具栏页 (菜单按钮 + 工具镜像)
-  private lazy var toolbarSettingsViewController: ToolbarSettingsViewController
-    = subViewControllerFactory.makeToolbarSettingsViewController()
 
   private lazy var phrasesHubViewController: PhrasesHubViewController
     = subViewControllerFactory.makePhrasesHubViewController()
@@ -170,8 +160,6 @@ extension MainViewController: UISplitViewControllerDelegate {
 extension MainViewController {
   func navigationResponse(to subView: SettingsSubView) {
     switch subView {
-    case .finder:
-      presentFinderViewController()
     case .keyboardSettings:
       presentKeyboardSettingsViewController()
     case .preferences:
@@ -194,8 +182,6 @@ extension MainViewController {
       presentClipboardHistoryViewController()
     case .clipboardSync:
       presentClipboardSyncSettingsViewController()
-    case .toolbarSettings:
-      presentToolbarSettingsViewController()
     case .backupHub:
       presentBackupHubViewController()
     case .voiceInput:
@@ -209,10 +195,6 @@ extension MainViewController {
 
   func presentMainViewController() {
     primaryNavigationViewController.popToRootViewController(animated: false)
-  }
-
-  func presentFinderViewController() {
-    presentViewController(finderViewController)
   }
 
   func presentKeyboardSettingsViewController() {
@@ -257,10 +239,6 @@ extension MainViewController {
 
   func presentClipboardSyncSettingsViewController() {
     presentViewController(clipboardSyncSettingsViewController)
-  }
-
-  func presentToolbarSettingsViewController() {
-    presentViewController(toolbarSettingsViewController)
   }
 
   func presentBackupHubViewController() {
