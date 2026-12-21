@@ -1109,12 +1109,14 @@ class KeyboardToolbarView: NibLessView {
       // 旧键同步同写 (与偏好设置页同一规则, 两处永远同值)。
       config.toolbar?.candidateWordFontSize = Int(next.rounded())
     case "keySound":
-      config.keyboard?.enableKeySounds = !(config.keyboard?.enableKeySounds ?? false)
+      let keySounds = config.keyboard?.enableKeySounds ?? false
+      config.keyboard?.enableKeySounds = !keySounds
     case "vibration":
-      config.keyboard?.enableHapticFeedback = !(config.keyboard?.enableHapticFeedback ?? false)
+      let haptics = config.keyboard?.enableHapticFeedback ?? false
+      config.keyboard?.enableHapticFeedback = !haptics
     case "swipeUp":
-      config.keyboard?.enableSwipeUpQuickInput =
-        !(config.keyboard?.enableSwipeUpQuickInput ?? true)
+      let swipeUp = config.keyboard?.enableSwipeUpQuickInput ?? true
+      config.keyboard?.enableSwipeUpQuickInput = !swipeUp
     default:
       return
     }
