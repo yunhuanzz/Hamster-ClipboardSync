@@ -123,6 +123,7 @@ public class InputCalloutView: ShapeView {
     boardLayer.strokeColor = QiziTheme.hairline(dark: dark).cgColor
     boardLayer.opacity = 1
     label.textColor = QiziTheme.ink(dark: dark)
-    label.font = .systemFont(ofSize: 30, weight: .regular)
+    // 按压气泡大字与键面同粗细语言, 符号不显细 (build-114)。
+    label.font = .systemFont(ofSize: 30, weight: QiziTheme.symbolWeight)
   }
 }

@@ -125,6 +125,15 @@ public class KeyboardButton: UIControl {
   /// 手指当前是否在气泡上 (高亮态, 松手即确认)。
   var clearAllBubbleHighlighted = false
 
+  // MARK: - 中英键长按布局气泡状态 (仅中英切换键用)
+
+  /// 本次按压已弹出九键/26键气泡: 手指跟踪中, 松手位置
+  /// 决定切换/钉住点选/取消, 不再触发 release (中英切换)。
+  var layoutBubbleActive = false
+
+  /// 展示中的布局气泡 (钉住点选后所有权转给遮罩层, 这里清空)。
+  var layoutBubbleView: LayoutSwitchBubbleView?
+
   let repeatDelay: TimeInterval = GestureButtonDefaults.repeatDelay
 
   var userInterfaceStyle: UIUserInterfaceStyle

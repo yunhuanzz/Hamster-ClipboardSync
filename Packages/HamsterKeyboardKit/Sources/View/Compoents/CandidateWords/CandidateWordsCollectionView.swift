@@ -380,6 +380,7 @@ extension CandidateWordsCollectionView {
       from: self,
       text: text,
       pinned: pinned,
+      currentIndex: index,
       alternatives: rimeContext.correctionAlternatives(),
       onForget: { [weak self] in _ = self?.rimeContext.forgetCandidateAt(index: index) },
       onTogglePin: { [weak self] in

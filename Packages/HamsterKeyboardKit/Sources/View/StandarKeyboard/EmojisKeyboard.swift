@@ -7,7 +7,10 @@
 //        左右滑翻页; 分类是连续的段, 滑到哪段标题/底栏跟到哪段)
 //  底部: 返回圆钮 | 自绘细线分类图标 (10 类) | ⌫ 删除;
 //        手指在分类栏上横滑快速切换分类 (原生同款), 每跨一类
-//        一次 selection 震动, 网格同步滚到该类开头。
+//        一次 selection 震动, 网格同步跳到该类开头。
+//  分类切换无过渡动画 (build-114 反馈): 点按/横滑分类、
+//  选中气泡、标题、网格落位全部瞬时完成, 不插值不滚动
+//  动画; 只有用户自己横滑网格时内容跟手指 (那是滚动本身)。
 //  分类细化 (对齐原生底栏顺序): 最近使用 / 表情 / 人物 /
 //  动物与自然 / 食物与饮料 / 活动 / 旅行与地点 / 物品 /
 //  符号 / 旗帜。表情与人物由 EmojiCategory.smileys 按
@@ -107,19 +110,16 @@ class EmojisKeyboard: NibLessView {
   private var isProgrammaticScroll = false
   /// 分类栏横滑当前命中的下标 (震动去重)。
   private var scrubIndex: Int?
-  /// 选中气泡的连续位置 (分数下标, build-112 反馈 6):
-  /// 横滑分类栏时跟手指 x、横滑网格时跟 contentOffset
-  /// 插值, 不再等滚动结束/跨类才跳一格; 旧版每跨一类
-  /// 0.3s spring pop 缩放, 快拖时气泡明显滞后于手指。
-  private var bubbleFractionalIndex: CGFloat = 1
-  private var lastCategoryStackFrame: CGRect = .zero
 
-  /// 选中气泡: 墨色实心圆, 在分类图标下层连续移动;
-  /// 按钮本身不再画选中底色。
+  /// 选中气泡: 墨色实心圆, 在分类图标下层, 瞬时跳到选中
+  /// 类图标正中心 (build-114 反馈: 不要过渡动画; 旧版分数
+  /// 下标插值让气泡停在两类之间, 大黑圆压住相邻图标)。
+  /// 直径 30, 小于分类等分段宽, 不压邻居; 按钮本身不再
+  /// 画选中底色。
   private lazy var selectionBubble: UIView = {
     let view = UIView()
     view.backgroundColor = QiziIcons.ink
-    view.layer.cornerRadius = 17
+    view.layer.cornerRadius = 15
     view.layer.cornerCurve = .continuous
     view.isUserInteractionEnabled = false
     return view
@@ -212,7 +212,7 @@ class EmojisKeyboard: NibLessView {
     updateCategorySelection()
     // 首帧停在「表情」段开头 (最近使用在它左边, 左滑可达)。
     DispatchQueue.main.async { [weak self] in
-      self?.scrollToCategory(.smileys, animated: false)
+      self?.scrollToCategory(.smileys)
     }
   }
 
@@ -282,38 +282,28 @@ class EmojisKeyboard: NibLessView {
     if heightConstraint?.constant != emojiPanelHeight {
       heightConstraint?.constant = emojiPanelHeight
     }
-    if categoryStack.frame != lastCategoryStackFrame {
-      lastCategoryStackFrame = categoryStack.frame
-      positionBubble(animated: false)
-    }
+    // 每帧按按钮实际中心重摆 (按钮在 stack 内布局的时序
+    // 不保证与 stack frame 同步, 只跟 stack frame 会错位)。
+    positionBubble()
   }
 
-  /// 按分数下标摆气泡: 中心 = 分类栏内 (下标+0.5) 等分点。
-  private func positionBubble(animated: Bool) {
-    guard categoryStack.bounds.width > 0 else { return }
-    let count = CGFloat(EmojiPanelCategory.allCases.count)
-    let segmentWidth = categoryStack.bounds.width / count
-    let center = CGPoint(
-      x: categoryStack.frame.minX
-        + (bubbleFractionalIndex + 0.5) * segmentWidth,
-      y: categoryStack.frame.midY)
-    // 直径不超过等分段宽, 免得压住相邻图标 (窄屏段宽 <34)。
-    let diameter = min(34, segmentWidth)
+  /// 气泡瞬时落到选中类按钮的实际中心 (按按钮 frame 换算,
+  /// 不按等分公式推算, 免得与图标错位); 无动画无插值。
+  private func positionBubble() {
+    guard let index = EmojiPanelCategory.allCases.firstIndex(of: selectedCategory),
+          index < categoryButtons.count else { return }
+    let button = categoryButtons[index]
+    guard button.bounds.width > 0 else { return }
+    let center = button.convert(
+      CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: self)
+    let diameter = min(30, button.bounds.width)
     selectionBubble.layer.cornerRadius = diameter / 2
-    let frame = CGRect(
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    selectionBubble.frame = CGRect(
       x: center.x - diameter / 2, y: center.y - diameter / 2,
       width: diameter, height: diameter)
-    if animated, !QiziMotion.reduceMotion {
-      UIView.animate(
-        withDuration: 0.22, delay: 0,
-        usingSpringWithDamping: 0.9, initialSpringVelocity: 0.4,
-        options: [.allowUserInteraction, .beginFromCurrentState]
-      ) {
-        self.selectionBubble.frame = frame
-      }
-    } else {
-      selectionBubble.frame = frame
-    }
+    CATransaction.commit()
   }
 
   override func setupAppearance() {
@@ -335,46 +325,32 @@ class EmojisKeyboard: NibLessView {
 
   // MARK: - 分类切换
 
-  private func updateCategorySelection(moveBubble: Bool = true) {
-    // 标题切换: 旧标题先退、新标题淡入微移 (beui content swap,
-    // transitions.dev text swap 150ms); 减弱动态时直接换。
-    if titleLabel.text != selectedCategory.title, !QiziMotion.reduceMotion {
-      UIView.transition(with: titleLabel, duration: QiziMotion.closeDuration,
-                        options: [.transitionCrossDissolve]) {
-        self.titleLabel.text = self.selectedCategory.title
-      }
-    } else {
-      titleLabel.text = selectedCategory.title
-    }
+  private func updateCategorySelection() {
+    // 标题/图标色/气泡全部瞬时切换 (build-114 反馈: 分类
+    // 不要过渡动画)。
+    titleLabel.text = selectedCategory.title
     for (index, button) in categoryButtons.enumerated() {
       let selected = EmojiPanelCategory.allCases[index] == selectedCategory
-      // 选中底色由连续移动的气泡画, 按钮只换图标色:
-      // 选中画布色 (压在墨色气泡上), 未选次墨细线。
+      // 选中底色由气泡画, 按钮只换图标色: 选中画布色
+      // (压在墨色气泡上), 未选次墨细线。
       button.backgroundColor = .clear
       button.tintColor = selected ? QiziIcons.canvas : QiziIcons.ink3
-      button.layer.cornerRadius = 17
+      button.layer.cornerRadius = 15
       button.layer.cornerCurve = .continuous
     }
     // 最近使用为空不显示提示文字 (build-112 反馈), 空段
     // 本身即状态, 标题已说明当前分类。
-    if moveBubble,
-       let index = EmojiPanelCategory.allCases.firstIndex(of: selectedCategory) {
-      bubbleFractionalIndex = CGFloat(index)
-      positionBubble(animated: true)
-    }
+    positionBubble()
   }
 
-  /// 选中分类并把网格滚到该段开头。
-  private func selectCategory(
-    _ category: EmojiPanelCategory, animated: Bool = true,
-    moveBubble: Bool = true
-  ) {
+  /// 选中分类并把网格瞬时跳到该段开头 (无滚动动画)。
+  private func selectCategory(_ category: EmojiPanelCategory) {
     if category == .frequent {
       refreshFrequent()
     }
     selectedCategory = category
-    updateCategorySelection(moveBubble: moveBubble)
-    scrollToCategory(category, animated: animated)
+    updateCategorySelection()
+    scrollToCategory(category)
   }
 
   private func refreshFrequent() {
@@ -405,16 +381,14 @@ class EmojisKeyboard: NibLessView {
       height: floor(height / CGFloat(Self.rows)))
   }
 
-  private func scrollToCategory(_ category: EmojiPanelCategory, animated: Bool) {
+  private func scrollToCategory(_ category: EmojiPanelCategory) {
     guard let section = EmojiPanelCategory.allCases.firstIndex(of: category) else { return }
     let targetX = sectionOffsetX(section)
     let maxX = max(0, collectionView.contentSize.width - collectionView.bounds.width)
     isProgrammaticScroll = true
     collectionView.setContentOffset(
-      CGPoint(x: min(targetX, maxX), y: 0), animated: animated)
-    if !animated {
-      isProgrammaticScroll = false
-    }
+      CGPoint(x: min(targetX, maxX), y: 0), animated: false)
+    isProgrammaticScroll = false
   }
 
   // MARK: - 动作
@@ -423,35 +397,25 @@ class EmojisKeyboard: NibLessView {
     selectCategory(EmojiPanelCategory.allCases[sender.tag])
   }
 
-  /// 分类栏横滑: 气泡连续跟手指 x (分数下标插值, 不等
-  /// 跨类/滚动结束); 最近类切换 + 震动, 网格直接落位
-  /// 不播滚动动画 (快拖时逐类动画会排队滞后); 松手气泡
-  /// 吸附到选中类中心。
+  /// 分类栏横滑: 手指命中哪类就瞬时切哪类 (气泡/标题/
+  /// 网格同帧落位, 无插值无动画); 每跨一类一次震动。
   @objc private func categoryScrubbed(_ gesture: UIPanGestureRecognizer) {
     let count = categoryButtons.count
     guard count > 0, categoryStack.bounds.width > 0 else { return }
     switch gesture.state {
     case .began, .changed:
       let x = gesture.location(in: categoryStack).x
-      let fractional = min(
-        CGFloat(count - 1),
-        max(0, x / categoryStack.bounds.width * CGFloat(count) - 0.5))
-      bubbleFractionalIndex = fractional
-      positionBubble(animated: false)
-      let index = min(count - 1, max(0, Int(fractional.rounded())))
+      let index = min(count - 1, max(
+        0, Int(x / categoryStack.bounds.width * CGFloat(count))))
       guard index != scrubIndex else { return }
       scrubIndex = index
       let category = EmojiPanelCategory.allCases[index]
       if category != selectedCategory {
         UISelectionFeedbackGenerator().selectionChanged()
-        selectCategory(category, animated: false, moveBubble: false)
+        selectCategory(category)
       }
     case .ended, .cancelled, .failed:
       scrubIndex = nil
-      if let index = EmojiPanelCategory.allCases.firstIndex(of: selectedCategory) {
-        bubbleFractionalIndex = CGFloat(index)
-        positionBubble(animated: true)
-      }
     default:
       break
     }
@@ -510,7 +474,9 @@ extension EmojisKeyboard: UICollectionViewDataSource, UICollectionViewDelegateFl
   }
 
   /// 网格横滑时标题/底栏跟随当前段 (以视口左缘所在段为准,
-  /// 与原生一致: 标题显示正在看的那类)。
+  /// 与原生一致: 标题显示正在看的那类)。气泡只在跨段时
+  /// 瞬时跳到新类中心, 不随 contentOffset 插值
+  /// (build-114 反馈: 不要过渡动画)。
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
     guard !isProgrammaticScroll else { return }
     let x = scrollView.contentOffset.x + gridCellSize.width / 2
@@ -518,32 +484,10 @@ extension EmojisKeyboard: UICollectionViewDataSource, UICollectionViewDelegateFl
     for index in categoryEmojis.indices {
       if sectionOffsetX(index) <= x { section = index }
     }
-    // 气泡按滚动偏移在相邻分类间连续插值 (直接跟
-    // contentOffset, 不等滚动停稳): 段起点取可达偏移
-    // (末段滚不到左缘时以最大偏移为终点)。
-    let maxX = max(0, collectionView.contentSize.width - collectionView.bounds.width)
-    let offset = min(max(0, scrollView.contentOffset.x), maxX)
-    let starts = categoryEmojis.indices.map {
-      min(sectionOffsetX($0), maxX)
-    }
-    var fractional = CGFloat(starts.count - 1)
-    for index in starts.indices {
-      let start = starts[index]
-      let end = index + 1 < starts.count ? starts[index + 1] : maxX
-      if offset <= end || index == starts.count - 1 {
-        fractional = end > start
-          ? CGFloat(index) + (offset - start) / (end - start)
-          : CGFloat(index)
-        break
-      }
-    }
-    bubbleFractionalIndex = min(
-      CGFloat(starts.count - 1), max(0, fractional))
-    positionBubble(animated: false)
     let category = EmojiPanelCategory.allCases[section]
     if category != selectedCategory {
       selectedCategory = category
-      updateCategorySelection(moveBubble: false)
+      updateCategorySelection()
     }
   }
 
@@ -551,8 +495,7 @@ extension EmojisKeyboard: UICollectionViewDataSource, UICollectionViewDelegateFl
     isProgrammaticScroll = false
   }
 
-  /// 用户抓住网格打断程序滚动动画: 立刻交还给手指,
-  /// 气泡从这一刻起跟 contentOffset 插值。
+  /// 用户抓住网格: 交还给手指, 分类跟随走 scrollViewDidScroll。
   func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
     isProgrammaticScroll = false
   }

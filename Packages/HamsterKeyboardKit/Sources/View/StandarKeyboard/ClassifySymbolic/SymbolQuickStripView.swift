@@ -23,8 +23,10 @@ class SymbolQuickStripView: NibLessView {
   /// 顶部条符号 (微信同款顺序)。
   static let quickSymbols = ["“", "”", "+", "-", ".", "%", "×", "/", "…", "，", "。", "？", "！", "、", "：", "；"]
 
-  /// 符号字号与网格 SymbolCell 一致 (17pt), 但这里是 UIButton 显式指定。
-  private static let symbolFont = UIFont.systemFont(ofSize: 17)
+  /// 符号字号与网格 SymbolCell 一致 (17pt), 但这里是 UIButton
+  /// 显式指定; 字重与文字同粗 (build-114 反馈)。
+  private static let symbolFont = UIFont.systemFont(
+    ofSize: 17, weight: QiziTheme.symbolWeight)
 
   private lazy var scrollView: UIScrollView = {
     let scrollView = UIScrollView()

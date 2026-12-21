@@ -289,7 +289,8 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   ///
   /// 在给定的 `isPressed` 状态下，用于特定 `action` 的按键样式。
   open func buttonStyle(for action: KeyboardAction, isPressed: Bool) -> KeyboardButtonStyle {
-    let swipeFont = UIFont.systemFont(ofSize: 8)
+    // 上滑角标多为符号/数字, 与符号键同字重 (build-114)。
+    let swipeFont = UIFont.systemFont(ofSize: 8, weight: QiziTheme.symbolWeight)
 
     // 开启键盘配色
     if let hamsterColor = hamsterColor() {
@@ -319,7 +320,8 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   }
 
   open func buttonStyle(for key: Key, isPressed: Bool) -> KeyboardButtonStyle {
-    let swipeFont = UIFont.systemFont(ofSize: 8)
+    // 上滑角标多为符号/数字, 与符号键同字重 (build-114)。
+    let swipeFont = UIFont.systemFont(ofSize: 8, weight: QiziTheme.symbolWeight)
     let action = key.action
 
     // 开启键盘配色
@@ -586,14 +588,42 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   open func buttonFontWeight(for action: KeyboardAction) -> UIFont.Weight? {
     // 键面字重走 QiziTheme token: regular 太细、medium 太粗,
     // 取中间档; 发送/前往键再加一档强调 (build-109 反馈)。
+    // 符号/标点键升 symbolWeight, 与文字同等粗细
+    // (build-114 反馈: 所有符号和文字一样粗)。
     if action.isEmphasizedPrimaryAction { return QiziTheme.emphasizedKeyLabelWeight }
+    if isSymbolAction(action, text: buttonText(for: action) ?? "") {
+      return QiziTheme.symbolWeight
+    }
     return QiziTheme.keyLabelWeight
   }
 
   open func buttonFontWeight(for key: Key) -> UIFont.Weight? {
     let action = key.action
     if action.isEmphasizedPrimaryAction { return QiziTheme.emphasizedKeyLabelWeight }
+    if isSymbolAction(action, text: key.labelText) {
+      return QiziTheme.symbolWeight
+    }
     return QiziTheme.keyLabelWeight
+  }
+
+  /// 是否符号键: .symbol 族 (标点键/123 页符号)、九键左列
+  /// 符号 (同 action 族里 ABC 等字母键靠文本区分)、纯标点
+  /// .character (英文 ; . @ 等)、#+ = 符号页入口。
+  /// 文本含字母/数字/CJK 的不算 (那是文字键, 走键面字重)。
+  private func isSymbolAction(_ action: KeyboardAction, text: String) -> Bool {
+    switch action {
+    case .symbol, .symbolOfDark:
+      return true
+    case .keyboardType(.symbolic), .keyboardType(.chineseSymbolic):
+      return true
+    case .chineseNineGrid, .character, .characterOfDark:
+      guard !text.isEmpty else { return false }
+      return text.unicodeScalars.allSatisfy {
+        !CharacterSet.alphanumerics.contains($0)
+      }
+    default:
+      return false
+    }
   }
 
   /// The foreground color to use for a certain action.

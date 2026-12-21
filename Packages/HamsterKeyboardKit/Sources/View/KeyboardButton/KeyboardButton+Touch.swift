@@ -31,6 +31,7 @@ public extension KeyboardButton {
     spaceMaxDisplacement = 0
     clearAllBubbleActive = false
     clearAllBubbleHighlighted = false
+    layoutBubbleActive = false
     tryTriggerLongPressAfterDelay()
     tryTriggerRepeatAfterDelay()
   }
@@ -52,6 +53,15 @@ public extension KeyboardButton {
       if item.action == .space, let actionHandler = actionHandler as? StandardKeyboardActionHandler, actionHandler.isSpaceDragGestureActive {
         actionHandler.isSpaceDragGestureActive = false
       }
+    }
+
+    // 布局气泡接管了本次按压: 滑到另一档松手切换, 原地
+    // 松手钉住点选, 滑出松手取消; 不触发中英切换 release。
+    if layoutBubbleActive {
+      layoutBubbleActive = false
+      swipeGestureHandle = nil
+      endLayoutBubble(touch: touch)
+      return
     }
 
     // 清空气泡接管了本次按压: 松手在气泡上才整段删除,
@@ -95,6 +105,12 @@ public extension KeyboardButton {
   }
 
   func tryHandleCancel() {
+    // 系统取消触摸: 布局气泡直接收掉, 不切换。
+    if layoutBubbleActive {
+      layoutBubbleActive = false
+      layoutBubbleView?.dismiss(animated: false)
+      layoutBubbleView = nil
+    }
     // 系统取消触摸: 清空气泡直接收掉, 不删除。
     if clearAllBubbleActive {
       clearAllBubbleActive = false
@@ -206,6 +222,12 @@ public extension KeyboardButton {
     if clearAllBubbleActive {
       clearAllBubbleHighlighted = (actionHandler as? StandardKeyboardActionHandler)?
         .updateClearAllBubble(fingerInWindow: touch.location(in: nil)) ?? false
+      return
+    }
+
+    // 布局气泡展示中: 只跟踪手指更新高亮档, 不走划动判定。
+    if layoutBubbleActive {
+      layoutBubbleView?.updateHighlight(fingerInWindow: touch.location(in: nil))
       return
     }
 
@@ -378,6 +400,11 @@ public extension KeyboardButton {
     if item.action == .backspace, beginClearAllBubble(stopRepeat: false) {
       return
     }
+    // 中英切换键长按: 弹九键/26键布局气泡并认领本次按压
+    // (松手不再触发中英切换; 点按仍是原来的中英切换)。
+    if isLanguageSwitchKey, beginLayoutBubble() {
+      return
+    }
     // 空格长按不需要应用 release
     shouldApplyReleaseAction = shouldApplyReleaseAction && item.action != .space
     Logger.statistics.debug("longPressAction()")
@@ -393,6 +420,139 @@ public extension KeyboardButton {
       return
     }
     actionHandler.handle(.longPress, on: item.action)
+  }
+
+  // MARK: - 中英键长按布局气泡 (build-114 反馈)
+
+  /// 本键是否为中英切换键 (中文侧切英文 / 英文侧回中文),
+  /// 与 KeyboardButtonContent.languageSwitchText 同口径:
+  /// 自定义标签键、数字/符号键盘上的返回键不算。
+  var isLanguageSwitchKey: Bool {
+    guard item.key?.label.text.isEmpty ?? true else { return false }
+    guard case .keyboardType(let type) = item.action else { return false }
+    let current = keyboardContext.keyboardType
+    if current.isChinesePrimaryKeyboard || current.isChineseNineGrid {
+      return type.isAlphabetic
+    }
+    if current.isAlphabetic {
+      return type.isChinesePrimaryKeyboard || type.isChineseNineGrid
+        || type.isCustom
+    }
+    return false
+  }
+
+  /// 当前中文布局是否为九键: 在中文键盘上以屏幕类型为准,
+  /// 在英文键盘上看保存的选择 / 切英文前的布局。
+  var currentLayoutIsNineGrid: Bool {
+    let current = keyboardContext.keyboardType
+    if current.isChinesePrimaryKeyboard || current.isChineseNineGrid {
+      return current.isChineseNineGrid
+    }
+    if let saved = UserDefaults.hamster.chinesePrimaryKeyboardIsNineGrid {
+      return saved
+    }
+    return keyboardContext.returnToChineseKeyboardType.isChineseNineGrid
+  }
+
+  /// 弹出布局气泡并认领本次按压。气泡在键正上方居中,
+  /// 钳制在键盘容器内; 找不到容器返回 false 不认领。
+  @discardableResult
+  func beginLayoutBubble() -> Bool {
+    guard !layoutBubbleActive else { return true }
+    var container: UIView = self
+    while let superview = container.superview, !(superview is UIWindow) {
+      container = superview
+    }
+    guard container !== self else { return false }
+    // 同一容器里旧的钉住气泡先收掉, 不叠两层。
+    container.subviews.compactMap { $0 as? LayoutSwitchBubbleView }
+      .forEach { $0.dismiss(animated: false) }
+
+    let bubble = LayoutSwitchBubbleView(
+      currentIsNineGrid: currentLayoutIsNineGrid)
+    let context = keyboardContext
+    bubble.onSelect = { [weak bubble] isNineGrid in
+      bubble?.dismiss()
+      Self.applyLayoutSelection(isNineGrid: isNineGrid, context: context)
+    }
+    let keyFrame = convert(bounds, to: container)
+    let size = LayoutSwitchBubbleView.bubbleSize
+    let originX = min(
+      max(keyFrame.midX - size.width / 2, 8),
+      max(8, container.bounds.width - size.width - 8))
+    let originY = max(keyFrame.minY - size.height - 8, 4)
+    bubble.frame = CGRect(
+      origin: CGPoint(x: originX, y: originY), size: size)
+    container.addSubview(bubble)
+
+    layoutBubbleView = bubble
+    layoutBubbleActive = true
+    shouldApplyReleaseAction = false
+    swipeGestureHandle = nil
+    repeatDate = nil
+    repeatTimer.stop()
+    removeInputCallout()
+
+    // 弹出动画: 从键方向弹簧长出; 减弱动态时只淡入。
+    if UIAccessibility.isReduceMotionEnabled {
+      bubble.alpha = 0
+      UIView.animate(withDuration: 0.18) { bubble.alpha = 1 }
+    } else {
+      bubble.alpha = 0
+      bubble.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+        .translatedBy(x: 0, y: size.height * 0.18)
+      UIView.animate(
+        withDuration: 0.22, delay: 0,
+        usingSpringWithDamping: 0.78, initialSpringVelocity: 0.6,
+        options: [.allowUserInteraction]
+      ) {
+        bubble.alpha = 1
+        bubble.transform = .identity
+      }
+    }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    return true
+  }
+
+  /// 松手收尾: 滑到气泡另一档 (或英文侧滑到任一档) 切换;
+  /// 原地松手钉住供点选; 滑出取消。
+  func endLayoutBubble(touch: UITouch) {
+    guard let bubble = layoutBubbleView else { return }
+    layoutBubbleView = nil
+    let finger = touch.location(in: nil)
+    if bubble.contains(fingerInWindow: finger) {
+      let target = bubble.highlightedIsNineGrid
+      let alreadyThere = !keyboardContext.keyboardType.isAlphabetic
+        && target == bubble.currentIsNineGrid
+      bubble.dismiss()
+      if !alreadyThere {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        Self.applyLayoutSelection(
+          isNineGrid: target, context: keyboardContext)
+      }
+      return
+    }
+    if bounds.contains(touch.location(in: self)),
+       let container = bubble.superview {
+      // 原地松手: 钉住点选 (点气泡外取消)。
+      bubble.pinForTap(in: container)
+      return
+    }
+    bubble.dismiss()
+  }
+
+  /// 应用布局选择: 持久化 + 切键盘类型 (方案绑定由
+  /// controller 监听 keyboardTypePublished 统一处理)。
+  /// 已在目标布局上只持久化, 不重建键盘。
+  static func applyLayoutSelection(
+    isNineGrid: Bool, context: KeyboardContext
+  ) {
+    UserDefaults.hamster.chinesePrimaryKeyboardIsNineGrid = isNineGrid
+    let current = context.keyboardType
+    if isNineGrid, current.isChineseNineGrid { return }
+    if !isNineGrid, current.isChinesePrimaryKeyboard { return }
+    context.setKeyboardType(
+      isNineGrid ? .chineseNineGrid : .chinese(.lowercased))
   }
 
   func releaseAction() {

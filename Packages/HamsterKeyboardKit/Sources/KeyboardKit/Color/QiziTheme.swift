@@ -85,6 +85,10 @@ public enum QiziTheme {
   /// 强调键再加一档到 semibold 0.30。
   public static let keyLabelWeight = UIFont.Weight(rawValue: 0.12)
   public static let emphasizedKeyLabelWeight = UIFont.Weight(rawValue: 0.30)
+  /// 符号字重 (build-114 反馈: 符号要和文字一样粗): 标点
+  /// 笔画本来就细, 同字重下比汉字显细一档, 升到 semibold
+  /// 档才与键面文字同等墨量。符号列/符号面板/标点键共用。
+  public static let symbolWeight = UIFont.Weight(rawValue: 0.30)
 
   /// 偏好设置颜色主题 (qiziColorTheme) 的强调色: 首选候选字色 +
   /// 发送/前往键底色。nil/"default"/未知值返回 nil, 调用方回落
