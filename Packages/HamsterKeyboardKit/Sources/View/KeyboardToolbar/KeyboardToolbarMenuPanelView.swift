@@ -560,8 +560,6 @@ private class QiziStopSlider: UIControl {
 /// 按压 spring 缩放 (beui)。
 private class MenuTileButton: UIControl {
   var tileID: String = ""
-  private var currentTile: QiziToolTile?
-  private var pressBubble: UIView?
 
   private let circleView = UIView()
   private let iconImageView = UIImageView()
@@ -675,7 +673,6 @@ private class MenuTileButton: UIControl {
   }
 
   func configure(with tile: QiziToolTile, animated: Bool) {
-    currentTile = tile
     titleLabel.text = tile.title
     badgeLabel.text = tile.subtitle
     badgeView.isHidden = tile.subtitle == nil
@@ -711,87 +708,9 @@ private class MenuTileButton: UIControl {
     accessibilityLabel = tile.subtitle.map { "\(tile.title)，\($0)" } ?? tile.title
   }
 
-  /// 按压气泡 (用户 2026-12-21: 工具菜单工具加气泡, 与按键
-  /// 气泡同语言): 按住时在圆上方浮出玻璃胶囊 (图标+工具名
-  /// +档位), 松手消失。挂到键盘根视图上 (格子在横滑
-  /// scrollView 里, 挂格子内会被裁), 位置按圆心换算并
-  /// 钳制在根视图内。
-  private func showPressBubble() {
-    guard pressBubble == nil, let tile = currentTile else { return }
-    var root: UIView = self
-    while let parent = root.superview { root = parent }
-    let bubble = UIView()
-    bubble.isUserInteractionEnabled = false
-    bubble.layer.cornerRadius = 16
-    bubble.layer.cornerCurve = .continuous
-    bubble.layer.shadowColor = UIColor.black.cgColor
-    bubble.layer.shadowOpacity = 0.18
-    bubble.layer.shadowRadius = 10
-    bubble.layer.shadowOffset = CGSize(width: 0, height: 4)
-    QiziGlass.installCardBackground(in: bubble, cornerRadius: 16)
-    let icon = UIImageView(image: QiziIcons.image(tile.icon, size: 22))
-    icon.tintColor = QiziIcons.ink
-    icon.contentMode = .scaleAspectFit
-    let label = UILabel()
-    label.text = tile.subtitle.map { "\(tile.title) · \($0)" } ?? tile.title
-    label.font = .systemFont(ofSize: 14, weight: .semibold)
-    label.textColor = QiziIcons.ink
-    let stack = UIStackView(arrangedSubviews: [icon, label])
-    stack.axis = .horizontal
-    stack.spacing = 6
-    stack.alignment = .center
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    bubble.addSubview(stack)
-    NSLayoutConstraint.activate([
-      stack.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 9),
-      stack.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -9),
-      stack.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 14),
-      stack.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -14),
-      icon.widthAnchor.constraint(equalToConstant: 22),
-      icon.heightAnchor.constraint(equalToConstant: 22),
-    ])
-    root.addSubview(bubble)
-    bubble.translatesAutoresizingMaskIntoConstraints = false
-    let circleCenter = circleView.convert(
-      CGPoint(x: circleView.bounds.midX, y: circleView.bounds.minY), to: root)
-    NSLayoutConstraint.activate([
-      bubble.centerXAnchor.constraint(
-        equalTo: root.leadingAnchor,
-        constant: min(max(circleCenter.x, 70), max(70, root.bounds.width - 70))),
-      bubble.bottomAnchor.constraint(
-        equalTo: root.topAnchor, constant: max(8, circleCenter.y - 10)),
-    ])
-    pressBubble = bubble
-    if QiziMotion.reduceMotion {
-      bubble.alpha = 0
-      UIView.animate(withDuration: 0.12) { bubble.alpha = 1 }
-    } else {
-      bubble.alpha = 0
-      bubble.transform = CGAffineTransform(scaleX: 0.85, y: 0.85)
-        .translatedBy(x: 0, y: 6)
-      UIView.animate(
-        withDuration: 0.22, delay: 0,
-        usingSpringWithDamping: 0.7, initialSpringVelocity: 0.6,
-        options: [.allowUserInteraction, .beginFromCurrentState]
-      ) {
-        bubble.alpha = 1
-        bubble.transform = .identity
-      }
-    }
-  }
-
-  private func hidePressBubble() {
-    guard let bubble = pressBubble else { return }
-    pressBubble = nil
-    UIView.animate(withDuration: 0.12, animations: {
-      bubble.alpha = 0
-    }, completion: { _ in bubble.removeFromSuperview() })
-  }
-
   override var isHighlighted: Bool {
     didSet {
       guard isHighlighted != oldValue else { return }
-      if isHighlighted { showPressBubble() } else { hidePressBubble() }
       // 按压反馈 (beui: 100~160ms, 小幅缩放, 先回应手指)。
       let scale: CGFloat = isHighlighted && !QiziMotion.reduceMotion ? 0.93 : 1
       UIView.animate(
