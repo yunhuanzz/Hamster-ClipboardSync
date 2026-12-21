@@ -6,7 +6,7 @@
 //  圆角 26 与键盘顶角同语言; 格子圆角 = 外圆角 - 间距的同心
 //  规则, beui.dev radius 原则) + 每页 4 列 × 2 行共 8 格
 //  (build-118 反馈: 格子加大, 超出横滑分页 + 页点指示):
-//  图标在圆里 + 标题 + 圆右上角状态徽标 (档位名/开关); 已启用浅绿 tint 圆 + 绿图标, 关/动作灰圆墨图标。
+//  图标在圆里 + 标题 + 圆右上角状态徽标 (档位名/开关); 已启用墨盘 + 反白图标, 关/动作灰圆墨图标。
 //  动作格点按执行并关菜单; 开关/档位格点按原地生效不关菜单
 //  (状态即时刷新 + haptic tick, kobra「每次点按有回执」)。
 //  入场: 玻璃卡淡入上浮 + 格子 stagger (transitions.dev:
@@ -21,7 +21,7 @@ import UIKit
 
 /// 工具菜单格子。subtitle 为状态徽标文字 (圆右上角小药丸,
 /// 如档位「适中/轻」或开关「开/关」, nil 时无徽标);
-/// isOn 为 true 时圆底走浅绿 tint + 绿图标 (已启用),
+/// isOn 为 true 时圆底走墨盘 + 反白图标 (已启用),
 /// 关/动作格走灰圆 + 墨图标, 不再黑圆反白。
 struct QiziToolTile {
   let id: String
@@ -438,8 +438,8 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
   }
 }
 
-/// 具名档位条: 一条胶囊轨道等分档位, 选中档浅绿 tint pill
-/// + 绿字 (与格子已启用态同一语言), 其余次墨字; 点选与横拖都按 x 落到最近档,
+/// 具名档位条: 一条胶囊轨道等分档位, 选中档墨 pill
+/// + 反白字 (与格子已启用态同一语言), 其余次墨字; 点选与横拖都按 x 落到最近档,
 /// 跨档即回调 (拖动中实时生效, 不等松手)。档位名直接写在
 /// 轨道里, 不用记数字 (与偏好设置页同名同序)。
 private class QiziStopSlider: UIControl {
@@ -553,10 +553,10 @@ private class QiziStopSlider: UIControl {
 /// 菜单格子: 圆图标 + 标题 + 圆右上角状态徽标药丸
 /// (4 列大格: 圆直径上限 48、图标 tileIconSize; 键盘高度
 /// 调低时圆按行高收缩, 标题不被挤出格子)。
-/// 已启用: 浅绿 tint 圆 + 绿图标 (参考竞品工具菜单,
+/// 已启用: 墨盘 + 反白图标 (参考竞品工具菜单,
 /// 色相压冷合冷灰主题); 关/动作: 灰圆 + 墨图标。
-/// 徽标: 白底绿字小药丸写档位/开关状态 (「关」用次墨字,
-/// 免得绿字误读成已启用), 状态不只靠圆底颜色。
+/// 徽标: 白底墨字小药丸写档位/开关状态 (「关」用次墨字,
+/// 免得误读成已启用), 状态不只靠圆底颜色。
 /// 按压 spring 缩放 (beui)。
 private class MenuTileButton: UIControl {
   var tileID: String = ""
@@ -598,7 +598,7 @@ private class MenuTileButton: UIControl {
     badgeView.translatesAutoresizingMaskIntoConstraints = false
     addSubview(badgeView)
     badgeLabel.font = .systemFont(ofSize: 11, weight: .medium)
-    badgeLabel.textColor = QiziIcons.selectedTintIcon
+    badgeLabel.textColor = QiziIcons.selectedTintBadgeText
     badgeLabel.textAlignment = .center
     badgeLabel.isUserInteractionEnabled = false
     badgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -676,9 +676,9 @@ private class MenuTileButton: UIControl {
     titleLabel.text = tile.title
     badgeLabel.text = tile.subtitle
     badgeView.isHidden = tile.subtitle == nil
-    // 「关」徽标用次墨字: 绿字只表示已启用/当前档位。
+    // 「关」徽标用次墨字: 墨字徽标只表示已启用/当前档位。
     badgeLabel.textColor = tile.subtitle == "关"
-      ? QiziIcons.ink3 : QiziIcons.selectedTintIcon
+      ? QiziIcons.ink3 : QiziIcons.selectedTintBadgeText
     iconImageView.image = QiziIcons.image(tile.icon, size: QiziIcons.tileIconSize)
     let apply = {
       if tile.isOn == true {

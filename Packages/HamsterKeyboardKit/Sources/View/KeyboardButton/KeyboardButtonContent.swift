@@ -36,16 +36,16 @@ public class KeyboardButtonContentView: NibLessView {
   }()
 
   /// 中英切换键 (中文侧 .keyboardType(.alphabetic) / 英文侧返回中文键):
-  /// 横排「中 ⇄ 英」(当前语言墨色、另一语言次墨, 中间小号
-  /// 双向箭头转换标记), 不再用旧的上下错位图片资产。
-  /// 数字键盘上的「中文」键是纯文本 (见 standardButtonText)。
-  private var languageSwitchText: (current: String, other: String)? {
+  /// 干净小字横排「中英」(恒定字序, 当前语言墨色、另一
+  /// 语言次墨, 无转换标记), 不再用旧的上下错位图片资产。
+  /// currentIsChinese 为当前是否中文侧。
+  private var languageSwitchText: (currentIsChinese: Bool)? {
     guard item.key?.label.text.isEmpty ?? true else { return nil }
     guard !keyboardContext.keyboardType.isNumber, !keyboardContext.keyboardType.isSymbol else { return nil }
     guard case .keyboardType(let type) = action else { return nil }
     switch type {
-    case .alphabetic: return ("中", "英")
-    case .chinese, .chineseNineGrid, .custom: return ("英", "中")
+    case .alphabetic: return (currentIsChinese: true)
+    case .chinese, .chineseNineGrid, .custom: return (currentIsChinese: false)
     default: return nil
     }
   }
@@ -68,55 +68,26 @@ public class KeyboardButtonContentView: NibLessView {
   private func applyLanguageSwitchText() {
     guard let text = languageSwitchText else { return }
     let dark = keyboardContext.hasDarkColorScheme
-    // 字号比功能键 15pt 小一档 (13.5pt): 两字 + 转换标记
-    // 横排仍不挤键面 (九键中英键约 51pt 宽), 视觉重量也
-    // 退到与符号/123 同级, 不抢空格与发送键。
+    // 字号比功能键 15pt 小一档 (13.5pt): 两字横排不挤键面
+    // (九键中英键约 51pt 宽), 视觉重量退到与符号/123
+    // 同级, 不抢空格与发送键。当前语言墨色, 另一语言次墨。
     let font = UIFont.systemFont(
       ofSize: 13.5, weight: QiziTheme.keyLabelWeight)
     let attributed = NSMutableAttributedString(
-      string: text.current,
-      attributes: [.font: font, .foregroundColor: QiziTheme.ink(dark: dark)])
+      string: "中",
+      attributes: [
+        .font: font,
+        .foregroundColor: text.currentIsChinese
+          ? QiziTheme.ink(dark: dark) : QiziTheme.ink3(dark: dark),
+      ])
     attributed.append(NSAttributedString(
-      string: " ", attributes: [.font: font]))
-    attributed.append(Self.conversionMark(color: QiziTheme.ink3(dark: dark)))
-    attributed.append(NSAttributedString(
-      string: " ", attributes: [.font: font]))
-    attributed.append(NSAttributedString(
-      string: text.other,
-      attributes: [.font: font, .foregroundColor: QiziTheme.ink3(dark: dark)]))
+      string: "英",
+      attributes: [
+        .font: font,
+        .foregroundColor: text.currentIsChinese
+          ? QiziTheme.ink3(dark: dark) : QiziTheme.ink(dark: dark),
+      ]))
     textContentView.label.attributedText = attributed
-  }
-
-  /// 小号双向转换标记 (⇄, 自绘双箭头, 不是 emoji/字符):
-  /// 上箭头向右、下箭头向左, 圆头细线与图标集同语言。
-  /// 以文本附件嵌入, 基线对齐 13.5pt 字的光学中心。
-  private static func conversionMark(color: UIColor) -> NSAttributedString {
-    let size = CGSize(width: 11, height: 9)
-    let renderer = UIGraphicsImageRenderer(size: size)
-    let image = renderer.image { ctx in
-      let cg = ctx.cgContext
-      cg.setStrokeColor(color.cgColor)
-      cg.setLineWidth(1.3)
-      cg.setLineCap(.round)
-      cg.setLineJoin(.round)
-      // 上箭头向右
-      cg.move(to: CGPoint(x: 1, y: 2.5))
-      cg.addLine(to: CGPoint(x: 9.5, y: 2.5))
-      cg.move(to: CGPoint(x: 7.2, y: 0.7))
-      cg.addLine(to: CGPoint(x: 9.5, y: 2.5))
-      cg.addLine(to: CGPoint(x: 7.2, y: 4.3))
-      // 下箭头向左
-      cg.move(to: CGPoint(x: 10, y: 6.5))
-      cg.addLine(to: CGPoint(x: 1.5, y: 6.5))
-      cg.move(to: CGPoint(x: 3.8, y: 4.7))
-      cg.addLine(to: CGPoint(x: 1.5, y: 6.5))
-      cg.addLine(to: CGPoint(x: 3.8, y: 8.3))
-      cg.strokePath()
-    }
-    let attachment = NSTextAttachment()
-    attachment.image = image
-    attachment.bounds = CGRect(origin: .zero, size: size)
-    return NSAttributedString(attachment: attachment)
   }
 
   /// 上划 Label

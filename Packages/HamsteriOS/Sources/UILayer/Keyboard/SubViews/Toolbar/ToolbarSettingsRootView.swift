@@ -4,7 +4,7 @@
 //
 //  "定制工具栏"页 (build-114 反馈重做, 入口在偏好设置):
 //  顶部是工具栏实景预览 (菜单钮/左右工具/收起键与键盘一致),
-//  下面点按行开关固定 (已上栏浅绿 tint 圆 + 绿图标、未上栏
+//  下面点按行开关固定 (已上栏墨盘 + 反白图标、未上栏
 //  灰圆墨图标, 与键盘工具池/工具菜单同一语言, 无删除/添加
 //  徽标)、点侧别丸换左右、拖手柄排序。数据与键盘共用
 //  同一份 UserDefaults (toolbarToolsOrder 是成员的唯一事实
@@ -375,12 +375,14 @@ class ToolbarSettingsRootView: NibLessView {
   ) -> UIView {
     let side = UserDefaults.hamster.toolbarToolSide(for: tool.id)
 
-    // 已固定: 浅绿 tint 圆 + 绿图标 (与键盘工具池已上栏
-    // 贴纸一致); 点按图标/标题即取消固定, 无删除徽标。
+    // 已固定: 墨盘 + 反白图标 + ✓ 徽标 (与键盘工具池
+    // 已上栏贴纸一致); 点按图标/标题即取消固定, 无删除徽标。
     let iconCircle = UIView()
     iconCircle.backgroundColor = SettingsAppearance.selectedTintBackgroundColor
     iconCircle.layer.cornerRadius = 18
-    iconCircle.clipsToBounds = true
+    iconCircle.layer.cornerCurve = .continuous
+    // 不裁切: ✓ 徽标要探出圆右上角。
+    iconCircle.clipsToBounds = false
     iconCircle.translatesAutoresizingMaskIntoConstraints = false
     iconCircle.widthAnchor.constraint(equalToConstant: 36).isActive = true
     iconCircle.heightAnchor.constraint(equalToConstant: 36).isActive = true
@@ -392,6 +394,34 @@ class ToolbarSettingsRootView: NibLessView {
     NSLayoutConstraint.activate([
       icon.centerXAnchor.constraint(equalTo: iconCircle.centerXAnchor),
       icon.centerYAnchor.constraint(equalTo: iconCircle.centerYAnchor),
+    ])
+    let checkBadge = UIView()
+    checkBadge.backgroundColor = SettingsAppearance.selectedTintBadgeBackgroundColor
+    checkBadge.layer.cornerRadius = 7
+    checkBadge.layer.cornerCurve = .continuous
+    checkBadge.layer.shadowColor = UIColor.black.cgColor
+    checkBadge.layer.shadowOpacity = 0.12
+    checkBadge.layer.shadowRadius = 3
+    checkBadge.layer.shadowOffset = CGSize(width: 0, height: 1)
+    checkBadge.isUserInteractionEnabled = false
+    checkBadge.translatesAutoresizingMaskIntoConstraints = false
+    iconCircle.addSubview(checkBadge)
+    let checkIcon = UIImageView(
+      image: QiziIcons.image(QiziIcons.check, size: 9))
+    checkIcon.tintColor = SettingsAppearance.selectedTintBadgeTextColor
+    checkIcon.contentMode = .scaleAspectFit
+    checkIcon.isUserInteractionEnabled = false
+    checkIcon.translatesAutoresizingMaskIntoConstraints = false
+    checkBadge.addSubview(checkIcon)
+    NSLayoutConstraint.activate([
+      checkBadge.widthAnchor.constraint(equalToConstant: 14),
+      checkBadge.heightAnchor.constraint(equalToConstant: 14),
+      checkBadge.topAnchor.constraint(equalTo: iconCircle.topAnchor, constant: -2),
+      checkBadge.trailingAnchor.constraint(equalTo: iconCircle.trailingAnchor, constant: 2),
+      checkIcon.centerXAnchor.constraint(equalTo: checkBadge.centerXAnchor),
+      checkIcon.centerYAnchor.constraint(equalTo: checkBadge.centerYAnchor),
+      checkIcon.widthAnchor.constraint(equalToConstant: 9),
+      checkIcon.heightAnchor.constraint(equalToConstant: 9),
     ])
 
     let titleLabel = UILabel()

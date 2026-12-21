@@ -405,12 +405,14 @@ public extension KeyboardButton {
     if isLanguageSwitchKey, beginLayoutBubble() {
       return
     }
-    // 数字九宫格返回键长按 (备份入口): 直达中文九宫格,
-    // 不管导航栈上一层是谁; 短按仍是回上一键盘, 底行另有
-    // 显式「中文」键一键直达, 长按只是第三条路。
-    // 认领本次按压, 松手不再触发返回 release。
+    // 数字九宫格返回键长按: 仅从 26键 (中文26/英文26)
+    // 进数字页时直达中文九宫格 (短按仍回进来的 26键);
+    // 中文九键拼音进来的数字页长按不认领, 走原长按行为
+    // (build-121 前), 短按直回九键。认领时松手不再触发
+    // 返回 release。
     if item.action == .returnLastKeyboard,
-       keyboardContext.keyboardType.isNumberNineGrid {
+       keyboardContext.keyboardType.isNumberNineGrid,
+       keyboardContext.numericNineGridEntrySource == .twentySixKey {
       shouldApplyReleaseAction = false
       swipeGestureHandle = nil
       repeatDate = nil

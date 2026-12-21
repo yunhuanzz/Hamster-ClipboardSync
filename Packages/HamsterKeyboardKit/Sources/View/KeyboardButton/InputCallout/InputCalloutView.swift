@@ -38,25 +38,21 @@ public class InputCalloutView: ShapeView {
     return boardLayer
   }()
 
-  /// 气泡固定尺寸 (build-105 反馈): 九键拼音键面宽、数字键面窄,
-  /// 旧实现按键面 1.6x/2x 放大, 两处气泡大小不一。现统一
-  /// 80x92pt, 与键面无关。颈宽也固定 56pt: 之前取
-  /// min(键面宽, 56), 窄键 (数字页右列/底行、26键字母)
-  /// 颈部更窄, 气泡头虽同尺寸、整体观感仍小一号, 这是
-  /// "统一后仍不一样大"的残留差异; 现气泡几何与按键
-  /// 完全无关, 只剩颈中心对准按键中心 (贴边时气泡钳制
-  /// 在键盘内、颈部偏移)。
-  static let popSize = CGSize(width: 80, height: 92)
-  private static let neckWidth: CGFloat = 56
-  private var neckCenterX: CGFloat = 40
+  /// 气泡几何全部取 QiziNineGridGeometry (中文九键/数字
+  /// 九宫格/26键共用同一份常量): 80×92 头、56 颈、圆角
+  /// 16/12、标签内缩与 30pt 字号都不随键盘类型变。键面
+  /// 本身也已统一 (insets/边列同值, 见两九宫格视图),
+  /// 气泡底边锚在键面底 (行底 − 4) 的位置两处一致。
+  static let popSize = QiziNineGridGeometry.calloutPopSize
+  private var neckCenterX: CGFloat = QiziNineGridGeometry.calloutPopSize.width / 2
 
   public var calloutPath: UIBezierPath {
     CAShapeLayer.inputCalloutPath(
       popSize: Self.popSize,
-      neckWidth: Self.neckWidth,
+      neckWidth: QiziNineGridGeometry.calloutNeckWidth,
       neckCenterX: neckCenterX,
-      cornerRadius: 16,
-      buttonCornerRadius: 12)
+      cornerRadius: QiziNineGridGeometry.calloutCornerRadius,
+      buttonCornerRadius: QiziNineGridGeometry.calloutNeckCornerRadius)
   }
 
   init(calloutContext: InputCalloutContext, keyboardContext: KeyboardContext, style: KeyboardInputCalloutStyle) {
@@ -103,8 +99,13 @@ public class InputCalloutView: ShapeView {
     self.frame = CGRect(x: originX, y: originY, width: Self.popSize.width, height: Self.popSize.height)
     self.oldFrame = self.frame
 
-    // 标签占气泡上半部 (颈部以上), 居中。
-    label.frame = CGRect(x: 4, y: 2, width: Self.popSize.width - 8, height: Self.popSize.height / 2 - 4)
+    // 标签占气泡上半部 (颈部以上), 居中; 内缩走共享几何。
+    let labelInset = QiziNineGridGeometry.calloutLabelHorizontalInset
+    label.frame = CGRect(
+      x: labelInset,
+      y: QiziNineGridGeometry.calloutLabelTopInset,
+      width: Self.popSize.width - labelInset * 2,
+      height: Self.popSize.height / 2 - 4)
 
     let calloutPath = calloutPath
     maskShapeLayer.path = calloutPath.cgPath
@@ -123,6 +124,8 @@ public class InputCalloutView: ShapeView {
     boardLayer.opacity = 1
     label.textColor = QiziTheme.ink(dark: dark)
     // 按压气泡大字与键面同粗细语言, 符号不显细 (build-114)。
-    label.font = .systemFont(ofSize: 30, weight: QiziTheme.symbolWeight)
+    label.font = .systemFont(
+      ofSize: QiziNineGridGeometry.calloutFontSize,
+      weight: QiziTheme.symbolWeight)
   }
 }

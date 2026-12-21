@@ -25,11 +25,7 @@ public extension KeyboardAction {
     case .dismissKeyboard: return HamsterUIImage.shared.keyboardDismiss
     case .image(_, let imageName, _): return UIImage(named: imageName)
     case .keyboardType(let type):
-      // 数字/符号键盘上的切换键走文字 (返回/中文/ABC 等),
-      // 唯表情键必须出图标: 它的文字回退是 nil, 不豁免
-      // 数字九宫格右列的表情键会是空白键。
-      if (context.keyboardType.isNumber || context.keyboardType.isSymbol),
-         type != .emojis {
+      if context.keyboardType.isNumber || context.keyboardType.isSymbol {
         return nil
       }
       return type.standardButtonImage
@@ -70,15 +66,7 @@ public extension KeyboardAction {
       return char
     case .emoji(let emoji): return emoji.char
     case .emojiCategory(let cat): return cat.fallbackDisplayEmoji.char
-    case .keyboardType(let type):
-      // 数字键盘底行的显式「中文」键写全称 (一键回中文
-      // 九宫格); 其余位置的返回中文键由中英切换图/文案
-      // 承担, 保持「中」。
-      if context.keyboardType.isNumber,
-         type.isChinesePrimaryKeyboard || type.isChineseNineGrid {
-        return "中文"
-      }
-      return type.standardButtonText(for: context)
+    case .keyboardType(let type): return type.standardButtonText(for: context)
 //    case .nextLocale: return context.locale.languageCode?.uppercased()
     case .primary(let type): return type.standardButtonText()
     case .space:

@@ -99,9 +99,9 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
   /// 在视图层覆盖 item.insets (符号列容器共用同一值)。
   private var keyInsets: UIEdgeInsets {
     if keyboardContext.interfaceOrientation.isPortrait, keyboardContext.deviceType != .pad {
-      return UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
+      return QiziNineGridGeometry.portraitKeyInsets
     }
-    return keyboardLayoutProvider.insets
+    return QiziNineGridGeometry.fallbackKeyInsets
   }
 
   /// 边列 (符号列/右列/底行符号/换行) 宽度占比: 竖屏 17.3%
@@ -109,7 +109,7 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
   /// 中间三键被挤窄)。横屏保持 provider 值。
   private func edgeWidthPercentage(providerValue: CGFloat) -> CGFloat {
     if keyboardContext.interfaceOrientation.isPortrait, keyboardContext.deviceType != .pad {
-      return 0.173
+      return QiziNineGridGeometry.portraitEdgeWidthPercentage
     }
     return providerValue
   }

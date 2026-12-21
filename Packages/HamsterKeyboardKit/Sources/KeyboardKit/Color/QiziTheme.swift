@@ -61,27 +61,32 @@ public enum QiziTheme {
   /// 卡片上 2.19:1、深 #0A9D52 3.95:1; 改浅 #05803D (4.63:1)、
   /// 深 #22B573 (5.26:1), 仍为同一绿色相。
   public static func accent(dark: Bool) -> UIColor { rgb(dark ? 0x22B573 : 0x05803D) }
-  /// 选中/已启用/已固定状态的浅色 tint 圆底 (工具菜单开关、
-  /// 定制工具栏已上栏贴纸、设置页已上栏行共用): 参考竞品
-  /// 工具菜单的浅绿圆 + 绿图标, 但色相压冷与冷灰画布同族
-  /// (浅 #DFEEE3 冷鼠尾草绿 / 深 #23402F 深绿灰), 不再用
-  /// 墨色实心圆 + 反白图标的黑反转。状态不只靠颜色:
-  /// 菜单另有档位徽标文字、定制池点按即开关 (color.md:
-  /// 自定义色须给深浅两档; accessibility: 不只靠颜色传状态)。
+  /// 选中/已启用/已固定状态的墨盘 (工具菜单开关、定制工具栏
+  /// 已上栏贴纸、设置页已上栏行、档位条选中 pill、布局气泡
+  /// 高亮共用): 栖字自己的冷灰墨色语言——浅色墨盘 #1A1A1C
+  /// + 键帽色反白图标, 深色反转成浅盘 #F2F2F4 + 墨图标,
+  /// 与发送键/首位候选同一套黑白反转, 不借竞品的绿色
+  /// (绿只留给同步成功, 见 accent)。状态不只靠颜色: 菜单
+  /// 另有档位徽标文字、定制池/设置行另有 ✓ 徽标
+  /// (apple_design color.md › 不只靠颜色传状态; ui_ux_pro_max
+  /// §1 对比度: 墨盘上反白图标 >12:1, 深色浅盘上墨图标同)。
   public static func selectedTintBackground(dark: Bool) -> UIColor {
-    rgb(dark ? 0x23402F : 0xDFEEE3)
+    ink(dark: dark)
   }
-  /// tint 圆上的图标/徽标字色: 浅色用强调绿 #05803D
-  /// (白徽标上 5.05:1); 深色 tint 底上 accent #22B573
-  /// 只有 4.29:1, 提亮一档到 #3ED598 (6.05:1)。
+  /// 墨盘上的图标/选中 pill 字色: 与墨盘反转的键帽/墨色
+  /// (浅 #F5F5F7 on #1A1A1C / 深 #1A1A1C on #F2F2F4)。
   public static func selectedTintIcon(dark: Bool) -> UIColor {
-    rgb(dark ? 0x3ED598 : 0x05803D)
+    dark ? rgb(0x1A1A1C) : key(dark: false)
   }
-  /// 状态徽标小药丸底 (圆右上角, 档位名如「适中/轻」):
-  /// 浅色近白、深色抬升灰, 让绿字从 tint 圆/灰圆上都
-  /// 读得清 (与参考图白底绿字徽标同语言)。
+  /// 状态徽标小药丸底 (圆右上角, 档位名如「适中/轻」/✓):
+  /// 浅色近白、深色抬升灰, 压在墨盘边缘也读得清。
   public static func selectedTintBadgeBackground(dark: Bool) -> UIColor {
     dark ? rgb(0x3A3A3C) : UIColor.white.withAlphaComponent(0.92)
+  }
+  /// 徽标药丸上的字/✓ 色: 墨色 (徽标底是近白/抬升灰,
+  /// 不是墨盘, 不能用反白的 selectedTintIcon)。
+  public static func selectedTintBadgeText(dark: Bool) -> UIColor {
+    ink(dark: dark)
   }
   /// 发丝分隔线
   public static func hairline(dark: Bool) -> UIColor {
@@ -215,6 +220,41 @@ public enum QiziIcons {
   public static let selectedTintBadgeBackground = UIColor {
     QiziTheme.selectedTintBadgeBackground(dark: $0.userInterfaceStyle == .dark)
   }
+  /// 徽标药丸字/✓ 色 (动态色版)。
+  public static let selectedTintBadgeText = UIColor {
+    QiziTheme.selectedTintBadgeText(dark: $0.userInterfaceStyle == .dark)
+  }
+}
+
+/// 九宫格共享几何 (中文九键与数字九宫格同一套, 按压/上滑
+/// 气泡与键面尺寸只从这里取, 两处不许再各写一份):
+/// 之前中文键 insets 4pt/边列 17.3%、数字键 insets 3pt/
+/// 边列 16.5%, 同宽屏幕上键面 77.7×48 vs 81.8×50 (393pt
+/// 宽、行高 56), 气泡头虽同为 80×92, 相对键面的宽窄与
+/// 底边锚点 (键面底 = 行底 − insets.bottom) 都不同,
+/// 看着就是两个大小。统一后两处键面、气泡、颈、标签
+/// 逐项相等。
+public enum QiziNineGridGeometry {
+  /// 竖屏手机按键 insets (键间隙 8pt); 横屏/iPad 回落
+  /// 各 provider 的 3pt (两处同值, 仍相等)。
+  public static let portraitKeyInsets = UIEdgeInsets(
+    top: 4, left: 4, bottom: 4, right: 4)
+  public static let fallbackKeyInsets = UIEdgeInsets(
+    top: 3, left: 3, bottom: 3, right: 3)
+  /// 边列 (符号列/右列/底行首尾键) 宽度占比 (竖屏)。
+  public static let portraitEdgeWidthPercentage: CGFloat = 0.173
+  /// 按压/上滑气泡固定尺寸, 与键面无关。
+  public static let calloutPopSize = CGSize(width: 80, height: 92)
+  /// 气泡颈宽 (固定, 不随键面宽变化)。
+  public static let calloutNeckWidth: CGFloat = 56
+  /// 气泡头圆角 / 颈底圆角。
+  public static let calloutCornerRadius: CGFloat = 16
+  public static let calloutNeckCornerRadius: CGFloat = 12
+  /// 气泡标签内缩 (左右各 4, 上 2, 高为气泡上半部 −4)。
+  public static let calloutLabelHorizontalInset: CGFloat = 4
+  public static let calloutLabelTopInset: CGFloat = 2
+  /// 气泡大字字号 (字重走 QiziTheme.symbolWeight)。
+  public static let calloutFontSize: CGFloat = 30
 }
 
 /// 栖字标记：抽象「字」——墨点 + 宝盖弧顶 + 一横 + 中竖钩。

@@ -138,6 +138,25 @@ public class KeyboardContext: ObservableObject {
   /// 导航栈深度上限: 超出丢最旧的, 防长时间往返堆积。
   private static let keyboardNavigationStackLimit = 8
 
+  /// 数字九宫格的入口来源: 决定数字页返回键行为。
+  /// - chineseNineGrid: 中文九键拼音进来——build-121 前
+  ///   行为, 进数字页不压导航栈, 返回短按直回中文九键,
+  ///   长按返回不做任何事;
+  /// - twentySixKey: 中文26键/英文26键进来——短按回
+  ///   进来的 26键, 长按返回直达中文九键 (唯一保留的
+  ///   build-121 数字页改动);
+  /// - other: 符号/表情等次级键盘进来——短按走导航栈,
+  ///   长按不做任何事。
+  /// 从数字页去符号/表情再回来时来源保留; 回到主键盘
+  /// 或键盘收起时清空。只在内存里记。
+  enum NumericNineGridEntrySource {
+    case chineseNineGrid
+    case twentySixKey
+    case other
+  }
+
+  private(set) var numericNineGridEntrySource: NumericNineGridEntrySource?
+
   /// 切英文前所在的中文布局 (26 键/九宫格): 英文键盘“中”键要回到的地方。
   /// 只在内存里记 (扩展进程重建后键盘回到主键盘, 无记录时回配置主键盘)。
   /// setKeyboardType 里维护: 进英文时记下当前中文布局, 进中文布局时清掉。
@@ -840,17 +859,47 @@ public extension KeyboardContext {
     } else if type.isChinesePrimaryKeyboard || type.isChineseNineGrid {
       lastChineseKeyboardType = nil
     }
-    // 数字九宫格「中文」键/长按返回直达中文九键是"回家"
-    // 语义, 不是普通前进一层: 清空导航栈再切, 否则离开
-    // 数字页时把数字页压栈, 之后九键 -> 123 -> 返回会被
-    // 回退检测误判成"回数字页的上一层" (如英文来源时
-    // 返回英文而不是刚离开的中文九键)。
+    // 进数字九宫格先记入口来源 (返回键行为按来源分,
+    // 见 numericNineGridEntrySource)。从符号/表情等次级
+    // 键盘回数字页时保留原来源 (那是同一趟数字页往返,
+    // 不是新入口); 其余入口按进来时的键盘重新记。
+    if type.isNumberNineGrid, !keyboardType.isNumberNineGrid {
+      switch keyboardType {
+      case .chineseNineGrid:
+        numericNineGridEntrySource = .chineseNineGrid
+      case .chinese, .alphabetic, .custom:
+        numericNineGridEntrySource = .twentySixKey
+      default:
+        if numericNineGridEntrySource == nil {
+          numericNineGridEntrySource = .other
+        }
+      }
+    }
+    // 中文九键进数字页不压导航栈 (build-121 前行为:
+    // 数字页不在返回栈里, 返回直回九键, 见 navigateBack)。
+    if type.isNumberNineGrid, keyboardType.isChineseNineGrid {
+      keyboardType = type
+      keyboardTypeSubject.send(type)
+      return
+    }
+    // 26键进数字页长按返回直达中文九键是"回家"语义,
+    // 不是普通前进一层: 清空导航栈再切, 否则离开数字页
+    // 时把数字页压栈, 之后九键 -> 123 -> 返回会被回退
+    // 检测误判成"回数字页的上一层" (如英文来源时返回
+    // 英文而不是刚离开的中文九键)。
     if type.isChineseNineGrid, keyboardType.isNumberNineGrid {
       keyboardNavigationStack.removeAll()
+      numericNineGridEntrySource = nil
       lastChineseKeyboardType = nil
       keyboardType = type
       keyboardTypeSubject.send(type)
       return
+    }
+    // 回到主键盘 (中文26/九键/英文/自定义) 即离开数字页
+    // 这一趟, 入口来源清空; 去符号/表情等次级键盘保留,
+    // 回数字页时返回键行为不变。
+    if type.isPrimaryKeyboard(keyboards) {
+      numericNineGridEntrySource = nil
     }
     // 导航栈维护 (返回键回上一键盘):
     // - 同族切换 (shift 大小写/重复设同一类型) 不是导航, 不入栈;
@@ -902,6 +951,16 @@ public extension KeyboardContext {
   /// 重置过) 回配置主键盘。返回实际切到的类型。
   @discardableResult
   func navigateBack() -> KeyboardType {
+    // 中文九键进来的数字页: build-121 前行为, 返回直回
+    // 中文九键, 不读不写导航栈 (进数字页时也没压栈)。
+    if keyboardType.isNumberNineGrid,
+       numericNineGridEntrySource == .chineseNineGrid {
+      numericNineGridEntrySource = nil
+      lastChineseKeyboardType = nil
+      keyboardType = .chineseNineGrid
+      keyboardTypeSubject.send(.chineseNineGrid)
+      return .chineseNineGrid
+    }
     // 跳过与当前同族的残留项 (理论上维护规则已避免, 兜底)。
     while let top = keyboardNavigationStack.last,
           Self.keyboardFamily(of: top) == Self.keyboardFamily(of: keyboardType) {
@@ -911,6 +970,11 @@ public extension KeyboardContext {
     // 直接赋值 + 发通知, 不走 setKeyboardType 的入栈逻辑;
     // 回中文布局清 lastChineseKeyboardType 记录 (已消费),
     // 回英文时原记录仍在, 英文侧「中」键照常回中文布局。
+    // 回主键盘清数字页入口来源; 回数字页 (符号/表情返回)
+    // 保留来源, 数字页返回键行为不变。
+    if target.isPrimaryKeyboard(keyboards) {
+      numericNineGridEntrySource = nil
+    }
     if target.isChinesePrimaryKeyboard || target.isChineseNineGrid {
       lastChineseKeyboardType = nil
     }
@@ -928,6 +992,7 @@ public extension KeyboardContext {
       keyboardNavigationStack.removeLast()
       if top.isPrimaryKeyboard(keyboards),
          Self.keyboardFamily(of: top) != Self.keyboardFamily(of: keyboardType) {
+        numericNineGridEntrySource = nil
         if top.isChinesePrimaryKeyboard || top.isChineseNineGrid {
           lastChineseKeyboardType = nil
         }
@@ -937,6 +1002,7 @@ public extension KeyboardContext {
       }
     }
     let target = selectKeyboard
+    numericNineGridEntrySource = nil
     keyboardType = target
     keyboardTypeSubject.send(target)
     return target
@@ -946,6 +1012,7 @@ public extension KeyboardContext {
   /// 返回键回配置主键盘, 不回上次会话的来源。
   func resetKeyboardNavigationStack() {
     keyboardNavigationStack.removeAll()
+    numericNineGridEntrySource = nil
   }
 
   /**

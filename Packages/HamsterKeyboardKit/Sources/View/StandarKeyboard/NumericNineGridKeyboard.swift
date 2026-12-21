@@ -50,10 +50,29 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     return view
   }()
 
+  /// 按键 insets: 与中文九宫格同一份共享几何
+  /// (QiziNineGridGeometry, 竖屏 4pt/其余 3pt), 键面与
+  /// 按压气泡锚点两处逐项相等, 不再各写一份。
+  private var keyInsets: UIEdgeInsets {
+    if keyboardContext.interfaceOrientation.isPortrait, keyboardContext.deviceType != .pad {
+      return QiziNineGridGeometry.portraitKeyInsets
+    }
+    return QiziNineGridGeometry.fallbackKeyInsets
+  }
+
+  /// 边列宽度占比: 与中文九宫格同一份共享几何 (竖屏
+  /// 17.3%); 横屏保持 provider 值 (16.5% 一带)。
+  private func edgeWidthPercentage(providerValue: CGFloat) -> CGFloat {
+    if keyboardContext.interfaceOrientation.isPortrait, keyboardContext.deviceType != .pad {
+      return QiziNineGridGeometry.portraitEdgeWidthPercentage
+    }
+    return providerValue
+  }
+
   /// 符号列表容器视图
   private lazy var symbolsListContainerView: UIView = {
-    // 九宫格自身的 insets
-    let insets = keyboardLayoutProvider.insets
+    // 与按键同一套 insets, 符号列面与底行「符号」键面严格对齐
+    let insets = keyInsets
 
     let container = UIView(frame: .zero)
     container.translatesAutoresizingMaskIntoConstraints = false
@@ -134,6 +153,8 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     for (rowIndex, row) in layout.itemRows.enumerated() {
       var tempRow = [KeyboardButton]()
       for (itemIndex, item) in row.enumerated() {
+        var item = item
+        item.insets = keyInsets
         let buttonItem = KeyboardButton(
           row: rowIndex,
           column: itemIndex,
@@ -177,21 +198,15 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
         buttonHeightConstraint.priority = .defaultHigh
         dynamicConstraints.append(buttonHeightConstraint)
 
-        // 按键宽度约束
-        // 数字行: 右列固定边宽, 数字键平分剩余 (availableItems
-        // 全局等宽, 与中文九宫格同一套)。
-        // 底行 (符号/返回/中文/0/空格/发送 6 键): 逐键给百分比,
-        // 空格不设宽吃剩余。旧逻辑底行中间键与数字键等宽
-        // (22.3%), 加中文键后总宽超 100% 会挤爆约束; 现
-        // 符号 16.5% (与左侧符号列同宽, 见下方容器约束)、
-        // 返回/中文/0 各 12.5%、发送 16.5%, 空格约 29.5%。
-        if button.row + 1 == keyboardRows.endIndex {
-          if let multiplier = Self.bottomRowWidthMultiplier(for: button.item.action) {
-            staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: multiplier))
-          }
-          // 空格: 无宽度约束, 由行内 leading/trailing 链吃剩余。
-        } else if button.column + 1 == row.endIndex {
-          staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: edgeButtonWidth.percentageValue!))
+        // 按键宽度约束 (build-121 前的底行布局): 底行首键
+        // (符号, 与左侧符号列同宽) 与每行末键 (右列/发送)
+        // 固定边宽——边宽取共享几何 17.3%, 与中文九宫格
+        // 边列逐项相等; 其余键 (数字/返回/0/空格) 全局等宽
+        // 平分剩余, 与中文九宫格中间三键同一套算法。
+        if (button.column == 0 && button.row + 1 == keyboardRows.endIndex) || button.column + 1 == row.endIndex {
+          staticConstraints.append(button.widthAnchor.constraint(
+            equalTo: widthAnchor,
+            multiplier: edgeWidthPercentage(providerValue: edgeButtonWidth.percentageValue!)))
         } else {
           availableItems.append(button)
         }
@@ -242,20 +257,6 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     }
 
     NSLayoutConstraint.activate(staticConstraints + dynamicConstraints)
-  }
-
-  /// 底行逐键宽度占比 (空格返回 nil 吃剩余)。按 action 分,
-  /// 不按列号, 底行增删键时不串位。
-  private static func bottomRowWidthMultiplier(for action: KeyboardAction) -> CGFloat? {
-    switch action {
-    case .space:
-      return nil
-    case .primary, .keyboardType(.classifySymbolic):
-      return 0.165
-    default:
-      // 返回 / 中文 / 0
-      return 0.125
-    }
   }
 
   override public func layoutSubviews() {

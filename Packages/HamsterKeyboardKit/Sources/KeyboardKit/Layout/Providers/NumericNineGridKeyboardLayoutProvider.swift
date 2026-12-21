@@ -142,16 +142,12 @@ open class NumericNineGridKeyboardLayoutProvider: KeyboardLayoutProvider {
     for actions: KeyboardActionRows,
     context: KeyboardContext
   ) -> KeyboardActions {
-    // 右列第三行: 表情键, 与中文九宫格表情键同位置同机制
-    // (原来是 @ 键; @ 在左侧符号列/符号页仍可达)。
-    // 栖字设置关掉表情键时保留 @, 不留空位也不丢符号。
-    guard context.displayEmojiButton else {
-      let action: KeyboardAction = keyboardContext.rightSymbolProcessByRimeOnNineGridOfNumericKeyboard
-        ? .characterOfDark("@")
-        : .symbolOfDark(.init(char: "@"))
-      return [action]
-    }
-    return [.keyboardType(.emojis)]
+    // 右列第三行: @ 键 (build-121 前的布局; 数字页不再
+    // 放表情键, 表情入口留在中文九键右列/26键底行)。
+    let action: KeyboardAction = keyboardContext.rightSymbolProcessByRimeOnNineGridOfNumericKeyboard
+      ? .characterOfDark("@")
+      : .symbolOfDark(.init(char: "@"))
+    return [action]
   }
 
   /**
@@ -168,18 +164,12 @@ open class NumericNineGridKeyboardLayoutProvider: KeyboardLayoutProvider {
     for actions: KeyboardActionRows,
     context: KeyboardContext
   ) -> KeyboardActions {
-    // 底行左段: 符号 / 返回 / 中文。返回短按回上一键盘
-    // (导航栈: 英文26 进来回英文26、中文九键进来回九键,
-    // 见 KeyboardContext.navigateBack); 中文键是显式入口,
-    // 不管从哪来一键回中文九宫格, 不靠长按隐藏手势
-    // (长按返回回中文九键只是备份, 见 KeyboardButton+Touch)。
-    // 中文键文字「中文」由 standardButtonText 在数字键盘上
-    // 给出 (图标在数字键盘上被抑制, 正好走文字)。
-    return [
-      .keyboardType(.classifySymbolic),
-      .returnLastKeyboard,
-      .keyboardType(.chineseNineGrid),
-    ]
+    // 底行左段: 符号 / 返回 (build-121 前的布局, 无「中文」
+    // 键)。返回短按: 九键进来回中文九键、26键进来回 26键
+    // (入口来源见 KeyboardContext.numericNineGridEntrySource);
+    // 仅 26键进来时可长按返回直达中文九键
+    // (见 KeyboardButton+Touch)。
+    return [.keyboardType(.classifySymbolic), .returnLastKeyboard]
   }
 
   /**
