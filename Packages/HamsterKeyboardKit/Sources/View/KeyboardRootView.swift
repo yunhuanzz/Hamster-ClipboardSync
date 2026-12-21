@@ -244,7 +244,7 @@ class KeyboardRootView: NibLessView {
     let canvas = appearance.backgroundStyle.backgroundColor
     backgroundColor = UIAccessibility.isReduceTransparencyEnabled
       ? canvas
-      : canvas.withAlphaComponent(0.96)
+      : canvas?.withAlphaComponent(0.96)
     contentMode = .redraw
     // 顶部左右大圆角 (对参考截图面板圆角约 26pt), 底部贴
     // 系统底区不裁。clipsToBounds 只裁根视图边界, 首行气泡
