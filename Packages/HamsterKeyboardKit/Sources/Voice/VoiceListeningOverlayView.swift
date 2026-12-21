@@ -69,7 +69,10 @@ final class VoiceListeningOverlayView: UIView {
     waveformView.heightAnchor.constraint(equalToConstant: 44).isActive = true
 
     previewLabel.font = .systemFont(ofSize: 17)
-    previewLabel.numberOfLines = 2
+    // 预览是已定稿 + 当前段的整段文本, 停顿分段后会变长:
+    // 3 行, 超出时截头部 (见 updatePreview), 最新说的话
+    // 永远可见。
+    previewLabel.numberOfLines = 3
     previewLabel.textAlignment = .center
     previewLabel.text = " "
 
@@ -153,9 +156,18 @@ final class VoiceListeningOverlayView: UIView {
     }
   }
 
-  /// 实时转写预览 (空时保留占位, 免得卡片高度跳)。
+  /// 实时转写预览 (空时保留占位, 免得卡片高度跳)。文本是
+  /// 已定稿段落 + 当前段落的整段; 太长时只显示尾部约
+  /// 54 字并加省略号, 保证刚说的话不被截掉 (上屏仍是
+  /// 完整文本, 这里只是预览窗口)。
   func updatePreview(_ text: String) {
-    previewLabel.text = text.isEmpty ? " " : text
+    if text.isEmpty {
+      previewLabel.text = " "
+    } else if text.count > 54 {
+      previewLabel.text = "…" + String(text.suffix(54))
+    } else {
+      previewLabel.text = text
+    }
   }
 
   /// 音量电平 (RMS 0~1) 驱动波形。

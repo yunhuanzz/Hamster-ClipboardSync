@@ -25,6 +25,11 @@
 //    flags 带最后一包标记 (2/3) 时为最终结果。Error 帧:
 //    头 + 错误码 int32 BE + payload 长度 + JSON。
 //
+//  停顿翻段: result.utterances 里 definite=true 的句子逐句
+//  定稿累积 (按 start_time 去重, 累积式重报不重复), 未定稿
+//  句作当前段; 无 utterances 时 result.text 经累积器处理
+//  (累积式剥前缀 / 翻段式重置判定)。连接在按住期间断开或
+//  服务端提前给最终帧时自动重连, 已累积文本永不丢弃。
 //  本实现用无压缩 (compression=0), 省掉 gzip 依赖; 服务端接受。
 //  音频 16kHz/16bit/单声道 PCM, 与采集层输出一致。
 //  注意: 音频会发往火山引擎服务器, 设置页已明示; 凭据只进请求头,
@@ -43,11 +48,23 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
   private var session: URLSession?
   private var task: URLSessionWebSocketTask?
   private var callbacks: VoiceEngineCallbacks?
-  private var latestText = ""
+  private var accumulator = VoiceTranscriptAccumulator()
+  /// 已定稿 utterance 的 start_time 集合: 累积式返回会重报
+  /// 已定稿句, 靠它去重。重连是新会话、start_time 从 0 重
+  /// 计, 建连时必须清空。
+  private var finalizedUtteranceStarts: Set<Int> = []
   private var finishCompletion: ((String) -> Void)?
   private var finishTimeout: DispatchWorkItem?
+  private var reconnectWorkItem: DispatchWorkItem?
   private var isFinished = false
   private var didSendConfig = false
+  /// 连接代次: 重连/取消后旧连接的回调一律忽略。
+  private var connectionGeneration = 0
+  private var lastConnectionStartDate: Date?
+  /// 连续重连 (期间无任何识别结果) 次数, 有结果清零; 超限
+  /// 后不再重连, 保住已累积文本等松手上屏。
+  private var consecutiveReconnectCount = 0
+  private var isConnectionDead = false
   /// 建连完成前到达的 PCM 先缓存, 配置帧发出后再补发 (长按触发后
   /// 麦克风立刻出声, WebSocket 握手要几百毫秒, 不能丢开头)。
   private var pendingPCM: [Data] = []
@@ -74,6 +91,15 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
       callbacks.onError("豆包 API Key 未填写，请到栖字设置「语音输入」里填写")
       return
     }
+    connect()
+  }
+
+  private func connect() {
+    guard !isFinished, finishCompletion == nil else { return }
+    reconnectWorkItem?.cancel()
+    reconnectWorkItem = nil
+    finalizedUtteranceStarts.removeAll()
+    didSendConfig = false
 
     var request = URLRequest(url: Self.endpoint)
     request.timeoutInterval = 15
@@ -100,12 +126,15 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
     self.session = session
     let task = session.webSocketTask(with: request)
     self.task = task
+    lastConnectionStartDate = Date()
+    connectionGeneration += 1
+    let generation = connectionGeneration
     task.resume()
-    receiveLoop()
+    receiveLoop(generation: generation)
   }
 
   public func appendPCM(_ data: Data) {
-    guard !isFinished, !data.isEmpty else { return }
+    guard !isFinished, !isConnectionDead, !data.isEmpty else { return }
     guard didSendConfig else {
       pendingPCM.append(data)
       pendingPCMBytes += data.count
@@ -119,10 +148,18 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
 
   public func finish(completion: @escaping (String) -> Void) {
     guard !isFinished else {
-      completion(latestText)
+      completion(accumulator.displayText)
       return
     }
     finishCompletion = completion
+    reconnectWorkItem?.cancel()
+    reconnectWorkItem = nil
+    if isConnectionDead || task == nil {
+      // 连接已放弃重连, 或正处重连间隙且松手不再重连:
+      // 已累积文本即最终文本, 不等超时兜底。
+      completeFinish()
+      return
+    }
     if didSendConfig {
       sendAudioFrame(Data(), isLast: true)
     }
@@ -141,13 +178,15 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
     isFinished = true
     finishTimeout?.cancel()
     finishTimeout = nil
+    reconnectWorkItem?.cancel()
+    reconnectWorkItem = nil
     finishCompletion = nil
     callbacks = nil
-    task?.cancel(with: .goingAway, reason: nil)
-    task = nil
-    session?.invalidateAndCancel()
-    session = nil
+    accumulator.reset()
+    finalizedUtteranceStarts.removeAll()
+    tearDownConnection()
     pendingPCM.removeAll()
+    pendingPCMBytes = 0
   }
 
   // MARK: - 测试连接 (设置页用)
@@ -226,11 +265,13 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
     ]
     guard let payload = try? JSONSerialization.data(withJSONObject: config) else { return }
     let frame = makeFrame(type: 0x1, flags: 0, serialization: 1, payload: payload)
+    let generation = connectionGeneration
     task?.send(.data(frame)) { [weak self] error in
       guard let self else { return }
       DispatchQueue.main.async {
+        guard generation == self.connectionGeneration, !self.isFinished else { return }
         if let error {
-          self.reportError("豆包连接发送失败：\(error.localizedDescription)")
+          self.handleConnectionLost("豆包连接发送失败：\(error.localizedDescription)")
           return
         }
         self.didSendConfig = true
@@ -250,32 +291,30 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
 
   private func sendAudioFrame(_ pcm: Data, isLast: Bool) {
     let frame = makeFrame(type: 0x2, flags: isLast ? 2 : 0, serialization: 0, payload: pcm)
+    let generation = connectionGeneration
     task?.send(.data(frame)) { [weak self] error in
       guard let error else { return }
       DispatchQueue.main.async {
-        self?.reportError("豆包音频发送失败：\(error.localizedDescription)")
+        guard let self, generation == self.connectionGeneration, !self.isFinished else { return }
+        self.handleConnectionLost("豆包音频发送失败：\(error.localizedDescription)")
       }
     }
   }
 
-  private func receiveLoop() {
+  private func receiveLoop(generation: Int) {
     task?.receive { [weak self] result in
       guard let self else { return }
       DispatchQueue.main.async {
+        guard generation == self.connectionGeneration, !self.isFinished else { return }
         switch result {
         case .failure(let error):
-          // 已 finish/cancel 后的断开是正常收尾, 不报错。
-          if !self.isFinished, self.finishCompletion == nil {
-            self.reportError("豆包连接中断：\(error.localizedDescription)")
-          } else {
-            self.completeFinish()
-          }
+          self.handleConnectionLost("豆包连接中断：\(error.localizedDescription)")
         case .success(let message):
           if case .data(let data) = message {
             self.handleServerFrame(data)
           }
-          if !self.isFinished {
-            self.receiveLoop()
+          if !self.isFinished, generation == self.connectionGeneration {
+            self.receiveLoop(generation: generation)
           }
         }
       }
@@ -301,7 +340,7 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
       // 实际布局: 头 + 错误码(4) + 长度(4) + payload。
       let codeOffset = headerSize
       guard data.count >= codeOffset + 8 else {
-        reportError("豆包返回未知错误")
+        reportFatalError("豆包返回未知错误")
         return
       }
       let code = readInt32BE(bytes, at: codeOffset)
@@ -315,7 +354,7 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
           ?? (object["message"] as? String)
           ?? ""
       }
-      reportError(detail.isEmpty ? "豆包识别出错（错误码 \(code)）" : "豆包识别出错：\(detail)")
+      reportFatalError(detail.isEmpty ? "豆包识别出错（错误码 \(code)）" : "豆包识别出错：\(detail)")
       return
     }
 
@@ -325,14 +364,20 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
     guard size >= 0, data.count >= payloadStart + size else { return }
     let payload = data.subdata(in: payloadStart..<(payloadStart + size))
     if let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
-       let result = object["result"] as? [String: Any],
-       let text = result["text"] as? String {
-      latestText = text
-      callbacks?.onPartial(text)
+       let result = object["result"] as? [String: Any] {
+      processResult(result)
     }
     // flags 2/3 = 最后一包, 服务端已给最终结果。
     if flags & 0x02 != 0 {
-      completeFinish()
+      accumulator.finalizeCurrentSegment()
+      callbacks?.onPartial(accumulator.displayText)
+      if finishCompletion != nil {
+        completeFinish()
+      } else {
+        // 还按着服务端就结束了会话 (停顿太久被关): 已累积
+        // 文本保住, 重连继续听下一段。
+        handleConnectionLost("豆包会话已结束")
+      }
     }
   }
 
@@ -347,22 +392,136 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
     Int32(bitPattern: readUInt32BE(bytes, at: offset))
   }
 
-  private func reportError(_ message: String) {
+  /// 处理一帧识别结果: utterances 逐句累积优先, 没有时
+  /// result.text 经累积器处理。两种返回形态 (累积整段 /
+  /// 只剩当前句) 都不会丢前文。
+  private func processResult(_ result: [String: Any]) {
+    if let utterances = result["utterances"] as? [[String: Any]], !utterances.isEmpty {
+      let sorted = utterances.sorted { self.startTime(of: $0) < self.startTime(of: $1) }
+      var sawText = false
+      for utterance in sorted {
+        guard let text = utterance["text"] as? String, !text.isEmpty else { continue }
+        sawText = true
+        let isDefinite = (utterance["definite"] as? NSNumber)?.boolValue ?? false
+        if isDefinite {
+          let start = startTime(of: utterance)
+          if start >= 0 {
+            // 累积式返回会重报已定稿句: 按 start_time 去重。
+            guard !finalizedUtteranceStarts.contains(start) else { continue }
+            finalizedUtteranceStarts.insert(start)
+          } else if accumulator.displayText.hasSuffix(
+            text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            // 无 start_time 可去重时, 已定稿尾部重报直接跳过,
+            // 宁可漏一句原样重复, 不能整段重复上屏。
+            continue
+          }
+          accumulator.finalizeSegment(text)
+        } else {
+          accumulator.updatePartial(text)
+        }
+      }
+      if sawText {
+        consecutiveReconnectCount = 0
+        callbacks?.onPartial(accumulator.displayText)
+        return
+      }
+    }
+    if let text = result["text"] as? String {
+      if !text.isEmpty {
+        consecutiveReconnectCount = 0
+      }
+      accumulator.updatePartial(text)
+      callbacks?.onPartial(accumulator.displayText)
+    }
+  }
+
+  private func startTime(of utterance: [String: Any]) -> Int {
+    (utterance["start_time"] as? NSNumber)?.intValue ?? -1
+  }
+
+  /// 传输层断开 (网络抖动/停顿太久被服务端关/发送失败):
+  /// 还按着就定稿当前段并重连, 间隙音频进 pendingPCM 缓存
+  /// 补发; 已松手就用已累积文本收尾。重连多次仍失败时保住
+  /// 已累积文本等松手上屏, 不连同错误一起丢掉。
+  private func handleConnectionLost(_ message: String) {
     guard !isFinished else { return }
-    Logger.statistics.error("doubao asr error: \(message)")
     if finishCompletion != nil {
-      // 已松手等最终结果时出错: 用已有文本收尾, 不把错误甩给用户
-      // 覆盖已识别内容; 完全没文本时才报错。
-      if latestText.isEmpty {
+      if accumulator.isEmpty {
         callbacks?.onError(message)
       }
       completeFinish()
       return
     }
-    isFinished = true
-    callbacks?.onError(message)
-    task?.cancel(with: .goingAway, reason: nil)
-    session?.invalidateAndCancel()
+    accumulator.finalizeCurrentSegment()
+    callbacks?.onPartial(accumulator.displayText)
+    consecutiveReconnectCount += 1
+    if consecutiveReconnectCount <= 3 {
+      Logger.statistics.info("doubao asr: connection lost, reconnecting, accumulated kept")
+      scheduleReconnect()
+    } else if accumulator.isEmpty {
+      isFinished = true
+      callbacks?.onError(message)
+      tearDownConnection()
+    } else {
+      isConnectionDead = true
+      tearDownConnection()
+    }
+  }
+
+  /// 服务端明确拒绝 (Error 帧/握手被拒): 重连也不会好, 不
+  /// 重连。已有文本时保住等松手上屏, 无文本才报错指路。
+  private func reportFatalError(_ message: String) {
+    guard !isFinished else { return }
+    Logger.statistics.error("doubao asr error: \(message)")
+    if finishCompletion != nil {
+      if accumulator.isEmpty {
+        callbacks?.onError(message)
+      }
+      completeFinish()
+      return
+    }
+    accumulator.finalizeCurrentSegment()
+    if accumulator.isEmpty {
+      isFinished = true
+      callbacks?.onError(message)
+    } else {
+      isConnectionDead = true
+    }
+    tearDownConnection()
+  }
+
+  private func scheduleReconnect() {
+    tearDownConnection()
+    guard !isFinished, finishCompletion == nil else { return }
+    // 节流: 连接刚建就断时别紧贴着重连打转; 间隙音频进
+    // pendingPCM 缓存 (didSendConfig=false), 不丢字。
+    let minimumInterval: TimeInterval = 0.8
+    let elapsed = lastConnectionStartDate.map { Date().timeIntervalSince($0) } ?? minimumInterval
+    if elapsed >= minimumInterval {
+      connect()
+    } else {
+      reconnectWorkItem?.cancel()
+      let workItem = DispatchWorkItem { [weak self] in
+        guard let self else { return }
+        self.reconnectWorkItem = nil
+        self.connect()
+      }
+      reconnectWorkItem = workItem
+      DispatchQueue.main.asyncAfter(
+        deadline: .now() + (minimumInterval - elapsed), execute: workItem)
+    }
+  }
+
+  private func tearDownConnection() {
+    // 先升代次再断开: 旧连接的回调会被代次挡掉。
+    connectionGeneration += 1
+    let oldTask = task
+    task = nil
+    let oldSession = session
+    session = nil
+    didSendConfig = false
+    oldTask?.cancel(with: .goingAway, reason: nil)
+    oldSession?.invalidateAndCancel()
   }
 
   private func completeFinish() {
@@ -370,12 +529,11 @@ public final class DoubaoASRClient: NSObject, VoiceTranscriptionEngine {
     finishCompletion = nil
     finishTimeout?.cancel()
     finishTimeout = nil
+    reconnectWorkItem?.cancel()
+    reconnectWorkItem = nil
     isFinished = true
-    let text = latestText
-    task?.cancel(with: .goingAway, reason: nil)
-    task = nil
-    session?.invalidateAndCancel()
-    session = nil
+    let text = accumulator.displayText
+    tearDownConnection()
     completion(text)
   }
 }
@@ -389,7 +547,8 @@ extension DoubaoASRClient: URLSessionWebSocketDelegate {
     didOpenWithProtocol negotiatedProtocol: String?
   ) {
     DispatchQueue.main.async { [weak self] in
-      self?.sendConfigFrame()
+      guard let self, webSocketTask === self.task, !self.isFinished else { return }
+      self.sendConfigFrame()
     }
   }
 
@@ -400,14 +559,13 @@ extension DoubaoASRClient: URLSessionWebSocketDelegate {
   ) {
     guard let error else { return }
     DispatchQueue.main.async { [weak self] in
-      guard let self, !self.isFinished else { return }
+      // 只认当前连接的失败, 旧连接 (重连前) 的不算。
+      guard let self, task === self.task, !self.isFinished else { return }
       // 握手被拒 (鉴权/资源 ID 错误) 时 HTTP 状态码在这里。
       if let response = task.response as? HTTPURLResponse, response.statusCode != 101 {
-        self.reportError("豆包连接被拒（HTTP \(response.statusCode)），请检查 API Key 与模型资源")
-      } else if self.finishCompletion != nil {
-        self.completeFinish()
+        self.reportFatalError("豆包连接被拒（HTTP \(response.statusCode)），请检查 API Key 与模型资源")
       } else {
-        self.reportError("豆包连接失败：\(error.localizedDescription)")
+        self.handleConnectionLost("豆包连接失败：\(error.localizedDescription)")
       }
     }
   }

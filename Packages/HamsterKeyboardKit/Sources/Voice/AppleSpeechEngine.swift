@@ -12,6 +12,13 @@
 //  扩展读已有授权状态; 未授权时报错指路设置页。
 //  单次识别约 1 分钟上限, 上层 55 秒自动收尾。
 //
+//  停顿翻段 (build-120 用户视频): 说一句、停顿、再说一句时,
+//  离线识别会把 bestTranscription 重置为新一段 (或 isFinal /
+//  1110 没说话结束任务)。文本因此全部经
+//  VoiceTranscriptAccumulator 累积: 已定稿段落永不覆盖,
+//  partial 重置被识别为新段落; 任务结束而手指还按着时立刻
+//  重启新任务接下一段, 重启间隙的音频先缓存再补喂。
+//
 
 import AVFoundation
 import Foundation
@@ -24,11 +31,25 @@ final class AppleSpeechEngine: VoiceTranscriptionEngine {
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var task: SFSpeechRecognitionTask?
   private var callbacks: VoiceEngineCallbacks?
-  private var latestText = ""
+  private var accumulator = VoiceTranscriptAccumulator()
   private var finishCompletion: ((String) -> Void)?
   private var finishTimeout: DispatchWorkItem?
+  private var restartWorkItem: DispatchWorkItem?
   private var isFinished = false
   private var audioFormat: AVAudioFormat?
+  /// 任务代次: 重启/取消后旧任务的回调一律忽略 (cancel 本身
+  /// 也会触发一次 error 回调, 不能误当新任务出错)。
+  private var taskGeneration = 0
+  private var lastTaskStartDate: Date?
+  /// 连续失败 (期间无任何识别结果) 次数, 有结果清零; 超限
+  /// 后不再重启, 保住已累积文本等松手上屏。
+  private var consecutiveFailureCount = 0
+  private var isEngineDead = false
+  /// 重启间隙到达的 PCM 先缓存, 新任务建好后补喂, 免得停顿
+  /// 后开口的头几个字落在间隙里。上限约 2 秒, 超出丢最旧。
+  private var pendingPCM: [Data] = []
+  private var pendingPCMBytes = 0
+  private let pendingPCMLimit = 16_000 * 2 * 2
 
   func start(callbacks: VoiceEngineCallbacks) {
     self.callbacks = callbacks
@@ -50,7 +71,70 @@ final class AppleSpeechEngine: VoiceTranscriptionEngine {
       return
     }
     self.recognizer = recognizer
+    audioFormat = AVAudioFormat(
+      commonFormat: .pcmFormatInt16,
+      sampleRate: WebAudioCapture.sampleRate,
+      channels: 1,
+      interleaved: true)
+    startTask()
+  }
 
+  func appendPCM(_ data: Data) {
+    guard !isFinished, !isEngineDead, !data.isEmpty else { return }
+    guard request != nil else {
+      // 任务重启间隙: 先缓存, 新任务建好后补喂。
+      pendingPCM.append(data)
+      pendingPCMBytes += data.count
+      while pendingPCMBytes > pendingPCMLimit, !pendingPCM.isEmpty {
+        pendingPCMBytes -= pendingPCM.removeFirst().count
+      }
+      return
+    }
+    appendToRequest(data)
+  }
+
+  func finish(completion: @escaping (String) -> Void) {
+    guard !isFinished else {
+      completion(accumulator.displayText)
+      return
+    }
+    finishCompletion = completion
+    restartWorkItem?.cancel()
+    restartWorkItem = nil
+    guard let request, task != nil else {
+      // 任务正处重启间隙或已放弃重启: 已累积文本即最终文本,
+      // 不必等超时兜底。
+      completeFinish()
+      return
+    }
+    request.endAudio()
+    // 最终结果迟迟不来时兜底: 3 秒后用已累积文本收尾,
+    // 键盘不卡听写态。
+    let timeout = DispatchWorkItem { [weak self] in
+      self?.completeFinish()
+    }
+    finishTimeout = timeout
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: timeout)
+  }
+
+  func cancel() {
+    isFinished = true
+    finishTimeout?.cancel()
+    finishTimeout = nil
+    restartWorkItem?.cancel()
+    restartWorkItem = nil
+    finishCompletion = nil
+    callbacks = nil
+    accumulator.reset()
+    tearDown()
+  }
+
+  // MARK: - 识别任务 (一段一个任务, 停顿翻段就重启)
+
+  private func startTask() {
+    guard !isFinished, finishCompletion == nil, let recognizer else { return }
+    restartWorkItem?.cancel()
+    restartWorkItem = nil
     let request = SFSpeechAudioBufferRecognitionRequest()
     request.shouldReportPartialResults = true
     request.requiresOnDeviceRecognition = true
@@ -59,67 +143,119 @@ final class AppleSpeechEngine: VoiceTranscriptionEngine {
       request.addsPunctuation = true
     }
     self.request = request
-    audioFormat = AVAudioFormat(
-      commonFormat: .pcmFormatInt16,
-      sampleRate: WebAudioCapture.sampleRate,
-      channels: 1,
-      interleaved: true)
-
+    lastTaskStartDate = Date()
+    taskGeneration += 1
+    let generation = taskGeneration
     task = recognizer.recognitionTask(with: request) { [weak self] result, error in
       DispatchQueue.main.async {
-        guard let self, !self.isFinished else { return }
-        if let result {
-          self.latestText = result.bestTranscription.formattedString
-          self.callbacks?.onPartial(self.latestText)
-          if result.isFinal {
-            self.completeFinish()
-            return
-          }
-        }
-        if let error {
-          // 「没说话」不是错误 (build-112 反馈: 长按空格没出声
-          // 弹 "Apple 识别出错：No speech detected" 黑胶囊):
-          // 静默收尾, 有已识别文本就用文本, 没有就空手返回,
-          // 上层不弹任何提示。kAFAssistantErrorDomain 1110
-          // 即 No speech detected; 再按描述兜底认中英文说法。
-          let nsError = error as NSError
-          let isNoSpeech = (nsError.domain == "kAFAssistantErrorDomain"
-            && nsError.code == 1110)
-            || error.localizedDescription.localizedCaseInsensitiveContains("no speech")
-            || error.localizedDescription.contains("未检测到语音")
-            || error.localizedDescription.contains("没有检测到语音")
-          if isNoSpeech {
-            Logger.statistics.info("apple speech: no speech detected, silent finish")
-            if self.finishCompletion != nil {
-              self.completeFinish()
-            } else {
-              // 还没松手就判定无声: 只停引擎, 不打断按压;
-              // 松手 finish 时走空文本静默返回。
-              self.isFinished = true
-              self.tearDown()
-            }
-            return
-          }
-          // 已松手等最终结果时的错误: 有文本就用文本收尾。
-          if self.finishCompletion != nil {
-            if self.latestText.isEmpty {
-              Logger.statistics.error("apple speech error: \(error.localizedDescription)")
-              self.callbacks?.onError("识别出错，请重试")
-            }
-            self.completeFinish()
-          } else {
-            Logger.statistics.error("apple speech error: \(error.localizedDescription)")
-            self.isFinished = true
-            self.callbacks?.onError("识别中断，请重试")
-            self.tearDown()
-          }
-        }
+        guard let self, generation == self.taskGeneration, !self.isFinished else { return }
+        self.handle(result: result, error: error)
       }
+    }
+    // 补喂重启间隙缓存的音频。
+    let buffered = pendingPCM
+    pendingPCM.removeAll()
+    pendingPCMBytes = 0
+    for chunk in buffered {
+      appendToRequest(chunk)
     }
   }
 
-  func appendPCM(_ data: Data) {
-    guard !isFinished, let request, let format = audioFormat, !data.isEmpty else { return }
+  private func restartTask() {
+    tearDownTask()
+    guard !isFinished, finishCompletion == nil else { return }
+    // 节流: 任务刚建就结束/出错时别紧贴着重建打转 (如持续
+    // 静默时 1110 反复触发); 间隙音频进 pendingPCM, 不丢字。
+    let minimumInterval: TimeInterval = 0.8
+    let elapsed = lastTaskStartDate.map { Date().timeIntervalSince($0) } ?? minimumInterval
+    if elapsed >= minimumInterval {
+      startTask()
+    } else {
+      restartWorkItem?.cancel()
+      let workItem = DispatchWorkItem { [weak self] in
+        guard let self else { return }
+        self.restartWorkItem = nil
+        self.startTask()
+      }
+      restartWorkItem = workItem
+      DispatchQueue.main.asyncAfter(
+        deadline: .now() + (minimumInterval - elapsed), execute: workItem)
+    }
+  }
+
+  private func handle(result: SFSpeechRecognitionResult?, error: Error?) {
+    if let result {
+      let text = result.bestTranscription.formattedString
+      if !text.isEmpty {
+        consecutiveFailureCount = 0
+      }
+      // partial 重置 (停顿翻段) 由累积器识别: 旧段定稿保留,
+      // 预览永远是已定稿 + 当前段。
+      accumulator.updatePartial(text)
+      callbacks?.onPartial(accumulator.displayText)
+      if result.isFinal {
+        accumulator.finalizeCurrentSegment()
+        callbacks?.onPartial(accumulator.displayText)
+        if finishCompletion != nil {
+          completeFinish()
+        } else {
+          // 还按着: 这一段定稿了, 开新任务接下一段。
+          restartTask()
+        }
+        return
+      }
+    }
+    guard let error else { return }
+    // 「没说话」不是错误 (build-112 反馈: 长按空格没出声
+    // 弹 "Apple 识别出错：No speech detected" 黑胶囊)。
+    // kAFAssistantErrorDomain 1110 即 No speech detected;
+    // 再按描述兜底认中英文说法。
+    let nsError = error as NSError
+    let isNoSpeech = (nsError.domain == "kAFAssistantErrorDomain"
+      && nsError.code == 1110)
+      || error.localizedDescription.localizedCaseInsensitiveContains("no speech")
+      || error.localizedDescription.contains("未检测到语音")
+      || error.localizedDescription.contains("没有检测到语音")
+
+    if finishCompletion != nil {
+      // 已松手等最终结果: 有已累积文本就用文本收尾; 完全
+      // 没文本且不是「没说话」才报错, 没说话静默返回。
+      if !isNoSpeech, accumulator.isEmpty {
+        Logger.statistics.error("apple speech error: \(error.localizedDescription)")
+        callbacks?.onError("识别出错，请重试")
+      }
+      completeFinish()
+      return
+    }
+
+    // 还按着时任务出错 (含停顿太久的 1110): 当前段定稿
+    // 保住, 重启任务继续听。绝不因一次停顿丢掉前文, 也
+    // 不弹错误打断按压。
+    accumulator.finalizeCurrentSegment()
+    callbacks?.onPartial(accumulator.displayText)
+    if isNoSpeech {
+      Logger.statistics.info("apple speech: no speech, restarting task, accumulated kept")
+      restartTask()
+      return
+    }
+    consecutiveFailureCount += 1
+    Logger.statistics.error("apple speech error: \(error.localizedDescription)")
+    if consecutiveFailureCount < 3 {
+      restartTask()
+    } else if accumulator.isEmpty {
+      isFinished = true
+      callbacks?.onError("识别中断，请重试")
+      tearDown()
+    } else {
+      // 重启多次仍失败: 保住已累积文本, 松手时照常上屏,
+      // 不把已说的话连同错误一起丢掉。
+      isEngineDead = true
+      tearDownTask()
+    }
+  }
+
+  private func appendToRequest(_ data: Data) {
+    guard let request, let format = audioFormat, !data.isEmpty else { return }
     let frameCount = AVAudioFrameCount(data.count / MemoryLayout<Int16>.size)
     guard frameCount > 0,
           let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount)
@@ -135,46 +271,32 @@ final class AppleSpeechEngine: VoiceTranscriptionEngine {
     request.append(buffer)
   }
 
-  func finish(completion: @escaping (String) -> Void) {
-    guard !isFinished else {
-      completion(latestText)
-      return
-    }
-    finishCompletion = completion
-    request?.endAudio()
-    // 最终结果迟迟不来时兜底 (含任务根本没建起来的情况):
-    // 3 秒后用已有文本收尾, 键盘不卡听写态。
-    let timeout = DispatchWorkItem { [weak self] in
-      self?.completeFinish()
-    }
-    finishTimeout = timeout
-    DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: timeout)
-  }
-
-  func cancel() {
-    isFinished = true
-    finishTimeout?.cancel()
-    finishTimeout = nil
-    finishCompletion = nil
-    callbacks = nil
-    tearDown()
-  }
-
   private func completeFinish() {
     guard let completion = finishCompletion else { return }
     finishCompletion = nil
     finishTimeout?.cancel()
     finishTimeout = nil
+    restartWorkItem?.cancel()
+    restartWorkItem = nil
     isFinished = true
-    let text = latestText
+    let text = accumulator.displayText
     tearDown()
     completion(text)
   }
 
-  private func tearDown() {
-    task?.cancel()
+  private func tearDownTask() {
+    // 先升代次再 cancel: cancel 触发的回调会被代次挡掉。
+    taskGeneration += 1
+    let oldTask = task
     task = nil
     request = nil
+    oldTask?.cancel()
+  }
+
+  private func tearDown() {
+    tearDownTask()
     recognizer = nil
+    pendingPCM.removeAll()
+    pendingPCMBytes = 0
   }
 }
