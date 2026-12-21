@@ -76,7 +76,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var iconButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziMark.image(size: 21, bold: true), for: .normal) // 栖字标记菜单钮 (B 版加粗笔画, 与填充工具图标同重量)
+    button.setImage(QiziMark.image(size: QiziIcons.toolbarIconSize, bold: true), for: .normal) // 栖字标记菜单钮 (B 版加粗笔画, 与填充工具图标同重量)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(menuButtonTouchDownAction), for: .touchDown)
@@ -976,7 +976,7 @@ class KeyboardToolbarView: NibLessView {
 
   // MARK: - 左上角菜单 (宫格面板, 仿微信输入法)
 
-  /// 菜单宫格 (build-109 PART C: 5 列 × 2 行共 10 格):
+  /// 菜单宫格 (build-118: 每页 4 列 × 2 行共 8 格, 横滑分页):
   /// 第一行动作格 (剪贴板/常用语/切换布局/定制工具栏/设置),
   /// 第二行偏好格 (键盘高度/候选字号档位循环, 按键声音/震动
   /// 反馈/上滑输入开关), 偏好格点按原地生效不关菜单, 状态

@@ -177,18 +177,20 @@ public class SettingsRootView: NibLessView {
       NSLayoutConstraint.activate([
         imageView.centerXAnchor.constraint(equalTo: circle.centerXAnchor),
         imageView.centerYAnchor.constraint(equalTo: circle.centerYAnchor),
-        imageView.widthAnchor.constraint(equalToConstant: 17),
-        imageView.heightAnchor.constraint(equalToConstant: 17),
+        imageView.widthAnchor.constraint(
+          equalToConstant: QiziIcons.toolbarIconSize),
+        imageView.heightAnchor.constraint(
+          equalToConstant: QiziIcons.toolbarIconSize),
       ])
       return circle
     }
     let spacer = UIView()
     let row = UIStackView(arrangedSubviews: [
-      circleButton(icon: QiziMark.image(size: 21, bold: true)),
+      circleButton(icon: QiziMark.image(size: QiziIcons.toolbarIconSize, bold: true)),
       spacer,
-      circleButton(icon: QiziIcons.image(QiziIcons.clipboard, size: 17)),
-      circleButton(icon: QiziIcons.image(QiziIcons.phrases, size: 17)),
-      circleButton(icon: QiziIcons.image(QiziIcons.dismissKeyboard, size: 17)),
+      circleButton(icon: QiziIcons.image(QiziIcons.clipboard, size: QiziIcons.toolbarIconSize)),
+      circleButton(icon: QiziIcons.image(QiziIcons.phrases, size: QiziIcons.toolbarIconSize)),
+      circleButton(icon: QiziIcons.image(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize)),
     ])
     row.axis = .horizontal
     row.spacing = 8

@@ -4,7 +4,8 @@
 //  键盘内工具菜单 (build-109 反馈 PART C 大改):
 //  一整块液态玻璃卡 (QiziGlass.makeCardBackground, 内缩 10pt、
 //  圆角 26 与键盘顶角同语言; 格子圆角 = 外圆角 - 间距的同心
-//  规则, beui.dev radius 原则) + 5 列 × 2 行格子:
+//  规则, beui.dev radius 原则) + 每页 4 列 × 2 行共 8 格
+//  (build-118 反馈: 格子加大, 超出横滑分页 + 页点指示):
 //  图标在柔色圆里 + 标题 + 状态副标题 (开关开/关、档位名)。
 //  动作格点按执行并关菜单; 开关/档位格点按原地生效不关菜单
 //  (状态即时刷新 + haptic tick, kobra「每次点按有回执」)。
@@ -37,7 +38,7 @@ struct QiziToolAdjustment {
   var selectedIndex: Int
 }
 
-class KeyboardToolbarMenuPanelView: NibLessView {
+class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
   /// 点格子回调 (格子 id)。关不关菜单由调用方决定
   /// (动作格关, 开关/档位格不关)。
   var onSelect: ((String) -> Void)?
@@ -69,13 +70,37 @@ class KeyboardToolbarMenuPanelView: NibLessView {
     return label
   }()
 
-  private lazy var gridStack: UIStackView = {
-    let stack = UIStackView()
-    stack.axis = .vertical
-    stack.spacing = 6
-    stack.distribution = .fillEqually
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    return stack
+  /// 网格区容器: 横滑分页 scrollView, 与档位调节层同区
+  /// 切换 (动画/隐藏都作用在容器上)。页点在标题行右侧,
+  /// 不占网格纵向空间 (键盘区只有四行键高, 纵向最紧)。
+  private let gridContainer = UIView()
+
+  private lazy var pageScrollView: UIScrollView = {
+    let scrollView = UIScrollView()
+    scrollView.isPagingEnabled = true
+    scrollView.showsHorizontalScrollIndicator = false
+    scrollView.showsVerticalScrollIndicator = false
+    // 点按高亮不等滚动判定 (delays 关), 横滑时取消格子触摸
+    // (canCancel 开): 点按即时回执与横滑翻页互不打架。
+    scrollView.delaysContentTouches = false
+    scrollView.canCancelContentTouches = true
+    scrollView.delegate = self
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    return scrollView
+  }()
+
+  private lazy var pageControl: UIPageControl = {
+    let control = UIPageControl()
+    control.currentPageIndicatorTintColor = QiziIcons.ink
+    control.pageIndicatorTintColor = UIColor { trait in
+      QiziTheme.ink3(dark: trait.userInterfaceStyle == .dark)
+        .withAlphaComponent(0.35)
+    }
+    control.hidesForSinglePage = true
+    control.translatesAutoresizingMaskIntoConstraints = false
+    control.addTarget(
+      self, action: #selector(pageControlChanged), for: .valueChanged)
+    return control
   }()
 
   /// 档位调节层: 当前档位大字 + 具名档位条, 与网格同区切换。
@@ -120,8 +145,10 @@ class KeyboardToolbarMenuPanelView: NibLessView {
     return view
   }()
 
-  /// 每行格子数 (10 格 = 5×2, 一屏全显, 不分页)。
-  private static let columns = 5
+  /// 每页 4 列 × 2 行 = 8 格, 超出横滑翻页 (现 10 格 = 8+2)。
+  private static let columns = 4
+  private static let rowsPerPage = 2
+  private static var tilesPerPage: Int { columns * rowsPerPage }
 
   init() {
     super.init(frame: .zero)
@@ -143,7 +170,10 @@ class KeyboardToolbarMenuPanelView: NibLessView {
 
     cardView.addSubview(collapseButton)
     cardView.addSubview(titleLabel)
-    cardView.addSubview(gridStack)
+    gridContainer.translatesAutoresizingMaskIntoConstraints = false
+    gridContainer.addSubview(pageScrollView)
+    cardView.addSubview(gridContainer)
+    cardView.addSubview(pageControl)
     cardView.addSubview(adjustmentView)
   }
 
@@ -154,25 +184,38 @@ class KeyboardToolbarMenuPanelView: NibLessView {
       cardView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
       cardView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
 
-      collapseButton.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 6),
+      collapseButton.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 4),
       collapseButton.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
       collapseButton.widthAnchor.constraint(equalToConstant: 32),
-      collapseButton.heightAnchor.constraint(equalToConstant: 28),
+      collapseButton.heightAnchor.constraint(equalToConstant: 24),
 
       titleLabel.centerYAnchor.constraint(equalTo: collapseButton.centerYAnchor),
       titleLabel.leadingAnchor.constraint(equalTo: collapseButton.trailingAnchor, constant: 2),
 
-      gridStack.topAnchor.constraint(equalTo: collapseButton.bottomAnchor, constant: 4),
-      gridStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
-      gridStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
-      gridStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -12),
+      gridContainer.topAnchor.constraint(
+        equalTo: collapseButton.bottomAnchor, constant: 2),
+      gridContainer.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+      gridContainer.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+      gridContainer.bottomAnchor.constraint(
+        equalTo: cardView.bottomAnchor, constant: -8),
 
-      adjustmentView.topAnchor.constraint(equalTo: gridStack.topAnchor),
+      // 分页区贴卡全宽 (页内再内缩 12), 翻页滑动不露邻页格子边。
+      pageScrollView.topAnchor.constraint(equalTo: gridContainer.topAnchor),
+      pageScrollView.leadingAnchor.constraint(equalTo: gridContainer.leadingAnchor),
+      pageScrollView.trailingAnchor.constraint(equalTo: gridContainer.trailingAnchor),
+      pageScrollView.bottomAnchor.constraint(equalTo: gridContainer.bottomAnchor),
+
+      pageControl.centerYAnchor.constraint(equalTo: collapseButton.centerYAnchor),
+      pageControl.trailingAnchor.constraint(
+        equalTo: cardView.trailingAnchor, constant: -14),
+      pageControl.heightAnchor.constraint(equalToConstant: 16),
+
+      adjustmentView.topAnchor.constraint(equalTo: gridContainer.topAnchor),
       adjustmentView.leadingAnchor.constraint(
         equalTo: cardView.leadingAnchor, constant: 20),
       adjustmentView.trailingAnchor.constraint(
         equalTo: cardView.trailingAnchor, constant: -20),
-      adjustmentView.bottomAnchor.constraint(equalTo: gridStack.bottomAnchor),
+      adjustmentView.bottomAnchor.constraint(equalTo: gridContainer.bottomAnchor),
     ])
   }
 
@@ -181,26 +224,46 @@ class KeyboardToolbarMenuPanelView: NibLessView {
     backgroundColor = .clear
   }
 
-  /// 刷新格子并播放入场 stagger。
+  /// 刷新格子并播放入场 stagger (只 stagger 第一页, 翻到
+  /// 第二页时格子已就位, 不在滑动途中半透明)。
   func reload(with tiles: [QiziToolTile]) {
     self.tiles = tiles
-    gridStack.arrangedSubviews.forEach {
-      gridStack.removeArrangedSubview($0)
-      $0.removeFromSuperview()
-    }
+    pageScrollView.subviews.forEach { $0.removeFromSuperview() }
     tileButtons = []
-    var rowTiles: [QiziToolTile] = []
-    for tile in tiles {
-      rowTiles.append(tile)
-      if rowTiles.count == Self.columns {
-        gridStack.addArrangedSubview(makeRow(with: rowTiles))
-        rowTiles = []
+    let pages = stride(from: 0, to: tiles.count, by: Self.tilesPerPage).map {
+      Array(tiles[$0..<min($0 + Self.tilesPerPage, tiles.count)])
+    }
+    var previousPage: UIView?
+    for pageTiles in pages {
+      let page = makePage(with: pageTiles)
+      pageScrollView.addSubview(page)
+      NSLayoutConstraint.activate([
+        page.topAnchor.constraint(
+          equalTo: pageScrollView.contentLayoutGuide.topAnchor),
+        page.bottomAnchor.constraint(
+          equalTo: pageScrollView.contentLayoutGuide.bottomAnchor),
+        page.widthAnchor.constraint(
+          equalTo: pageScrollView.frameLayoutGuide.widthAnchor),
+        page.heightAnchor.constraint(
+          equalTo: pageScrollView.frameLayoutGuide.heightAnchor),
+      ])
+      if let previousPage {
+        page.leadingAnchor.constraint(
+          equalTo: previousPage.trailingAnchor).isActive = true
+      } else {
+        page.leadingAnchor.constraint(
+          equalTo: pageScrollView.contentLayoutGuide.leadingAnchor).isActive = true
       }
+      previousPage = page
     }
-    if !rowTiles.isEmpty {
-      gridStack.addArrangedSubview(makeRow(with: rowTiles))
+    if let previousPage {
+      previousPage.trailingAnchor.constraint(
+        equalTo: pageScrollView.contentLayoutGuide.trailingAnchor).isActive = true
     }
-    QiziMotion.staggerIn(tileButtons)
+    pageControl.numberOfPages = pages.count
+    pageControl.currentPage = 0
+    pageScrollView.setContentOffset(.zero, animated: false)
+    QiziMotion.staggerIn(Array(tileButtons.prefix(Self.tilesPerPage)))
   }
 
   /// 原地刷新单个格子的状态 (开关/档位点按后, 不重建网格)。
@@ -211,11 +274,47 @@ class KeyboardToolbarMenuPanelView: NibLessView {
     tileButtons[index].configure(with: tile, animated: true)
   }
 
+  /// 一页 = 2 行 × 4 列, 行高均分分页区; 不足一页补等宽
+  /// 空位, 格子不被拉宽 (第二页 2 格仍与第一页同宽)。
+  private func makePage(with tiles: [QiziToolTile]) -> UIView {
+    let page = UIView()
+    page.translatesAutoresizingMaskIntoConstraints = false
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.spacing = 8
+    stack.distribution = .fillEqually
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    page.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: page.topAnchor),
+      stack.bottomAnchor.constraint(equalTo: page.bottomAnchor),
+      stack.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 12),
+      stack.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -12),
+    ])
+    var rowTiles: [QiziToolTile] = []
+    for tile in tiles {
+      rowTiles.append(tile)
+      if rowTiles.count == Self.columns {
+        stack.addArrangedSubview(makeRow(with: rowTiles))
+        rowTiles = []
+      }
+    }
+    if !rowTiles.isEmpty {
+      stack.addArrangedSubview(makeRow(with: rowTiles))
+    }
+    while stack.arrangedSubviews.count < Self.rowsPerPage {
+      let spacer = UIView()
+      spacer.translatesAutoresizingMaskIntoConstraints = false
+      stack.addArrangedSubview(spacer)
+    }
+    return page
+  }
+
   private func makeRow(with tiles: [QiziToolTile]) -> UIStackView {
     let row = UIStackView()
     row.axis = .horizontal
     row.distribution = .fillEqually
-    row.spacing = 6
+    row.spacing = 8
     for tile in tiles {
       let button = MenuTileButton()
       button.tileID = tile.id
@@ -230,6 +329,22 @@ class KeyboardToolbarMenuPanelView: NibLessView {
       row.addArrangedSubview(spacer)
     }
     return row
+  }
+
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    let width = scrollView.bounds.width
+    guard width > 0, pageControl.numberOfPages > 0 else { return }
+    let page = Int((scrollView.contentOffset.x / width).rounded())
+    pageControl.currentPage = min(
+      max(0, page), pageControl.numberOfPages - 1)
+  }
+
+  @objc private func pageControlChanged() {
+    let width = pageScrollView.bounds.width
+    guard width > 0 else { return }
+    pageScrollView.setContentOffset(
+      CGPoint(x: width * CGFloat(pageControl.currentPage), y: 0),
+      animated: !QiziMotion.reduceMotion)
   }
 
   @objc private func tileTapped(_ sender: MenuTileButton) {
@@ -247,12 +362,14 @@ class KeyboardToolbarMenuPanelView: NibLessView {
     stopSlider.configure(
       stops: adjustment.stops, selectedIndex: adjustment.selectedIndex)
     adjustmentView.isHidden = false
+    pageControl.isUserInteractionEnabled = false
     if QiziMotion.reduceMotion {
       adjustmentView.alpha = 0
       UIView.animate(withDuration: QiziMotion.closeDuration) {
         self.adjustmentView.alpha = 1
-        self.gridStack.alpha = 0
-      } completion: { _ in self.gridStack.isHidden = true }
+        self.gridContainer.alpha = 0
+        self.pageControl.alpha = 0
+      } completion: { _ in self.gridContainer.isHidden = true }
     } else {
       adjustmentView.alpha = 0
       adjustmentView.transform = CGAffineTransform(translationX: 24, y: 0)
@@ -263,11 +380,12 @@ class KeyboardToolbarMenuPanelView: NibLessView {
       ) {
         self.adjustmentView.alpha = 1
         self.adjustmentView.transform = .identity
-        self.gridStack.alpha = 0
-        self.gridStack.transform = CGAffineTransform(translationX: -24, y: 0)
+        self.gridContainer.alpha = 0
+        self.pageControl.alpha = 0
+        self.gridContainer.transform = CGAffineTransform(translationX: -24, y: 0)
       } completion: { _ in
-        self.gridStack.isHidden = true
-        self.gridStack.transform = .identity
+        self.gridContainer.isHidden = true
+        self.gridContainer.transform = .identity
       }
     }
   }
@@ -278,23 +396,26 @@ class KeyboardToolbarMenuPanelView: NibLessView {
     titleLabel.text = "工具"
     collapseButton.setImage(
       QiziIcons.image(QiziIcons.collapseUp, size: 18), for: .normal)
-    gridStack.isHidden = false
+    gridContainer.isHidden = false
+    pageControl.isUserInteractionEnabled = true
     if QiziMotion.reduceMotion {
-      gridStack.alpha = 0
+      gridContainer.alpha = 0
       UIView.animate(withDuration: QiziMotion.closeDuration) {
-        self.gridStack.alpha = 1
+        self.gridContainer.alpha = 1
+        self.pageControl.alpha = 1
         self.adjustmentView.alpha = 0
       } completion: { _ in self.adjustmentView.isHidden = true }
     } else {
-      gridStack.alpha = 0
-      gridStack.transform = CGAffineTransform(translationX: -24, y: 0)
+      gridContainer.alpha = 0
+      gridContainer.transform = CGAffineTransform(translationX: -24, y: 0)
       UIView.animate(
         withDuration: 0.22, delay: 0,
         usingSpringWithDamping: 0.9, initialSpringVelocity: 0.4,
         options: [.allowUserInteraction, .beginFromCurrentState]
       ) {
-        self.gridStack.alpha = 1
-        self.gridStack.transform = .identity
+        self.gridContainer.alpha = 1
+        self.gridContainer.transform = .identity
+        self.pageControl.alpha = 1
         self.adjustmentView.alpha = 0
         self.adjustmentView.transform = CGAffineTransform(translationX: 24, y: 0)
       } completion: { _ in
@@ -427,7 +548,9 @@ private class QiziStopSlider: UIControl {
   }
 }
 
-/// 菜单格子: 柔色圆图标 + 标题 + 状态副标题。
+/// 菜单格子: 柔色圆图标 + 标题 + 状态副标题 (4 列大格:
+/// 圆直径上限 48、图标 tileIconSize; 键盘高度调低时圆按行高
+/// 收缩, 标题/副标题不被挤出格子)。
 /// 开关开: 圆底墨色实心 + 画布色图标 (与 emoji 选中圆同一语言);
 /// 关/动作: 胶囊柔色圆 + 墨色图标。按压 spring 缩放 (beui)。
 private class MenuTileButton: UIControl {
@@ -435,6 +558,8 @@ private class MenuTileButton: UIControl {
 
   private let circleView = UIView()
   private let iconImageView = UIImageView()
+  private var circleSizeConstraint: NSLayoutConstraint?
+  private var iconSizeConstraint: NSLayoutConstraint?
   private let titleLabel = UILabel()
   private let subtitleLabel = UILabel()
 
@@ -450,7 +575,7 @@ private class MenuTileButton: UIControl {
     iconImageView.isUserInteractionEnabled = false
     circleView.addSubview(iconImageView)
 
-    titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+    titleLabel.font = .systemFont(ofSize: 13, weight: .medium)
     titleLabel.textColor = QiziIcons.ink
     titleLabel.textAlignment = .center
     titleLabel.adjustsFontSizeToFitWidth = true
@@ -459,34 +584,65 @@ private class MenuTileButton: UIControl {
     titleLabel.translatesAutoresizingMaskIntoConstraints = false
     addSubview(titleLabel)
 
-    subtitleLabel.font = .systemFont(ofSize: 10.5)
+    subtitleLabel.font = .systemFont(ofSize: 11.5)
     subtitleLabel.textColor = QiziIcons.ink3
     subtitleLabel.textAlignment = .center
     subtitleLabel.isUserInteractionEnabled = false
     subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
     addSubview(subtitleLabel)
 
+    let circleSize = circleView.widthAnchor.constraint(
+      equalToConstant: Self.maxCircleDiameter)
+    let iconSize = iconImageView.widthAnchor.constraint(
+      equalToConstant: QiziIcons.tileIconSize)
+    circleSizeConstraint = circleSize
+    iconSizeConstraint = iconSize
     NSLayoutConstraint.activate([
-      circleView.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+      circleView.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
       circleView.centerXAnchor.constraint(equalTo: centerXAnchor),
-      circleView.widthAnchor.constraint(equalToConstant: 38),
-      circleView.heightAnchor.constraint(equalToConstant: 38),
+      circleSize,
+      circleView.heightAnchor.constraint(equalTo: circleView.widthAnchor),
 
       iconImageView.centerXAnchor.constraint(equalTo: circleView.centerXAnchor),
       iconImageView.centerYAnchor.constraint(equalTo: circleView.centerYAnchor),
-      iconImageView.widthAnchor.constraint(equalToConstant: QiziIcons.tileIconSize),
-      iconImageView.heightAnchor.constraint(equalToConstant: QiziIcons.tileIconSize),
+      iconSize,
+      iconImageView.heightAnchor.constraint(equalTo: iconImageView.widthAnchor),
 
-      titleLabel.topAnchor.constraint(equalTo: circleView.bottomAnchor, constant: 5),
+      titleLabel.topAnchor.constraint(equalTo: circleView.bottomAnchor, constant: 4),
       titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
       titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
 
-      subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 1),
+      subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor),
       subtitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
       subtitleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
       subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
     ])
-    circleView.layer.cornerRadius = 19
+    circleView.layer.cornerRadius = Self.maxCircleDiameter / 2
+    // 内容组纵向居中: 圆心上移标题块一半 (约 15pt); 行高
+    // 不足时 top>=/bottom<= 两条硬约束优先, 居中让位。
+    let centering = circleView.centerYAnchor.constraint(
+      equalTo: centerYAnchor, constant: -15)
+    centering.priority = UILayoutPriority(900)
+    centering.isActive = true
+  }
+
+  /// 圆直径上限 (4 列大格); 行高不足时按行高收缩:
+  /// 预留标题+副标题+间距约 38pt, 下限 32 不至于太小。
+  /// 标准高度 (行高 56×4) 下行约 82pt, 圆约 44pt。
+  private static let maxCircleDiameter: CGFloat = 48
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard bounds.height > 0 else { return }
+    let diameter = min(
+      Self.maxCircleDiameter, max(32, bounds.height - 38))
+    guard let circleSizeConstraint,
+          abs(circleSizeConstraint.constant - diameter) > 0.5 else { return }
+    circleSizeConstraint.constant = diameter
+    // 图标与圆同比例 (上限时正好 tileIconSize), 不贴圆边。
+    iconSizeConstraint?.constant =
+      QiziIcons.tileIconSize * diameter / Self.maxCircleDiameter
+    circleView.layer.cornerRadius = diameter / 2
   }
 
   required init?(coder: NSCoder) {

@@ -240,17 +240,17 @@ class ToolbarSettingsRootView: NibLessView {
 
     var arranged: [UIView] = []
     if keyboardSettingsViewModel.displayAppIconButton {
-      arranged.append(makeCircleButton(icon: QiziMark.image(size: 21, bold: true), label: "菜单"))
+      arranged.append(makeCircleButton(icon: QiziMark.image(size: QiziIcons.toolbarIconSize, bold: true), label: "菜单"))
     }
     arranged.append(contentsOf: leftTools.map {
-      makeCircleButton(icon: QiziIcons.image($0.systemImage, size: 17), label: $0.title)
+      makeCircleButton(icon: QiziIcons.image($0.systemImage, size: QiziIcons.toolbarIconSize), label: $0.title)
     })
     arranged.append(UIView()) // 中间留空, 左右分组
     arranged.append(contentsOf: rightTools.map {
-      makeCircleButton(icon: QiziIcons.image($0.systemImage, size: 17), label: $0.title)
+      makeCircleButton(icon: QiziIcons.image($0.systemImage, size: QiziIcons.toolbarIconSize), label: $0.title)
     })
     arranged.append(makeCircleButton(
-      icon: QiziIcons.image(QiziIcons.dismissKeyboard, size: 17), label: "收起键盘"))
+      icon: QiziIcons.image(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize), label: "收起键盘"))
 
     let row = UIStackView(arrangedSubviews: arranged)
     row.axis = .horizontal
@@ -294,8 +294,10 @@ class ToolbarSettingsRootView: NibLessView {
     NSLayoutConstraint.activate([
       imageView.centerXAnchor.constraint(equalTo: circle.centerXAnchor),
       imageView.centerYAnchor.constraint(equalTo: circle.centerYAnchor),
-      imageView.widthAnchor.constraint(equalToConstant: 17),
-      imageView.heightAnchor.constraint(equalToConstant: 17),
+      imageView.widthAnchor.constraint(
+        equalToConstant: QiziIcons.toolbarIconSize),
+      imageView.heightAnchor.constraint(
+        equalToConstant: QiziIcons.toolbarIconSize),
     ])
     return circle
   }
