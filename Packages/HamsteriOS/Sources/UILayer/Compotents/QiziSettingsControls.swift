@@ -464,9 +464,9 @@ final class QiziSlider: UIControl {
       width: bounds.width, height: trackHeight)
     fillView.frame = CGRect(
       x: 0, y: (bounds.height - trackHeight) / 2,
-      width: thumbCenterX, height: trackHeight)
+      width: centerX, height: trackHeight)
     thumbView.frame = CGRect(
-      x: thumbCenterX - thumbSize / 2,
+      x: centerX - thumbSize / 2,
       y: (bounds.height - thumbSize) / 2,
       width: thumbSize, height: thumbSize)
     thumbView.layer.shadowPath =
