@@ -384,6 +384,8 @@ public extension ChineseNineGridKeyboard {
     if !symbol.isMatch(regex: "\\w.*") {
       if let first = rimeContext.firstEngineSuggestion {
         keyboardContext.textDocumentProxy.insertText(first.title)
+        // 坏候选标记: 顶字上屏算选中首选, reset 前先定稿。
+        rimeContext.noteFlaggedCandidateCommitted(word: first.title)
         rimeContext.reset()
       }
       keyboardContext.textDocumentProxy.insertText(symbol)

@@ -17,6 +17,7 @@ import UIKit
 class InputStatisticsViewController: NibLessViewController {
   private let contentStack = UIStackView()
   private var events: [InputStatisticsEvent] = []
+  private var flaggedCandidates: [FlaggedCandidate] = []
 
   override func loadView() {
     title = "输入统计"
@@ -61,10 +62,11 @@ class InputStatisticsViewController: NibLessViewController {
   /// 后台读事件文件 (最多 20000 行 JSONL), 主线程渲染。
   private func reload() {
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let loaded = InputStatisticsStore.load()
+      let loaded = InputStatisticsStore.loadAll()
       DispatchQueue.main.async {
         guard let self else { return }
-        self.events = loaded
+        self.events = loaded.events
+        self.flaggedCandidates = loaded.flaggedCandidates
         self.render()
       }
     }
@@ -130,9 +132,11 @@ class InputStatisticsViewController: NibLessViewController {
           }))
     }
 
+    contentStack.addArrangedSubview(makeFlaggedSection())
+
     contentStack.addArrangedSubview(makeSection(
       title: "数据",
-      footer: "导出 JSON 含每条上屏的编码、词、名次、翻页、退格、联想、布局与日期, 以及当前抑制词列表 (删除/降权的词); CSV 只含上屏事件。分享到哪里由你决定。",
+      footer: "导出 JSON 含每条上屏的编码、词、名次、翻页、退格、联想、布局与日期, 当前抑制词列表 (删除/降权的词), 以及坏候选标记 (flaggedCandidates); CSV 第一节上屏事件、第二节坏候选标记。分享到哪里由你决定。",
       rows: [
         makeButtonRow(title: "导出 JSON", action: #selector(exportJSONTapped(_:))),
         makeButtonRow(title: "导出 CSV", action: #selector(exportCSVTapped(_:))),
@@ -140,6 +144,56 @@ class InputStatisticsViewController: NibLessViewController {
           title: "清空统计数据", destructive: true,
           action: #selector(clearTapped(_:))),
       ]))
+  }
+
+  /// 坏候选标记区: 总数 + 最近 50 条 (新到旧), 每行
+  /// 编码 -> 最终选中词 (名次), 副标题给标记时前三名与
+  /// 上一段上屏词。完整前 10 名在导出里。
+  private func makeFlaggedSection() -> UIView {
+    let recent = Array(flaggedCandidates.suffix(50).reversed())
+    var rows: [UIView] = [
+      makeValueRow(title: "已标记", value: "\(flaggedCandidates.count) 组"),
+    ]
+    rows += recent.map { flagged in
+      makeValueRow(
+        title: flaggedTitle(flagged),
+        subtitle: flaggedSubtitle(flagged),
+        value: flaggedOutcomeText(flagged))
+    }
+    return makeSection(
+      title: "坏候选标记",
+      footer: flaggedCandidates.isEmpty
+        ? "候选排得不对时, 展开候选点旗帜钮, 或长按候选栏拼音行, 就能把这组候选标记下来; 随后选的词会一并记下, 导出统计时带上。标记不受上面的输入统计开关影响, 最多保留最近 500 组, 清空统计时一并清掉。"
+        : "展开候选点旗帜钮或长按拼音行标记; 每行是编码与最终选中词, 完整前 10 名候选在导出里。最多保留最近 500 组, 清空统计时一并清掉。",
+      rows: rows)
+  }
+
+  private func flaggedTitle(_ flagged: FlaggedCandidate) -> String {
+    if let chosen = flagged.chosenWord {
+      return "\(flagged.code) → \(chosen)"
+    }
+    return flagged.code
+  }
+
+  private func flaggedSubtitle(_ flagged: FlaggedCandidate) -> String {
+    var parts = [flagged.candidates.prefix(3).joined(separator: " / ")]
+    if let previous = flagged.previousWord, !previous.isEmpty {
+      parts.append("上文 \(previous)")
+    }
+    parts.append(flagged.layout == "9" ? "九键" : "26键")
+    parts.append(flagged.day)
+    return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+  }
+
+  private func flaggedOutcomeText(_ flagged: FlaggedCandidate) -> String {
+    switch flagged.outcome {
+    case "committed":
+      return flagged.chosenRank.map { "第 \($0) 名" } ?? "已选词"
+    case "cancelled":
+      return "已取消"
+    default:
+      return "待定稿"
+    }
   }
 
   private func percentText(_ rate: Double?) -> String {
@@ -155,12 +209,14 @@ class InputStatisticsViewController: NibLessViewController {
   // MARK: - 动作
 
   @objc private func exportJSONTapped(_ sender: UIControl) {
-    guard let data = InputStatisticsStore.exportJSON(events: events) else { return }
+    guard let data = InputStatisticsStore.exportJSON(
+      events: events, flaggedCandidates: flaggedCandidates) else { return }
     share(data: data, fileName: exportFileName(extension: "json"), sender: sender)
   }
 
   @objc private func exportCSVTapped(_ sender: UIControl) {
-    let csv = InputStatisticsStore.exportCSV(events: events)
+    let csv = InputStatisticsStore.exportCSV(
+      events: events, flaggedCandidates: flaggedCandidates)
     share(
       data: Data(csv.utf8), fileName: exportFileName(extension: "csv"), sender: sender)
   }
@@ -187,12 +243,13 @@ class InputStatisticsViewController: NibLessViewController {
   @objc private func clearTapped(_ sender: UIControl) {
     let alert = UIAlertController(
       title: "清空统计数据?",
-      message: "本机记录的全部输入统计会被删掉, 不能恢复。开关状态不受影响。",
+      message: "本机记录的全部输入统计与坏候选标记会被删掉, 不能恢复。开关状态不受影响。",
       preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "取消", style: .cancel))
     alert.addAction(UIAlertAction(title: "清空", style: .destructive) { [weak self] _ in
       InputStatisticsStore.clearAll()
       self?.events = []
+      self?.flaggedCandidates = []
       self?.render()
     })
     alert.popoverPresentationController?.sourceView = sender
