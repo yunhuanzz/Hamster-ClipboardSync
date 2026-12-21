@@ -390,8 +390,6 @@ private class ThemeRowView: UIControl {
 
     let lightPreview = makePreview(dark: false)
     let darkPreview = makePreview(dark: true)
-    // 两枚 chip 等宽平分剩余空间, 名称与勾选位先占位。
-    lightPreview.widthAnchor.constraint(equalTo: darkPreview.widthAnchor).isActive = true
 
     let row = UIStackView(arrangedSubviews: [
       nameLabel, lightPreview, darkPreview, checkmarkView,
@@ -402,6 +400,12 @@ private class ThemeRowView: UIControl {
     row.isUserInteractionEnabled = false
     row.translatesAutoresizingMaskIntoConstraints = false
     addSubview(row)
+    // 两枚 chip 等宽平分剩余空间, 名称与勾选位先占位。
+    // 约束必须在两枚 chip 进了同一层级之后再激活: 在
+    // addSubview 之前激活, UIKit 因无共同祖先抛
+    // NSInternalInconsistencyException, 打开偏好设置即闪退
+    // (build-109 主题行重做引入, build-112 用户实测)。
+    lightPreview.widthAnchor.constraint(equalTo: darkPreview.widthAnchor).isActive = true
     NSLayoutConstraint.activate([
       row.topAnchor.constraint(equalTo: topAnchor, constant: 10),
       row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),

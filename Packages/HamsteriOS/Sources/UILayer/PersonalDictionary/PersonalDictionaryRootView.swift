@@ -166,7 +166,10 @@ extension PersonalDictionaryRootView: UITableViewDataSource {
   }
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-    let cell = tableView.dequeueReusableCell(withIdentifier: "PersonalWordCell", for: indexPath) as! PersonalWordCell
+    let cell = tableView.dequeueReusableCell(withIdentifier: "PersonalWordCell", for: indexPath)
+    guard let cell = cell as? PersonalWordCell,
+          rows.indices.contains(indexPath.row)
+    else { return cell }
     cell.configure(with: rows[indexPath.row], snapshotDate: snapshotDate)
     return cell
   }

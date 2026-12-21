@@ -7,10 +7,10 @@
 //  上屏与失败提示。单例, 由 KeyboardInputViewController 在
 //  viewWillAppear/viewWillDisappear 时 attach/detach。
 //
-//  失败一律如实提示 (toast + 震动), 不假装在听: 无完全访问、
+//  真失败如实提示 (toast + 震动), 不假装在听: 无完全访问、
 //  麦克风未授权、采集页面未就绪、豆包没填 Key、引擎报错,
-//  都给出下一步去哪修。听写失败时本次按压回落为移光标,
-//  打字不受影响。
+//  都给出下一步去哪修; 唯独「没说话」静默返回不弹提示。
+//  听写失败时本次按压回落为移光标, 打字不受影响。
 //
 
 import AVFoundation
@@ -254,9 +254,9 @@ final class VoiceDictationController {
       self.teardownSessionUI()
       self.state = .idle
       let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-      if trimmed.isEmpty {
-        self.showToast("没有识别到内容")
-      } else {
+      // 没说话/没识别到内容: 静默返回, 不弹提示打扰打字
+      // (build-112 反馈: No speech detected 黑胶囊)。
+      if !trimmed.isEmpty {
         self.viewController?.commitVoiceText(trimmed)
       }
     }
@@ -271,6 +271,13 @@ final class VoiceDictationController {
     engine = nil
     teardownSessionUI()
     state = .idle
+    // 防御: 任何引擎把「没说话」当错误报上来都静默吞掉
+    // (Apple 引擎已在源头处理, 豆包等其它路径兜底)。
+    let isNoSpeech = message.localizedCaseInsensitiveContains("no speech")
+      || message.contains("未检测到语音")
+      || message.contains("没有检测到语音")
+      || message.contains("没有识别到内容")
+    guard !isNoSpeech else { return }
     showToast(message)
     UINotificationFeedbackGenerator().notificationOccurred(.error)
   }

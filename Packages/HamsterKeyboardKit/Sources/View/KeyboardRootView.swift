@@ -223,11 +223,10 @@ class KeyboardRootView: NibLessView {
     subviews.forEach { $0.removeFromSuperview() }
   }
 
-  /// 顶部玻璃高光: 一层不可交互的渐变 (白 -> 透明, 56pt),
-  /// 盖在画布与工具行之上。整面板真模糊在键盘扩展里内存/功耗
-  /// 都贵 (apple_design liquid-glass.md: 玻璃只给功能层小面积),
-  /// 故背景用「半透明画布 + 顶部高光 + 发丝亮线 + 大圆角」
-  /// 做液态玻璃感; 真玻璃只留在工具圆钮与清空胶囊小面积上。
+  /// 顶部玻璃高光: 一层不可交互的渐变 (白 -> 透明, 28pt),
+  /// 盖在画布与工具行之上。旧版 56pt + 白 0.16 把面板上部
+  /// 洗成 #E5E6EA 一条浅带, 与系统底区 #E0E0E8 对比出接缝
+  /// (build-112 截图采样); 收窄减淡后只剩上缘镜面光。
   private lazy var topSheenView: UIView = {
     let view = UIView()
     view.isUserInteractionEnabled = false
@@ -238,24 +237,39 @@ class KeyboardRootView: NibLessView {
   private let topSheenLayer = CAGradientLayer()
 
   override func setupAppearance() {
-    // 半透明画布: 透一点系统面板底, 玻璃感的来源之一;
-    // 0.96 保证按键/候选对比度不受背后 App 内容影响。
-    // 「降低透明度」开启时回落不透明 (liquid-glass 审查清单)。
+    // 液态玻璃底 (build-112 反馈 1): 键盘是功能层, 玻璃
+    // 属于这一层 (apple_design liquid-glass.md 两层模型);
+    // 大面积表面更不透明保可读 (同文件 Color on glass)。
+    // 实现不用整面板 UIVisualEffectView 真模糊: 键盘扩展
+    // 内存上限低, 整块 ~393×300pt 模糊层常驻要多份 backing
+    // store 且打字时持续合成; 系统在扩展下方本就铺了键盘
+    // 玻璃底 (截图底部地球/麦克风区即同一块材质), 这里只
+    // 叠一层半透明画布色纱: 画布色已采样对齐系统底
+    // (#E0E0E8), 纱叠在同色材质上结果仍是同色, 面板底边
+    // 与系统底区之间不再有色差缝; 万一某宿主下方不是系统
+    // 材质, 0.5 的纱也保证候选/工具文字对比。真玻璃
+    // (UIGlassEffect) 只留给工具圆钮/菜单卡等小面积浮层。
+    // 自定义配色方案 (非默认画布) 尊重方案的不透明底色;
+    // 「降低透明度」开启时回落不透明画布 (审查清单 5)。
+    let dark = keyboardContext.hasDarkColorScheme
     let canvas = appearance.backgroundStyle.backgroundColor
-    backgroundColor = UIAccessibility.isReduceTransparencyEnabled
-      ? canvas
-      : canvas?.withAlphaComponent(0.96)
+    if UIAccessibility.isReduceTransparencyEnabled
+      || !QiziTheme.isDefaultCanvas(canvas, dark: dark) {
+      backgroundColor = canvas ?? QiziTheme.canvas(dark: dark)
+    } else {
+      backgroundColor = QiziTheme.canvas(dark: dark)
+        .withAlphaComponent(dark ? 0.55 : 0.5)
+    }
     contentMode = .redraw
     // 顶部左右大圆角 (对参考截图面板圆角约 26pt), 底部贴
-    // 系统底区不裁。clipsToBounds 只裁根视图边界, 首行气泡
-    // 在工具栏区内 (顶距约 10pt) 不受影响。
+    // 系统底区不裁, 与底区连成同一块玻璃。clipsToBounds
+    // 只裁根视图边界, 首行气泡在工具栏区内不受影响。
     layer.cornerRadius = 26
     layer.cornerCurve = .continuous
     layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
     clipsToBounds = true
-    let dark = keyboardContext.hasDarkColorScheme
     topSheenLayer.colors = [
-      UIColor.white.withAlphaComponent(dark ? 0.08 : 0.16).cgColor,
+      UIColor.white.withAlphaComponent(dark ? 0.06 : 0.10).cgColor,
       UIColor.white.withAlphaComponent(0).cgColor,
     ]
     topSheenLayer.locations = [0, 1]
@@ -268,7 +282,7 @@ class KeyboardRootView: NibLessView {
         topSheenView.topAnchor.constraint(equalTo: topAnchor),
         topSheenView.leadingAnchor.constraint(equalTo: leadingAnchor),
         topSheenView.trailingAnchor.constraint(equalTo: trailingAnchor),
-        topSheenView.heightAnchor.constraint(equalToConstant: 56),
+        topSheenView.heightAnchor.constraint(equalToConstant: 28),
       ])
     }
     bringSubviewToFront(topSheenView)

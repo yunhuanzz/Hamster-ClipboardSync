@@ -9,6 +9,35 @@ import Foundation
 import OSLog
 import Yams
 
+/// JSON 列表的解码缓存 (build-112 不跟手): 置顶/抑制/覆盖层
+/// 三份列表在 syncContext 每键都被读一次, 旧实现每键把三份
+/// JSON 全量重新解码 (上限 50/200/500 条)。以原始 Data 为键
+/// 缓存解码结果: 数据没变直接返回, 主 App 在另一进程改了
+/// 数据时 Data 不同、自动失效重解, 语义与直读完全一致。
+private final class JSONListDecodeCache {
+  static let shared = JSONListDecodeCache()
+  private let lock = NSLock()
+  private var entries: [String: (data: Data, value: Any)] = [:]
+
+  func decode<T: Decodable>(_ type: [T].Type, key: String, data: Data?) -> [T] {
+    guard let data else { return [] }
+    lock.lock()
+    defer { lock.unlock() }
+    if let entry = entries[key], entry.data == data, let value = entry.value as? [T] {
+      return value
+    }
+    let decoded = (try? JSONDecoder().decode(type, from: data)) ?? []
+    entries[key] = (data, decoded)
+    return decoded
+  }
+
+  func store<T>(key: String, data: Data, value: [T]) {
+    lock.lock()
+    defer { lock.unlock() }
+    entries[key] = (data, value)
+  }
+}
+
 /// UserDefault 扩展
 public extension UserDefaults {
   /// AppGroup 共享 UserDefaults
@@ -657,15 +686,15 @@ public extension UserDefaults {
   /// 置顶候选列表, 最多保留 50 条 (最近置顶在前)。
   public var pinnedCandidates: [PinnedCandidate] {
     get {
-      if let data = data(forKey: Self.pinnedCandidatesKey),
-         let array = try? JSONDecoder().decode([PinnedCandidate].self, from: data) {
-        return array
-      }
-      return []
+      JSONListDecodeCache.shared.decode(
+        [PinnedCandidate].self, key: Self.pinnedCandidatesKey,
+        data: data(forKey: Self.pinnedCandidatesKey))
     }
     set {
-      if let data = try? JSONEncoder().encode(Array(newValue.prefix(Self.pinnedCandidatesMaxCount))) {
+      let value = Array(newValue.prefix(Self.pinnedCandidatesMaxCount))
+      if let data = try? JSONEncoder().encode(value) {
         set(data, forKey: Self.pinnedCandidatesKey)
+        JSONListDecodeCache.shared.store(key: Self.pinnedCandidatesKey, data: data, value: value)
       }
     }
   }
@@ -710,15 +739,15 @@ public extension UserDefaults {
   /// 抑制列表, 最多保留 200 条 (最近操作在前)。
   public var suppressedCandidates: [SuppressedCandidate] {
     get {
-      if let data = data(forKey: Self.suppressedCandidatesKey),
-         let array = try? JSONDecoder().decode([SuppressedCandidate].self, from: data) {
-        return array
-      }
-      return []
+      JSONListDecodeCache.shared.decode(
+        [SuppressedCandidate].self, key: Self.suppressedCandidatesKey,
+        data: data(forKey: Self.suppressedCandidatesKey))
     }
     set {
-      if let data = try? JSONEncoder().encode(Array(newValue.prefix(Self.suppressedCandidatesMaxCount))) {
+      let value = Array(newValue.prefix(Self.suppressedCandidatesMaxCount))
+      if let data = try? JSONEncoder().encode(value) {
         set(data, forKey: Self.suppressedCandidatesKey)
+        JSONListDecodeCache.shared.store(key: Self.suppressedCandidatesKey, data: data, value: value)
       }
     }
   }
@@ -787,15 +816,15 @@ public extension UserDefaults {
   /// 文件删掉 (custom_phrase.txt 靠部署前预拷贝才幸免)。
   public var personalWordOverlays: [PersonalWordOverlay] {
     get {
-      if let data = data(forKey: Self.personalWordOverlaysKey),
-         let array = try? JSONDecoder().decode([PersonalWordOverlay].self, from: data) {
-        return array
-      }
-      return []
+      JSONListDecodeCache.shared.decode(
+        [PersonalWordOverlay].self, key: Self.personalWordOverlaysKey,
+        data: data(forKey: Self.personalWordOverlaysKey))
     }
     set {
-      if let data = try? JSONEncoder().encode(Array(newValue.prefix(Self.personalWordOverlaysMaxCount))) {
+      let value = Array(newValue.prefix(Self.personalWordOverlaysMaxCount))
+      if let data = try? JSONEncoder().encode(value) {
         set(data, forKey: Self.personalWordOverlaysKey)
+        JSONListDecodeCache.shared.store(key: Self.personalWordOverlaysKey, data: data, value: value)
       }
     }
   }

@@ -59,6 +59,12 @@ open class StandardHapticFeedbackEngine: HapticFeedbackEngine {
    某种触觉反馈类型的 trigger。
    */
   open func trigger(_ feedback: HapticFeedback) {
+    // 触发后立刻为下一键 prepare: 打字是连续同款震动,
+    // generator 未 prepare 时系统要先唤醒 Taptic 引擎,
+    // 震感迟到/被合并, 手感上像按键不跟手 (build-112)。
+    // impactOccurred/selectionChanged 本身异步不阻塞主线程,
+    // prepare 也只是预热, 两者都不排队拖住按键路径。
+    defer { prepare(feedback) }
     switch feedback {
     case .error: triggerNotification(.error)
     case .success: triggerNotification(.success)

@@ -256,7 +256,6 @@ extension CandidatesPagingCollectionView: UICollectionViewDelegateFlowLayout {
     let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar
 
     let showComment = toolbarConfig?.displayCommentOfCandidateWord ?? false
-    let showIndex = toolbarConfig?.displayIndexOfCandidateWord ?? false
 
     // 为 cell 内容增加左右间距, 对应 cell 的 leading, trailing 的约束
     let intrinsicHorizontalMargin: CGFloat = 14
@@ -264,18 +263,19 @@ extension CandidatesPagingCollectionView: UICollectionViewDelegateFlowLayout {
     // 60 为下拉状态按钮宽度, 220 是 横屏时需要减去全面屏两侧的宽度(注意：这里忽略的非全面屏)
     let maxWidth: CGFloat = UIScreen.main.bounds.width - ((self.window?.screen.interfaceOrientation == .portrait) ? 60 : 220)
 
-    let attributeString = candidate.attributeString(showIndex: showIndex, showComment: showComment, style: style)
-
     // 60 是下拉箭头按键的宽度，垂直滑动的 label 在超出宽度时，文字折叠
     let targetWidth: CGFloat = maxWidth - (isVerticalLayout ? 60 : 0)
 
-    var titleLabelSize = UILabel.estimatedAttributeSize(attributeString, targetSize: CGSize(width: targetWidth, height: 0))
+    // 测宽走与滑动分页共用的缓存 (build-112 不跟手)。
+    var labelWidth = CandidateWidthCache.labelWidth(
+      candidate: candidate, style: style, showComment: showComment, targetWidth: targetWidth)
 
-    if attributeString.string.count == 1, let minWidth = UILabel.fontSizeAndMinWidthMapping[style.candidateTextFont.pointSize] {
-      titleLabelSize.width = minWidth
+    if candidate.title.count == 1, !(showComment && candidate.subtitle != nil),
+       let minWidth = UILabel.fontSizeAndMinWidthMapping[style.candidateTextFont.pointSize] {
+      labelWidth = minWidth
     }
 
-    let width = titleLabelSize.width + intrinsicHorizontalMargin
+    let width = labelWidth + intrinsicHorizontalMargin
     return CGSize(
       // 垂直布局下，cell 宽度不能大于屏幕宽度
       width: isVerticalLayout ? min(width, maxWidth) : width,

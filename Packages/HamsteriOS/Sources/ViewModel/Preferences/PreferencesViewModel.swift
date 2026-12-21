@@ -130,9 +130,13 @@ public class PreferencesViewModel {
     }
   }
 
-  /// 震动强度 0~4 (HapticIntensity), 默认 2。
+  /// 震动强度 0~4 (HapticIntensity), 默认 2。读时也钳制:
+  /// 老配置/手改 plist 存了越界值时, 页面与滑块不拿它当下标。
   public var hapticFeedbackIntensity: Int {
-    get { container.configuration.keyboard?.hapticFeedbackIntensity ?? 2 }
+    get {
+      let stored = container.configuration.keyboard?.hapticFeedbackIntensity ?? 2
+      return min(max(stored, 0), HapticIntensity.allCases.count - 1)
+    }
     set {
       let intensity = min(max(newValue, 0), HapticIntensity.allCases.count - 1)
       container.configuration.keyboard?.hapticFeedbackIntensity = intensity

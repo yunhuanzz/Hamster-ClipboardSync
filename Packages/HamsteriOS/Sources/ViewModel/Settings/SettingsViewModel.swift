@@ -68,7 +68,7 @@ public class SettingsViewModel: ObservableObject {
       footer: "键盘每次弹出时同步一次: 上传本机剪贴板, 再下载服务器最新内容。需在系统设置中为栖字开启「允许完全访问」, 否则无法读取剪贴板与联网。注意: iOS 14 起每次读取剪贴板都会在屏幕顶部弹出提示横幅, 这是系统行为。",
       items: [
         .init(
-          icon: UIImage(systemName: "doc.on.clipboard")!,
+          icon: UIImage(systemName: "clipboard"),
           text: "启用剪贴板同步",
           type: .toggle,
           toggleValue: { [unowned self] in clipboardSyncEnabled },
@@ -77,7 +77,7 @@ public class SettingsViewModel: ObservableObject {
           }
         ),
         .init(
-          icon: UIImage(systemName: "server.rack")!,
+          icon: UIImage(systemName: "server.rack"),
           placeholder: "服务器地址, 如 https://example.com:8444",
           type: .textField,
           textValue: { [unowned self] in clipboardSyncServerURL },
@@ -86,7 +86,7 @@ public class SettingsViewModel: ObservableObject {
           }
         ),
         .init(
-          icon: UIImage(systemName: "person")!,
+          icon: UIImage(systemName: "person"),
           placeholder: "用户名 (可空)",
           type: .textField,
           textValue: { [unowned self] in clipboardSyncUsername },
@@ -95,7 +95,7 @@ public class SettingsViewModel: ObservableObject {
           }
         ),
         .init(
-          icon: UIImage(systemName: "lock")!,
+          icon: UIImage(systemName: "lock"),
           placeholder: "密码 (可空)",
           type: .textField,
           textValue: { [unowned self] in clipboardSyncPassword },
@@ -104,7 +104,7 @@ public class SettingsViewModel: ObservableObject {
           }
         ),
         .init(
-          icon: UIImage(systemName: "info.circle")!,
+          icon: UIImage(systemName: "info.circle"),
           text: "上次同步",
           navigationLinkLabel: { UserDefaults.hamster.clipboardSyncLastStatusText ?? "尚未同步" }
         ),
@@ -392,6 +392,8 @@ extension SettingsViewModel {
         guard !value.isEmpty else { continue }
 
         var key = fullKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 存量字典里可能有空键, removeLast 对空串直接崩。
+        guard !key.isEmpty else { continue }
         let suffix = String(key.removeLast())
         let action: KeyboardAction = .character(key.lowercased())
 

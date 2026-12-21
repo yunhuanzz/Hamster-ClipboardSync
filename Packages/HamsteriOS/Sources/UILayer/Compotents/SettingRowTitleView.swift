@@ -84,7 +84,11 @@ final class SettingRowTitleView: UIView {
   /// subtitle 传 nil 时只显示标题 (导航行的 secondaryText 是右侧
   /// 数值而非副标题时由调用方决定传不传)。
   func configure(icon: UIImage?, iconTintColor: UIColor? = nil, title: String?, subtitle: String?, titleColor: UIColor? = nil) {
-    iconView.image = icon
+    // 行图标统一光学尺寸/线宽: 各页传进来的 SF 符号默认
+    // 大小不一, 在这里归一到 19pt regular 墨色线条,
+    // 全设置页同一套 (icons.md › 一套视觉语言)。
+    iconView.image = icon?.applyingSymbolConfiguration(
+      UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)) ?? icon
     iconView.isHidden = icon == nil
     // 行图标是装饰, 标题已表达含义, 不让 VoiceOver 单独朗读。
     iconView.isAccessibilityElement = false

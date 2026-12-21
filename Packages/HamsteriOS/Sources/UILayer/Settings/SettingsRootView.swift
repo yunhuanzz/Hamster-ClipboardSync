@@ -3,8 +3,9 @@
 //
 //  栖字设置首页: 品牌头 + 键盘预览 hero 卡 + 两列大卡宫格
 //  (8 卡, 每张都进真实页面; 无部署快捷操作, 内部自动生效)。
-//  美术与键盘同一套 QiziTheme: 冷灰画布、白卡、墨色图标,
-//  绿色只给剪贴板同步。未建成的功能 (辅助/单机) 不占卡,
+//  美术与键盘同一套 QiziTheme: 冷灰画布、白卡、墨色线条图标
+//  (8 卡同一套 SF 线条图标同一墨色, 剪贴板不再单独用绿色
+//  填充图, build-112 反馈)。未建成的功能 (辅助/单机) 不占卡,
 //  原"更多"页的入口已拆进各卡 (见 SettingsViewModel 枢纽页)。
 //
 
@@ -37,7 +38,7 @@ public class SettingsRootView: NibLessView {
     [
       ("keyboard", SettingsAppearance.ink, "打字与拼音", "布局、词库、模糊拼音与符号", .keyboardSettings),
       ("mic", SettingsAppearance.ink, "语音输入", "长按空格，Apple 离线与豆包", .voiceInput),
-      ("doc.on.clipboard", SettingsAppearance.accent, "剪贴板与跨设备", "局域网同步到电脑，不上云", .clipboardSync),
+      ("clipboard", SettingsAppearance.ink, "剪贴板与跨设备", "局域网同步到电脑，不上云", .clipboardSync),
       ("text.bubble", SettingsAppearance.ink, "词库与常用语", "记忆词、我的词组与常用语", .phrases),
       ("slider.horizontal.3", SettingsAppearance.ink, "偏好设置", "键盘高度、候选字号、声音与配色", .preferences),
       ("wrench.and.screwdriver", SettingsAppearance.ink, "定制工具栏", "工具显示、排序与左右摆放", .toolbarSettings),
@@ -145,6 +146,7 @@ public class SettingsRootView: NibLessView {
       stack.trailingAnchor.constraint(equalTo: keyboard.trailingAnchor, constant: -12),
     ])
 
+    stack.addArrangedSubview(makeToolbarRow())
     stack.addArrangedSubview(makeCandidateRow())
     stack.addArrangedSubview(makeNineGridRows())
     stack.addArrangedSubview(makeBottomRow())
@@ -155,7 +157,53 @@ public class SettingsRootView: NibLessView {
     settingsViewModel.navigate(to: .keyboardSettings)
   }
 
-  /// 候选行: 首位白色胶囊「生效吧」+ 次选纯文字 (与键盘候选栏一致, 无序号)。
+  /// 工具栏行: 左栖字标记圆钮, 右剪贴板/常用语/收起圆钮,
+  /// 35pt 白圆 + 墨色线图标, 与键盘现行工具栏一致
+  /// (build-105「小而美」圆钮)。中间留空, 不堆假工具。
+  private func makeToolbarRow() -> UIView {
+    func circleButton(icon: UIImage?) -> UIView {
+      let circle = UIView()
+      circle.backgroundColor = SettingsAppearance.cardBackgroundColor
+      circle.layer.cornerRadius = 17.5
+      circle.clipsToBounds = true
+      circle.translatesAutoresizingMaskIntoConstraints = false
+      circle.widthAnchor.constraint(equalToConstant: 35).isActive = true
+      circle.heightAnchor.constraint(equalToConstant: 35).isActive = true
+      let imageView = UIImageView(image: icon?.withRenderingMode(.alwaysTemplate))
+      imageView.tintColor = SettingsAppearance.ink
+      imageView.contentMode = .scaleAspectFit
+      imageView.translatesAutoresizingMaskIntoConstraints = false
+      circle.addSubview(imageView)
+      NSLayoutConstraint.activate([
+        imageView.centerXAnchor.constraint(equalTo: circle.centerXAnchor),
+        imageView.centerYAnchor.constraint(equalTo: circle.centerYAnchor),
+        imageView.widthAnchor.constraint(equalToConstant: 17),
+        imageView.heightAnchor.constraint(equalToConstant: 17),
+      ])
+      return circle
+    }
+    func symbol(_ name: String) -> UIImage? {
+      UIImage(
+        systemName: name,
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))
+    }
+
+    let spacer = UIView()
+    let row = UIStackView(arrangedSubviews: [
+      circleButton(icon: QiziMark.image(size: 17)),
+      spacer,
+      circleButton(icon: symbol("clipboard")),
+      circleButton(icon: symbol("text.bubble")),
+      circleButton(icon: symbol("chevron.down")),
+    ])
+    row.axis = .horizontal
+    row.spacing = 8
+    row.alignment = .center
+    return row
+  }
+
+  /// 候选行: 首位键帽色真胶囊「生效吧」+ 次选纯文字
+  /// (与键盘候选栏一致, 无序号无背景条)。
   private func makeCandidateRow() -> UIView {
     let capsule = UILabel()
     capsule.text = "  生效吧  "
@@ -163,6 +211,7 @@ public class SettingsRootView: NibLessView {
     capsule.textColor = SettingsAppearance.ink
     capsule.backgroundColor = SettingsAppearance.cardBackgroundColor
     capsule.layer.cornerRadius = 18
+    capsule.layer.cornerCurve = .continuous
     capsule.clipsToBounds = true
     capsule.textAlignment = .center
     capsule.heightAnchor.constraint(equalToConstant: 36).isActive = true
@@ -188,41 +237,57 @@ public class SettingsRootView: NibLessView {
     return row
   }
 
-  /// 九宫格三行: 左标点列 (单列白底) + 主区四列。
+  /// 九宫格三行: 左符号列 (4 符号 + 发丝线, 与右列同宽) +
+  /// 主区四列。键帽大圆角无阴影, 字重走 QiziTheme 键面 token。
   private func makeNineGridRows() -> UIView {
-    // 左标点列
+    // 左符号列: 单列白底, 符号间发丝线 (与键盘现行左列一致)。
     let symbolColumn = UIStackView()
     symbolColumn.axis = .vertical
     symbolColumn.distribution = .fillEqually
     symbolColumn.backgroundColor = SettingsAppearance.cardBackgroundColor
     symbolColumn.layer.cornerRadius = 14
+    symbolColumn.layer.cornerCurve = .continuous
     symbolColumn.clipsToBounds = true
-    for symbol in ["，", "。", "？", "！"] {
+    for (index, symbol) in ["，", "。", "？", "！"].enumerated() {
       let label = UILabel()
       label.text = symbol
       label.font = .systemFont(ofSize: 15)
       label.textColor = SettingsAppearance.ink2
       label.textAlignment = .center
+      if index > 0 {
+        let hairline = UIView()
+        hairline.backgroundColor = SettingsAppearance.hairline
+        hairline.translatesAutoresizingMaskIntoConstraints = false
+        label.addSubview(hairline)
+        NSLayoutConstraint.activate([
+          hairline.topAnchor.constraint(equalTo: label.topAnchor),
+          hairline.leadingAnchor.constraint(equalTo: label.leadingAnchor, constant: 10),
+          hairline.trailingAnchor.constraint(equalTo: label.trailingAnchor, constant: -10),
+          hairline.heightAnchor.constraint(equalToConstant: 1),
+        ])
+      }
       symbolColumn.addArrangedSubview(label)
     }
-    symbolColumn.widthAnchor.constraint(equalToConstant: 46).isActive = true
 
     let mainRows = UIStackView()
     mainRows.axis = .vertical
     mainRows.spacing = 6
     mainRows.distribution = .fillEqually
-    let rows: [[(String, Bool)]] = [
-      [("@#", false), ("ABC", true), ("DEF", true), ("⌫", false)],
-      [("GHI", true), ("JKL", true), ("MNO", true), ("重输", false)],
-      [("PQRS", true), ("TUV", true), ("WXYZ", true), ("☺", false)],
+    let rows: [[PreviewKey]] = [
+      [.text("@#", isLetter: false), .text("ABC", isLetter: true),
+       .text("DEF", isLetter: true), .icon("delete.left")],
+      [.text("GHI", isLetter: true), .text("JKL", isLetter: true),
+       .text("MNO", isLetter: true), .text("重输", isLetter: false)],
+      [.text("PQRS", isLetter: true), .text("TUV", isLetter: true),
+       .text("WXYZ", isLetter: true), .icon("face.smiling")],
     ]
     for row in rows {
       let rowStack = UIStackView()
       rowStack.axis = .horizontal
       rowStack.spacing = 6
       rowStack.distribution = .fillEqually
-      for (text, isLetter) in row {
-        rowStack.addArrangedSubview(makePreviewKey(text: text, isLetter: isLetter))
+      for key in row {
+        rowStack.addArrangedSubview(makePreviewKey(key))
       }
       mainRows.addArrangedSubview(rowStack)
     }
@@ -231,54 +296,106 @@ public class SettingsRootView: NibLessView {
     container.axis = .horizontal
     container.spacing = 6
     container.heightAnchor.constraint(equalToConstant: 150).isActive = true
+    // 符号列与主区单列同宽 (主区 4 列 + 3 间隔)。
+    // 两视图已同在 container 层级里, 这时激活才合法
+    // (层级外激活跨视图约束会抛异常, 见偏好设置闪退)。
+    symbolColumn.widthAnchor.constraint(
+      equalTo: mainRows.widthAnchor, multiplier: 0.25, constant: -4.5).isActive = true
     return container
   }
 
-  /// 底行: 符号 / 123 / 空格 / 中英 / 发送 (黑底)。
+  /// 底行: 符号 / 123 / 空格 / 中英 / 发送 (黑底),
+  /// 符号键与左符号列同宽, 发送键与右列同宽。
   private func makeBottomRow() -> UIView {
     let row = UIStackView()
     row.axis = .horizontal
     row.spacing = 6
 
-    let symbol = makePreviewKey(text: "符号", isLetter: false)
-    symbol.widthAnchor.constraint(equalToConstant: 46).isActive = true
-    let number = makePreviewKey(text: "123", isLetter: false)
+    let symbol = makePreviewKey(.text("符号", isLetter: false))
+    let number = makePreviewKey(.text("123", isLetter: false))
     number.widthAnchor.constraint(equalToConstant: 52).isActive = true
-    let space = makePreviewKey(text: "空格", isLetter: false)
-    let language = makePreviewKey(text: "中/英", isLetter: false)
+    let space = makePreviewKey(.text("空格", isLetter: false))
+    // 中英: 「中」墨色「英」退后, 与键盘现行底行一致 (无斜杠)。
+    let language = makePreviewKey(.language)
     language.widthAnchor.constraint(equalToConstant: 52).isActive = true
-    let send = makePreviewKey(text: "发送", isLetter: false, isSend: true)
-    send.widthAnchor.constraint(equalToConstant: 62).isActive = true
+    let send = makePreviewKey(.send)
 
     for key in [symbol, number, space, language, send] {
       row.addArrangedSubview(key)
     }
+    // 符号/发送等宽, 且约为九宫格单列宽 (行宽五等分减间隔)。
+    // 跨视图约束在入栈之后再激活, 层级外激活会抛异常闪退。
+    symbol.widthAnchor.constraint(equalTo: send.widthAnchor).isActive = true
+    send.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.2, constant: -5).isActive = true
     row.heightAnchor.constraint(equalToConstant: 46).isActive = true
     return row
   }
 
-  private func makePreviewKey(text: String, isLetter: Bool, isSend: Bool = false) -> UIView {
+  private enum PreviewKey {
+    case text(String, isLetter: Bool)
+    case icon(String)
+    case language
+    case send
+  }
+
+  private func makePreviewKey(_ key: PreviewKey) -> UIView {
+    let container = UIView()
+    container.layer.cornerRadius = 14
+    container.layer.cornerCurve = .continuous
+    container.clipsToBounds = true
+
     let label = UILabel()
-    label.text = text
     label.textAlignment = .center
-    label.layer.cornerRadius = 14
-    label.clipsToBounds = true
-    if isSend {
-      label.font = .systemFont(ofSize: 16, weight: .medium)
-      label.backgroundColor = SettingsAppearance.ink
-      label.textColor = UIColor { trait in
-        QiziTheme.sendKeyText(dark: trait.userInterfaceStyle == .dark)
+    label.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(label)
+    NSLayoutConstraint.activate([
+      label.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+      label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+      label.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 2),
+      container.trailingAnchor.constraint(greaterThanOrEqualTo: label.trailingAnchor, constant: 2),
+    ])
+
+    switch key {
+    case .text(let text, let isLetter):
+      label.text = text
+      container.backgroundColor = SettingsAppearance.cardBackgroundColor
+      if isLetter {
+        label.font = .systemFont(ofSize: 16, weight: QiziTheme.keyLabelWeight)
+        label.textColor = SettingsAppearance.ink
+      } else {
+        label.font = .systemFont(ofSize: 14)
+        label.textColor = SettingsAppearance.ink2
       }
-    } else if isLetter {
-      label.font = .systemFont(ofSize: 17, weight: .medium)
-      label.backgroundColor = SettingsAppearance.cardBackgroundColor
-      label.textColor = SettingsAppearance.ink
-    } else {
-      label.font = .systemFont(ofSize: 15)
-      label.backgroundColor = SettingsAppearance.cardBackgroundColor
-      label.textColor = SettingsAppearance.ink2
+    case .icon(let name):
+      // 退格/表情是墨色线图标, 不是文字/彩色 emoji。
+      container.backgroundColor = SettingsAppearance.cardBackgroundColor
+      let imageView = UIImageView(image: UIImage(
+        systemName: name,
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)))
+      imageView.tintColor = SettingsAppearance.ink2
+      imageView.contentMode = .scaleAspectFit
+      imageView.translatesAutoresizingMaskIntoConstraints = false
+      container.addSubview(imageView)
+      NSLayoutConstraint.activate([
+        imageView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+        imageView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+      ])
+      label.isHidden = true
+    case .language:
+      container.backgroundColor = SettingsAppearance.cardBackgroundColor
+      label.font = .systemFont(ofSize: 14)
+      let text = NSMutableAttributedString(
+        string: "中", attributes: [.foregroundColor: SettingsAppearance.ink])
+      text.append(NSAttributedString(
+        string: "英", attributes: [.foregroundColor: SettingsAppearance.ink3]))
+      label.attributedText = text
+    case .send:
+      label.text = "发送"
+      label.font = .systemFont(ofSize: 15, weight: QiziTheme.emphasizedKeyLabelWeight)
+      container.backgroundColor = SettingsAppearance.ink
+      label.textColor = SettingsAppearance.onInkTextColor
     }
-    return label
+    return container
   }
 
   // MARK: - 卡片宫格

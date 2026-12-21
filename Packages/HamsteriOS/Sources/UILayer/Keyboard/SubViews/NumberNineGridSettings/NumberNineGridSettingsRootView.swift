@@ -21,7 +21,7 @@ class NumberNineGridSettingsRootView: NibLessView {
   }
 
   lazy var symbolsView: UIView = SymbolEditorView(
-    headerTitle: "自定义数字九宫格左侧划动符号栏",
+    explanation: "数字九宫格左侧符号列: 点 123 进入数字键盘时, 左边那列符号, 从上到下依次排列。",
     getSymbols: { [unowned self] in keyboardSettingsViewModel.symbolsOfGridOfNumericKeyboard },
     symbolsDidSet: { [unowned self] in
       keyboardSettingsViewModel.symbolsOfGridOfNumericKeyboard = $0

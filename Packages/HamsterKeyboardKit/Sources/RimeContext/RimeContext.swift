@@ -161,6 +161,10 @@ public class RimeContext {
   /// (见 KeyboardToolbarView.combine)。
   public var phraseCompletionInput: String = "" {
     didSet {
+      // 同值不发: syncContext 每键都赋值 (多数是 "" 或同一前缀),
+      // 旧实现每键都触发工具栏 updateCandidateBar 一整轮
+      // (约束切换/显隐/拼音行), 与 userInputKey 那轮重复。
+      guard oldValue != phraseCompletionInput else { return }
       phraseCompletionInputSubject.send(phraseCompletionInput)
     }
   }
@@ -351,7 +355,7 @@ public extension RimeContext {
     // 外部建议 (第 15 轮) 不跨 reset 残留: 切输入法/切中英/切方案、
     // 提交后清组字都走这里。注意 syncContext 的提交分支在 reset()
     // 之后才挂新联想 (见 showAssociationSuggestions), 顺序别反。
-    self.externalSuggestionsKind = .none
+    setExternalSuggestionsKindIfChanged(.none)
     self.isShowingPrefixCandidates = false
     self.prefixCandidateInput = ""
     self.prefixCandidateTail = ""
@@ -2060,7 +2064,9 @@ public extension RimeContext {
     // 映射, 点选/忘词/置顶都已按 index 走, 重排不串位。
     let prefix = (previousCommitText ?? "") + committedPrefixText()
     let reranked = applyContextRerank(candidates, prefix: prefix)
-    let pinned = applyPinnedCandidates(reranked, code: Rime.shared.getInputKeys(), moveHighlight: true)
+    // 输入码复用上面边栏快照刚读的 sidebarFullKeys (中间没动
+    // 引擎, 值相同), 每键少一次 getInputKeys。
+    let pinned = applyPinnedCandidates(reranked, code: sidebarFullKeys, moveHighlight: true)
     let withEmoji = appendingEmojiAssociation(to: pinned)
     self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: withEmoji))
     // 重排/置顶后显示首位可能不是引擎 #1: 把引擎高亮对齐到
@@ -2702,12 +2708,21 @@ public extension RimeContext {
 // MARK: - 外部建议 (第 15 轮: 联想词 + 英文纠错)
 
 public extension RimeContext {
+  /// kind 同值不重复赋值: @Published 同值也发, 旧实现
+  /// setEngineSuggestions 每键都发一次, 工具栏/CandidateBar
+  /// 的 sink 每键多跑一整轮显隐与约束切换 (build-112 不跟手)。
+  @MainActor
+  fileprivate func setExternalSuggestionsKindIfChanged(_ kind: ExternalSuggestionKind) {
+    guard externalSuggestionsKind != kind else { return }
+    externalSuggestionsKind = kind
+  }
+
   /// 引擎建议写入候选栏的唯一入口: 写建议的同时把 kind 置回 .none,
   /// 中文一打字联想/纠错就消失, 不会串台。
   @MainActor
   private func setEngineSuggestions(_ candidates: [CandidateSuggestion]) {
     self.suggestions = candidates
-    self.externalSuggestionsKind = .none
+    setExternalSuggestionsKindIfChanged(.none)
   }
 
   /// 把外部建议挂进候选栏 (联想词 / 英文纠错共用)。
@@ -2719,7 +2734,7 @@ public extension RimeContext {
       return
     }
     self.suggestions = items
-    self.externalSuggestionsKind = kind
+    setExternalSuggestionsKindIfChanged(kind)
   }
 
   /// 清掉外部建议: 只有当前显示的确实是外部建议时才动 suggestions
@@ -2730,7 +2745,7 @@ public extension RimeContext {
     if externalSuggestionsKind != .none {
       self.suggestions.removeAll(keepingCapacity: false)
     }
-    self.externalSuggestionsKind = .none
+    setExternalSuggestionsKindIfChanged(.none)
   }
 
   /// 刚提交了一段, 按它查联想挂进候选栏; 没有下一句就不挂

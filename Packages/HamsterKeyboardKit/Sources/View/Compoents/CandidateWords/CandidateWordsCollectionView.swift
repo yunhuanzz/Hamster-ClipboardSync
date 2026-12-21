@@ -38,6 +38,18 @@ public class CandidateWordsCollectionView: UICollectionView {
   /// 当前用户输入，用来判断滚动候选栏是否滚动到首个首选字
   var currentUserInputKey: String = ""
 
+  /// 工具栏候选显示开关的缓存: cellForItemAt/sizeForItemAt
+  /// 每键对全部候选逐个问, 不再每次都走 hamsterConfiguration
+  /// 配置链; 每轮 reload 前刷新一次 (配置中途重载也能跟上)。
+  private var cachedShowIndex: Bool?
+  private var cachedShowComment: Bool?
+
+  private func refreshCachedToolbarFlags() {
+    let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar
+    cachedShowIndex = toolbarConfig?.displayIndexOfCandidateWord
+    cachedShowComment = toolbarConfig?.displayCommentOfCandidateWord
+  }
+
   init(
     style: CandidateBarStyle,
     keyboardContext: KeyboardContext,
@@ -99,32 +111,55 @@ public class CandidateWordsCollectionView: UICollectionView {
 
   func setupStyle(_ style: CandidateBarStyle) {
     self.style = style
+    refreshCachedToolbarFlags()
     self.reloadData()
+  }
+
+  /// 待执行的合并 reload (latest-wins)。快速打字时主线程一旦
+  /// 跟不上, 旧实现把每键的 reloadData 都排队逐个执行, 候选
+  /// 逐帧重放过期状态 (不跟手 + 重叠乱码感); 合并后同一轮
+  /// runloop 内的多次候选变化只 reload 一次, 数据源读的也
+  /// 永远是最新 suggestions, 过期中间态直接跳过不渲染。
+  private var isReloadScheduled = false
+
+  private func scheduleReload() {
+    guard !isReloadScheduled else { return }
+    isReloadScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.isReloadScheduled = false
+      self.applyReload()
+    }
+  }
+
+  private func applyReload() {
+    refreshCachedToolbarFlags()
+    let suggestions = rimeContext.suggestions
+    reloadData()
+    if currentUserInputKey != rimeContext.userInputKey {
+      currentUserInputKey = rimeContext.userInputKey
+      if !suggestions.isEmpty {
+        if candidatesViewState.isCollapse() {
+          scrollToItem(at: IndexPath(item: 0, section: 0), at: .right, animated: false)
+        } else {
+          scrollToItem(at: IndexPath(item: 0, section: 0), at: .top, animated: false)
+        }
+        return
+      }
+    }
+
+    if suggestions.isEmpty, candidatesViewState != .collapse {
+      candidatesViewState = .collapse
+      keyboardContext.candidatesViewState = .collapse
+      changeLayout(.collapse)
+    }
   }
 
   func combine() {
     self.rimeContext.$suggestions
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] suggestions in
-        guard let self = self else { return }
-        self.reloadData()
-        if self.currentUserInputKey != self.rimeContext.userInputKey {
-          self.currentUserInputKey = self.rimeContext.userInputKey
-          if !suggestions.isEmpty {
-            if self.candidatesViewState.isCollapse() {
-              self.scrollToItem(at: IndexPath(item: 0, section: 0), at: .right, animated: false)
-            } else {
-              self.scrollToItem(at: IndexPath(item: 0, section: 0), at: .top, animated: false)
-            }
-            return
-          }
-        }
-
-        if suggestions.isEmpty, self.candidatesViewState != .collapse {
-          self.candidatesViewState = .collapse
-          self.keyboardContext.candidatesViewState = .collapse
-          changeLayout(.collapse)
-        }
+      .sink { [weak self] _ in
+        self?.scheduleReload()
       }
       .store(in: &subscriptions)
 
@@ -164,13 +199,10 @@ extension CandidateWordsCollectionView: UICollectionViewDataSource {
   }
 
   public func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-    let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar
-    let showIndex = toolbarConfig?.displayIndexOfCandidateWord
-    let showComment = toolbarConfig?.displayCommentOfCandidateWord
     let cell = collectionView.dequeueReusableCell(withReuseIdentifier: CandidateWordCell.identifier, for: indexPath)
     if let cell = cell as? CandidateWordCell, indexPath.item < rimeContext.suggestions.count {
       let candidate = rimeContext.suggestions[indexPath.item]
-      cell.updateWithCandidateSuggestion(candidate, style: style, showIndex: showIndex, showComment: showComment)
+      cell.updateWithCandidateSuggestion(candidate, style: style, showIndex: cachedShowIndex, showComment: cachedShowComment)
     }
     return cell
   }
@@ -244,9 +276,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
 
     guard indexPath.item < rimeContext.suggestions.count else { return .zero }
     let candidate = rimeContext.suggestions[indexPath.item]
-    let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar
-    let showComment = toolbarConfig?.displayCommentOfCandidateWord ?? false
-    let showIndex = toolbarConfig?.displayIndexOfCandidateWord ?? false
+    let showComment = cachedShowComment ?? false
 
     // 为 cell 内容增加左右间距, 对应 cell 的 leading, trailing 的约束
     let intrinsicHorizontalMargin: CGFloat = 14
@@ -254,18 +284,21 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
     // 60 为下拉状态按钮宽度, 220 是 横屏时需要减去全面屏两侧的宽度(注意：这里忽略的非全面屏)
     let maxWidth: CGFloat = UIScreen.main.bounds.width - ((self.window?.screen.interfaceOrientation == .portrait) ? 60 : 220)
 
-    let attributeString = candidate.attributeString(showIndex: showIndex, showComment: showComment, style: style)
-
     // 60 是下拉箭头按键的宽度，垂直滑动的 label 在超出宽度时，文字折叠
     let targetWidth: CGFloat = maxWidth - (isVerticalLayout ? 60 : 0)
 
-    var titleLabelSize = UILabel.estimatedAttributeSize(attributeString, targetSize: CGSize(width: targetWidth, height: 0))
+    // 测宽走缓存 (attributeString 内部已无视 showIndex, 序号
+    // 不显示; 单字最小宽的判定与旧 attributeString.string
+    // 长度等价: 标题单字且没挂注释)。
+    var labelWidth = CandidateWidthCache.labelWidth(
+      candidate: candidate, style: style, showComment: showComment, targetWidth: targetWidth)
 
-    if attributeString.string.count == 1, let minWidth = UILabel.fontSizeAndMinWidthMapping[style.candidateTextFont.pointSize] {
-      titleLabelSize.width = minWidth
+    if candidate.title.count == 1, !(showComment && candidate.subtitle != nil),
+       let minWidth = UILabel.fontSizeAndMinWidthMapping[style.candidateTextFont.pointSize] {
+      labelWidth = minWidth
     }
 
-    let width = titleLabelSize.width + intrinsicHorizontalMargin
+    let width = labelWidth + intrinsicHorizontalMargin
     return CGSize(
       // 垂直布局下，cell 宽度不能大于屏幕宽度
       width: isVerticalLayout ? min(width, maxWidth) : width,

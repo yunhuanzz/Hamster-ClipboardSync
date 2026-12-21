@@ -28,14 +28,26 @@ struct QiziToolTile {
   var isOn: Bool?
 }
 
+/// 菜单内档位调节 (键盘高度/候选字号/震动反馈): 点格子不
+/// 再循环切换, 而是在同一张玻璃卡里打开档位条, 具名档位
+/// 直接点选/横拖, 每一档即时生效 (回调 onAdjustmentChange)。
+struct QiziToolAdjustment {
+  let title: String
+  let stops: [String]
+  var selectedIndex: Int
+}
+
 class KeyboardToolbarMenuPanelView: NibLessView {
   /// 点格子回调 (格子 id)。关不关菜单由调用方决定
   /// (动作格关, 开关/档位格不关)。
   var onSelect: ((String) -> Void)?
   var onClose: (() -> Void)?
+  /// 档位变化回调 (新档位下标), 调用方即时应用 + 持久化。
+  var onAdjustmentChange: ((Int) -> Void)?
 
   private var tiles: [QiziToolTile] = []
   private var tileButtons: [MenuTileButton] = []
+  private var adjustment: QiziToolAdjustment?
 
   private let cardView = UIView()
 
@@ -66,6 +78,48 @@ class KeyboardToolbarMenuPanelView: NibLessView {
     return stack
   }()
 
+  /// 档位调节层: 当前档位大字 + 具名档位条, 与网格同区切换。
+  private lazy var adjustmentValueLabel: UILabel = {
+    let label = UILabel()
+    label.font = .systemFont(ofSize: 22, weight: .semibold)
+    label.textColor = QiziIcons.ink
+    label.textAlignment = .center
+    label.translatesAutoresizingMaskIntoConstraints = false
+    return label
+  }()
+
+  private lazy var stopSlider: QiziStopSlider = {
+    let slider = QiziStopSlider()
+    slider.translatesAutoresizingMaskIntoConstraints = false
+    slider.onChange = { [weak self] index in
+      guard let self, var adjustment = self.adjustment,
+            adjustment.selectedIndex != index else { return }
+      adjustment.selectedIndex = index
+      self.adjustment = adjustment
+      self.adjustmentValueLabel.text = adjustment.stops[index]
+      self.onAdjustmentChange?(index)
+    }
+    return slider
+  }()
+
+  private lazy var adjustmentView: UIView = {
+    let view = UIView()
+    view.isHidden = true
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(adjustmentValueLabel)
+    view.addSubview(stopSlider)
+    NSLayoutConstraint.activate([
+      adjustmentValueLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      adjustmentValueLabel.bottomAnchor.constraint(
+        equalTo: stopSlider.topAnchor, constant: -18),
+      stopSlider.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stopSlider.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stopSlider.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 16),
+      stopSlider.heightAnchor.constraint(equalToConstant: 46),
+    ])
+    return view
+  }()
+
   /// 每行格子数 (10 格 = 5×2, 一屏全显, 不分页)。
   private static let columns = 5
 
@@ -90,6 +144,7 @@ class KeyboardToolbarMenuPanelView: NibLessView {
     cardView.addSubview(collapseButton)
     cardView.addSubview(titleLabel)
     cardView.addSubview(gridStack)
+    cardView.addSubview(adjustmentView)
   }
 
   override func activateViewConstraints() {
@@ -111,6 +166,13 @@ class KeyboardToolbarMenuPanelView: NibLessView {
       gridStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
       gridStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
       gridStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -12),
+
+      adjustmentView.topAnchor.constraint(equalTo: gridStack.topAnchor),
+      adjustmentView.leadingAnchor.constraint(
+        equalTo: cardView.leadingAnchor, constant: 20),
+      adjustmentView.trailingAnchor.constraint(
+        equalTo: cardView.trailingAnchor, constant: -20),
+      adjustmentView.bottomAnchor.constraint(equalTo: gridStack.bottomAnchor),
     ])
   }
 
@@ -174,8 +236,194 @@ class KeyboardToolbarMenuPanelView: NibLessView {
     onSelect?(sender.tileID)
   }
 
+  /// 打开档位调节层: 标题换成调节项, 左上按钮变返回,
+  /// 网格左移淡出、档位条右入 (减弱动态时只淡入淡出)。
+  func showAdjustment(_ adjustment: QiziToolAdjustment) {
+    self.adjustment = adjustment
+    titleLabel.text = adjustment.title
+    collapseButton.setImage(
+      QiziIcons.image(QiziIcons.back, size: 18), for: .normal)
+    adjustmentValueLabel.text = adjustment.stops[adjustment.selectedIndex]
+    stopSlider.configure(
+      stops: adjustment.stops, selectedIndex: adjustment.selectedIndex)
+    adjustmentView.isHidden = false
+    if QiziMotion.reduceMotion {
+      adjustmentView.alpha = 0
+      UIView.animate(withDuration: QiziMotion.closeDuration) {
+        self.adjustmentView.alpha = 1
+        self.gridStack.alpha = 0
+      } completion: { _ in self.gridStack.isHidden = true }
+    } else {
+      adjustmentView.alpha = 0
+      adjustmentView.transform = CGAffineTransform(translationX: 24, y: 0)
+      UIView.animate(
+        withDuration: 0.22, delay: 0,
+        usingSpringWithDamping: 0.9, initialSpringVelocity: 0.4,
+        options: [.allowUserInteraction, .beginFromCurrentState]
+      ) {
+        self.adjustmentView.alpha = 1
+        self.adjustmentView.transform = .identity
+        self.gridStack.alpha = 0
+        self.gridStack.transform = CGAffineTransform(translationX: -24, y: 0)
+      } completion: { _ in
+        self.gridStack.isHidden = true
+        self.gridStack.transform = .identity
+      }
+    }
+  }
+
+  /// 返回格子网格 (档位已即时生效, 格子副标题由调用方刷新)。
+  func hideAdjustment() {
+    adjustment = nil
+    titleLabel.text = "工具"
+    collapseButton.setImage(
+      QiziIcons.image(QiziIcons.collapseUp, size: 18), for: .normal)
+    gridStack.isHidden = false
+    if QiziMotion.reduceMotion {
+      gridStack.alpha = 0
+      UIView.animate(withDuration: QiziMotion.closeDuration) {
+        self.gridStack.alpha = 1
+        self.adjustmentView.alpha = 0
+      } completion: { _ in self.adjustmentView.isHidden = true }
+    } else {
+      gridStack.alpha = 0
+      gridStack.transform = CGAffineTransform(translationX: -24, y: 0)
+      UIView.animate(
+        withDuration: 0.22, delay: 0,
+        usingSpringWithDamping: 0.9, initialSpringVelocity: 0.4,
+        options: [.allowUserInteraction, .beginFromCurrentState]
+      ) {
+        self.gridStack.alpha = 1
+        self.gridStack.transform = .identity
+        self.adjustmentView.alpha = 0
+        self.adjustmentView.transform = CGAffineTransform(translationX: 24, y: 0)
+      } completion: { _ in
+        self.adjustmentView.isHidden = true
+        self.adjustmentView.transform = .identity
+        self.adjustmentView.alpha = 1
+      }
+    }
+  }
+
   @objc private func closeTapped() {
-    onClose?()
+    // 调节层里左上是返回网格, 不是关菜单。
+    if adjustment != nil {
+      hideAdjustment()
+    } else {
+      onClose?()
+    }
+  }
+}
+
+/// 具名档位条: 一条胶囊轨道等分档位, 选中档墨色实心 pill
+/// + 画布色字, 其余次墨字; 点选与横拖都按 x 落到最近档,
+/// 跨档即回调 (拖动中实时生效, 不等松手)。档位名直接写在
+/// 轨道里, 不用记数字 (与偏好设置页同名同序)。
+private class QiziStopSlider: UIControl {
+  var onChange: ((Int) -> Void)?
+
+  private var stops: [String] = []
+  private var selectedIndex = 0
+  private let pillView = UIView()
+  private var labels: [UILabel] = []
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = QiziIcons.capsuleBackground
+    layer.cornerCurve = .continuous
+    pillView.backgroundColor = QiziIcons.ink
+    pillView.layer.cornerCurve = .continuous
+    pillView.isUserInteractionEnabled = false
+    addSubview(pillView)
+    accessibilityTraits = .adjustable
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  func configure(stops: [String], selectedIndex: Int) {
+    self.stops = stops
+    self.selectedIndex = min(max(0, selectedIndex), max(0, stops.count - 1))
+    labels.forEach { $0.removeFromSuperview() }
+    labels = stops.map { stop in
+      let label = UILabel()
+      label.text = stop
+      label.font = .systemFont(ofSize: 14, weight: .medium)
+      label.textAlignment = .center
+      label.isUserInteractionEnabled = false
+      addSubview(label)
+      return label
+    }
+    setNeedsLayout()
+    updateAccessibility()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    layer.cornerRadius = bounds.height / 2
+    guard !stops.isEmpty else { return }
+    let segmentWidth = bounds.width / CGFloat(stops.count)
+    // pill 内缩 3pt, 圆角同心 (轨道半径 - 内缩)。
+    pillView.frame = CGRect(
+      x: CGFloat(selectedIndex) * segmentWidth + 3, y: 3,
+      width: segmentWidth - 6, height: bounds.height - 6)
+    pillView.layer.cornerRadius = pillView.bounds.height / 2
+    for (index, label) in labels.enumerated() {
+      label.frame = CGRect(
+        x: CGFloat(index) * segmentWidth, y: 0,
+        width: segmentWidth, height: bounds.height)
+      label.textColor = index == selectedIndex
+        ? QiziIcons.canvas : QiziIcons.ink2
+    }
+  }
+
+  private func select(atX x: CGFloat) {
+    guard !stops.isEmpty, bounds.width > 0 else { return }
+    let index = min(stops.count - 1, max(
+      0, Int(x / bounds.width * CGFloat(stops.count))))
+    guard index != selectedIndex else { return }
+    selectedIndex = index
+    if QiziMotion.reduceMotion {
+      setNeedsLayout()
+      layoutIfNeeded()
+    } else {
+      UIView.animate(
+        withDuration: 0.2, delay: 0,
+        usingSpringWithDamping: 0.85, initialSpringVelocity: 0.4,
+        options: [.allowUserInteraction, .beginFromCurrentState]
+      ) {
+        self.setNeedsLayout()
+        self.layoutIfNeeded()
+      }
+    }
+    updateAccessibility()
+    onChange?(index)
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    super.touchesBegan(touches, with: event)
+    if let touch = touches.first { select(atX: touch.location(in: self).x) }
+  }
+
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    super.touchesMoved(touches, with: event)
+    if let touch = touches.first { select(atX: touch.location(in: self).x) }
+  }
+
+  override func accessibilityIncrement() {
+    select(atX: bounds.width * (CGFloat(selectedIndex + 1) + 0.5)
+      / CGFloat(max(1, stops.count)))
+  }
+
+  override func accessibilityDecrement() {
+    select(atX: bounds.width * (CGFloat(selectedIndex - 1) + 0.5)
+      / CGFloat(max(1, stops.count)))
+  }
+
+  private func updateAccessibility() {
+    accessibilityValue = stops.indices.contains(selectedIndex)
+      ? stops[selectedIndex] : nil
   }
 }
 

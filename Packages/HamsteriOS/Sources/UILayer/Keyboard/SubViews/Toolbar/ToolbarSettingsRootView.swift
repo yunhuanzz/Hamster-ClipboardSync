@@ -128,9 +128,11 @@ extension ToolbarSettingsRootView: UITableViewDataSource {
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
     switch indexPath.section {
     case 0:
-      let setting = keyboardSettingsViewModel.toolbarMenuSettings[0].items[indexPath.row]
-      return tableView.dequeueSettingCell(for: setting, at: indexPath)
+      guard let items = keyboardSettingsViewModel.toolbarMenuSettings.first?.items,
+            items.indices.contains(indexPath.row) else { return UITableViewCell() }
+      return tableView.dequeueSettingCell(for: items[indexPath.row], at: indexPath)
     case 1:
+      guard onBarTools.indices.contains(indexPath.row) else { return UITableViewCell() }
       let tool = onBarTools[indexPath.row]
       let cell = tableView.dequeueReusableCell(withIdentifier: Self.toolCellIdentifier, for: indexPath)
       cell.applyQiziSettingsCellStyle()
@@ -150,6 +152,7 @@ extension ToolbarSettingsRootView: UITableViewDataSource {
       cell.selectionStyle = .none
       return cell
     case 2:
+      guard poolTools.indices.contains(indexPath.row) else { return UITableViewCell() }
       let tool = poolTools[indexPath.row]
       let cell = tableView.dequeueReusableCell(withIdentifier: Self.toolCellIdentifier, for: indexPath)
       cell.applyQiziSettingsCellStyle()
@@ -238,16 +241,20 @@ extension ToolbarSettingsRootView: UITableViewDelegate {
     tableView.deselectRow(at: indexPath, animated: true)
     switch indexPath.section {
     case 1:
-      toggleSide(onBarTools[indexPath.row].id)
+      if onBarTools.indices.contains(indexPath.row) {
+        toggleSide(onBarTools[indexPath.row].id)
+      }
     case 2:
-      addTool(poolTools[indexPath.row].id)
+      if poolTools.indices.contains(indexPath.row) {
+        addTool(poolTools[indexPath.row].id)
+      }
     default:
       break
     }
   }
 
   func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-    guard indexPath.section == 1 else { return nil }
+    guard indexPath.section == 1, onBarTools.indices.contains(indexPath.row) else { return nil }
     let tool = onBarTools[indexPath.row]
     let removeAction = UIContextualAction(style: .destructive, title: "移除") { [weak self] _, _, completion in
       self?.removeTool(tool.id)

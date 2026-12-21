@@ -14,6 +14,22 @@ class ChineseStanderSystemKeyboardSettingsView: NibLessView {
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
   private var subscriptions = Set<AnyCancellable>()
 
+  /// 缓存的行数据: 每个 dataSource 回调现算整页模型既慢,
+  /// 又可能与表内行数不一致导致下标越界; 只在刷新信号时重取。
+  private var cachedSections: [SettingSectionModel] = []
+
+  private func reloadSections() {
+    cachedSections = keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems
+    tableView.reloadData()
+  }
+
+  private func item(at indexPath: IndexPath) -> SettingItemModel? {
+    guard cachedSections.indices.contains(indexPath.section) else { return nil }
+    let items = cachedSections[indexPath.section].items
+    guard items.indices.contains(indexPath.row) else { return nil }
+    return items[indexPath.row]
+  }
+
   lazy var segmentedControl: QiziSegmentedControl = {
     let tags = ["设置", "划动设置"]
     let segmentedControl = QiziSegmentedControl(titles: tags)
@@ -105,7 +121,7 @@ class ChineseStanderSystemKeyboardSettingsView: NibLessView {
     keyboardSettingsViewModel.reloadSettingsListPublished
       .receive(on: DispatchQueue.main)
       .sink { [unowned self] _ in
-        tableView.reloadData()
+        reloadSections()
       }
       .store(in: &subscriptions)
   }
@@ -114,6 +130,7 @@ class ChineseStanderSystemKeyboardSettingsView: NibLessView {
     super.didMoveToWindow()
 
     if let _ = window {
+      reloadSections()
       keyboardSettingsViewModel.chineseLayoutSegmentChangeAction(segmentedControl)
     }
   }
@@ -121,25 +138,28 @@ class ChineseStanderSystemKeyboardSettingsView: NibLessView {
 
 extension ChineseStanderSystemKeyboardSettingsView: UITableViewDataSource {
   func numberOfSections(in tableView: UITableView) -> Int {
-    return keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems.count
+    return cachedSections.count
   }
 
   func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-    return keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems[section].items.count
+    guard cachedSections.indices.contains(section) else { return 0 }
+    return cachedSections[section].items.count
   }
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-    let setting = keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems[indexPath.section].items[indexPath.row]
+    guard let setting = item(at: indexPath) else { return UITableViewCell() }
     return tableView.dequeueSettingCell(for: setting, at: indexPath)
   }
 
   func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-    let title = keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems[section].title
+    guard cachedSections.indices.contains(section) else { return nil }
+    let title = cachedSections[section].title
     return title.isEmpty ? nil : SettingsAppearance.headerView(title: title)
   }
 
   func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-    guard let footer = keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems[section].footer else {
+    guard cachedSections.indices.contains(section),
+          let footer = cachedSections[section].footer else {
       return nil
     }
     return SettingsAppearance.footerView(text: footer)
@@ -148,8 +168,7 @@ extension ChineseStanderSystemKeyboardSettingsView: UITableViewDataSource {
 
 extension ChineseStanderSystemKeyboardSettingsView: UITableViewDelegate {
   func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-    let setting = keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems[indexPath.section].items[indexPath.row]
-    setting.navigationAction?()
+    item(at: indexPath)?.navigationAction?()
     tableView.deselectRow(at: indexPath, animated: false)
   }
 }

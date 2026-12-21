@@ -13,8 +13,7 @@
 //  符号 / 旗帜。表情与人物由 EmojiCategory.smileys 按
 //  🫶(手势起) / 👶(人物起) 切三段中的两段合并手势进人物。
 //  点按插入 emoji 文本; ⌫ 删一个字符; 返回钮回到键盘。
-//  底色取 appearance.backgroundStyle.backgroundColor (与键盘本体
-//  同一块系统底色, 不写死色值, 深色模式同样一致)。
+//  底色透明, 与键盘根同一块玻璃底 (自定义配色方案除外)。
 //  九宫格右列第三行的 😊 键经 .keyboardType(.emojis) 切到本面板;
 //  .emojis 不是主键盘 (不进 primaryKeyboardStack), 返回钮用
 //  returnKeyboardType() 回到九宫格。
@@ -108,6 +107,23 @@ class EmojisKeyboard: NibLessView {
   private var isProgrammaticScroll = false
   /// 分类栏横滑当前命中的下标 (震动去重)。
   private var scrubIndex: Int?
+  /// 选中气泡的连续位置 (分数下标, build-112 反馈 6):
+  /// 横滑分类栏时跟手指 x、横滑网格时跟 contentOffset
+  /// 插值, 不再等滚动结束/跨类才跳一格; 旧版每跨一类
+  /// 0.3s spring pop 缩放, 快拖时气泡明显滞后于手指。
+  private var bubbleFractionalIndex: CGFloat = 1
+  private var lastCategoryStackFrame: CGRect = .zero
+
+  /// 选中气泡: 墨色实心圆, 在分类图标下层连续移动;
+  /// 按钮本身不再画选中底色。
+  private lazy var selectionBubble: UIView = {
+    let view = UIView()
+    view.backgroundColor = QiziIcons.ink
+    view.layer.cornerRadius = 17
+    view.layer.cornerCurve = .continuous
+    view.isUserInteractionEnabled = false
+    return view
+  }()
 
   /// 网格几何: 10 列, 格宽随面板宽; 4 行填满网格高。
   private static let columns = 10
@@ -137,18 +153,6 @@ class EmojisKeyboard: NibLessView {
     view.delegate = self
     view.register(EmojiGridCell.self, forCellWithReuseIdentifier: EmojiGridCell.reuseIdentifier)
     return view
-  }()
-
-  /// 空分类提示 (最近使用为空时居中显示在网格区)。
-  private lazy var hintLabel: UILabel = {
-    let label = UILabel()
-    label.font = .systemFont(ofSize: 14)
-    label.textColor = QiziIcons.ink3
-    label.textAlignment = .center
-    label.numberOfLines = 0
-    label.isHidden = true
-    label.translatesAutoresizingMaskIntoConstraints = false
-    return label
   }()
 
   /// 返回圆钮: 键帽底圆 + 墨色细线箭头 (与工具栏圆钮同款)。
@@ -215,8 +219,9 @@ class EmojisKeyboard: NibLessView {
   override func constructViewHierarchy() {
     addSubview(titleLabel)
     addSubview(collectionView)
-    addSubview(hintLabel)
     addSubview(backButton)
+    // 气泡在分类栏下层 (图标画在气泡上)。
+    addSubview(selectionBubble)
     addSubview(categoryStack)
     addSubview(deleteButton)
 
@@ -250,11 +255,6 @@ class EmojisKeyboard: NibLessView {
       collectionView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
       collectionView.bottomAnchor.constraint(equalTo: categoryStack.topAnchor, constant: -2),
 
-      hintLabel.centerXAnchor.constraint(equalTo: collectionView.centerXAnchor),
-      hintLabel.centerYAnchor.constraint(equalTo: collectionView.centerYAnchor),
-      hintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: collectionView.leadingAnchor, constant: 32),
-      hintLabel.trailingAnchor.constraint(lessThanOrEqualTo: collectionView.trailingAnchor, constant: -32),
-
       backButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
       backButton.centerYAnchor.constraint(equalTo: categoryStack.centerYAnchor),
       backButton.widthAnchor.constraint(equalToConstant: 34),
@@ -282,10 +282,48 @@ class EmojisKeyboard: NibLessView {
     if heightConstraint?.constant != emojiPanelHeight {
       heightConstraint?.constant = emojiPanelHeight
     }
+    if categoryStack.frame != lastCategoryStackFrame {
+      lastCategoryStackFrame = categoryStack.frame
+      positionBubble(animated: false)
+    }
+  }
+
+  /// 按分数下标摆气泡: 中心 = 分类栏内 (下标+0.5) 等分点。
+  private func positionBubble(animated: Bool) {
+    guard categoryStack.bounds.width > 0 else { return }
+    let count = CGFloat(EmojiPanelCategory.allCases.count)
+    let segmentWidth = categoryStack.bounds.width / count
+    let center = CGPoint(
+      x: categoryStack.frame.minX
+        + (bubbleFractionalIndex + 0.5) * segmentWidth,
+      y: categoryStack.frame.midY)
+    // 直径不超过等分段宽, 免得压住相邻图标 (窄屏段宽 <34)。
+    let diameter = min(34, segmentWidth)
+    selectionBubble.layer.cornerRadius = diameter / 2
+    let frame = CGRect(
+      x: center.x - diameter / 2, y: center.y - diameter / 2,
+      width: diameter, height: diameter)
+    if animated, !QiziMotion.reduceMotion {
+      UIView.animate(
+        withDuration: 0.22, delay: 0,
+        usingSpringWithDamping: 0.9, initialSpringVelocity: 0.4,
+        options: [.allowUserInteraction, .beginFromCurrentState]
+      ) {
+        self.selectionBubble.frame = frame
+      }
+    } else {
+      selectionBubble.frame = frame
+    }
   }
 
   override func setupAppearance() {
-    backgroundColor = appearance.backgroundStyle.backgroundColor
+    // 与键盘根同一块玻璃底: 默认画布时透明, 露出根视图的
+    // 半透明纱 + 系统材质, 面板底边不与系统底区留色差缝;
+    // 自定义配色方案才用方案的不透明底色。
+    let dark = keyboardContext.hasDarkColorScheme
+    let canvas = appearance.backgroundStyle.backgroundColor
+    backgroundColor = QiziTheme.isDefaultCanvas(canvas, dark: dark)
+      ? .clear : canvas
   }
 
   override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -297,7 +335,7 @@ class EmojisKeyboard: NibLessView {
 
   // MARK: - 分类切换
 
-  private func updateCategorySelection() {
+  private func updateCategorySelection(moveBubble: Bool = true) {
     // 标题切换: 旧标题先退、新标题淡入微移 (beui content swap,
     // transitions.dev text swap 150ms); 减弱动态时直接换。
     if titleLabel.text != selectedCategory.title, !QiziMotion.reduceMotion {
@@ -310,41 +348,32 @@ class EmojisKeyboard: NibLessView {
     }
     for (index, button) in categoryButtons.enumerated() {
       let selected = EmojiPanelCategory.allCases[index] == selectedCategory
-      // 选中: 墨色实心圆 + 画布色图标 (原生底栏同款反色圆);
-      // 未选: 透明 + 次墨色细线。
-      let wasSelected = button.backgroundColor == QiziIcons.ink
-      button.backgroundColor = selected ? QiziIcons.ink : .clear
+      // 选中底色由连续移动的气泡画, 按钮只换图标色:
+      // 选中画布色 (压在墨色气泡上), 未选次墨细线。
+      button.backgroundColor = .clear
       button.tintColor = selected ? QiziIcons.canvas : QiziIcons.ink3
       button.layer.cornerRadius = 17
       button.layer.cornerCurve = .continuous
-      // 新选中圆 pop 一下 (transitions.dev: 回弹只给入场);
-      // 横滑快切时每跨一类都有, 与 selection 震动同步。
-      if selected, !wasSelected, !QiziMotion.reduceMotion {
-        button.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
-        UIView.animate(
-          withDuration: 0.3, delay: 0,
-          usingSpringWithDamping: 0.55, initialSpringVelocity: 0.6,
-          options: [.allowUserInteraction]
-        ) {
-          button.transform = .identity
-        }
-      }
     }
-    let frequentEmpty = selectedCategory == .frequent
-      && (categoryEmojis.first?.isEmpty ?? true)
-    hintLabel.isHidden = !frequentEmpty
-    if frequentEmpty {
-      hintLabel.text = "还没有用过的表情\n点过的表情会出现在这里"
+    // 最近使用为空不显示提示文字 (build-112 反馈), 空段
+    // 本身即状态, 标题已说明当前分类。
+    if moveBubble,
+       let index = EmojiPanelCategory.allCases.firstIndex(of: selectedCategory) {
+      bubbleFractionalIndex = CGFloat(index)
+      positionBubble(animated: true)
     }
   }
 
   /// 选中分类并把网格滚到该段开头。
-  private func selectCategory(_ category: EmojiPanelCategory, animated: Bool = true) {
+  private func selectCategory(
+    _ category: EmojiPanelCategory, animated: Bool = true,
+    moveBubble: Bool = true
+  ) {
     if category == .frequent {
       refreshFrequent()
     }
     selectedCategory = category
-    updateCategorySelection()
+    updateCategorySelection(moveBubble: moveBubble)
     scrollToCategory(category, animated: animated)
   }
 
@@ -394,23 +423,35 @@ class EmojisKeyboard: NibLessView {
     selectCategory(EmojiPanelCategory.allCases[sender.tag])
   }
 
-  /// 分类栏横滑: 手指 x 映射到分类下标, 跨类即切换 + 震动。
+  /// 分类栏横滑: 气泡连续跟手指 x (分数下标插值, 不等
+  /// 跨类/滚动结束); 最近类切换 + 震动, 网格直接落位
+  /// 不播滚动动画 (快拖时逐类动画会排队滞后); 松手气泡
+  /// 吸附到选中类中心。
   @objc private func categoryScrubbed(_ gesture: UIPanGestureRecognizer) {
     let count = categoryButtons.count
     guard count > 0, categoryStack.bounds.width > 0 else { return }
     switch gesture.state {
     case .began, .changed:
       let x = gesture.location(in: categoryStack).x
-      let index = min(count - 1, max(0, Int(x / categoryStack.bounds.width * CGFloat(count))))
+      let fractional = min(
+        CGFloat(count - 1),
+        max(0, x / categoryStack.bounds.width * CGFloat(count) - 0.5))
+      bubbleFractionalIndex = fractional
+      positionBubble(animated: false)
+      let index = min(count - 1, max(0, Int(fractional.rounded())))
       guard index != scrubIndex else { return }
       scrubIndex = index
       let category = EmojiPanelCategory.allCases[index]
       if category != selectedCategory {
         UISelectionFeedbackGenerator().selectionChanged()
-        selectCategory(category)
+        selectCategory(category, animated: false, moveBubble: false)
       }
     case .ended, .cancelled, .failed:
       scrubIndex = nil
+      if let index = EmojiPanelCategory.allCases.firstIndex(of: selectedCategory) {
+        bubbleFractionalIndex = CGFloat(index)
+        positionBubble(animated: true)
+      }
     default:
       break
     }
@@ -477,14 +518,42 @@ extension EmojisKeyboard: UICollectionViewDataSource, UICollectionViewDelegateFl
     for index in categoryEmojis.indices {
       if sectionOffsetX(index) <= x { section = index }
     }
+    // 气泡按滚动偏移在相邻分类间连续插值 (直接跟
+    // contentOffset, 不等滚动停稳): 段起点取可达偏移
+    // (末段滚不到左缘时以最大偏移为终点)。
+    let maxX = max(0, collectionView.contentSize.width - collectionView.bounds.width)
+    let offset = min(max(0, scrollView.contentOffset.x), maxX)
+    let starts = categoryEmojis.indices.map {
+      min(sectionOffsetX($0), maxX)
+    }
+    var fractional = CGFloat(starts.count - 1)
+    for index in starts.indices {
+      let start = starts[index]
+      let end = index + 1 < starts.count ? starts[index + 1] : maxX
+      if offset <= end || index == starts.count - 1 {
+        fractional = end > start
+          ? CGFloat(index) + (offset - start) / (end - start)
+          : CGFloat(index)
+        break
+      }
+    }
+    bubbleFractionalIndex = min(
+      CGFloat(starts.count - 1), max(0, fractional))
+    positionBubble(animated: false)
     let category = EmojiPanelCategory.allCases[section]
     if category != selectedCategory {
       selectedCategory = category
-      updateCategorySelection()
+      updateCategorySelection(moveBubble: false)
     }
   }
 
   func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+    isProgrammaticScroll = false
+  }
+
+  /// 用户抓住网格打断程序滚动动画: 立刻交还给手指,
+  /// 气泡从这一刻起跟 contentOffset 插值。
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
     isProgrammaticScroll = false
   }
 }

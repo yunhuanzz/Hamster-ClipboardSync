@@ -361,6 +361,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       keyboardFeedbackSettings.hapticConfiguration = fresh.hapticConfiguration
       keyboardFeedbackSettings.audioConfiguration = fresh.audioConfiguration
     }
+    // 键盘出现时预热按键震动 generator, 第一键就不迟到
+    // (之后每键 trigger 都会再 prepare 下一键)。
+    keyboardFeedbackSettings.hapticConfiguration.tap.prepare()
   }
 
   /**

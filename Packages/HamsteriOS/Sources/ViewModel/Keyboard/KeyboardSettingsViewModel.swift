@@ -612,7 +612,9 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     }
     set {
       if let index = HamsterAppDependencyContainer.shared.configuration.swipe?.keyboardSwipe?.firstIndex(where: { $0.keyboardType?.isChinesePrimaryKeyboard ?? false }) {
-        HamsterAppDependencyContainer.shared.configuration.swipe?.keyboardSwipe![index] = .init(keyboardType: .chinese(.lowercased), keys: newValue)
+        // 不强解包: index 来自 firstIndex, 但配置可能在别处被换掉,
+        // 可选链下标赋值在数组不存在时静默跳过而不是闪退。
+        HamsterAppDependencyContainer.shared.configuration.swipe?.keyboardSwipe?[index] = .init(keyboardType: .chinese(.lowercased), keys: newValue)
         HamsterAppDependencyContainer.shared.applicationConfiguration.swipe?.keyboardSwipe = HamsterAppDependencyContainer.shared.configuration.swipe?.keyboardSwipe
       } else {
         if var keyboardSwipe = HamsterAppDependencyContainer.shared.configuration.swipe?.keyboardSwipe {
@@ -1066,7 +1068,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
           .init(
             icon: UIImage(systemName: "keyboard"),
             text: "26 键按键",
-            secondaryText: "大写字母、分号键、符号键、中英切换与空格两侧键",
+            secondaryText: "大写字母、分号键、符号键与空格两侧键",
             accessoryType: .disclosureIndicator,
             type: .navigation,
             navigationAction: { [unowned self] in
@@ -1282,9 +1284,12 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
 
   /// 中文 26 键按键设置 (打字与拼音页「26 键按键」进入,
   /// 键盘布局列表左滑也能进)。词库在枢纽页统一设置, 这里不再重复。
-  /// 空格两侧自定义键的子项随开关折叠显隐, 中英切换键位置同理。
+  /// 空格两侧自定义键的子项随开关折叠显隐。
+  /// 已删「启用中英切换按键」: 键盘侧 needsChineseEnglishSwitchAction
+  /// 无调用方, 中文底行中英键恒显, 那行开关拨了没任何效果
+  /// (build-112 反馈: 无意义行)。配置键本身保留, 不影响解码。
   var chineseStanderSystemKeyboardSettingsItems: [SettingSectionModel] {
-    var keyItems: [SettingItemModel] = [
+    let keyItems: [SettingItemModel] = [
       .init(
         text: "显示大写字母",
         type: .toggle,
@@ -1306,25 +1311,17 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
         toggleHandled: { [unowned self] in
           displayClassifySymbolButton = $0
         }),
+      // 这一行只影响英文键盘上「中」键的位置 (键盘侧
+      // iPhoneKeyboardLayoutProvider 英文底行), 中文底行的
+      // 中英键固定在空格右侧, 不受它影响, 名字写清免得误解。
       .init(
-        text: "启用中英切换按键",
+        text: "英文键盘「中」键位于空格左侧",
         type: .toggle,
-        toggleValue: { [unowned self] in displayChineseEnglishSwitchButton },
+        toggleValue: { [unowned self] in chineseEnglishSwitchButtonIsOnLeftOfSpaceButton },
         toggleHandled: { [unowned self] in
-          displayChineseEnglishSwitchButton = $0
-          self.reloadSettingsListSubject.send(true)
+          chineseEnglishSwitchButtonIsOnLeftOfSpaceButton = $0
         }),
     ]
-    if displayChineseEnglishSwitchButton {
-      keyItems.append(
-        .init(
-          text: "中英切换键位于空格左侧",
-          type: .toggle,
-          toggleValue: { [unowned self] in chineseEnglishSwitchButtonIsOnLeftOfSpaceButton },
-          toggleHandled: { [unowned self] in
-            chineseEnglishSwitchButtonIsOnLeftOfSpaceButton = $0
-          }))
-    }
 
     var spaceSideItems: [SettingItemModel] = [
       .init(
@@ -1387,7 +1384,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     return [
       .init(
         title: "按键",
-        footer: "“显示符号分类键”是键盘上的符号入口键位; 分类符号键盘本身的开关在打字与拼音页。拼音词库也在打字与拼音页统一设置 (9 键与 26 键共用)。",
+        footer: "“显示符号分类键”是底行多一个分类符号入口键; 分类符号键盘本身的开关在打字与拼音页。中文底行的中英键固定在空格右侧。拼音词库也在打字与拼音页统一设置 (9 键与 26 键共用)。",
         items: keyItems),
       .init(
         title: "空格两侧自定义键",

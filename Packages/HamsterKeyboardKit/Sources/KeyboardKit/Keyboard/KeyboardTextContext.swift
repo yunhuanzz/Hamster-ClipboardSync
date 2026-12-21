@@ -73,6 +73,9 @@ public class KeyboardTextContext: ObservableObject {
   @Published
   public var selectedText: String?
 
+  /// sync 合并标志 (只在主线程读写: 调用方是 action handler)。
+  fileprivate var isSyncScheduled = false
+
   /**
    Create a context instance.
    */
@@ -106,7 +109,15 @@ public extension KeyboardTextContext {
    将上下文与 KeyboardInputViewController 的当前状态同步。
    */
   func sync(with controller: KeyboardInputViewController) {
-    DispatchQueue.main.async {
+    // 合并 (latest-wins): action handler 每键 press/release
+    // 各调一次, 旧实现每键排两个 async 块, 每块读 6 次
+    // textDocumentProxy (比较一次赋值再读一次)。已排队时
+    // 直接跳过, 块执行时读到的本来就是最新文档状态。
+    guard !isSyncScheduled else { return }
+    isSyncScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.isSyncScheduled = false
       self.syncAfterAsync(with: controller)
     }
   }
@@ -121,14 +132,17 @@ extension KeyboardTextContext {
    */
   func syncAfterAsync(with controller: KeyboardInputViewController) {
     let proxy = controller.textDocumentProxy
-    if documentContextBeforeInput != proxy.documentContextBeforeInput {
-      documentContextBeforeInput = proxy.documentContextBeforeInput
+    let before = proxy.documentContextBeforeInput
+    if documentContextBeforeInput != before {
+      documentContextBeforeInput = before
     }
-    if documentContextAfterInput != proxy.documentContextAfterInput {
-      documentContextAfterInput = proxy.documentContextAfterInput
+    let after = proxy.documentContextAfterInput
+    if documentContextAfterInput != after {
+      documentContextAfterInput = after
     }
-    if selectedText != proxy.selectedText {
-      selectedText = proxy.selectedText
+    let selected = proxy.selectedText
+    if selectedText != selected {
+      selectedText = selected
     }
   }
 }

@@ -1,8 +1,9 @@
 //
 //  SymbolSettingsRootView.swift
 //
-//
-//  Created by morse on 13/7/2023.
+//  符号设置: 顶部分段 (成对上屏 / 光标居中 / 返回主键盘)
+//  + 全屏符号编辑器 (SymbolEditorView)。每页首行说明
+//  这一列符号的真实作用, 编辑/排序/删除都在编辑器内。
 //
 
 import Combine
@@ -37,6 +38,7 @@ class SymbolSettingsRootView: NibLessView {
 //  }()
 
   lazy var pairsOfSymbolsView: UIView = SymbolEditorView(
+    explanation: "成对上屏: 每行写一对符号, 如「（）」。输入左符号时, 自动把右符号一起上屏。",
     getSymbols: { [unowned self] in keyboardSettingsViewModel.pairsOfSymbols },
     symbolsDidSet: { [unowned self] in
       keyboardSettingsViewModel.pairsOfSymbols = $0
@@ -57,6 +59,7 @@ class SymbolSettingsRootView: NibLessView {
   )
 
   lazy var cursorBackOfSymbolsView: UIView = SymbolEditorView(
+    explanation: "光标居中: 这些成对符号上屏后, 光标自动回到中间, 直接打中间的内容。",
     getSymbols: { [unowned self] in keyboardSettingsViewModel.symbolsOfCursorBack },
     symbolsDidSet: { [unowned self] in
       keyboardSettingsViewModel.symbolsOfCursorBack = $0
@@ -77,6 +80,7 @@ class SymbolSettingsRootView: NibLessView {
   )
 
   lazy var symbolsOfReturnToMainKeyboardView: UIView = SymbolEditorView(
+    explanation: "返回主键盘: 在符号键盘输入这些符号后, 自动返回主键盘, 不用手动切回。",
     getSymbols: { [unowned self] in keyboardSettingsViewModel.symbolsOfReturnToMainKeyboard },
     symbolsDidSet: { [unowned self] in
       keyboardSettingsViewModel.symbolsOfReturnToMainKeyboard = $0

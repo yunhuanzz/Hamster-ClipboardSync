@@ -31,6 +31,10 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
   // 键盘是否浮动
   private var isKeyboardFloating: Bool
 
+  /// 上次布局时的键盘高度缩放 (工具菜单档位调节即时生效:
+  /// scale 变了就要重算行高约束, 不能等下次打开键盘)。
+  private var lastHeightScale: CGFloat = 0
+
   /// 符号列表视图
 
   private lazy var symbolsListView: SymbolsVerticalView = {
@@ -345,10 +349,13 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       keyboardRows.forEach { $0.forEach { $0.setNeedsLayout() }}
     }
 
-    // 行高调整
-    guard interfaceOrientation != keyboardContext.interfaceOrientation || isKeyboardFloating != keyboardContext.isKeyboardFloating else { return }
+    // 行高调整 (方向/浮动/高度档位任一变化)
+    guard interfaceOrientation != keyboardContext.interfaceOrientation
+      || isKeyboardFloating != keyboardContext.isKeyboardFloating
+      || lastHeightScale != keyboardContext.keyboardHeightScale else { return }
     interfaceOrientation = keyboardContext.interfaceOrientation
     isKeyboardFloating = keyboardContext.isKeyboardFloating
+    lastHeightScale = keyboardContext.keyboardHeightScale
 
     // 根据 keyboardContext 获取当前布局配置
     // 注意：临时变量缓存计算属性的值，避免重复计算

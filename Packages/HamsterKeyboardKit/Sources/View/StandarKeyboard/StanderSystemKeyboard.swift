@@ -45,6 +45,9 @@ public class StanderSystemKeyboard: KeyboardTouchView {
   // 键盘是否浮动
   private var isKeyboardFloating: Bool
 
+  /// 上次布局时的键盘高度缩放 (档位调节即时生效)。
+  private var lastHeightScale: CGFloat = 0
+
   // MARK: - 计算属性
 
   private var layout: KeyboardLayout {
@@ -272,9 +275,12 @@ public class StanderSystemKeyboard: KeyboardTouchView {
       subviews.forEach { $0.setNeedsLayout() }
     }
 
-    guard interfaceOrientation != keyboardContext.interfaceOrientation || isKeyboardFloating != keyboardContext.isKeyboardFloating else { return }
+    guard interfaceOrientation != keyboardContext.interfaceOrientation
+      || isKeyboardFloating != keyboardContext.isKeyboardFloating
+      || lastHeightScale != keyboardContext.keyboardHeightScale else { return }
     interfaceOrientation = keyboardContext.interfaceOrientation
     isKeyboardFloating = keyboardContext.isKeyboardFloating
+    lastHeightScale = keyboardContext.keyboardHeightScale
 
     // 是否重新计算自动布局标志
     var resetConstraints = false

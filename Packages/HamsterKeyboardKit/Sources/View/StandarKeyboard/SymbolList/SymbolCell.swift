@@ -49,6 +49,21 @@ class SymbolCell: UICollectionViewListCell {
     }
   }
 
+  /// 格间发丝分隔线 (九宫格符号列自绘, 左右内缩 12pt;
+  /// 符号菜单白键模式不用, 默认隐藏)。
+  private let separatorView: UIView = {
+    let view = UIView()
+    view.isHidden = true
+    view.isUserInteractionEnabled = false
+    view.backgroundColor = UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 1, green: 1, blue: 1, alpha: 0.07)
+        : UIColor(red: 26 / 255, green: 26 / 255, blue: 28 / 255, alpha: 0.08)
+    }
+    view.translatesAutoresizingMaskIntoConstraints = false
+    return view
+  }()
+
   var symbolLabel: UILabel = {
     let label = UILabel()
     label.textAlignment = .center
@@ -83,6 +98,7 @@ class SymbolCell: UICollectionViewListCell {
   func constructViewHierarchy() {
     contentView.addSubview(keyBackgroundView)
     contentView.addSubview(symbolLabel)
+    contentView.addSubview(separatorView)
   }
 
   func activateViewConstraints() {
@@ -98,18 +114,25 @@ class SymbolCell: UICollectionViewListCell {
       symbolLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
       // 分隔线左右内缩 12pt, 不顶到列边缘 (参考截图)
       separatorLayoutGuide.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-      separatorLayoutGuide.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12)
+      separatorLayoutGuide.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+
+      separatorView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
+      separatorView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
+      separatorView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+      separatorView.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale)
     ])
   }
 
   func updateWithSymbol(
     _ symbol: String,
     style: NonStandardKeyboardStyle,
-    showsKeyBackground: Bool = false
+    showsKeyBackground: Bool = false,
+    showsSeparator: Bool = false
   ) {
     self.symbol = symbol
     self.style = style
     self.showsKeyBackground = showsKeyBackground
+    separatorView.isHidden = !showsSeparator || showsKeyBackground
     // 键底圆角与键盘按键一致; 圆角只裁自己的底色, 不裁子视图。
     keyBackgroundView.layer.cornerRadius = style.cornerRadius
 
@@ -161,5 +184,6 @@ class SymbolCell: UICollectionViewListCell {
   override func prepareForReuse() {
     symbolLabel.text = ""
     showsKeyBackground = false
+    separatorView.isHidden = true
   }
 }

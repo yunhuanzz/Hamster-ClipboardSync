@@ -132,16 +132,21 @@ private class SymbolsVerticalListView: UICollectionView {
     self.style = style
     self.keyboardContext = keyboardContext
     self.actionHandler = actionHandler
-    let layout = UICollectionViewCompositionalLayout(sectionProvider: { _, layoutEnvironment in
-      var configuration = UICollectionLayoutListConfiguration(appearance: .plain)
-      configuration.backgroundColor = .clear
-      // 分隔线用发丝线档 (与 QiziTheme.hairline 同强度), 不用系统填充色
-      configuration.separatorConfiguration.color = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-          ? UIColor(red: 1, green: 1, blue: 1, alpha: 0.07)
-          : UIColor(red: 26 / 255, green: 26 / 255, blue: 28 / 255, alpha: 0.08)
-      }
-      let section = NSCollectionLayoutSection.list(using: configuration, layoutEnvironment: layoutEnvironment)
+    // 恰好 4 格填满列高 (build-112 反馈: 旧 list 布局按内容
+    // 高排, 一屏挤 5 个符号含「…」, 每格太矮): 每格高恒为
+    // 列高 1/4, 与三行按键区等分对齐; 超出 4 个的符号/拼音
+    // 音节纵向滚动看, 格高不随个数变化。分隔线由 cell 自绘
+    // 发丝线 (见 SymbolCell.showsSeparator), 不再用 list 配置。
+    let layout = UICollectionViewCompositionalLayout(sectionProvider: { _, _ in
+      let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
+        widthDimension: .fractionalWidth(1),
+        heightDimension: .fractionalHeight(0.25)))
+      let group = NSCollectionLayoutGroup.vertical(
+        layoutSize: NSCollectionLayoutSize(
+          widthDimension: .fractionalWidth(1),
+          heightDimension: .fractionalHeight(1)),
+        subitems: [item])
+      let section = NSCollectionLayoutSection(group: group)
       section.contentInsets = .zero
       section.interGroupSpacing = .zero
       return section
@@ -152,6 +157,7 @@ private class SymbolsVerticalListView: UICollectionView {
 
     self.diffalbeDataSource = makeDataSource()
     self.showsVerticalScrollIndicator = false
+    self.alwaysBounceVertical = false
 
     setupAppearance()
 
@@ -186,8 +192,12 @@ private class SymbolsVerticalListView: UICollectionView {
   // MARK: - Functional
 
   func symbolCellRegistration() -> UICollectionView.CellRegistration<SymbolCell, String> {
-    UICollectionView.CellRegistration { [unowned self] cell, _, item in
-      cell.updateWithSymbol(item, style: style)
+    UICollectionView.CellRegistration { [unowned self] cell, indexPath, item in
+      // 发丝分隔线只画在格与格之间: 每屏第 4 格与列表末格
+      // 底边不画, 免得贴着列底圆角多一条线。
+      let count = diffalbeDataSource.snapshot().numberOfItems
+      let showsSeparator = indexPath.item % 4 != 3 && indexPath.item != count - 1
+      cell.updateWithSymbol(item, style: style, showsSeparator: showsSeparator)
     }
   }
 

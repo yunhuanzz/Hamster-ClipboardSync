@@ -29,6 +29,9 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
   // 键盘是否浮动
   private var isKeyboardFloating: Bool
 
+  /// 上次布局时的键盘高度缩放 (档位调节即时生效)。
+  private var lastHeightScale: CGFloat = 0
+
   /// 符号列表视图
   private lazy var symbolsListView: SymbolsVerticalView = {
     let view = SymbolsVerticalView(
@@ -240,9 +243,12 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       keyboardRows.forEach { $0.forEach { $0.setNeedsLayout() }}
     }
 
-    guard interfaceOrientation != keyboardContext.interfaceOrientation || isKeyboardFloating != keyboardContext.isKeyboardFloating else { return }
+    guard interfaceOrientation != keyboardContext.interfaceOrientation
+      || isKeyboardFloating != keyboardContext.isKeyboardFloating
+      || lastHeightScale != keyboardContext.keyboardHeightScale else { return }
     interfaceOrientation = keyboardContext.interfaceOrientation
     isKeyboardFloating = keyboardContext.isKeyboardFloating
+    lastHeightScale = keyboardContext.keyboardHeightScale
 
     // 根据 keyboardContext 获取当前布局配置
     // 注意：临时变量缓存计算属性的值，避免重复计算

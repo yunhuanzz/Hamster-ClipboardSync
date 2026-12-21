@@ -89,23 +89,27 @@ class CandidateWordCell: UICollectionViewCell {
     if let showComment = showComment {
       self.showComment = showComment
     }
-    // 样式变了 (主题色/字号) 即使候选没变也要重绘, 否则改设置不生效。
-    let styleChanged = self.style != style
     self.style = style
-    guard candidateSuggestion != suggestion || styleChanged else { return }
     candidateSuggestion = suggestion
 
-    // 调用此方法后，下面重载的属性 configurationState 就会包含新的 candidateSuggestion
-    setNeedsUpdateConfiguration()
+    // 同步落字, 不等 setNeedsUpdateConfiguration 的下一轮:
+    // 快速打字时 reloadData 一键一次, 延迟更新会让复用 cell
+    // 先以旧字/空字参与布局与绘制, 再被新字覆盖, 看起来就是
+    // 候选重叠/乱码一闪 (build-112 反馈)。updateConfiguration
+    // 只保留给 highlighted/selected 状态变化时重算胶囊。
+    applyContent(isHighlighted: isHighlighted, isSelected: isSelected)
   }
 
-  override func updateConfiguration(using state: UICellConfigurationState) {
-    if let style = style, let attributeText = state.candidateSuggestion?.attributeString(showIndex: showIndex, showComment: showComment, style: style) {
-      candidateLabel.attributedText = attributeText
+  /// 按当前 candidateSuggestion/style 同步刷新 label 与胶囊。
+  private func applyContent(isHighlighted: Bool, isSelected: Bool) {
+    if let style = style, let suggestion = candidateSuggestion {
+      candidateLabel.attributedText = suggestion.attributeString(showIndex: showIndex, showComment: showComment, style: style)
+    } else {
+      // 无候选/无样式时清掉旧字, 绝不留上一任的文字。
+      candidateLabel.attributedText = nil
     }
 
-    let backgroundConfiguration = UIBackgroundConfiguration.clear()
-    let isPreferred = (state.candidateSuggestion?.isAutocomplete ?? false) || state.isSelected || state.isHighlighted
+    let isPreferred = (candidateSuggestion?.isAutocomplete ?? false) || isSelected || isHighlighted
     capsuleView.isHidden = !isPreferred
     if isPreferred {
       capsuleView.backgroundColor = style?.preferredCandidateBackgroundColor
@@ -122,8 +126,11 @@ class CandidateWordCell: UICollectionViewCell {
         setNeedsLayout()
       }
     }
+  }
 
-    self.backgroundConfiguration = backgroundConfiguration
+  override func updateConfiguration(using state: UICellConfigurationState) {
+    applyContent(isHighlighted: state.isHighlighted, isSelected: state.isSelected)
+    self.backgroundConfiguration = UIBackgroundConfiguration.clear()
   }
 
   /// 为 UICellConfigurationState 添加自定义属性 candidateSuggestion
@@ -136,10 +143,19 @@ class CandidateWordCell: UICollectionViewCell {
   override func prepareForReuse() {
     super.prepareForReuse()
 
+    // 状态全清: 旧实现只清 label 不清 candidateSuggestion/style,
+    // 复用后 updateConfiguration 仍能按旧候选把字画回来, 与新
+    // 候选叠在一起 (build-112 重叠乱码的复用侧根源)。
+    candidateSuggestion = nil
+    style = nil
+    showIndex = false
+    showComment = false
     capsuleView.isHidden = true
     candidateLabel.attributedText = nil
     contentConfiguration = nil
     backgroundConfiguration = nil
+    layer.removeAllAnimations()
+    contentView.layer.removeAllAnimations()
   }
 }
 
@@ -189,5 +205,63 @@ public extension CandidateSuggestion {
     }
 
     return result
+  }
+}
+
+// MARK: - 候选测宽缓存 (build-112 不跟手)
+
+/// sizeForItemAt 的测宽结果缓存。flow layout 每键 reloadData
+/// 后会对全部候选 (上限 100) 逐个问尺寸, 旧实现每个都拼
+/// attributeString + UILabel.sizeThatFits; 同一词在相邻按键的
+/// 候选里反复出现 (我也X 前缀族), 缓存后只测第一次。
+/// 键含全部影响宽度的输入 (标题/注释/首选加粗/注释开关/
+/// 两种字体/测宽上限), 命中即与现测完全一致, 不改布局结果。
+/// 只在主线程用 (collection view 布局), 无需加锁。
+enum CandidateWidthCache {
+  private struct Key: Hashable {
+    let title: String
+    let subtitle: String?
+    let isAutocomplete: Bool
+    let showComment: Bool
+    let textFontName: String
+    let textFontSize: CGFloat
+    let commentFontName: String
+    let commentFontSize: CGFloat
+    let targetWidth: CGFloat
+  }
+
+  private static var cache: [Key: CGFloat] = [:]
+  private static let capacity = 1024
+
+  /// 返回与旧 sizeForItemAt 相同的 label 宽度 (不含左右边距,
+  /// 不含单字最小宽修正, 那两步仍在调用方)。
+  static func labelWidth(
+    candidate: CandidateSuggestion,
+    style: CandidateBarStyle,
+    showComment: Bool,
+    targetWidth: CGFloat
+  ) -> CGFloat {
+    let key = Key(
+      title: candidate.title,
+      subtitle: showComment ? candidate.subtitle : nil,
+      isAutocomplete: candidate.isAutocomplete,
+      showComment: showComment,
+      textFontName: style.candidateTextFont.fontName,
+      textFontSize: style.candidateTextFont.pointSize,
+      commentFontName: style.candidateCommentFont.fontName,
+      commentFontSize: style.candidateCommentFont.pointSize,
+      targetWidth: targetWidth)
+    if let cached = cache[key] {
+      return cached
+    }
+    let attributeString = candidate.attributeString(showIndex: false, showComment: showComment, style: style)
+    let width = UILabel.estimatedAttributeSize(
+      attributeString,
+      targetSize: CGSize(width: targetWidth, height: 0)).width
+    if cache.count >= capacity {
+      cache.removeAll(keepingCapacity: true)
+    }
+    cache[key] = width
+    return width
   }
 }

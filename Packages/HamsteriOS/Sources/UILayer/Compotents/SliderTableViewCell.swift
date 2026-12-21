@@ -129,10 +129,12 @@ class SliderTableViewCell: NibLessTableViewCell {
     if !item.sliderSteps.isEmpty {
       return item.sliderSteps
     }
-    let min = item.minValue
-    let max = item.maxValue > item.minValue ? item.maxValue : item.minValue + 100
-    let step = item.stepValue > 0 ? item.stepValue : 1
-    let count = Int(((max - min) / step).rounded()) + 1
+    let min = item.minValue.isFinite ? item.minValue : 0
+    let max = item.maxValue.isFinite && item.maxValue > min ? item.maxValue : min + 100
+    let step = item.stepValue.isFinite && item.stepValue > 0 ? item.stepValue : 1
+    // 量程/步进来自模型字面量, 但先钳住再转 Int, 免得极端值溢出崩。
+    let rawCount = ((max - min) / step).rounded() + 1
+    let count = rawCount.isFinite && rawCount <= 1000 ? Int(rawCount) : 1001
     if count <= 9 {
       return (0..<count).map { index in
         let value = min + Double(index) * step

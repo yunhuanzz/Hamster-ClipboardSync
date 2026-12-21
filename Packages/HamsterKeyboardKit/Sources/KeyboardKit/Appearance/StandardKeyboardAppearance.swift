@@ -200,10 +200,14 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   open var candidateBarStyle: CandidateBarStyle {
     var phoneticTextFontSize: CGFloat = phoneticTextFontSize
     if let size = keyboardContext.hamsterConfiguration?.toolbar?.codingAreaFontSize {
-      // 存量配置 12 不再采信下限: 钳到 14~16, 免得拼音又变小裁字。
-      phoneticTextFontSize = min(16, max(14, CGFloat(size)))
+      // 存量配置 12 不再采信下限: 钳到 14~15 (编码区高
+      // 17pt, 16pt 字行高超区会裁顶, build-112), 免得
+      // 拼音又变小或裁字。
+      phoneticTextFontSize = min(15, max(14, CGFloat(size)))
     }
-    let phoneticTextFont = UIFont.systemFont(ofSize: phoneticTextFontSize, weight: .medium)
+    // semibold: 玻璃底上拼音是当前输入的唯一回显, 字重
+    // 加一档保可读, 字号不放大免得挤编码区。
+    let phoneticTextFont = UIFont.systemFont(ofSize: phoneticTextFontSize, weight: .semibold)
 
     // 候选字号 (build-100 反馈): 默认 20pt; 偏好设置
     // candidateFontSize 优先, 其次旧 toolbar.candidateWordFontSize。

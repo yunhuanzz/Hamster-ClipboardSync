@@ -15,11 +15,26 @@ public enum QiziTheme {
       alpha: 1)
   }
 
-  /// 键盘画布。浅色 #E1E2E6: 2026-12-20 对 GistFlow 截图与系统键盘
-  /// 底区 (地球/麦克风一带) 逐像素采样, 两处同为 #E1E2E6; 旧值
-  /// #E9E9EC 比系统底区浅一档, 面板上下边缘有一道可见色差缝。
-  /// 深色对齐系统深色键盘底 #1C1C1E。
-  public static func canvas(dark: Bool) -> UIColor { rgb(dark ? 0x1C1C1E : 0xE1E2E6) }
+  /// 键盘画布。浅色 #E0E0E8: build-112 反馈截图逐像素采样,
+  /// 系统键盘底区 (地球/麦克风一带) 为 #E0E0E8, 旧画布
+  /// #E1E2E6 色相偏绿、蓝通道差 2, 与底区之间有一道可见
+  /// 色差缝 (面板底边)。改同值后不透明回落也与系统底同色。
+  /// 深色对齐系统深色键盘底 #1C1C1E (无深色截图采样, 待真机核)。
+  public static func canvas(dark: Bool) -> UIColor { rgb(dark ? 0x1C1C1E : 0xE0E0E8) }
+
+  /// 某背景色是否就是默认画布 (无自定义配色方案): 根视图/
+  /// 表情/符号面板据此决定走半透明玻璃底还是尊重配色方案
+  /// 的不透明 backColor。按 RGBA 分量容差比较, 不靠对象相等。
+  public static func isDefaultCanvas(_ color: UIColor?, dark: Bool) -> Bool {
+    guard let color else { return true }
+    var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+    var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+    guard color.getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
+          canvas(dark: dark).getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+    else { return false }
+    return abs(r1 - r2) < 0.01 && abs(g1 - g2) < 0.01
+      && abs(b1 - b2) < 0.01 && a1 > 0.5
+  }
   /// 键帽（功能键同底，靠字色退后）。浅色 #F5F5F7 为参考截图键面
   /// 采样值 (非纯白, 与画布的明度差比纯白柔和); 深色 #2C2C2E。
   public static func key(dark: Bool) -> UIColor { rgb(dark ? 0x2C2C2E : 0xF5F5F7) }

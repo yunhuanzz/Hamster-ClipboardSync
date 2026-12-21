@@ -39,7 +39,9 @@ public class CandidateBarView: NibLessView {
     label.textAlignment = .left
     label.numberOfLines = 1
     label.adjustsFontSizeToFitWidth = true
-    label.minimumScaleFactor = 0.5
+    // 长拼音最多缩到 0.7, 再长截尾, 不缩成看不清的小字。
+    label.minimumScaleFactor = 0.7
+    label.lineBreakMode = .byTruncatingTail
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()
@@ -162,7 +164,16 @@ public class CandidateBarView: NibLessView {
   override public func activateViewConstraints() {
     let buttonInsets = layoutConfig.buttonInsets
     let codingAreaHeight: CGFloat = keyboardContext.heightOfCodingArea
-    let controlStateHeight: CGFloat = keyboardContext.heightOfToolbar - (keyboardContext.enableEmbeddedInputMode ? 0 : codingAreaHeight)
+    // 编码区顶部留白 (build-112 截图: 拼音贴顶边、左上角被
+    // 面板 26pt 圆角裁掉首字母): 拼音行下移 2pt、左 inset
+    // 16pt 躲开圆角弧线; 候选区左 inset 10pt, 首位胶囊不
+    // 再贴边被裁, 候选字与拼音左缘大致对齐 (10 + cell 内
+    // 边距 7 ≈ 16)。工具栏总高不变, 候选区让出这 2pt。
+    let phoneticTopInset: CGFloat = 2
+    let phoneticLeadingInset: CGFloat = 16
+    let candidatesLeadingInset = max(buttonInsets.left, 10)
+    let controlStateHeight: CGFloat = keyboardContext.heightOfToolbar
+      - (keyboardContext.enableEmbeddedInputMode ? 0 : codingAreaHeight + phoneticTopInset)
     let candidatesView = keyboardContext.swipePaging ? candidatesArea : candidatesPagingArea
 
     /// 内嵌模式
@@ -171,7 +182,7 @@ public class CandidateBarView: NibLessView {
         NSLayoutConstraint.activate([
           candidatesView.topAnchor.constraint(equalTo: topAnchor),
           candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
-          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
+          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
           candidatesView.trailingAnchor.constraint(equalTo: controlStateView.leadingAnchor),
 
           controlStateView.heightAnchor.constraint(equalTo: controlStateView.widthAnchor, multiplier: 1.0),
@@ -183,22 +194,22 @@ public class CandidateBarView: NibLessView {
         NSLayoutConstraint.activate([
           candidatesView.topAnchor.constraint(equalTo: topAnchor),
           candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
-          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
+          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
           candidatesView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -buttonInsets.right)
         ])
       }
     } else {
       if keyboardContext.swipePaging {
         NSLayoutConstraint.activate([
-          phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
+          phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: phoneticLeadingInset),
           // 右侧留 44 给展开 chevron/临时图标, 拼音不钻到图标下。
           phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -44),
-          phoneticLabel.topAnchor.constraint(equalTo: topAnchor),
+          phoneticLabel.topAnchor.constraint(equalTo: topAnchor, constant: phoneticTopInset),
           phoneticLabel.heightAnchor.constraint(equalToConstant: codingAreaHeight),
 
           candidatesView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
           candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
-          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
+          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
           candidatesView.trailingAnchor.constraint(equalTo: controlStateView.leadingAnchor),
 
           controlStateView.heightAnchor.constraint(equalTo: controlStateView.widthAnchor, multiplier: 1.0),
@@ -208,15 +219,15 @@ public class CandidateBarView: NibLessView {
         ])
       } else {
         NSLayoutConstraint.activate([
-          phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
+          phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: phoneticLeadingInset),
           // 右侧留 44 给展开 chevron/临时图标, 拼音不钻到图标下。
           phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -44),
-          phoneticLabel.topAnchor.constraint(equalTo: topAnchor),
+          phoneticLabel.topAnchor.constraint(equalTo: topAnchor, constant: phoneticTopInset),
           phoneticLabel.heightAnchor.constraint(equalToConstant: codingAreaHeight),
 
           candidatesView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
           candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
-          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
+          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
           candidatesView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -buttonInsets.right)
         ])
       }

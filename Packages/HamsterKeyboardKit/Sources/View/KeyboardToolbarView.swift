@@ -330,6 +330,9 @@ class KeyboardToolbarView: NibLessView {
   /// 当前展示的功能菜单宫格面板, 覆盖在键盘根视图上
   private var menuPanel: KeyboardToolbarMenuPanelView?
 
+  /// 菜单内正在调节的档位项 id (键盘高度/候选字号/震动反馈)。
+  private var adjustingTileID: String?
+
   /// 当前展示的常用语管理面板, 覆盖在键盘根视图上
   private var phrasesEditorPanel: KeyboardCommonPhrasesEditorPanelView?
 
@@ -751,8 +754,9 @@ class KeyboardToolbarView: NibLessView {
   }
 
   func combine() {
+    // 同步 sink (发布源均为 @MainActor): receive(on:) 会晚一轮,
+    // 候选栏与工具栏同显一帧、图标压候选 (build-112 反馈)。
     rimeContext.userInputKeyPublished
-      .receive(on: DispatchQueue.main)
       .sink { [weak self] in
         guard let self = self else { return }
         self.updateCandidateBar(inputText: $0)
@@ -764,7 +768,6 @@ class KeyboardToolbarView: NibLessView {
     // 不需要新 UI, 复用同一条候选栏; 显隐条件与上面共用
     // updateCandidateBar (两者谁后触发都算同一条规则, 不打架)。
     rimeContext.phraseCompletionPublished
-      .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in
         guard let self = self else { return }
         self.updateCandidateBar(inputText: self.rimeContext.userInputKey)
@@ -778,7 +781,6 @@ class KeyboardToolbarView: NibLessView {
     // 打字开始时 kind 已被 setEngineSuggestions 置回 .none, 栏由
     // userInputKey 接管; 联想/纠错出现时 userInputKey 不动, 只这里跑。
     rimeContext.$externalSuggestionsKind
-      .receive(on: DispatchQueue.main)
       .sink { [weak self] kind in
         guard let self = self else { return }
         let showCandidateBar = kind != .none || !self.rimeContext.userInputKey.isEmpty
@@ -840,6 +842,7 @@ class KeyboardToolbarView: NibLessView {
       addSubview(candidateBarView)
       candidateBarView.fillSuperview()
     }
+    if !isEmpty { bringSubviewToFront(candidateBarView) }
 
     // 未输入时用缓存展示粘贴提示 (绝不读剪贴板, 打字不再弹"粘贴自xxx"横幅);
     // 开始输入后工具栏隐藏, 提示随之隐藏并折叠 (第 17 轮第 5 项)。
@@ -1000,7 +1003,9 @@ class KeyboardToolbarView: NibLessView {
         isOn: keyboard?.enableKeySounds ?? false),
       QiziToolTile(
         id: "vibration", title: "震动反馈", icon: QiziIcons.vibration,
-        subtitle: (keyboard?.enableHapticFeedback ?? false) ? "开" : "关",
+        subtitle: Self.vibrationStepLabel(
+          enabled: keyboard?.enableHapticFeedback ?? false,
+          intensity: keyboard?.hapticFeedbackIntensity ?? 2),
         isOn: keyboard?.enableHapticFeedback ?? false),
       QiziToolTile(
         id: "swipeUp", title: "上滑输入", icon: QiziIcons.swipeUp,
@@ -1017,6 +1022,19 @@ class KeyboardToolbarView: NibLessView {
   private static let fontSteps: [(value: Double, label: String)] = [
     (16, "小"), (18, "较小"), (20, "标准"), (22, "较大"), (24, "大"),
   ]
+
+  /// 震动档位: 关 + HapticIntensity 五档 (与偏好设置页
+  /// 同名同序: 超轻/轻/默认/较强/强), 一条档位条选完
+  /// 开关与强度, 不再点按开关、强度只能去设置页改。
+  private static let vibrationSteps = ["关", "超轻", "轻", "默认", "较强", "强"]
+
+  private static func vibrationStepLabel(enabled: Bool, intensity: Int) -> String {
+    enabled ? vibrationSteps[min(5, max(1, intensity + 1))] : "关"
+  }
+
+  private static func vibrationStepIndex(enabled: Bool, intensity: Int) -> Int {
+    enabled ? min(5, max(1, intensity + 1)) : 0
+  }
 
   private static func heightStepLabel(for value: Double) -> String {
     heightSteps.min { abs($0.value - value) < abs($1.value - value) }?.label ?? "适中"
@@ -1038,6 +1056,9 @@ class KeyboardToolbarView: NibLessView {
     panel.onSelect = { [weak self] tileID in
       self?.handleMenuTileTap(tileID)
     }
+    panel.onAdjustmentChange = { [weak self] index in
+      self?.handleAdjustmentChange(index)
+    }
     panel.onClose = { [weak self] in self?.dismissMenuPanel() }
     panel.translatesAutoresizingMaskIntoConstraints = false
     container.addSubview(panel)
@@ -1058,6 +1079,7 @@ class KeyboardToolbarView: NibLessView {
       return
     }
     menuPanel = nil
+    adjustingTileID = nil
     // 关闭更快更安静 (transitions.dev 开/关不对称); 按键区
     // 立刻恢复, 玻璃卡淡出期间不挡触摸。
     panel.isUserInteractionEnabled = false
@@ -1071,7 +1093,11 @@ class KeyboardToolbarView: NibLessView {
   /// 动作格先关菜单再执行 (与旧行为一致)。
   private func handleMenuTileTap(_ tileID: String) {
     switch tileID {
-    case "keyboardHeight", "candidateFont", "keySound", "vibration", "swipeUp":
+    case "keyboardHeight", "candidateFont", "vibration":
+      // 档位项: 在菜单卡内打开具名档位条调节, 不再点按
+      // 循环/开关 (build-112 反馈 4)。
+      showAdjustment(for: tileID)
+    case "keySound", "swipeUp":
       applyToolSetting(tileID)
       UISelectionFeedbackGenerator().selectionChanged()
       if let tile = menuTiles().first(where: { $0.id == tileID }) {
@@ -1083,28 +1109,88 @@ class KeyboardToolbarView: NibLessView {
     }
   }
 
+  /// 打开某档位项的菜单内调节层 (当前档位按现配置定位)。
+  private func showAdjustment(for tileID: String) {
+    let keyboard = keyboardContext.hamsterConfiguration?.keyboard
+    let adjustment: QiziToolAdjustment
+    switch tileID {
+    case "keyboardHeight":
+      let current = keyboard?.keyboardHeightScale ?? 1.0
+      let index = Self.heightSteps.indices.min {
+        abs(Self.heightSteps[$0].value - current)
+          < abs(Self.heightSteps[$1].value - current)
+      } ?? 2
+      adjustment = QiziToolAdjustment(
+        title: "键盘高度",
+        stops: Self.heightSteps.map { $0.label }, selectedIndex: index)
+    case "candidateFont":
+      let current = keyboard?.candidateFontSize ?? 20
+      let index = Self.fontSteps.indices.min {
+        abs(Self.fontSteps[$0].value - current)
+          < abs(Self.fontSteps[$1].value - current)
+      } ?? 2
+      adjustment = QiziToolAdjustment(
+        title: "候选字号",
+        stops: Self.fontSteps.map { $0.label }, selectedIndex: index)
+    case "vibration":
+      adjustment = QiziToolAdjustment(
+        title: "震动反馈", stops: Self.vibrationSteps,
+        selectedIndex: Self.vibrationStepIndex(
+          enabled: keyboard?.enableHapticFeedback ?? false,
+          intensity: keyboard?.hapticFeedbackIntensity ?? 2))
+    default:
+      return
+    }
+    adjustingTileID = tileID
+    menuPanel?.showAdjustment(adjustment)
+  }
+
+  /// 档位条跨档: 即时应用 + 持久化 (applyToolSetting 同一
+  /// 路), 格子副标题同步刷新 (返回网格时已是新档位);
+  /// 震动档按新强度震一下预览, 关档不震。
+  private func handleAdjustmentChange(_ index: Int) {
+    guard let tileID = adjustingTileID else { return }
+    applyToolSetting(tileID, stopIndex: index)
+    if tileID == "vibration" {
+      if index > 0,
+         let intensity = HapticIntensity(rawValue: index - 1) {
+        UIImpactFeedbackGenerator(style: intensity.feedbackStyle())
+          .impactOccurred()
+      }
+    } else {
+      UISelectionFeedbackGenerator().selectionChanged()
+    }
+    if let tile = menuTiles().first(where: { $0.id == tileID }) {
+      menuPanel?.updateTile(tile)
+    }
+  }
+
   /// 偏好格生效: 改内存配置 (键盘即时读) + 写回三处持久化
   /// (与主 App configuration/applicationConfiguration didSet
   /// 同一路: UserDefaults 全量 + app 配置 + build/hamster.plist),
   /// 再发通知让控制器刷新声音/震动反馈与布局。写盘失败不回滚
   /// 内存值 (本次键盘会话内仍生效), 只记日志。
-  private func applyToolSetting(_ tileID: String) {
+  private func applyToolSetting(_ tileID: String, stopIndex: Int? = nil) {
     guard var config = keyboardContext.hamsterConfiguration else { return }
     if config.keyboard == nil { config.keyboard = KeyboardConfiguration() }
     switch tileID {
     case "keyboardHeight":
+      // stopIndex 来自档位条直接落档; 无 stopIndex 时保留
+      // 旧循环行为 (防御其它入口)。
       let current = config.keyboard?.keyboardHeightScale ?? 1.0
-      let index = Self.heightSteps.indices.min {
+      let nearest = Self.heightSteps.indices.min {
         abs(Self.heightSteps[$0].value - current) < abs(Self.heightSteps[$1].value - current)
       } ?? 2
+      let index = stopIndex ?? (nearest + 1) % Self.heightSteps.count
       config.keyboard?.keyboardHeightScale =
-        Self.heightSteps[(index + 1) % Self.heightSteps.count].value
+        Self.heightSteps[min(Self.heightSteps.count - 1, max(0, index))].value
     case "candidateFont":
       let current = config.keyboard?.candidateFontSize ?? 20
-      let index = Self.fontSteps.indices.min {
+      let nearest = Self.fontSteps.indices.min {
         abs(Self.fontSteps[$0].value - current) < abs(Self.fontSteps[$1].value - current)
       } ?? 2
-      let next = Self.fontSteps[(index + 1) % Self.fontSteps.count].value
+      let index = stopIndex ?? (nearest + 1) % Self.fontSteps.count
+      let next = Self.fontSteps[min(Self.fontSteps.count - 1, max(0, index))].value
       config.keyboard?.candidateFontSize = next
       // 旧键同步同写 (与偏好设置页同一规则, 两处永远同值)。
       config.toolbar?.candidateWordFontSize = Int(next.rounded())
@@ -1112,8 +1198,16 @@ class KeyboardToolbarView: NibLessView {
       let keySounds = config.keyboard?.enableKeySounds ?? false
       config.keyboard?.enableKeySounds = !keySounds
     case "vibration":
-      let haptics = config.keyboard?.enableHapticFeedback ?? false
-      config.keyboard?.enableHapticFeedback = !haptics
+      if let stopIndex {
+        // 档位 0 = 关; 1~5 = 开 + HapticIntensity 0~4。
+        config.keyboard?.enableHapticFeedback = stopIndex > 0
+        if stopIndex > 0 {
+          config.keyboard?.hapticFeedbackIntensity = min(4, stopIndex - 1)
+        }
+      } else {
+        let haptics = config.keyboard?.enableHapticFeedback ?? false
+        config.keyboard?.enableHapticFeedback = !haptics
+      }
     case "swipeUp":
       let swipeUp = config.keyboard?.enableSwipeUpQuickInput ?? true
       config.keyboard?.enableSwipeUpQuickInput = !swipeUp
@@ -1138,6 +1232,7 @@ class KeyboardToolbarView: NibLessView {
       appConfig.keyboard?.candidateFontSize = config.keyboard?.candidateFontSize
       appConfig.keyboard?.enableKeySounds = config.keyboard?.enableKeySounds
       appConfig.keyboard?.enableHapticFeedback = config.keyboard?.enableHapticFeedback
+      appConfig.keyboard?.hapticFeedbackIntensity = config.keyboard?.hapticFeedbackIntensity
       appConfig.keyboard?.enableSwipeUpQuickInput = config.keyboard?.enableSwipeUpQuickInput
       appConfig.toolbar?.candidateWordFontSize = config.toolbar?.candidateWordFontSize
       try HamsterConfigurationRepositories.shared.saveAppConfigurationToUserDefaults(appConfig)
@@ -1147,6 +1242,12 @@ class KeyboardToolbarView: NibLessView {
           .appendingPathComponent("/build/hamster.plist"))
     } catch {
       Logger.statistics.error("tool menu setting save error: \(error.localizedDescription)")
+    }
+    if tileID == "candidateFont" {
+      // 候选字号即时生效: 样式是缓存的, 按新配置重算并
+      // 推给候选栏, 不等下次打开键盘。
+      style = appearance.candidateBarStyle
+      candidateBarView.setStyle(style)
     }
     NotificationCenter.default.post(
       name: Self.didChangeToolSettingsNotification, object: self)

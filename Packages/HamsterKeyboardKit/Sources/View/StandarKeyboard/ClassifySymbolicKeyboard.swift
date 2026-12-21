@@ -17,10 +17,8 @@ import UIKit
 /// "特殊"一栏在列表 cell 里被缩成约 40% 的部首簇 (乱码观感),
 /// 新的底部类别条用 UIButton + 显式 15pt 字体, 不再经过 SymbolCell。
 ///
-/// 背景: 整块用 HamsterUIColor.shared.standardKeyboardBackground
-/// (浅色 #D5D6DD / 深色 #2C2C2C, 均不透明), 子视图一律 .clear,
-/// 不再是之前三块深浅不一的 style.backgroundColor
-/// (standardDarkButtonBackground) 与近乎透明的键盘根底色混搭。
+/// 背景: 透明, 与键盘根同一块玻璃底 (见 setupAppearance),
+/// 子视图一律 .clear, 不再各铺一块深浅不一的底色。
 class ClassifySymbolicKeyboard: NibLessView {
   private let keyboardContext: KeyboardContext
   private let actionHandler: KeyboardActionHandler
@@ -37,6 +35,9 @@ class ClassifySymbolicKeyboard: NibLessView {
 
   // 键盘是否浮动
   private var isKeyboardFloating: Bool
+
+  /// 上次布局时的键盘高度缩放 (档位调节即时生效)。
+  private var lastHeightScale: CGFloat = 0
 
   private lazy var viewModel: ClassifySymbolicViewModel = {
     let vm = ClassifySymbolicViewModel()
@@ -94,10 +95,16 @@ class ClassifySymbolicKeyboard: NibLessView {
   }
 
   override func setupAppearance() {
-    // 与定制面板同款的不透明键盘底色 (浅色 #D5D6DD / 深色 #2C2C2C,
-    // asset 自带深浅两套值, 不写死色值); 子视图背景均为 .clear,
-    // 整块底色只有这一处来源, 不透出后面 App 的内容。
-    backgroundColor = HamsterUIColor.shared.standardKeyboardBackground
+    // 与键盘根同一块玻璃底 (build-112 反馈 1): 旧版整块
+    // standardKeyboardBackground (浅色 #D5D6DD) 比系统底区
+    // #E0E0E8 深一档, 符号面板上下边缘各一道色差缝; 默认
+    // 画布时透明露出根视图半透明纱 + 系统材质, 子视图本就
+    // .clear, 整块底色仍只有根视图一处来源。自定义配色
+    // 方案才用方案的不透明底色。
+    let dark = keyboardContext.hasDarkColorScheme
+    let canvas = appearance.backgroundStyle.backgroundColor
+    backgroundColor = QiziTheme.isDefaultCanvas(canvas, dark: dark)
+      ? .clear : canvas
   }
 
   // MARK: - Layout
@@ -151,9 +158,12 @@ class ClassifySymbolicKeyboard: NibLessView {
       bottomRow.setStyle(style)
     }
 
-    guard interfaceOrientation != keyboardContext.interfaceOrientation || isKeyboardFloating != keyboardContext.isKeyboardFloating else { return }
+    guard interfaceOrientation != keyboardContext.interfaceOrientation
+      || isKeyboardFloating != keyboardContext.isKeyboardFloating
+      || lastHeightScale != keyboardContext.keyboardHeightScale else { return }
     interfaceOrientation = keyboardContext.interfaceOrientation
     isKeyboardFloating = keyboardContext.isKeyboardFloating
+    lastHeightScale = keyboardContext.keyboardHeightScale
 
     let layoutConfig = layoutConfig
     let symbolViewHeight = layoutConfig.rowHeight * 3

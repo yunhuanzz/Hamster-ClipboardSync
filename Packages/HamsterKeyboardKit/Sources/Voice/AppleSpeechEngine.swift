@@ -77,16 +77,40 @@ final class AppleSpeechEngine: VoiceTranscriptionEngine {
           }
         }
         if let error {
+          // 「没说话」不是错误 (build-112 反馈: 长按空格没出声
+          // 弹 "Apple 识别出错：No speech detected" 黑胶囊):
+          // 静默收尾, 有已识别文本就用文本, 没有就空手返回,
+          // 上层不弹任何提示。kAFAssistantErrorDomain 1110
+          // 即 No speech detected; 再按描述兜底认中英文说法。
+          let nsError = error as NSError
+          let isNoSpeech = (nsError.domain == "kAFAssistantErrorDomain"
+            && nsError.code == 1110)
+            || error.localizedDescription.localizedCaseInsensitiveContains("no speech")
+            || error.localizedDescription.contains("未检测到语音")
+            || error.localizedDescription.contains("没有检测到语音")
+          if isNoSpeech {
+            Logger.statistics.info("apple speech: no speech detected, silent finish")
+            if self.finishCompletion != nil {
+              self.completeFinish()
+            } else {
+              // 还没松手就判定无声: 只停引擎, 不打断按压;
+              // 松手 finish 时走空文本静默返回。
+              self.isFinished = true
+              self.tearDown()
+            }
+            return
+          }
           // 已松手等最终结果时的错误: 有文本就用文本收尾。
           if self.finishCompletion != nil {
             if self.latestText.isEmpty {
-              self.callbacks?.onError("Apple 识别出错：\(error.localizedDescription)")
+              Logger.statistics.error("apple speech error: \(error.localizedDescription)")
+              self.callbacks?.onError("识别出错，请重试")
             }
             self.completeFinish()
           } else {
             Logger.statistics.error("apple speech error: \(error.localizedDescription)")
             self.isFinished = true
-            self.callbacks?.onError("Apple 识别中断：\(error.localizedDescription)")
+            self.callbacks?.onError("识别中断，请重试")
             self.tearDown()
           }
         }
