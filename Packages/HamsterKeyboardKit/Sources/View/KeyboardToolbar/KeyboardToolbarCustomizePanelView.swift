@@ -126,9 +126,6 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   private static let poolContainerCornerRadius: CGFloat = 22
   /// 工具池容器内边距 (10 -> 8, build #51 反馈: 池子改紧凑)。
   private static let poolContainerPadding: CGFloat = 6
-  /// ✓ 确认圆钮直径 (与真实工具栏按钮同级大小, 不是原来 56pt 的大圆)。
-  /// 32 -> 28 (build #51 反馈: 顶行省 4pt 给池子)。
-  private static let checkmarkDiameter: CGFloat = 28
   /// 池子长按拿起的按住时长: 0.35 秒 (比默认 0.5 秒灵敏一点,
   /// 拿贴纸的手感更跟手; 手指直接滑动时滚动手势先走, 长按因移动
   /// 超限自动失败, 不会误拿)。
@@ -151,30 +148,6 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
 
   /// 已在栏上的贴纸图标色 (tint 圆上的绿)。
   static let onToolbarIconColor = QiziIcons.selectedTintIcon
-
-  /// ✓ 关闭圆钮: 墨色实心圆 + 反色 ✓ (build-105 统一墨色板,
-  /// 与发送键同色; 绿只留给池子「已在栏上」状态语义)。
-  private lazy var checkmarkCircleButton: UIButton = {
-    let button = UIButton(type: .system)
-    button.setImage(QiziIcons.image(QiziIcons.check, size: 16), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 15, weight: .medium), scale: .default), forImageIn: .normal)
-    button.tintColor = UIColor { QiziTheme.sendKeyText(dark: $0.userInterfaceStyle == .dark) }
-    button.backgroundColor = UIColor { QiziTheme.sendKey(dark: $0.userInterfaceStyle == .dark) }
-    button.layer.cornerRadius = Self.checkmarkDiameter / 2
-    button.translatesAutoresizingMaskIntoConstraints = false
-    button.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-    return button
-  }()
-
-  /// 顶行标题: 点开定制时一眼看出是在定制工具栏。
-  private lazy var titleLabel: UILabel = {
-    let label = UILabel()
-    label.text = "定制工具栏"
-    label.font = .systemFont(ofSize: 16, weight: .semibold)
-    label.textColor = QiziIcons.ink
-    label.translatesAutoresizingMaskIntoConstraints = false
-    return label
-  }()
 
   /// 工具池白色圆角容器 (微信式)。
   private lazy var poolContainerView: UIView = {
@@ -226,15 +199,6 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   /// 的池子点按直接忽略 (守卫在 makePoolTile 的 onTap 里)。
   private var poolDragEndedAt: TimeInterval = 0
 
-  private lazy var resetButton: UIButton = {
-    let button = UIButton(type: .system)
-    button.setTitle("恢复默认", for: .normal)
-    button.titleLabel?.font = .systemFont(ofSize: 14)
-    button.translatesAutoresizingMaskIntoConstraints = false
-    button.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
-    return button
-  }()
-
   init() {
     super.init(frame: .zero)
     constructViewHierarchy()
@@ -245,9 +209,9 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   override func constructViewHierarchy() {
     // 玻璃卡底 (build-109 PART C, 与工具菜单同一语言)。
     QiziGlass.installPanelBackground(in: self)
-    addSubview(checkmarkCircleButton)
-    addSubview(titleLabel)
-    addSubview(resetButton)
+    // 无顶行 (用户 2026-12-21 红线: ✓/标题/恢复默认整行不要):
+    // 面板只剩工具池网格; 关闭走工具栏菜单钮 (打开菜单即关
+    // 本面板), 恢复默认在设置 > 偏好设置 > 定制工具栏。
     addSubview(poolContainerView)
     poolContainerView.addSubview(poolScrollView)
     poolScrollView.addSubview(poolColumnsStackView)
@@ -267,20 +231,8 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
     containerHeightConstraint = poolContainerView.heightAnchor.constraint(equalToConstant: Self.poolHeight + Self.poolContainerPadding * 2)
     containerHeightConstraint?.priority = .defaultHigh
     NSLayoutConstraint.activate([
-      checkmarkCircleButton.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 8),
-      checkmarkCircleButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-      checkmarkCircleButton.widthAnchor.constraint(equalToConstant: Self.checkmarkDiameter),
-      checkmarkCircleButton.heightAnchor.constraint(equalToConstant: Self.checkmarkDiameter),
-
-      titleLabel.leadingAnchor.constraint(equalTo: checkmarkCircleButton.trailingAnchor, constant: 10),
-      titleLabel.centerYAnchor.constraint(equalTo: checkmarkCircleButton.centerYAnchor),
-      titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: resetButton.leadingAnchor, constant: -8),
-
-      resetButton.centerYAnchor.constraint(equalTo: checkmarkCircleButton.centerYAnchor),
-      resetButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-      resetButton.heightAnchor.constraint(equalToConstant: 32),
-
-      poolContainerView.topAnchor.constraint(equalTo: checkmarkCircleButton.bottomAnchor, constant: 8),
+      poolContainerView.topAnchor.constraint(greaterThanOrEqualTo: safeAreaLayoutGuide.topAnchor, constant: 8),
+      poolContainerView.centerYAnchor.constraint(equalTo: centerYAnchor),
       poolContainerView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
       poolContainerView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
       containerHeightConstraint!,
@@ -323,14 +275,6 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
     self.allTools = allTools
     self.onToolbarIDs = onToolbarIDs
     rebuildPool()
-  }
-
-  @objc private func closeTapped() {
-    onClose?()
-  }
-
-  @objc private func resetTapped() {
-    onReset?()
   }
 
   // MARK: - 工具池长按拖动 (贴纸拿起 -> 拖到真实工具栏上放下)

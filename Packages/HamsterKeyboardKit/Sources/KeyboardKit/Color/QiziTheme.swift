@@ -61,32 +61,30 @@ public enum QiziTheme {
   /// 卡片上 2.19:1、深 #0A9D52 3.95:1; 改浅 #05803D (4.63:1)、
   /// 深 #22B573 (5.26:1), 仍为同一绿色相。
   public static func accent(dark: Bool) -> UIColor { rgb(dark ? 0x22B573 : 0x05803D) }
-  /// 选中/已启用/已固定状态的墨盘 (工具菜单开关、定制工具栏
+  /// 选中/已启用/已固定状态 (工具菜单开关、定制工具栏
   /// 已上栏贴纸、设置页已上栏行、档位条选中 pill、布局气泡
-  /// 高亮共用): 栖字自己的冷灰墨色语言——浅色墨盘 #1A1A1C
-  /// + 键帽色反白图标, 深色反转成浅盘 #F2F2F4 + 墨图标,
-  /// 与发送键/首位候选同一套黑白反转, 不借竞品的绿色
-  /// (绿只留给同步成功, 见 accent)。状态不只靠颜色: 菜单
-  /// 另有档位徽标文字、定制池/设置行另有 ✓ 徽标
-  /// (apple_design color.md › 不只靠颜色传状态; ui_ux_pro_max
-  /// §1 对比度: 墨盘上反白图标 >12:1, 深色浅盘上墨图标同)。
+  /// 高亮共用): 用户 2026-12-21 选定 S5 冷灰蓝、实心不要
+  /// 晕染渐变——浅色实心冷灰蓝底 #D7DEE8 + 深蓝灰图标
+  /// #33506E (对比约 6.4:1), 深色实心 #31435A + 浅蓝灰
+  /// 图标 #BFD2E8 (约 6.9:1)。状态不只靠颜色: 菜单另有
+  /// 档位徽标文字、定制池/设置行另有 ✓ 徽标
+  /// (apple_design color.md › 不只靠颜色传状态)。
   public static func selectedTintBackground(dark: Bool) -> UIColor {
-    ink(dark: dark)
+    rgb(dark ? 0x31435A : 0xD7DEE8)
   }
-  /// 墨盘上的图标/选中 pill 字色: 与墨盘反转的键帽/墨色
-  /// (浅 #F5F5F7 on #1A1A1C / 深 #1A1A1C on #F2F2F4)。
+  /// 冷灰蓝实心底上的图标/选中 pill 字色。
   public static func selectedTintIcon(dark: Bool) -> UIColor {
-    dark ? rgb(0x1A1A1C) : key(dark: false)
+    rgb(dark ? 0xBFD2E8 : 0x33506E)
   }
   /// 状态徽标小药丸底 (圆右上角, 档位名如「适中/轻」/✓):
-  /// 浅色近白、深色抬升灰, 压在墨盘边缘也读得清。
+  /// 浅色近白、深色蓝灰抬升, 压在选中圆边缘也读得清。
   public static func selectedTintBadgeBackground(dark: Bool) -> UIColor {
-    dark ? rgb(0x3A3A3C) : UIColor.white.withAlphaComponent(0.92)
+    dark ? rgb(0x3A4656) : UIColor.white.withAlphaComponent(0.92)
   }
-  /// 徽标药丸上的字/✓ 色: 墨色 (徽标底是近白/抬升灰,
-  /// 不是墨盘, 不能用反白的 selectedTintIcon)。
+  /// 徽标药丸上的字/✓ 色: 深蓝灰 (浅) / 浅蓝灰 (深),
+  /// 与选中图标同色系。
   public static func selectedTintBadgeText(dark: Bool) -> UIColor {
-    ink(dark: dark)
+    rgb(dark ? 0xD7E3F2 : 0x33506E)
   }
   /// 发丝分隔线
   public static func hairline(dark: Bool) -> UIColor {

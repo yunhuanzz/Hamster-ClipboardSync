@@ -226,9 +226,17 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
             staticConstraints.append(symbolsListContainerView.widthAnchor.constraint(equalTo: button.widthAnchor))
           }
 
-          // 最后一行添加按键相对视图的 bottom 约束
+          // 最后一行底边与视图底边等高钉死 (与中文九宫格同一条
+          // equal 约束): 旧版 lessThanOrEqual 让数字键盘总高不由
+          // 4×rowHeight 决定、靠系统给高, 与中文九键来回切换时
+          // 键面/气泡锚点 visibly 跳变 (用户 2026-12-21 仍报
+          // 气泡大小不一致, 常量统一后剩的就是这条)。
+          // 布局数学 (竖屏 393pt/行高 56/缩放 1): 两键盘均
+          // 工具栏 48 + 4 行×56 = 272pt 总高; 中键宽
+          // (1−0.173×2)/3×393 = 85.7, 键面 77.7×48 (insets 4),
+          // 气泡 80×92 颈 56, 逐项相等。
           if button.row + 1 == keyboardRows.endIndex {
-            staticConstraints.append(button.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor))
+            staticConstraints.append(button.bottomAnchor.constraint(equalTo: bottomAnchor))
           }
         }
 
