@@ -17,9 +17,9 @@
 //  🫶(手势起) / 👶(人物起) 切三段中的两段合并手势进人物。
 //  点按插入 emoji 文本; ⌫ 删一个字符; 返回钮回到键盘。
 //  底色透明, 与键盘根同一块玻璃底 (自定义配色方案除外)。
-//  九宫格右列第三行的 😊 键经 .keyboardType(.emojis) 切到本面板;
-//  .emojis 不是主键盘 (不进 primaryKeyboardStack), 返回钮用
-//  returnKeyboardType() 回到九宫格。
+//  九宫格右列第三行/26键底行/数字九宫格右列的表情键经
+//  .keyboardType(.emojis) 切到本面板; 返回钮走导航栈
+//  navigateBack() 回到进表情前的键盘。
 //
 
 import HamsterKit
@@ -425,7 +425,9 @@ class EmojisKeyboard: NibLessView {
   }
 
   @objc private func backTapped() {
-    keyboardContext.setKeyboardType(keyboardContext.returnKeyboardType())
+    // 表情面板返回: 回导航栈上一键盘 (九键/26键/数字页
+    // 哪个进来的回哪个)。
+    keyboardContext.navigateBack()
   }
 
   @objc private func deleteTapped() {

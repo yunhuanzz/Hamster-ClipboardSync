@@ -126,8 +126,17 @@ public class KeyboardContext: ObservableObject {
    */
   public private(set) lazy var keyboardType = KeyboardType.chinese(.lowercased)
 
-  /// 主键盘类型栈：用来做返回主键盘的栈结构
-  private lazy var primaryKeyboardStack = [KeyboardType]()
+  /// 键盘导航栈: 记录"从哪个键盘来", 返回键短按回上一键盘
+  /// (英文26 -> 数字 -> 返回回英文26; 中文九键 -> 数字 ->
+  /// 返回回九键; 数字 -> 符号 -> 返回回数字)。旧实现只记
+  /// 主键盘, 嵌套次级键盘 (数字->符号/表情) 返回会跳过
+  /// 中间层直达主键盘。维护规则见 setKeyboardType:
+  /// 同族 (大小写) 不入栈、显式切回栈顶即弹出 (往返不
+  /// 增长)、深度封顶、键盘收起时清空。只在内存里记。
+  private var keyboardNavigationStack = [KeyboardType]()
+
+  /// 导航栈深度上限: 超出丢最旧的, 防长时间往返堆积。
+  private static let keyboardNavigationStackLimit = 8
 
   /// 切英文前所在的中文布局 (26 键/九宫格): 英文键盘“中”键要回到的地方。
   /// 只在内存里记 (扩展进程重建后键盘回到主键盘, 无记录时回配置主键盘)。
@@ -834,24 +843,112 @@ public extension KeyboardContext {
     } else if type.isChinesePrimaryKeyboard || type.isChineseNineGrid {
       lastChineseKeyboardType = nil
     }
-    if type.isPrimaryKeyboard(keyboards) {
-      // 切换回 selectKeyboard 时，清空键盘 stack
-      if type == selectKeyboard {
-        primaryKeyboardStack.removeAll()
-      } else if primaryKeyboardStack.isEmpty {
-        primaryKeyboardStack.append(type)
-      } else if let popLastType = primaryKeyboardStack.last, popLastType != type {
-        primaryKeyboardStack.append(type)
+    // 数字九宫格「中文」键/长按返回直达中文九键是"回家"
+    // 语义, 不是普通前进一层: 清空导航栈再切, 否则离开
+    // 数字页时把数字页压栈, 之后九键 -> 123 -> 返回会被
+    // 回退检测误判成"回数字页的上一层" (如英文来源时
+    // 返回英文而不是刚离开的中文九键)。
+    if type.isChineseNineGrid, keyboardType.isNumberNineGrid {
+      keyboardNavigationStack.removeAll()
+      lastChineseKeyboardType = nil
+      keyboardType = type
+      keyboardTypeSubject.send(type)
+      return
+    }
+    // 导航栈维护 (返回键回上一键盘):
+    // - 同族切换 (shift 大小写/重复设同一类型) 不是导航, 不入栈;
+    // - 显式切回栈顶 (数字页「中文」键回九键、英文侧「中」键
+    //   回中文、工具栏九键/26键往返) 视为后退一步, 弹出栈顶
+    //   而不是把当前键盘再压回去, 往返不增长、不成环;
+    // - 其余切换把离开的键盘压栈 (大小写归一到小写, 返回
+    //   不带 caps 状态), 深度封顶丢最旧。
+    if Self.keyboardFamily(of: type) == Self.keyboardFamily(of: keyboardType) {
+      // 同族: 栈不动。
+    } else if let top = keyboardNavigationStack.last,
+              Self.keyboardFamily(of: top) == Self.keyboardFamily(of: type) {
+      keyboardNavigationStack.removeLast()
+    } else {
+      keyboardNavigationStack.append(Self.normalizedForNavigationStack(keyboardType))
+      if keyboardNavigationStack.count > Self.keyboardNavigationStackLimit {
+        keyboardNavigationStack.removeFirst(
+          keyboardNavigationStack.count - Self.keyboardNavigationStackLimit)
       }
     }
     keyboardType = type
     keyboardTypeSubject.send(type)
   }
 
-  /// 返回主键盘
-  func returnKeyboardType() -> KeyboardType {
-    guard let type = primaryKeyboardStack.popLast() else { return selectKeyboard }
-    return type
+  /// 键盘族标识: 大小写变体同族 (chinese/alphabetic/custom
+  /// 按名字), 其余类型各自成族。用 id 归一: chinese 的 id
+  /// 带 casing, 这里单独映射。
+  private static func keyboardFamily(of type: KeyboardType) -> String {
+    switch type {
+    case .chinese: return "chinese"
+    case .alphabetic: return "alphabetic"
+    case .custom(let name, _): return "custom_\(name)"
+    default: return type.id
+    }
+  }
+
+  /// 入栈归一: 大小写变体存小写档, 返回时不恢复 caps。
+  private static func normalizedForNavigationStack(_ type: KeyboardType) -> KeyboardType {
+    switch type {
+    case .chinese: return .chinese(.lowercased)
+    case .alphabetic: return .alphabetic(.lowercased)
+    case .custom(let name, _): return .custom(named: name, case: .lowercased)
+    default: return type
+    }
+  }
+
+  /// 返回上一键盘 (返回键短按/表情面板返回): 弹出栈顶并
+  /// 切过去, 不把当前键盘压回去。栈空 (刚弹出键盘/已收起
+  /// 重置过) 回配置主键盘。返回实际切到的类型。
+  @discardableResult
+  func navigateBack() -> KeyboardType {
+    // 跳过与当前同族的残留项 (理论上维护规则已避免, 兜底)。
+    while let top = keyboardNavigationStack.last,
+          Self.keyboardFamily(of: top) == Self.keyboardFamily(of: keyboardType) {
+      keyboardNavigationStack.removeLast()
+    }
+    let target = keyboardNavigationStack.popLast() ?? selectKeyboard
+    // 直接赋值 + 发通知, 不走 setKeyboardType 的入栈逻辑;
+    // 回中文布局清 lastChineseKeyboardType 记录 (已消费),
+    // 回英文时原记录仍在, 英文侧「中」键照常回中文布局。
+    if target.isChinesePrimaryKeyboard || target.isChineseNineGrid {
+      lastChineseKeyboardType = nil
+    }
+    keyboardType = target
+    keyboardTypeSubject.send(target)
+    return target
+  }
+
+  /// 回主键盘 (符号上屏自动返回等"回主键盘"语义): 沿栈
+  /// 弹出直到主键盘 (中文26/九键/英文/自定义主键盘),
+  /// 中间次级键盘一并丢弃; 栈里没有主键盘回配置主键盘。
+  @discardableResult
+  func returnToPrimaryKeyboard() -> KeyboardType {
+    while let top = keyboardNavigationStack.last {
+      keyboardNavigationStack.removeLast()
+      if top.isPrimaryKeyboard(keyboards),
+         Self.keyboardFamily(of: top) != Self.keyboardFamily(of: keyboardType) {
+        if top.isChinesePrimaryKeyboard || top.isChineseNineGrid {
+          lastChineseKeyboardType = nil
+        }
+        keyboardType = top
+        keyboardTypeSubject.send(top)
+        return top
+      }
+    }
+    let target = selectKeyboard
+    keyboardType = target
+    keyboardTypeSubject.send(target)
+    return target
+  }
+
+  /// 清空导航栈 (键盘收起时): 下次弹出若停在次级键盘,
+  /// 返回键回配置主键盘, 不回上次会话的来源。
+  func resetKeyboardNavigationStack() {
+    keyboardNavigationStack.removeAll()
   }
 
   /**

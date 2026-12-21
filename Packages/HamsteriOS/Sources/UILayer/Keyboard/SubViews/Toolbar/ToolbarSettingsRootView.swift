@@ -4,7 +4,9 @@
 //
 //  "定制工具栏"页 (build-114 反馈重做, 入口在偏好设置):
 //  顶部是工具栏实景预览 (菜单钮/左右工具/收起键与键盘一致),
-//  下面点按增删、点侧别丸换左右、拖手柄排序。数据与键盘共用
+//  下面点按行开关固定 (已上栏浅绿 tint 圆 + 绿图标、未上栏
+//  灰圆墨图标, 与键盘工具池/工具菜单同一语言, 无删除/添加
+//  徽标)、点侧别丸换左右、拖手柄排序。数据与键盘共用
 //  同一份 UserDefaults (toolbarToolsOrder 是成员的唯一事实
 //  来源), 增删语义与键盘定制面板一致 (见 KeyboardToolbarView
 //  的 onAddTool / removeToolbarToolFromBar), 改完下次弹出
@@ -364,7 +366,7 @@ class ToolbarSettingsRootView: NibLessView {
     }
     return makeSection(
       title: "工具栏上的工具",
-      footer: "拖右侧手柄排序, 点「左侧/右侧」换边, 点减号移除。也可以在键盘里长按工具直接拖动。",
+      footer: "点按工具取消固定, 拖右侧手柄排序, 点「左侧/右侧」换边。也可以在键盘里长按工具直接拖动。",
       rows: rows)
   }
 
@@ -373,20 +375,17 @@ class ToolbarSettingsRootView: NibLessView {
   ) -> UIView {
     let side = UserDefaults.hamster.toolbarToolSide(for: tool.id)
 
-    let removeButton = makeRoundActionButton(
-      systemName: "minus.circle.fill", tint: SettingsAppearance.ink3,
-      label: "把\(tool.title)从工具栏移除"
-    ) { [weak self] in self?.removeTool(tool.id) }
-
+    // 已固定: 浅绿 tint 圆 + 绿图标 (与键盘工具池已上栏
+    // 贴纸一致); 点按图标/标题即取消固定, 无删除徽标。
     let iconCircle = UIView()
-    iconCircle.backgroundColor = SettingsAppearance.capsuleBackgroundColor
+    iconCircle.backgroundColor = SettingsAppearance.selectedTintBackgroundColor
     iconCircle.layer.cornerRadius = 18
     iconCircle.clipsToBounds = true
     iconCircle.translatesAutoresizingMaskIntoConstraints = false
     iconCircle.widthAnchor.constraint(equalToConstant: 36).isActive = true
     iconCircle.heightAnchor.constraint(equalToConstant: 36).isActive = true
     let icon = UIImageView(image: QiziIcons.image(tool.systemImage, size: 19))
-    icon.tintColor = SettingsAppearance.ink
+    icon.tintColor = SettingsAppearance.selectedTintIconColor
     icon.contentMode = .scaleAspectFit
     icon.translatesAutoresizingMaskIntoConstraints = false
     iconCircle.addSubview(icon)
@@ -430,14 +429,36 @@ class ToolbarSettingsRootView: NibLessView {
     handle.widthAnchor.constraint(equalToConstant: 44).isActive = true
     handle.heightAnchor.constraint(equalToConstant: 44).isActive = true
 
+    // 图标 + 标题合成一个点按区 (取消固定), 侧别丸/手柄
+    // 各自独立, 互不抢触摸。
+    let toggleArea = UIControl()
+    toggleArea.accessibilityLabel = "\(tool.title)已固定在工具栏, 点按取消固定"
+    toggleArea.accessibilityTraits = .button
+    let toggleStack = UIStackView(arrangedSubviews: [iconCircle, titleLabel])
+    toggleStack.axis = .horizontal
+    toggleStack.alignment = .center
+    toggleStack.spacing = 10
+    toggleStack.isUserInteractionEnabled = false
+    toggleStack.translatesAutoresizingMaskIntoConstraints = false
+    toggleArea.addSubview(toggleStack)
+    NSLayoutConstraint.activate([
+      toggleStack.topAnchor.constraint(equalTo: toggleArea.topAnchor),
+      toggleStack.bottomAnchor.constraint(equalTo: toggleArea.bottomAnchor),
+      toggleStack.leadingAnchor.constraint(equalTo: toggleArea.leadingAnchor),
+      toggleStack.trailingAnchor.constraint(equalTo: toggleArea.trailingAnchor),
+    ])
+    toggleArea.addAction(UIAction { [weak self] _ in
+      self?.removeTool(tool.id)
+    }, for: .touchUpInside)
+
     let row = UIStackView(arrangedSubviews: [
-      removeButton, iconCircle, titleLabel, sideButton, handle,
+      toggleArea, sideButton, handle,
     ])
     row.axis = .horizontal
     row.alignment = .center
     row.spacing = 10
     row.isLayoutMarginsRelativeArrangement = true
-    row.layoutMargins = UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 8)
+    row.layoutMargins = UIEdgeInsets(top: 10, left: 20, bottom: 10, right: 8)
     row.backgroundColor = SettingsAppearance.cardBackgroundColor
     row.heightAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
     row.tag = index
@@ -496,7 +517,7 @@ class ToolbarSettingsRootView: NibLessView {
   private func makePoolSection() -> UIView {
     makeSection(
       title: "未上栏的工具",
-      footer: "点按把工具加到工具栏左侧。",
+      footer: "点按把工具固定到工具栏左侧。",
       rows: poolTools.map { makePoolRow(tool: $0) })
   }
 
@@ -504,14 +525,27 @@ class ToolbarSettingsRootView: NibLessView {
     tool: (id: String, title: String, systemImage: String)
   ) -> UIView {
     let row = UIControl()
-    row.accessibilityLabel = "把\(tool.title)加到工具栏"
+    row.accessibilityLabel = "把\(tool.title)固定到工具栏"
     row.accessibilityTraits = .button
 
-    let icon = UIImageView(image: QiziIcons.image(tool.systemImage, size: 20))
-    icon.tintColor = SettingsAppearance.ink3
+    // 未固定: 灰圆 + 墨图标 (与已上栏 tint 圆对照),
+    // 点按整行固定, 无添加徽标。
+    let iconCircle = UIView()
+    iconCircle.backgroundColor = SettingsAppearance.capsuleBackgroundColor
+    iconCircle.layer.cornerRadius = 18
+    iconCircle.clipsToBounds = true
+    iconCircle.translatesAutoresizingMaskIntoConstraints = false
+    iconCircle.widthAnchor.constraint(equalToConstant: 36).isActive = true
+    iconCircle.heightAnchor.constraint(equalToConstant: 36).isActive = true
+    let icon = UIImageView(image: QiziIcons.image(tool.systemImage, size: 19))
+    icon.tintColor = SettingsAppearance.ink
     icon.contentMode = .scaleAspectFit
     icon.translatesAutoresizingMaskIntoConstraints = false
-    icon.widthAnchor.constraint(equalToConstant: 36).isActive = true
+    iconCircle.addSubview(icon)
+    NSLayoutConstraint.activate([
+      icon.centerXAnchor.constraint(equalTo: iconCircle.centerXAnchor),
+      icon.centerYAnchor.constraint(equalTo: iconCircle.centerYAnchor),
+    ])
 
     let titleLabel = UILabel()
     titleLabel.text = tool.title
@@ -520,13 +554,7 @@ class ToolbarSettingsRootView: NibLessView {
     titleLabel.textColor = SettingsAppearance.ink2
     titleLabel.numberOfLines = 0
 
-    let plus = UIImageView(image: UIImage(
-      systemName: "plus.circle.fill",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)))
-    plus.tintColor = SettingsAppearance.ink
-    plus.contentMode = .scaleAspectFit
-
-    let stack = UIStackView(arrangedSubviews: [icon, titleLabel, plus])
+    let stack = UIStackView(arrangedSubviews: [iconCircle, titleLabel])
     stack.axis = .horizontal
     stack.alignment = .center
     stack.spacing = 10
@@ -536,7 +564,7 @@ class ToolbarSettingsRootView: NibLessView {
     NSLayoutConstraint.activate([
       stack.topAnchor.constraint(equalTo: row.topAnchor, constant: 12),
       stack.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -12),
-      stack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
+      stack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 20),
       stack.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -20),
       row.heightAnchor.constraint(greaterThanOrEqualToConstant: 56),
     ])
@@ -563,24 +591,6 @@ class ToolbarSettingsRootView: NibLessView {
       UserDefaults.hamster.resetToolbarToolsOrder()
       self?.rebuild()
     }, for: .touchUpInside)
-    return button
-  }
-
-  private func makeRoundActionButton(
-    systemName: String, tint: UIColor, label: String,
-    action: @escaping () -> Void
-  ) -> UIButton {
-    let button = UIButton(type: .custom)
-    button.setImage(UIImage(
-      systemName: systemName,
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)),
-      for: .normal)
-    button.tintColor = tint
-    button.accessibilityLabel = label
-    button.translatesAutoresizingMaskIntoConstraints = false
-    button.widthAnchor.constraint(equalToConstant: 44).isActive = true
-    button.heightAnchor.constraint(equalToConstant: 44).isActive = true
-    button.addAction(UIAction { _ in action() }, for: .touchUpInside)
     return button
   }
 }

@@ -61,6 +61,28 @@ public enum QiziTheme {
   /// 卡片上 2.19:1、深 #0A9D52 3.95:1; 改浅 #05803D (4.63:1)、
   /// 深 #22B573 (5.26:1), 仍为同一绿色相。
   public static func accent(dark: Bool) -> UIColor { rgb(dark ? 0x22B573 : 0x05803D) }
+  /// 选中/已启用/已固定状态的浅色 tint 圆底 (工具菜单开关、
+  /// 定制工具栏已上栏贴纸、设置页已上栏行共用): 参考竞品
+  /// 工具菜单的浅绿圆 + 绿图标, 但色相压冷与冷灰画布同族
+  /// (浅 #DFEEE3 冷鼠尾草绿 / 深 #23402F 深绿灰), 不再用
+  /// 墨色实心圆 + 反白图标的黑反转。状态不只靠颜色:
+  /// 菜单另有档位徽标文字、定制池点按即开关 (color.md:
+  /// 自定义色须给深浅两档; accessibility: 不只靠颜色传状态)。
+  public static func selectedTintBackground(dark: Bool) -> UIColor {
+    rgb(dark ? 0x23402F : 0xDFEEE3)
+  }
+  /// tint 圆上的图标/徽标字色: 浅色用强调绿 #05803D
+  /// (白徽标上 5.05:1); 深色 tint 底上 accent #22B573
+  /// 只有 4.29:1, 提亮一档到 #3ED598 (6.05:1)。
+  public static func selectedTintIcon(dark: Bool) -> UIColor {
+    rgb(dark ? 0x3ED598 : 0x05803D)
+  }
+  /// 状态徽标小药丸底 (圆右上角, 档位名如「适中/轻」):
+  /// 浅色近白、深色抬升灰, 让绿字从 tint 圆/灰圆上都
+  /// 读得清 (与参考图白底绿字徽标同语言)。
+  public static func selectedTintBadgeBackground(dark: Bool) -> UIColor {
+    dark ? rgb(0x3A3A3C) : UIColor.white.withAlphaComponent(0.92)
+  }
   /// 发丝分隔线
   public static func hairline(dark: Bool) -> UIColor {
     // 「增强对比度」开启时加深发丝线 (liquid-glass.md › Review checklist 5)。
@@ -180,6 +202,18 @@ public enum QiziIcons {
     trait.userInterfaceStyle == .dark
       ? UIColor.white.withAlphaComponent(0.09)
       : UIColor.white.withAlphaComponent(0.55)
+  }
+  /// 选中/已启用/已固定 tint 圆底 (动态色版, 见 QiziTheme)。
+  public static let selectedTintBackground = UIColor {
+    QiziTheme.selectedTintBackground(dark: $0.userInterfaceStyle == .dark)
+  }
+  /// tint 圆上的图标/徽标字色 (动态色版)。
+  public static let selectedTintIcon = UIColor {
+    QiziTheme.selectedTintIcon(dark: $0.userInterfaceStyle == .dark)
+  }
+  /// 状态徽标药丸底 (动态色版)。
+  public static let selectedTintBadgeBackground = UIColor {
+    QiziTheme.selectedTintBadgeBackground(dark: $0.userInterfaceStyle == .dark)
   }
 }
 

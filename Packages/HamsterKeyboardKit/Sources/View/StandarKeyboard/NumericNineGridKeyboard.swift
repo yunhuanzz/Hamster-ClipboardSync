@@ -178,8 +178,19 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
         dynamicConstraints.append(buttonHeightConstraint)
 
         // 按键宽度约束
-        // 注意：最后一行的第一个按钮和每行最后一个按键的宽度是固定的，其他按键的宽度是平分的
-        if (button.column == 0 && button.row + 1 == keyboardRows.endIndex) || button.column + 1 == row.endIndex {
+        // 数字行: 右列固定边宽, 数字键平分剩余 (availableItems
+        // 全局等宽, 与中文九宫格同一套)。
+        // 底行 (符号/返回/中文/0/空格/发送 6 键): 逐键给百分比,
+        // 空格不设宽吃剩余。旧逻辑底行中间键与数字键等宽
+        // (22.3%), 加中文键后总宽超 100% 会挤爆约束; 现
+        // 符号 16.5% (与左侧符号列同宽, 见下方容器约束)、
+        // 返回/中文/0 各 12.5%、发送 16.5%, 空格约 29.5%。
+        if button.row + 1 == keyboardRows.endIndex {
+          if let multiplier = Self.bottomRowWidthMultiplier(for: button.item.action) {
+            staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: multiplier))
+          }
+          // 空格: 无宽度约束, 由行内 leading/trailing 链吃剩余。
+        } else if button.column + 1 == row.endIndex {
           staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: edgeButtonWidth.percentageValue!))
         } else {
           availableItems.append(button)
@@ -231,6 +242,20 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     }
 
     NSLayoutConstraint.activate(staticConstraints + dynamicConstraints)
+  }
+
+  /// 底行逐键宽度占比 (空格返回 nil 吃剩余)。按 action 分,
+  /// 不按列号, 底行增删键时不串位。
+  private static func bottomRowWidthMultiplier(for action: KeyboardAction) -> CGFloat? {
+    switch action {
+    case .space:
+      return nil
+    case .primary, .keyboardType(.classifySymbolic):
+      return 0.165
+    default:
+      // 返回 / 中文 / 0
+      return 0.125
+    }
   }
 
   override public func layoutSubviews() {

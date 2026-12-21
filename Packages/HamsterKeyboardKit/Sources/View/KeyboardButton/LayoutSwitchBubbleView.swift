@@ -8,8 +8,8 @@
 //  滑出气泡松手取消。触摸跟踪在按键层 (同清空气泡模式),
 //  本视图只管展示/高亮/钉住后的点按。
 //  玻璃只用在浮层控件 (apple_design liquid-glass.md ›
-//  The two layers), 高亮用墨色实心 + 画布色字, 与 emoji
-//  分类气泡/候选胶囊同一选中语言。
+//  The two layers), 高亮用浅绿 tint + 绿字, 与工具菜单
+//  已启用格同一选中语言 (不再墨色实心反转)。
 //
 
 import UIKit
@@ -61,7 +61,7 @@ final class LayoutSwitchBubbleView: UIView {
       in: self, cornerRadius: Self.bubbleSize.height / 2)
     accessibilityLabel = "切换键盘布局"
 
-    highlightView.backgroundColor = QiziIcons.ink
+    highlightView.backgroundColor = QiziIcons.selectedTintBackground
     highlightView.layer.cornerRadius = 22
     highlightView.layer.cornerCurve = .continuous
     highlightView.isUserInteractionEnabled = false
@@ -131,11 +131,11 @@ final class LayoutSwitchBubbleView: UIView {
       for (index, button) in self.optionButtons.enumerated() {
         let highlighted = (index == 0) == self.highlightedIsNineGrid
         button.setTitleColor(
-          highlighted ? QiziIcons.canvas : QiziIcons.ink, for: .normal)
+          highlighted ? QiziIcons.selectedTintIcon : QiziIcons.ink, for: .normal)
       }
       for (index, dot) in self.dotViews.enumerated() {
         let highlighted = (index == 0) == self.highlightedIsNineGrid
-        dot.backgroundColor = highlighted ? QiziIcons.canvas : QiziIcons.ink3
+        dot.backgroundColor = highlighted ? QiziIcons.selectedTintIcon : QiziIcons.ink3
       }
     }
     if animated, !UIAccessibility.isReduceMotionEnabled {

@@ -25,7 +25,7 @@ import UIKit
  淡入 + 上滑动画。⌄ 按钮只负责收起键盘。
  工具栏按钮: 6 个工具 (剪贴板 / 常用语 / 切换26键·九宫格 /
  立即同步 / 设置 / 常用语管理) 都可上栏, 通过"定制工具栏"
- 自由拖动排序、⊖ 拿掉 (回工具池)、点按加入; 顺序存在共享
+ 自由拖动排序、池子点按开关固定 (tint=已上栏); 顺序存在共享
  UserDefaults (toolbarToolsOrder), 且顺序是工具栏成员的唯一事实来源
  (ITEM 2 修复: 拿掉 = 从顺序里删掉, 渲染/池子绿底只看顺序, 不再另由
  可见集合决定, 任何重建/迁移/拖动保存都不会把已拿掉的工具复活;
@@ -45,7 +45,7 @@ import UIKit
  不在菜单格子里、也不在可定制工具里 (第 7 轮, 用户要求)。
  第 6 轮起不再用左/中/右分区 (toolbarToolZones 留着不用, 不删已存数据)。
  第 13 轮: 定制面板不再画放大的工具栏复制品, 而是顶贴工具栏底边、
- 只盖住按键区; 打开面板时工具栏本身进入编辑态 (晃动 + ⊖),
+ 只盖住按键区; 打开面板时工具栏本身进入编辑态 (晃动),
  长按拖动换位/换侧、贴边吸附都在工具栏本体上 (第 12 轮面板顶行
  的那套行为搬过来), 面板只剩两行连续横滑的工具池 + ✓ + 恢复默认。
  */
@@ -280,15 +280,14 @@ class KeyboardToolbarView: NibLessView {
   /// (用户 2026-11-27: 新图片先在左边图标+文字提醒, 没马上查看才放右侧临时图标)。
   private var isPasteRowShowingImage = false
 
-  /// 工具栏长按拖动/删除 (第 8 轮): 长按任一工具图标可横向拖动换位,
-  /// 松手即保存顺序; 长按不动松手则在该图标右上角出一个红 ⊖,
-  /// 点 ⊖ 把工具拿下工具栏 (回工具池, 与定制面板的 ⊖ 同一效果)。
-  /// 菜单格子图标与 ⌄ 收起键盘不挂长按, 不参与拖动/删除。
+  /// 工具栏长按拖动 (第 8 轮): 长按任一工具图标可横向拖动换位,
+  /// 松手即保存顺序。拿掉工具不再靠红色删除徽标 (已移除):
+  /// 在定制面板工具池里点按已上栏的 tint 贴纸即取消固定,
+  /// 再点按重新固定。菜单格子图标与 ⌄ 不挂长按。
   /// 第 9 轮: 长按即进定制态——全部工具图标像 iOS 主屏幕编辑态一样
-  /// 晃动并显示 ⊖ (小号, 见 showToolbarDeleteBadges); 拖到工具栏
-  /// 左半区进左侧、右半区进右侧, 松手保存侧 + 顺序并退出定制态;
-  /// 原地长按松手留在定制态, 3 秒无操作自动退出 (点 ⊖ 删工具后
-  /// 仍留在定制态, 可连续删; 点格子图标/⌄/重建工具栏也退出)。
+  /// 晃动; 拖到工具栏左半区进左侧、右半区进右侧, 松手保存
+  /// 侧 + 顺序并退出定制态; 原地长按松手留在定制态,
+  /// 3 秒无操作自动退出 (点格子图标/⌄/重建工具栏也退出)。
   private var toolbarDraggedToolID: String?
   private var toolbarDragStartX: CGFloat = 0
   private var toolbarDragMoved = false
@@ -300,12 +299,10 @@ class KeyboardToolbarView: NibLessView {
   private var toolbarDragSnapshot: UIView?
   /// 抓起瞬间手指相对快照中心的偏移 (拖动全程带着, 快照不跳到手指中心)。
   private var toolbarDragGrabOffset: CGPoint = .zero
-  /// 定制态 (晃动 + ⊖) 是否开着。
+  /// 定制态 (晃动) 是否开着。
   private var isToolbarCustomizeMode = false
   /// 定制态无操作自动退出定时器 (3 秒)。
   private var toolbarCustomizeModeTimer: Timer?
-  /// 定制态下每个工具图标右上角的小红 ⊖ (toolID -> 标记按钮)。
-  private var toolbarDeleteBadges: [String: UIButton] = [:]
 
   /// 定制面板是否开着 (第 13 轮): 开着时工具栏本身就是被编辑的那行,
   /// exitToolbarCustomizeMode() 在此期间不生效, 免得 3 秒定时器或
@@ -887,7 +884,7 @@ class KeyboardToolbarView: NibLessView {
 
   /// 格子图标是菜单开关 (第 7 轮): 点一下打开工具菜单,
   /// 再点一下关闭。⌄ 按钮只负责收起键盘, 不再是菜单的关闭入口。
-  /// 点它也退出工具栏定制态 (第 9 轮: 晃动 + ⊖ 不留到菜单里)。
+  /// 点它也退出工具栏定制态 (第 9 轮: 晃动不留到菜单里)。
   @objc func menuButtonTouchUpAction() {
     iconButton.backgroundColor = style.toolbarButtonBackgroundColor
     exitToolbarCustomizeMode()
@@ -1486,7 +1483,7 @@ class KeyboardToolbarView: NibLessView {
   /// (见 setupToolsStackLayoutIfNeeded), 不再受 YAML 的
   /// displayKeyboardDismissButton 开关影响——那个开关在老用户
   /// 已保存的配置里是关的, 之前导致收起键盘在工具栏上根本不出现。
-  /// 重建时退出定制态 (晃动 + ⊖ 一并清掉)。
+  /// 重建时退出定制态 (晃动清掉)。
   func rebuildToolbarButtons() {
     // 一次性迁移 (ITEM 2 修复): 旧模型下藏在顺序里 (可见开关关着) 的
     // 已拿掉工具先清掉, 再跑后面的迁移——顺序从此是成员的唯一事实来源,
@@ -1500,7 +1497,7 @@ class KeyboardToolbarView: NibLessView {
     // 短语删掉, 用户自己加的短语保留 (只跑一次)。
     UserDefaults.hamster.migrateCommonPhrasesRemoveBuiltinsIfNeeded()
     setupToolsStackLayoutIfNeeded()
-    // 退出定制态: 晃动停掉, ⊖ 标记清掉 (重建后位置/归属可能已变)。
+    // 退出定制态: 晃动停掉 (重建后位置/归属可能已变)。
     exitToolbarCustomizeMode()
     for stackView in [leftToolsStackView, rightToolsStackView] {
       stackView.arrangedSubviews.forEach { stackView.removeArrangedSubview($0); $0.removeFromSuperview() }
@@ -1539,7 +1536,7 @@ class KeyboardToolbarView: NibLessView {
   }
 
   /// 当前工具栏上的工具按钮 (左右容器里的全部, 按栏上顺序:
-  /// 先左组、后右组; 晃动/⊖/拖动都用这份列表, 不用再分开拼)。
+  /// 先左组、后右组; 晃动/拖动都用这份列表, 不用再分开拼)。
   private var toolbarToolButtons: [UIButton] {
     let left = leftToolsStackView.arrangedSubviews.compactMap { $0 as? UIButton }
     let right = rightToolsStackView.arrangedSubviews.compactMap { $0 as? UIButton }
@@ -1580,7 +1577,7 @@ class KeyboardToolbarView: NibLessView {
     return nil
   }
 
-  /// 工具栏长按: 拖动换位/换侧, 或原地长按进定制态 (晃动 + ⊖)。
+  /// 工具栏长按: 拖动换位/换侧, 或原地长按进定制态 (晃动)。
   /// 拖动时快照跟手指走 (x 和 y 都跟, 不钉在行中心线; 抓起偏移一直
   /// 带着, 快照不跳变), 原按钮 alpha 0 留在栈里当"活占位坑",
   /// 其余按钮随手指实时换位; 松手时快照飞回按钮落点再消失,
@@ -1591,13 +1588,13 @@ class KeyboardToolbarView: NibLessView {
   /// 组内位置按“去掉被拖按钮后的其余按钮中点”为界, 不会错一位。
   /// 靠近左右边缘 48pt 时吸附到该侧端点 (第 13 轮, 第 12 轮定制面板
   /// 顶行同款, 进区轻震一次)。
-  /// 原地长按松手则留在定制态 (全部图标晃动 + ⊖), 3 秒无操作自动退出。
+  /// 原地长按松手则留在定制态 (全部图标晃动), 3 秒无操作自动退出。
   @objc private func toolbarToolLongPressed(_ recognizer: UILongPressGestureRecognizer) {
     guard let button = recognizer.view as? UIButton,
           let toolID = toolID(for: button) else { return }
     switch recognizer.state {
     case .began:
-      // 开始拖动: 进定制态 (晃动 + 全部 ⊖) + 震动一下 + 提起快照
+      // 开始拖动: 进定制态 (晃动) + 震动一下 + 提起快照
       // 表示“拎起来了”; touchDown 留下的按压底色要清掉, 否则松手后按钮一直亮着。
       enterToolbarCustomizeMode()
       toolbarDraggedToolID = toolID
@@ -1613,9 +1610,7 @@ class KeyboardToolbarView: NibLessView {
       toolbarDragSnapshot = nil
       toolbarDragGrabOffset = .zero
       // 提起快照跟手指走 (第 14 轮, 与池子贴纸同款 1.15× + 阴影):
-      // 先藏起被拖按钮自己的 ⊖ 再拍, 否则 ⊖ 会跟着快照一起飞;
       // 原按钮 alpha 0 留在栈里当"活占位坑"。
-      toolbarDeleteBadges[toolID]?.isHidden = true
       if let snapshot = button.snapshotView(afterScreenUpdates: true) {
         snapshot.frame = button.convert(button.bounds, to: commonFunctionBar)
         snapshot.isUserInteractionEnabled = false
@@ -1688,8 +1683,6 @@ class KeyboardToolbarView: NibLessView {
       guard toolbarDraggedToolID == toolID else { return }
       toolbarDraggedToolID = nil
       toolbarDragSnappedRight = nil
-      // 恢复被拖按钮自己的 ⊖ (快照时藏起来了, 不然会跟着快照飞)。
-      toolbarDeleteBadges[toolID]?.isHidden = false
       // 快照飞回按钮落点、缩回原大、淡出后消失, 原按钮恢复显示
       // (快照是按钮的替身, 松手时两者重合, 不闪一下);
       // completion 里只在"当前没有新拖动"时恢复 alpha——
@@ -1717,7 +1710,7 @@ class KeyboardToolbarView: NibLessView {
         }
       }
       // 拖动过: 位置已实时保存, 松手退出定制态。
-      // 没拖动过 (原地长按松手): 留在定制态 (晃动 + ⊖), 3 秒无操作自动退出;
+      // 没拖动过 (原地长按松手): 留在定制态 (晃动), 3 秒无操作自动退出;
       // 取消手势直接退出, 不留定制态。
       if toolbarDragMoved || recognizer.state == .cancelled {
         exitToolbarCustomizeMode()
@@ -1748,22 +1741,21 @@ class KeyboardToolbarView: NibLessView {
     return (isRight, targetIndex)
   }
 
-  // MARK: - 工具栏定制态 (第 9 轮: 晃动 + ⊖)
+  // MARK: - 工具栏定制态 (晃动; 无删除徽标, 取消固定走工具池点按)
 
   /// 进定制态: 全部工具图标像 iOS 主屏幕编辑态一样晃动,
-  /// 每个图标右上角出一个小红 ⊖ (点它拿掉工具, 仍留在定制态)。
-  /// 格子图标与 ⌄ 收起键盘不晃动、没有 ⊖。
+  /// 表示可拖动换位/换侧; 不挂删除徽标, 取消固定在定制
+  /// 面板工具池里点按 tint 贴纸。格子图标与 ⌄ 不晃动。
   private func enterToolbarCustomizeMode() {
-    // 幂等: 每次都重跑一遍晃动 + ⊖, 新上栏的工具 (池子点按/拖入加入的)
-    // 也能拿到晃动和 ⊖; 已在晃动的按钮 startToolbarWiggle 会跳过,
-    // ⊖ 先清后重建, 不会重复叠加。3 秒定时器也每次重计。
+    // 幂等: 每次都重跑一遍晃动, 新上栏的工具 (池子点按/拖入加入的)
+    // 也能拿到晃动; 已在晃动的按钮 startToolbarWiggle 会跳过。
+    // 3 秒定时器也每次重计。
     isToolbarCustomizeMode = true
     startToolbarWiggle()
-    showToolbarDeleteBadges()
     restartToolbarCustomizeModeTimer()
   }
 
-  /// 退出定制态: 晃动停掉, ⊖ 全部清掉, 定时器停掉。
+  /// 退出定制态: 晃动停掉, 定时器停掉。
   /// 工具栏重建 / 点格子图标 / 点 ⌄ 时都调这里。
   private func exitToolbarCustomizeMode() {
     guard isToolbarCustomizeMode else { return }
@@ -1775,10 +1767,9 @@ class KeyboardToolbarView: NibLessView {
     toolbarCustomizeModeTimer?.invalidate()
     toolbarCustomizeModeTimer = nil
     stopToolbarWiggle()
-    hideToolbarDeleteBadges()
   }
 
-  /// 定制态 3 秒无操作自动退出 (拖动/点 ⊖ 会重新计时)。
+  /// 定制态 3 秒无操作自动退出 (拖动会重新计时)。
   private func restartToolbarCustomizeModeTimer() {
     guard isToolbarCustomizeMode else { return }
     toolbarCustomizeModeTimer?.invalidate()
@@ -1808,49 +1799,7 @@ class KeyboardToolbarView: NibLessView {
     }
   }
 
-  /// 定制态下每个工具图标右上角的小红 ⊖ (点它删除该工具)。
-  /// 第 9 轮已缩过一次 (22pt 标记配 20pt 符号 -> 13pt 符号配 20pt 轻触区);
-  /// 但 build #36 实测仍显大: 反馈图里红圆直径约 39px ≈ 11.5pt,
-  /// 占 ~30pt 工具图标近四成, 视觉上压住了图标。
-  /// 第 14 轮再小一档: 11pt 符号 (渲染红圆约 9.7pt),
-  /// 轻触区保持 20×20pt (还能点中), 偏移保持 -4/+4。
-  /// 定制面板里和键盘主界面长按编辑时共用这一处实现 (都是工具栏本体的
-  /// 编辑态), 改一处两处都生效。
-  private func showToolbarDeleteBadges() {
-    hideToolbarDeleteBadges()
-    for button in toolbarToolButtons {
-      guard let toolID = toolID(for: button) else { continue }
-      let badge = UIButton(type: .custom)
-      badge.translatesAutoresizingMaskIntoConstraints = false
-      badge.setImage(QiziIcons.image("minusCircle", size: 16), for: .normal)
-      badge.tintColor = .systemRed
-      badge.backgroundColor = QiziIcons.keyBackground
-      badge.layer.cornerRadius = 9
-      badge.layer.cornerCurve = .continuous
-      badge.accessibilityIdentifier = toolID
-      badge.addTarget(self, action: #selector(toolbarDeleteBadgeTapped(_:)), for: .touchUpInside)
-      button.addSubview(badge)
-      NSLayoutConstraint.activate([
-        badge.widthAnchor.constraint(equalToConstant: 18),
-        badge.heightAnchor.constraint(equalToConstant: 18),
-        badge.topAnchor.constraint(equalTo: button.topAnchor, constant: -1),
-        badge.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: 1),
-      ])
-      toolbarDeleteBadges[toolID] = badge
-    }
-  }
-
-  private func hideToolbarDeleteBadges() {
-    toolbarDeleteBadges.values.forEach { $0.removeFromSuperview() }
-    toolbarDeleteBadges.removeAll()
-  }
-
-  @objc private func toolbarDeleteBadgeTapped(_ sender: UIButton) {
-    guard let toolID = sender.accessibilityIdentifier, !toolID.isEmpty else { return }
-    removeToolbarToolFromBar(toolID)
-  }
-
-  /// 从工具栏拿掉一个工具 (⊖ / 池子绿贴纸点按关掉共用, 同一语义):
+  /// 从工具栏拿掉一个工具 (池子 tint 贴纸点按关掉):
   /// 顺序里删掉 (回工具池) + 隐藏镜像集合同步清掉 + 清掉"亲手加上去"标记。
   /// 顺序是成员的唯一事实来源 (ITEM 2 修复): 只要顺序里没它, 任何重建 /
   /// 迁移 / 拖动保存都不会把它加回来; 只有显式点按加入 / 池子拖入 /
@@ -1920,7 +1869,7 @@ class KeyboardToolbarView: NibLessView {
 
   /// 打开定制工具栏面板 (第 13 轮: 就地编辑)。
   /// 面板顶贴工具栏底边、只盖住按键区, 真实工具栏露在上面进入编辑态
-  /// (晃动 + ⊖, 见 enterToolbarCustomizeMode): 被编辑的那行就是键盘
+  /// (晃动, 见 enterToolbarCustomizeMode): 被编辑的那行就是键盘
   /// 界面上的那行、图标就是真实大小, 不再是面板里放大的复制品。
   /// 面板本身不透明 (opaquePanelBackgroundColor), 不用像菜单面板那样
   /// 先藏按键区——按键本来就被不透明面板盖住、点不到。
@@ -1951,14 +1900,14 @@ class KeyboardToolbarView: NibLessView {
       // 工具栏长按拖动换位/换侧不走这里、不标记。
       UserDefaults.hamster.markToolbarToolUserAdded(toolID)
       self?.rebuildToolbarButtons()
-      // 新上栏的工具也要进编辑态 (晃动 + ⊖), 否则它光秃秃地站在栏上。
+      // 新上栏的工具也要进编辑态 (晃动), 否则它光秃秃地站在栏上。
       self?.enterToolbarCustomizeMode()
       self?.customizePanel?.reload(
         allTools: self?.customizeAllTools() ?? [],
         onToolbarIDs: self?.customizeOnToolbarIDs() ?? [])
     }
     // 点按已在栏上的绿贴纸: 开关的"关"——从工具栏拿掉
-    // (与 ⊖ 同一语义, 见 removeToolbarToolFromBar)。
+    // (见 removeToolbarToolFromBar)。
     panel.onRemoveTool = { [weak self] toolID in
       self?.removeToolbarToolFromBar(toolID)
     }
@@ -1994,7 +1943,7 @@ class KeyboardToolbarView: NibLessView {
     ])
     panel.reload(allTools: customizeAllTools(), onToolbarIDs: customizeOnToolbarIDs())
     customizePanel = panel
-    // 面板开着时工具栏本身进入编辑态 (晃动 + ⊖)。
+    // 面板开着时工具栏本身进入编辑态 (晃动)。
     customizePanelOpen = true
     enterToolbarCustomizeMode()
   }

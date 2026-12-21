@@ -37,6 +37,15 @@ public enum SettingsAppearance {
   public static let hairline = dynamic { QiziTheme.hairline(dark: $0) }
   /// 浅灰胶囊/分段控件轨道。
   public static let capsuleBackgroundColor = dynamic { QiziTheme.capsule(dark: $0) }
+  /// 已固定/已启用 tint 圆底 (定制工具栏已上栏行, 与键盘
+  /// 工具菜单/工具池同一套浅绿 tint, 不用墨色反转)。
+  public static let selectedTintBackgroundColor = dynamic {
+    QiziTheme.selectedTintBackground(dark: $0)
+  }
+  /// tint 圆上的图标色。
+  public static let selectedTintIconColor = dynamic {
+    QiziTheme.selectedTintIcon(dark: $0)
+  }
   /// 墨底上的反白字 (分段指示块/发送键同款, 深色随墨色翻转)。
   public static let onInkTextColor = dynamic { QiziTheme.sendKeyText(dark: $0) }
   /// 开关开启色: 浅色墨色; 深色改饱和蓝 (build-109 反馈: 深色

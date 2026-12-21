@@ -11,8 +11,6 @@ public class InputCalloutView: ShapeView {
   private var calloutContext: InputCalloutContext
   private var keyboardContext: KeyboardContext
   private let style: KeyboardInputCalloutStyle
-  private var popBounds: CGRect = .zero
-  private var originButtonBounds: CGRect = .zero
   private var oldFrame: CGRect = .zero
 
   private let label: UILabel = {
@@ -42,16 +40,20 @@ public class InputCalloutView: ShapeView {
 
   /// 气泡固定尺寸 (build-105 反馈): 九键拼音键面宽、数字键面窄,
   /// 旧实现按键面 1.6x/2x 放大, 两处气泡大小不一。现统一
-  /// 80x92pt, 与键面无关; 颈部宽度取键面与 56pt 的较小值,
-  /// 颈中心对准按键中心 (贴边时气泡钳制在键盘内、颈部偏移)。
+  /// 80x92pt, 与键面无关。颈宽也固定 56pt: 之前取
+  /// min(键面宽, 56), 窄键 (数字页右列/底行、26键字母)
+  /// 颈部更窄, 气泡头虽同尺寸、整体观感仍小一号, 这是
+  /// "统一后仍不一样大"的残留差异; 现气泡几何与按键
+  /// 完全无关, 只剩颈中心对准按键中心 (贴边时气泡钳制
+  /// 在键盘内、颈部偏移)。
   static let popSize = CGSize(width: 80, height: 92)
-  private var neckWidth: CGFloat = 56
+  private static let neckWidth: CGFloat = 56
   private var neckCenterX: CGFloat = 40
 
   public var calloutPath: UIBezierPath {
     CAShapeLayer.inputCalloutPath(
       popSize: Self.popSize,
-      neckWidth: neckWidth,
+      neckWidth: Self.neckWidth,
       neckCenterX: neckCenterX,
       cornerRadius: 16,
       buttonCornerRadius: 12)
@@ -84,8 +86,6 @@ public class InputCalloutView: ShapeView {
     guard self.frame != .zero, oldFrame != self.frame else { return }
 
     // 入口 frame = 键面 frame (KeyboardButton 传入 frame.inset(insets))。
-    originButtonBounds = self.bounds
-    popBounds = CGRect(origin: .zero, size: Self.popSize)
 
     // 气泡水平居中于键面, 底边与键面底边对齐; 左右钳制在
     // 父视图内, 颈部中心随之偏移对准按键中心。
@@ -99,7 +99,6 @@ public class InputCalloutView: ShapeView {
       let topInRoot = superview.convert(CGPoint(x: 0, y: originY), to: rootView).y
       if topInRoot < 2 { originY += 2 - topInRoot }
     }
-    neckWidth = min(originButtonBounds.width, 56)
     neckCenterX = keyCenterX - originX
     self.frame = CGRect(x: originX, y: originY, width: Self.popSize.width, height: Self.popSize.height)
     self.oldFrame = self.frame
