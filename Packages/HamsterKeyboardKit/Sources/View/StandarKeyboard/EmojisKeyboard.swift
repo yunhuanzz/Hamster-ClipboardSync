@@ -1,62 +1,69 @@
 //
 //  EmojisKeyboard.swift
 //
-//  表情面板 (仿微信输入法 emoji 界面):
-//  顶部: 分类标题
-//  中间: emoji 网格 (每行 9 个, 可滚动)
-//  底部: 分类切换栏 — 墨色返回圆钮 (回键盘) | SF 细线分类图标 | ⌫ 删除
+//  表情面板 (build-109 反馈 PART C 重做, 对照原生 emoji 键盘截图):
+//  顶部: 分类标题 (左对齐, 随滚动/切换更新)
+//  中间: emoji 网格横向连续滚动 (10 列 × 4 行, 紧凑间距,
+//        左右滑翻页; 分类是连续的段, 滑到哪段标题/底栏跟到哪段)
+//  底部: 返回圆钮 | 自绘细线分类图标 (10 类) | ⌫ 删除;
+//        手指在分类栏上横滑快速切换分类 (原生同款), 每跨一类
+//        一次 selection 震动, 网格同步滚到该类开头。
+//  分类细化 (对齐原生底栏顺序): 最近使用 / 表情 / 人物 /
+//  动物与自然 / 食物与饮料 / 活动 / 旅行与地点 / 物品 /
+//  符号 / 旗帜。表情与人物由 EmojiCategory.smileys 按
+//  🫶(手势起) / 👶(人物起) 切三段中的两段合并手势进人物。
 //  点按插入 emoji 文本; ⌫ 删一个字符; 返回钮回到键盘。
-//  build-105: 绿色返回 + emoji 分类图标改为统一墨色板 +
-//  SF Symbols 细线 (小而美, 与工具栏同一图标语言)。
-//  先做“表情符号与人物”+ 最近使用, 其他分类图标先摆出来,
-//  点按后若暂无内容显示提示 (绝不点按无反应)。
-//  第 9 轮: 右上角“✨定制表情”“···”是占位 toast、无实际功能,
-//  用户让去掉, 已删 (连同短暂提示 toast 机制一起删);
-//  底部符号分类键原来显示 KeyboardKit 的 "T&%" 标签 (像乱码),
-//  改成“符号”文字。
-//  底色取 appearance.backgroundStyle.backgroundColor (与键盘本体同一块
-//  系统底色, 不写死色值, 深色模式同样一致)。
+//  底色取 appearance.backgroundStyle.backgroundColor (与键盘本体
+//  同一块系统底色, 不写死色值, 深色模式同样一致)。
 //  九宫格右列第三行的 😊 键经 .keyboardType(.emojis) 切到本面板;
 //  .emojis 不是主键盘 (不进 primaryKeyboardStack), 返回钮用
 //  returnKeyboardType() 回到九宫格。
+//
 
 import HamsterKit
 import HamsterUIKit
 import UIKit
 
-/// 表情面板的分类: 图标与数据一一对应 EmojiCategory。
-/// frequent 每次选中时重新读 (最近使用会随点按更新)。
+/// 表情面板分类: 图标 (自绘 QiziIconSet) 与数据一一对应。
+/// frequent 每次进入/插入后重新读 (最近使用随点按更新)。
 private enum EmojiPanelCategory: CaseIterable {
   case frequent
   case smileys
+  case people
   case animals
   case foods
   case activities
+  case travels
+  case objects
   case symbols
   case flags
 
-  /// 底部栏图标: SF Symbols 细线名 (build-105: 原 emoji 图标
-  /// 彩色粗大、与统一美术冲突; 全部取 iOS 15 可用符号)。
+  /// 底部栏自绘细线图标 id (与原生底栏语义一致, 几何自绘)。
   var icon: String {
     switch self {
-    case .frequent: return "clock"
-    case .smileys: return "face.smiling"
-    case .animals: return "leaf"
-    case .foods: return "fork.knife"
-    case .activities: return "sportscourt"
-    case .symbols: return "number"
-    case .flags: return "flag"
+    case .frequent: return "catFrequent"
+    case .smileys: return "catSmileys"
+    case .people: return "catPeople"
+    case .animals: return "catAnimals"
+    case .foods: return "catFoods"
+    case .activities: return "catActivities"
+    case .travels: return "catTravel"
+    case .objects: return "catObjects"
+    case .symbols: return "catSymbols"
+    case .flags: return "catFlags"
     }
   }
 
-  /// 顶部标题。
   var title: String {
     switch self {
     case .frequent: return "最近使用"
-    case .smileys: return "表情符号与人物"
+    case .smileys: return "表情"
+    case .people: return "人物"
     case .animals: return "动物与自然"
     case .foods: return "食物与饮料"
     case .activities: return "活动"
+    case .travels: return "旅行与地点"
+    case .objects: return "物品"
     case .symbols: return "符号"
     case .flags: return "旗帜"
     }
@@ -65,22 +72,27 @@ private enum EmojiPanelCategory: CaseIterable {
   var emojis: [Emoji] {
     switch self {
     case .frequent: return EmojiCategory.frequent.emojis
-    case .smileys: return EmojiCategory.smileys.emojis
+    case .smileys: return Self.smileysSplit.faces
+    case .people: return Self.smileysSplit.people
     case .animals: return EmojiCategory.animals.emojis
     case .foods: return EmojiCategory.foods.emojis
     case .activities: return EmojiCategory.activities.emojis
+    case .travels: return EmojiCategory.travels.emojis
+    case .objects: return EmojiCategory.objects.emojis
     case .symbols: return EmojiCategory.symbols.emojis
     case .flags: return EmojiCategory.flags.emojis
     }
   }
 
-  /// 空分类的提示 (点按后显示, 不让分类栏看起来没反应)。
-  var emptyHint: String {
-    switch self {
-    case .frequent: return "还没有用过的表情\n点过的表情会出现在这里"
-    default: return "该分类暂无表情"
+  /// smileys 数据一段含表情+手势+人物, 按标记切开 (数据固定在
+  /// EmojiCategory, 标记找不到时整段归表情, 不丢数据)。
+  private static let smileysSplit: (faces: [Emoji], people: [Emoji]) = {
+    let all = EmojiCategory.smileys.emojis
+    guard let handsIndex = all.firstIndex(where: { $0.char == "🫶" }) else {
+      return (all, [])
     }
-  }
+    return (Array(all[..<handsIndex]), Array(all[handsIndex...]))
+  }()
 }
 
 class EmojisKeyboard: NibLessView {
@@ -89,8 +101,17 @@ class EmojisKeyboard: NibLessView {
   private let keyboardContext: KeyboardContext
   private let rimeContext: RimeContext
 
+  /// 每段的数据快照 (frequent 会刷新, 其余 init 时算一次)。
+  private var categoryEmojis: [[Emoji]] = EmojiPanelCategory.allCases.map { $0.emojis }
   private var selectedCategory: EmojiPanelCategory = .smileys
-  private var currentEmojis: [Emoji] = EmojiCategory.smileys.emojis
+  /// 程序滚动 (点/滑分类栏) 期间不让 scrollViewDidScroll 反向改选中。
+  private var isProgrammaticScroll = false
+  /// 分类栏横滑当前命中的下标 (震动去重)。
+  private var scrubIndex: Int?
+
+  /// 网格几何: 10 列, 格宽随面板宽; 4 行填满网格高。
+  private static let columns = 10
+  private static let rows = 4
 
   private lazy var titleLabel: UILabel = {
     let label = UILabel()
@@ -103,12 +124,14 @@ class EmojisKeyboard: NibLessView {
 
   private lazy var collectionView: UICollectionView = {
     let layout = UICollectionViewFlowLayout()
+    layout.scrollDirection = .horizontal
     layout.minimumInteritemSpacing = 0
-    layout.minimumLineSpacing = 4
-    layout.sectionInset = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+    layout.minimumLineSpacing = 0
+    layout.sectionInset = .zero
     let view = UICollectionView(frame: .zero, collectionViewLayout: layout)
     view.backgroundColor = .clear
-    view.showsVerticalScrollIndicator = false
+    view.showsHorizontalScrollIndicator = false
+    view.decelerationRate = .fast
     view.translatesAutoresizingMaskIntoConstraints = false
     view.dataSource = self
     view.delegate = self
@@ -116,11 +139,11 @@ class EmojisKeyboard: NibLessView {
     return view
   }()
 
-  /// 空分类 / 短暂提示: 居中显示在网格区。
+  /// 空分类提示 (最近使用为空时居中显示在网格区)。
   private lazy var hintLabel: UILabel = {
     let label = UILabel()
     label.font = .systemFont(ofSize: 14)
-    label.textColor = .secondaryLabel
+    label.textColor = QiziIcons.ink3
     label.textAlignment = .center
     label.numberOfLines = 0
     label.isHidden = true
@@ -128,14 +151,13 @@ class EmojisKeyboard: NibLessView {
     return label
   }()
 
-  /// 返回圆钮: 键帽底圆 + 墨色细线箭头 (与工具栏圆钮同款),
-  /// 回到键盘 (九宫格)。
+  /// 返回圆钮: 键帽底圆 + 墨色细线箭头 (与工具栏圆钮同款)。
   private lazy var backButton: UIButton = {
     let button = UIButton(type: .system)
-    button.setImage(QiziIcons.image(QiziIcons.back, configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.back, size: QiziIcons.bottomBarIconSize), for: .normal)
     button.tintColor = QiziIcons.ink
     button.backgroundColor = QiziIcons.keyBackground
-    button.layer.cornerRadius = 18
+    button.layer.cornerRadius = 17
     button.layer.cornerCurve = .continuous
     button.translatesAutoresizingMaskIntoConstraints = false
     button.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
@@ -145,34 +167,30 @@ class EmojisKeyboard: NibLessView {
   /// ⌫ 删除: 删一个字符。
   private lazy var deleteButton: UIButton = {
     let button = UIButton(type: .system)
-    button.setImage(QiziIcons.image(QiziIcons.delete, configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.delete, size: QiziIcons.bottomBarIconSize), for: .normal)
     button.tintColor = QiziIcons.ink2
     button.translatesAutoresizingMaskIntoConstraints = false
     button.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
     return button
   }()
 
-  /// 分类切换栏: 返回箭头 + 分类图标 + 删除, 间距均分。
-  private lazy var categoryBar: UIStackView = {
+  /// 分类图标容器: 10 个按钮等宽填满 (窄屏自动收窄, 图标 19pt)。
+  private lazy var categoryStack: UIStackView = {
     let stack = UIStackView()
     stack.axis = .horizontal
     stack.alignment = .center
-    stack.distribution = .equalSpacing
+    stack.distribution = .fillEqually
     stack.translatesAutoresizingMaskIntoConstraints = false
     return stack
   }()
 
-  /// 分类按钮 (与 EmojiPanelCategory.allCases 一一对应)。
   private var categoryButtons: [UIButton] = []
 
-  /// 表情面板高度约束: 面板自身必须有显式高度, 否则输入视图的高度由内容决定,
-  /// 本面板没有内在高度 (collectionView 没有 intrinsicContentSize),
-  /// 切换过来时整个面板会被压到只有标题 + 分类栏, 网格区 0 高、一个表情也显示不出来
-  /// (build #24 图1 的空白面板就是这么来的; 数据本身是全的)。
+  /// 面板高度约束: 面板自身必须有显式高度, 否则输入视图高度由
+  /// 内容决定, 本面板没有内在高度, 网格会被压到 0 高。
   private var heightConstraint: NSLayoutConstraint?
 
   /// 面板高度 = 标准键盘高度 (4 行 × 行高), 与九宫格/26 键同高。
-  /// Pro Max 竖屏 56×4=224; 横屏/其他机型由配置自适应。
   private var emojiPanelHeight: CGFloat {
     KeyboardLayoutConfiguration.standard(for: keyboardContext).rowHeight * 4
   }
@@ -186,81 +204,87 @@ class EmojisKeyboard: NibLessView {
     constructViewHierarchy()
     activateViewConstraints()
     setupAppearance()
-    // 网格数据在 init 时已就绪 (smileys 是几百个表情), 这里显式加载一次,
-    // 避免首帧布局时机问题导致 collectionView 迟迟不问 dataSource。
-    reloadGrid()
+    collectionView.reloadData()
+    updateCategorySelection()
+    // 首帧停在「表情」段开头 (最近使用在它左边, 左滑可达)。
+    DispatchQueue.main.async { [weak self] in
+      self?.scrollToCategory(.smileys, animated: false)
+    }
   }
 
   override func constructViewHierarchy() {
     addSubview(titleLabel)
     addSubview(collectionView)
     addSubview(hintLabel)
-    addSubview(categoryBar)
+    addSubview(backButton)
+    addSubview(categoryStack)
+    addSubview(deleteButton)
 
-    categoryBar.addArrangedSubview(backButton)
-    for category in EmojiPanelCategory.allCases {
+    for (index, category) in EmojiPanelCategory.allCases.enumerated() {
       let button = UIButton(type: .system)
-      button.setImage(QiziIcons.image(category.icon, configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
+      button.setImage(QiziIcons.image(category.icon, size: QiziIcons.bottomBarIconSize), for: .normal)
       button.tintColor = QiziIcons.ink3
       button.accessibilityLabel = category.title
       button.translatesAutoresizingMaskIntoConstraints = false
-      button.tag = EmojiPanelCategory.allCases.firstIndex(of: category) ?? 0
+      button.tag = index
       button.addTarget(self, action: #selector(categoryTapped(_:)), for: .touchUpInside)
       categoryButtons.append(button)
-      categoryBar.addArrangedSubview(button)
+      categoryStack.addArrangedSubview(button)
     }
-    categoryBar.addArrangedSubview(deleteButton)
-    updateCategorySelection()
+    // 分类栏横滑快切: 手指在图标栏上滑动, 命中哪类切哪类。
+    // 手势挂在容器上, 按钮点按仍走 touchUpInside (滑动时手势
+    // 识别后取消按钮触摸, 不会误触发点按)。
+    let scrub = UIPanGestureRecognizer(target: self, action: #selector(categoryScrubbed(_:)))
+    scrub.cancelsTouchesInView = true
+    categoryStack.addGestureRecognizer(scrub)
   }
 
   override func activateViewConstraints() {
     NSLayoutConstraint.activate([
       titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
       titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+      titleLabel.heightAnchor.constraint(equalToConstant: 20),
 
-      collectionView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
-      collectionView.leadingAnchor.constraint(equalTo: leadingAnchor),
-      collectionView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      collectionView.bottomAnchor.constraint(equalTo: categoryBar.topAnchor),
+      collectionView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+      collectionView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+      collectionView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+      collectionView.bottomAnchor.constraint(equalTo: categoryStack.topAnchor, constant: -2),
 
       hintLabel.centerXAnchor.constraint(equalTo: collectionView.centerXAnchor),
       hintLabel.centerYAnchor.constraint(equalTo: collectionView.centerYAnchor),
       hintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: collectionView.leadingAnchor, constant: 32),
       hintLabel.trailingAnchor.constraint(lessThanOrEqualTo: collectionView.trailingAnchor, constant: -32),
 
-      categoryBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-      categoryBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-      categoryBar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-      categoryBar.heightAnchor.constraint(equalToConstant: 44),
+      backButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+      backButton.centerYAnchor.constraint(equalTo: categoryStack.centerYAnchor),
+      backButton.widthAnchor.constraint(equalToConstant: 34),
+      backButton.heightAnchor.constraint(equalToConstant: 34),
 
-      backButton.widthAnchor.constraint(equalToConstant: 36),
-      backButton.heightAnchor.constraint(equalToConstant: 36),
-      deleteButton.widthAnchor.constraint(equalToConstant: 36),
-      deleteButton.heightAnchor.constraint(equalToConstant: 36),
+      categoryStack.leadingAnchor.constraint(equalTo: backButton.trailingAnchor, constant: 4),
+      categoryStack.trailingAnchor.constraint(equalTo: deleteButton.leadingAnchor, constant: -2),
+      categoryStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+      categoryStack.heightAnchor.constraint(equalToConstant: 40),
+
+      deleteButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+      deleteButton.centerYAnchor.constraint(equalTo: categoryStack.centerYAnchor),
+      deleteButton.widthAnchor.constraint(equalToConstant: 34),
+      deleteButton.heightAnchor.constraint(equalToConstant: 40),
     ])
-    // 分类按钮 30pt 宽: 7 个分类 + 返回 + 删除共 278pt,
-    // 窄屏 (320pt, 栏宽 296pt) 也放得下。
     for button in categoryButtons {
-      button.widthAnchor.constraint(equalToConstant: 30).isActive = true
       button.heightAnchor.constraint(equalToConstant: 34).isActive = true
     }
-    // 面板自身高度 (见 heightConstraint 注释): 没有它, 输入视图高度由内容决定,
-    // 本面板没有内在高度, 网格会被压到 0 高。
     heightConstraint = heightAnchor.constraint(equalToConstant: emojiPanelHeight)
     heightConstraint?.isActive = true
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // 横竖屏切换时行高会变 (Pro Max 竖屏 56 / 横屏 40), 同步更新面板高度。
-    // 只在变化时改 constant, 避免反复触发布局。
     if heightConstraint?.constant != emojiPanelHeight {
       heightConstraint?.constant = emojiPanelHeight
     }
   }
 
   override func setupAppearance() {
-    // 与键盘本体同一块系统底色, 不写死色值 (深色模式同样一致)。
     backgroundColor = appearance.backgroundStyle.backgroundColor
   }
 
@@ -274,66 +298,146 @@ class EmojisKeyboard: NibLessView {
   // MARK: - 分类切换
 
   private func updateCategorySelection() {
+    // 标题切换: 旧标题先退、新标题淡入微移 (beui content swap,
+    // transitions.dev text swap 150ms); 减弱动态时直接换。
+    if titleLabel.text != selectedCategory.title, !QiziMotion.reduceMotion {
+      UIView.transition(with: titleLabel, duration: QiziMotion.closeDuration,
+                        options: [.transitionCrossDissolve]) {
+        self.titleLabel.text = self.selectedCategory.title
+      }
+    } else {
+      titleLabel.text = selectedCategory.title
+    }
     for (index, button) in categoryButtons.enumerated() {
       let selected = EmojiPanelCategory.allCases[index] == selectedCategory
-      // 选中: 浅灰胶囊 + 墨色图标; 未选: 透明 + 次墨色。
-      button.backgroundColor = selected ? QiziIcons.capsuleBackground : .clear
-      button.tintColor = selected ? QiziIcons.ink : QiziIcons.ink3
-      button.layer.cornerRadius = 15
+      // 选中: 墨色实心圆 + 画布色图标 (原生底栏同款反色圆);
+      // 未选: 透明 + 次墨色细线。
+      let wasSelected = button.backgroundColor == QiziIcons.ink
+      button.backgroundColor = selected ? QiziIcons.ink : .clear
+      button.tintColor = selected ? QiziIcons.canvas : QiziIcons.ink3
+      button.layer.cornerRadius = 17
       button.layer.cornerCurve = .continuous
+      // 新选中圆 pop 一下 (transitions.dev: 回弹只给入场);
+      // 横滑快切时每跨一类都有, 与 selection 震动同步。
+      if selected, !wasSelected, !QiziMotion.reduceMotion {
+        button.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+        UIView.animate(
+          withDuration: 0.3, delay: 0,
+          usingSpringWithDamping: 0.55, initialSpringVelocity: 0.6,
+          options: [.allowUserInteraction]
+        ) {
+          button.transform = .identity
+        }
+      }
+    }
+    let frequentEmpty = selectedCategory == .frequent
+      && (categoryEmojis.first?.isEmpty ?? true)
+    hintLabel.isHidden = !frequentEmpty
+    if frequentEmpty {
+      hintLabel.text = "还没有用过的表情\n点过的表情会出现在这里"
     }
   }
 
-  private func selectCategory(_ category: EmojiPanelCategory) {
+  /// 选中分类并把网格滚到该段开头。
+  private func selectCategory(_ category: EmojiPanelCategory, animated: Bool = true) {
+    if category == .frequent {
+      refreshFrequent()
+    }
     selectedCategory = category
-    titleLabel.text = category.title
-    // 最近使用每次选中时重新读 (点过的 emoji 会立刻出现)。
-    currentEmojis = category.emojis
     updateCategorySelection()
-    reloadGrid()
+    scrollToCategory(category, animated: animated)
   }
 
-  private func reloadGrid() {
-    collectionView.reloadData()
-    hintLabel.isHidden = !currentEmojis.isEmpty
-    if currentEmojis.isEmpty {
-      hintLabel.text = selectedCategory.emptyHint
+  private func refreshFrequent() {
+    categoryEmojis[0] = EmojiCategory.frequent.emojis
+    collectionView.reloadSections(IndexSet(integer: 0))
+  }
+
+  /// 段在内容坐标里的 x 起点: 前面各段列数 × 格宽。
+  private func sectionOffsetX(_ section: Int) -> CGFloat {
+    let cellWidth = gridCellSize.width
+    var columns = 0
+    for index in 0..<section {
+      columns += Self.columnCount(for: categoryEmojis[index].count)
+    }
+    return CGFloat(columns) * cellWidth
+  }
+
+  private static func columnCount(for count: Int) -> Int {
+    max(1, Int(ceil(Double(count) / Double(rows))))
+  }
+
+  private var gridCellSize: CGSize {
+    let width = collectionView.bounds.width
+    let height = collectionView.bounds.height
+    guard width > 0, height > 0 else { return CGSize(width: 36, height: 36) }
+    return CGSize(
+      width: floor(width / CGFloat(Self.columns)),
+      height: floor(height / CGFloat(Self.rows)))
+  }
+
+  private func scrollToCategory(_ category: EmojiPanelCategory, animated: Bool) {
+    guard let section = EmojiPanelCategory.allCases.firstIndex(of: category) else { return }
+    let targetX = sectionOffsetX(section)
+    let maxX = max(0, collectionView.contentSize.width - collectionView.bounds.width)
+    isProgrammaticScroll = true
+    collectionView.setContentOffset(
+      CGPoint(x: min(targetX, maxX), y: 0), animated: animated)
+    if !animated {
+      isProgrammaticScroll = false
     }
   }
 
   // MARK: - 动作
 
   @objc private func categoryTapped(_ sender: UIButton) {
-    let category = EmojiPanelCategory.allCases[sender.tag]
-    selectCategory(category)
+    selectCategory(EmojiPanelCategory.allCases[sender.tag])
+  }
+
+  /// 分类栏横滑: 手指 x 映射到分类下标, 跨类即切换 + 震动。
+  @objc private func categoryScrubbed(_ gesture: UIPanGestureRecognizer) {
+    let count = categoryButtons.count
+    guard count > 0, categoryStack.bounds.width > 0 else { return }
+    switch gesture.state {
+    case .began, .changed:
+      let x = gesture.location(in: categoryStack).x
+      let index = min(count - 1, max(0, Int(x / categoryStack.bounds.width * CGFloat(count))))
+      guard index != scrubIndex else { return }
+      scrubIndex = index
+      let category = EmojiPanelCategory.allCases[index]
+      if category != selectedCategory {
+        UISelectionFeedbackGenerator().selectionChanged()
+        selectCategory(category)
+      }
+    case .ended, .cancelled, .failed:
+      scrubIndex = nil
+    default:
+      break
+    }
   }
 
   @objc private func backTapped() {
-    // .emojis 不进主键盘栈, returnKeyboardType() 弹回切换前的九宫格。
     keyboardContext.setKeyboardType(keyboardContext.returnKeyboardType())
   }
 
   @objc private func deleteTapped() {
-    // 删一个字符 (退格键的按压动作)。
     actionHandler.handle(.press, on: .backspace)
   }
 
-  /// 点按插入 emoji: 先把未上屏的拼音候选顶上去 (与符号键 insertSymbol
-  /// 同款处理), 再经 actionHandler 走标准释放动作插 emoji 文本;
-  /// tryRegisterEmoji 会自动把该 emoji 登记到最近使用。
+  /// 点按插入 emoji: 先把未上屏的拼音候选顶上去, 再走标准
+  /// 释放动作插 emoji 文本; 最近使用随之刷新 (不打断当前段)。
   private func insertEmoji(_ emoji: Emoji) {
     if !rimeContext.userInputKey.isEmpty {
-      // 只顶引擎候选的首选; 常用语补全项只能点选, 不顶。
       if let first = rimeContext.firstEngineSuggestion {
         keyboardContext.textDocumentProxy.insertText(first.text)
       }
       rimeContext.reset()
     }
     actionHandler.handle(.release, on: .emoji(emoji))
-    // 刚插的 emoji 进了最近使用: 若当前在“最近使用”分类, 立刻刷新网格。
+    // 只在正看最近使用时刷新: 其它段刷新会改变首段列数,
+    // 把当前视口顶偏; 切到最近使用时 selectCategory 会刷新。
     if selectedCategory == .frequent {
-      currentEmojis = selectedCategory.emojis
-      reloadGrid()
+      refreshFrequent()
     }
   }
 }
@@ -341,36 +445,57 @@ class EmojisKeyboard: NibLessView {
 // MARK: - UICollectionViewDataSource / Delegate
 
 extension EmojisKeyboard: UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+  func numberOfSections(in collectionView: UICollectionView) -> Int {
+    categoryEmojis.count
+  }
+
   func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-    currentEmojis.count
+    categoryEmojis[section].count
   }
 
   func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
     let cell = collectionView.dequeueReusableCell(withReuseIdentifier: EmojiGridCell.reuseIdentifier, for: indexPath) as! EmojiGridCell
-    cell.configure(with: currentEmojis[indexPath.item])
+    cell.configure(with: categoryEmojis[indexPath.section][indexPath.item])
     return cell
   }
 
   func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-    // 每行 9 个 (仿微信), 行高 44。
-    // 首次布局时 bounds 可能还是 0, 下限 28 避免负尺寸。
-    let width = max(28, floor((collectionView.bounds.width - 16) / 9))
-    return CGSize(width: width, height: 44)
+    gridCellSize
   }
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
     collectionView.deselectItem(at: indexPath, animated: false)
-    insertEmoji(currentEmojis[indexPath.item])
+    insertEmoji(categoryEmojis[indexPath.section][indexPath.item])
+  }
+
+  /// 网格横滑时标题/底栏跟随当前段 (以视口左缘所在段为准,
+  /// 与原生一致: 标题显示正在看的那类)。
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    guard !isProgrammaticScroll else { return }
+    let x = scrollView.contentOffset.x + gridCellSize.width / 2
+    var section = 0
+    for index in categoryEmojis.indices {
+      if sectionOffsetX(index) <= x { section = index }
+    }
+    let category = EmojiPanelCategory.allCases[section]
+    if category != selectedCategory {
+      selectedCategory = category
+      updateCategorySelection()
+    }
+  }
+
+  func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+    isProgrammaticScroll = false
   }
 }
 
-/// 表情网格的格子: 一个居中的 emoji (28pt)。
+/// 表情网格格子: 居中 emoji (27pt, 紧凑间距下仍清晰)。
 private class EmojiGridCell: UICollectionViewCell {
   static let reuseIdentifier = "EmojiGridCell"
 
   private let emojiLabel: UILabel = {
     let label = UILabel()
-    label.font = .systemFont(ofSize: 28)
+    label.font = .systemFont(ofSize: 27)
     label.textAlignment = .center
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
@@ -383,6 +508,15 @@ private class EmojiGridCell: UICollectionViewCell {
       emojiLabel.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
       emojiLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
     ])
+    // 点按反馈: 浅灰圆底闪一下 (原生无, 但键盘内点按需要确认感;
+    // 用 capsule 色小圆, 不抢 emoji 本身)。
+    selectedBackgroundView = {
+      let view = UIView()
+      view.backgroundColor = QiziIcons.capsuleBackground
+      view.layer.cornerRadius = 16
+      view.layer.cornerCurve = .continuous
+      return view
+    }()
   }
 
   @available(*, unavailable)

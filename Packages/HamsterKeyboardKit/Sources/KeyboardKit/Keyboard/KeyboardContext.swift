@@ -441,14 +441,16 @@ public class KeyboardContext: ObservableObject {
   /// 大值 (候选栏高设置已删, App 侧 normalize 写 50, 但键盘
   /// 扩展读到的是旧存量) 不再采信, 键盘侧直接钳制, 免得
   /// 没打开过新版 App 的存量配置把键盘撑高一截)。
-  /// 候选态同高: 编码区 10 + 候选行 38, 候选字号 20~24 放得下。
+  /// 候选态同高: 编码区 17 + 候选行 31, 候选字号 20~24 放得下。
   var heightOfToolbar: CGFloat {
     48
   }
 
-  /// 工具栏编码区高度
+  /// 工具栏编码区 (拼音行) 高度: 固定 17pt, 不采信存量配置
+  /// (build-109 反馈: 旧值 10 把 12pt 拼音字挤在顶边裁掉;
+  /// 17pt 放 14pt medium 拼音, 紧贴候选行上方不裁字)。
   var heightOfCodingArea: CGFloat {
-    CGFloat(hamsterConfiguration?.toolbar?.heightOfCodingArea ?? 15)
+    17
   }
 
   /// 键盘高度缩放 (偏好设置 keyboardHeightScale): 默认 1.0,

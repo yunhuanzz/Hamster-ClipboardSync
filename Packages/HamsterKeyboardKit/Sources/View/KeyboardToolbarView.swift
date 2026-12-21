@@ -90,8 +90,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var dismissKeyboardButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: QiziIcons.dismissKeyboard), for: .normal)
-    button.setPreferredSymbolConfiguration(QiziIcons.toolbarConfiguration(), forImageIn: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(dismissKeyboardTouchDownAction), for: .touchDown)
@@ -105,8 +104,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var clipboardButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: QiziIcons.clipboard), for: .normal)
-    button.setPreferredSymbolConfiguration(QiziIcons.toolbarConfiguration(), forImageIn: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.clipboard, size: QiziIcons.toolbarIconSize), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(clipboardButtonTouchDownAction), for: .touchDown)
@@ -120,8 +118,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var phrasesButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: QiziIcons.phrases), for: .normal)
-    button.setPreferredSymbolConfiguration(QiziIcons.toolbarConfiguration(), forImageIn: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.phrases, size: QiziIcons.toolbarIconSize), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(phrasesButtonTouchDownAction), for: .touchDown)
@@ -135,8 +132,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var switchLayoutButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: QiziIcons.switchLayout), for: .normal)
-    button.setPreferredSymbolConfiguration(QiziIcons.toolbarConfiguration(), forImageIn: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.switchLayout, size: QiziIcons.toolbarIconSize), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(switchLayoutButtonTouchDownAction), for: .touchDown)
@@ -150,8 +146,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var syncNowButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: QiziIcons.syncNow), for: .normal)
-    button.setPreferredSymbolConfiguration(QiziIcons.toolbarConfiguration(), forImageIn: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.syncNow, size: QiziIcons.toolbarIconSize), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(syncNowButtonTouchDownAction), for: .touchDown)
@@ -165,8 +160,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var settingsButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: QiziIcons.settings), for: .normal)
-    button.setPreferredSymbolConfiguration(QiziIcons.toolbarConfiguration(), forImageIn: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.settings, size: QiziIcons.toolbarIconSize), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(settingsButtonTouchDownAction), for: .touchDown)
@@ -180,8 +174,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var managePhrasesButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: QiziIcons.managePhrases), for: .normal)
-    button.setPreferredSymbolConfiguration(QiziIcons.toolbarConfiguration(), forImageIn: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.managePhrases, size: QiziIcons.toolbarIconSize), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(managePhrasesButtonTouchDownAction), for: .touchDown)
@@ -203,13 +196,17 @@ class KeyboardToolbarView: NibLessView {
     return view
   }()
 
+  /// 粘贴行右锚点: 临时图标 (复制/图片/撤回) 在时给它们留位,
+  /// 文字截断让位, 图标不压字 (见 updatePasteRowTrailingInset)。
+  private var pasteRowTrailingConstraint: NSLayoutConstraint?
+
   /// 粘贴提示行左侧标识图标: 小剪贴板 (list.bullet.clipboard, 与工具栏
   /// 其他图标一致的黑色 .label, build #51 反馈: 全栏图标统一黑色),
   /// 一眼看出这行是剪贴板来的内容, 不是 RIME 候选词。纯展示, 不接收触摸。
   private lazy var pasteRowIconView: UIImageView = {
     let imageView = UIImageView()
     imageView.translatesAutoresizingMaskIntoConstraints = false
-    imageView.image = QiziIcons.image(QiziIcons.clipboard, configuration: QiziIcons.bottomBarConfiguration())
+    imageView.image = QiziIcons.image(QiziIcons.clipboard, size: QiziIcons.bottomBarIconSize)
     imageView.tintColor = .label
     imageView.contentMode = .scaleAspectFit
     imageView.isUserInteractionEnabled = false
@@ -222,24 +219,26 @@ class KeyboardToolbarView: NibLessView {
   private lazy var pasteRowExpandButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: QiziIcons.dismissKeyboard), for: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize), for: .normal)
     button.accessibilityLabel = "展开复制内容"
-    button.setPreferredSymbolConfiguration(QiziIcons.bottomBarConfiguration(), forImageIn: .normal)
     button.tintColor = .label
     button.addTarget(self, action: #selector(pasteRowExpandTapped), for: .touchUpInside)
     return button
   }()
 
   /// 粘贴提示行中间: 剪贴板文字 (单行截断, 点按粘贴)。
-  /// 字号与候选栏正常候选字同级 (style.candidateTextFont, 配置 18pt),
-  /// 之前 14pt 太小 (用户反馈)。
+  /// 16pt medium (build-109 反馈: 跟候选字号 20 走太大,
+  /// 一行塞不下几个字; 16 比次选小一档、仍一眼可读)。
   private lazy var pasteRowTextButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.titleLabel?.font = style.candidateTextFont
+    button.titleLabel?.font = .systemFont(ofSize: 16, weight: .medium)
     button.titleLabel?.lineBreakMode = .byTruncatingTail
+    button.titleLabel?.numberOfLines = 1
     button.setTitleColor(.label, for: .normal)
     button.contentHorizontalAlignment = .left
+    // 文字区先让宽截断, 两侧图标位由约束常驻保留不重叠。
+    button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     button.titleEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 6)
     button.addTarget(self, action: #selector(pasteRowTextTapped), for: .touchUpInside)
     return button
@@ -249,9 +248,8 @@ class KeyboardToolbarView: NibLessView {
   private lazy var pasteRowCloseButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: "xmark"), for: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.xmark, size: QiziIcons.bottomBarIconSize), for: .normal)
     button.accessibilityLabel = "关闭粘贴提示"
-    button.setPreferredSymbolConfiguration(QiziIcons.bottomBarConfiguration(), forImageIn: .normal)
     button.tintColor = .label
     button.addTarget(self, action: #selector(pasteRowCloseTapped), for: .touchUpInside)
     return button
@@ -356,9 +354,8 @@ class KeyboardToolbarView: NibLessView {
   private lazy var tempCopyButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: QiziIcons.tempCopy), for: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.tempCopy, size: QiziIcons.toolbarIconSize), for: .normal)
     button.accessibilityLabel = "打开复制内容"
-    button.setPreferredSymbolConfiguration(QiziIcons.bottomBarConfiguration(), forImageIn: .normal)
     button.tintColor = .label
     button.backgroundColor = .clear
     button.isHidden = true
@@ -382,9 +379,8 @@ class KeyboardToolbarView: NibLessView {
   private lazy var undoDeleteButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: QiziIcons.undoDelete), for: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.undoDelete, size: QiziIcons.toolbarIconSize), for: .normal)
     button.accessibilityLabel = "撤回删除"
-    button.setPreferredSymbolConfiguration(QiziIcons.bottomBarConfiguration(), forImageIn: .normal)
     button.tintColor = .label
     button.backgroundColor = .clear
     button.isHidden = true
@@ -417,8 +413,7 @@ class KeyboardToolbarView: NibLessView {
   private lazy var tempImageButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(UIImage(systemName: QiziIcons.tempImage), for: .normal)
-    button.setPreferredSymbolConfiguration(QiziIcons.bottomBarConfiguration(), forImageIn: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.tempImage, size: QiziIcons.toolbarIconSize), for: .normal)
     button.tintColor = .label
     button.backgroundColor = .clear
     button.isHidden = true
@@ -631,18 +626,21 @@ class KeyboardToolbarView: NibLessView {
     pasteRowView.addSubview(pasteRowExpandButton)
     pasteRowView.addSubview(pasteRowTextButton)
     pasteRowView.addSubview(pasteRowCloseButton)
+    pasteRowTrailingConstraint = pasteRowView.trailingAnchor
+      .constraint(equalTo: commonFunctionBar.trailingAnchor)
+    pasteRowTrailingConstraint?.isActive = true
     NSLayoutConstraint.activate([
       pasteRowView.leadingAnchor.constraint(equalTo: commonFunctionBar.leadingAnchor),
-      pasteRowView.trailingAnchor.constraint(equalTo: commonFunctionBar.trailingAnchor),
       pasteRowView.centerYAnchor.constraint(equalTo: commonFunctionBar.centerYAnchor),
-      pasteRowView.heightAnchor.constraint(equalToConstant: 30),
+      pasteRowView.heightAnchor.constraint(equalToConstant: 36),
 
-      pasteRowIconView.leadingAnchor.constraint(equalTo: pasteRowView.leadingAnchor, constant: 2),
+      // 图标位常驻保留: 文字永远从图标右侧开始, 不钻到图标下。
+      pasteRowIconView.leadingAnchor.constraint(equalTo: pasteRowView.leadingAnchor, constant: 10),
       pasteRowIconView.centerYAnchor.constraint(equalTo: pasteRowView.centerYAnchor),
-      pasteRowIconView.widthAnchor.constraint(equalToConstant: 18),
-      pasteRowIconView.heightAnchor.constraint(equalToConstant: 18),
+      pasteRowIconView.widthAnchor.constraint(equalToConstant: 20),
+      pasteRowIconView.heightAnchor.constraint(equalToConstant: 20),
 
-      pasteRowTextButton.leadingAnchor.constraint(equalTo: pasteRowIconView.trailingAnchor, constant: 6),
+      pasteRowTextButton.leadingAnchor.constraint(equalTo: pasteRowIconView.trailingAnchor, constant: 8),
       pasteRowTextButton.trailingAnchor.constraint(equalTo: pasteRowExpandButton.leadingAnchor),
       pasteRowTextButton.topAnchor.constraint(equalTo: pasteRowView.topAnchor),
       pasteRowTextButton.bottomAnchor.constraint(equalTo: pasteRowView.bottomAnchor),
@@ -650,12 +648,12 @@ class KeyboardToolbarView: NibLessView {
       pasteRowExpandButton.trailingAnchor.constraint(equalTo: pasteRowCloseButton.leadingAnchor),
       pasteRowExpandButton.topAnchor.constraint(equalTo: pasteRowView.topAnchor),
       pasteRowExpandButton.bottomAnchor.constraint(equalTo: pasteRowView.bottomAnchor),
-      pasteRowExpandButton.widthAnchor.constraint(equalToConstant: 30),
+      pasteRowExpandButton.widthAnchor.constraint(equalToConstant: 34),
 
-      pasteRowCloseButton.trailingAnchor.constraint(equalTo: pasteRowView.trailingAnchor),
+      pasteRowCloseButton.trailingAnchor.constraint(equalTo: pasteRowView.trailingAnchor, constant: -4),
       pasteRowCloseButton.topAnchor.constraint(equalTo: pasteRowView.topAnchor),
       pasteRowCloseButton.bottomAnchor.constraint(equalTo: pasteRowView.bottomAnchor),
-      pasteRowCloseButton.widthAnchor.constraint(equalToConstant: 30),
+      pasteRowCloseButton.widthAnchor.constraint(equalToConstant: 34),
     ])
   }
 
@@ -975,40 +973,70 @@ class KeyboardToolbarView: NibLessView {
 
   // MARK: - 左上角菜单 (宫格面板, 仿微信输入法)
 
-  /// 菜单宫格: 5 格 (第 14 轮: "立即同步剪贴板"和"常用语管理"
-  /// 已拿掉——剪贴板面板里本来就有立即同步药丸按钮, 常用语面板里
-  /// 本来就能编辑/删除 (第 15 轮: 面板底部的添加行已删, 添加走
-  /// 常用语管理面板); 这两个功能仍是可上栏的工具, 见 toolbarToolDefinitions())。
-  /// 切换 26 键/九宫格的标题随当前中文主键盘布局而变, 面板每次打开时现算。
-  /// 共 5 格, 没有"收起键盘" (第 7 轮移出菜单: 它只保留在工具栏最右的
-  /// 固定 ⌄ 按钮上, 放菜单里毫无意义)。
-  private func menuTiles() -> [(id: String, title: String, systemImage: String)] {
+  /// 菜单宫格 (build-109 PART C: 5 列 × 2 行共 10 格):
+  /// 第一行动作格 (剪贴板/常用语/切换布局/定制工具栏/设置),
+  /// 第二行偏好格 (键盘高度/候选字号档位循环, 按键声音/震动
+  /// 反馈/上滑输入开关), 偏好格点按原地生效不关菜单, 状态
+  /// 写回与偏好设置页同一份配置 (见 applyToolSetting)。
+  /// 没有"收起键盘" (只保留在工具栏最右固定 ⌄)。
+  private func menuTiles() -> [QiziToolTile] {
     let layoutTitle = currentChineseLayoutIsNineGrid ? "切换26键" : "切换九宫格"
+    let keyboard = keyboardContext.hamsterConfiguration?.keyboard
     return [
-      (id: "clipboard", title: "剪贴板", systemImage: QiziIcons.clipboard),
-      (id: "phrases", title: "常用语", systemImage: QiziIcons.phrases),
-      (id: "switchLayout", title: layoutTitle, systemImage: QiziIcons.switchLayout),
-      (id: "customize", title: "定制工具栏", systemImage: QiziIcons.customize),
-      (id: "settings", title: "设置", systemImage: QiziIcons.settings),
+      QiziToolTile(id: "clipboard", title: "剪贴板", icon: QiziIcons.clipboard),
+      QiziToolTile(id: "phrases", title: "常用语", icon: QiziIcons.phrases),
+      QiziToolTile(id: "switchLayout", title: layoutTitle, icon: QiziIcons.switchLayout),
+      QiziToolTile(id: "customize", title: "定制工具栏", icon: QiziIcons.customize),
+      QiziToolTile(id: "settings", title: "设置", icon: QiziIcons.settings),
+      QiziToolTile(
+        id: "keyboardHeight", title: "键盘高度", icon: QiziIcons.keyboardHeight,
+        subtitle: Self.heightStepLabel(for: keyboard?.keyboardHeightScale ?? 1.0)),
+      QiziToolTile(
+        id: "candidateFont", title: "候选字号", icon: QiziIcons.candidateFont,
+        subtitle: Self.fontStepLabel(for: keyboard?.candidateFontSize ?? 20)),
+      QiziToolTile(
+        id: "keySound", title: "按键声音", icon: QiziIcons.keySound,
+        subtitle: (keyboard?.enableKeySounds ?? false) ? "开" : "关",
+        isOn: keyboard?.enableKeySounds ?? false),
+      QiziToolTile(
+        id: "vibration", title: "震动反馈", icon: QiziIcons.vibration,
+        subtitle: (keyboard?.enableHapticFeedback ?? false) ? "开" : "关",
+        isOn: keyboard?.enableHapticFeedback ?? false),
+      QiziToolTile(
+        id: "swipeUp", title: "上滑输入", icon: QiziIcons.swipeUp,
+        subtitle: keyboardContext.enableSwipeUpQuickInput ? "开" : "关",
+        isOn: keyboardContext.enableSwipeUpQuickInput),
     ]
   }
 
-  /// 打开功能菜单宫格面板 (覆盖在键盘根视图上, 工具栏下方)。
-  /// 5 个格子永远全部显示 (第 10 轮: 菜单格子开关已删, 不再过滤)。
-  /// 面板本身透明: 打开前先把下面的按键容器隐藏, 露出键盘根视图
-  /// 自身的底色 (与键盘本体同一块系统底色, 不可能有色差); 关闭时恢复。
-  /// 面板顶贴工具栏底边、不盖住工具栏 (透明面板盖住工具栏会让标题
-  /// 叠在工具栏图标上); 工具栏保持可见可点, 格子图标才能再点一下
-  /// 关闭菜单, ⌄ 才能在菜单开着时收键盘 (第 7 轮)。
-  /// 打开动画 (第 7 轮): 0.2s 淡入 + 轻微上滑, 不要夸张。
+  /// 高度档位 (与偏好设置页同值同名: 低/较低/适中/较高/高)。
+  private static let heightSteps: [(value: Double, label: String)] = [
+    (0.85, "低"), (0.95, "较低"), (1.00, "适中"), (1.10, "较高"), (1.20, "高"),
+  ]
+  /// 候选字号档位 (与偏好设置页同值同名)。
+  private static let fontSteps: [(value: Double, label: String)] = [
+    (16, "小"), (18, "较小"), (20, "标准"), (22, "较大"), (24, "大"),
+  ]
+
+  private static func heightStepLabel(for value: Double) -> String {
+    heightSteps.min { abs($0.value - value) < abs($1.value - value) }?.label ?? "适中"
+  }
+
+  private static func fontStepLabel(for value: Double) -> String {
+    fontSteps.min { abs($0.value - value) < abs($1.value - value) }?.label ?? "标准"
+  }
+
+  /// 打开工具菜单玻璃卡面板 (覆盖在键盘根视图上, 工具栏下方)。
+  /// 面板透明: 打开前隐藏按键容器, 玻璃卡采样键盘画布;
+  /// 工具栏保持可见可点 (格子图标再点一下关闭, ⌄ 收键盘)。
+  /// 入场 QiziMotion (打开 250ms, 格子 stagger)。
   private func showMenuPanel() {
     dismissAllPanels()
     guard let container = superview else { return }
     hideKeyboardContentForOverlayPanel()
     let panel = KeyboardToolbarMenuPanelView()
     panel.onSelect = { [weak self] tileID in
-      self?.dismissMenuPanel()
-      self?.handleMenuSelection(tileID)
+      self?.handleMenuTileTap(tileID)
     }
     panel.onClose = { [weak self] in self?.dismissMenuPanel() }
     panel.translatesAutoresizingMaskIntoConstraints = false
@@ -1019,28 +1047,112 @@ class KeyboardToolbarView: NibLessView {
       panel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
       panel.bottomAnchor.constraint(equalTo: container.bottomAnchor),
     ])
-    panel.reload(
-      with: menuTiles(),
-      // 第 15 轮: 菜单格子永远不绿。绿只留在定制工具栏的池子里
-      // (绿 = 在工具栏上, 见 customizeOnToolbarIDs); 菜单里的绿
-      // 之前按 toolbarUserAddedToolIDs 上色, 用户反馈截图里
-      // 剪贴板/常用语两格绿得不对——菜单格子只是入口, 不是状态。
-      // toolbarUserAddedToolIDs 数据本身留着不动 (定制流程还用它)。
-      activeIDs: [])
+    panel.reload(with: menuTiles())
     menuPanel = panel
-    panel.alpha = 0
-    panel.transform = CGAffineTransform(translationX: 0, y: 12)
-    UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut]) {
-      panel.alpha = 1
-      panel.transform = .identity
-    }
+    QiziMotion.animateIn(panel)
   }
 
   private func dismissMenuPanel() {
-    menuPanel?.removeFromSuperview()
+    guard let panel = menuPanel else {
+      restoreKeyboardContentForOverlayPanel()
+      return
+    }
     menuPanel = nil
+    // 关闭更快更安静 (transitions.dev 开/关不对称); 按键区
+    // 立刻恢复, 玻璃卡淡出期间不挡触摸。
+    panel.isUserInteractionEnabled = false
     restoreKeyboardContentForOverlayPanel()
+    QiziMotion.animateOut(panel) {
+      panel.removeFromSuperview()
+    }
   }
+
+  /// 菜单格点按: 偏好格原地生效 (不关菜单, 状态刷新 + tick);
+  /// 动作格先关菜单再执行 (与旧行为一致)。
+  private func handleMenuTileTap(_ tileID: String) {
+    switch tileID {
+    case "keyboardHeight", "candidateFont", "keySound", "vibration", "swipeUp":
+      applyToolSetting(tileID)
+      UISelectionFeedbackGenerator().selectionChanged()
+      if let tile = menuTiles().first(where: { $0.id == tileID }) {
+        menuPanel?.updateTile(tile)
+      }
+    default:
+      dismissMenuPanel()
+      handleMenuSelection(tileID)
+    }
+  }
+
+  /// 偏好格生效: 改内存配置 (键盘即时读) + 写回三处持久化
+  /// (与主 App configuration/applicationConfiguration didSet
+  /// 同一路: UserDefaults 全量 + app 配置 + build/hamster.plist),
+  /// 再发通知让控制器刷新声音/震动反馈与布局。写盘失败不回滚
+  /// 内存值 (本次键盘会话内仍生效), 只记日志。
+  private func applyToolSetting(_ tileID: String) {
+    guard var config = keyboardContext.hamsterConfiguration else { return }
+    if config.keyboard == nil { config.keyboard = KeyboardConfiguration() }
+    switch tileID {
+    case "keyboardHeight":
+      let current = config.keyboard?.keyboardHeightScale ?? 1.0
+      let index = Self.heightSteps.indices.min {
+        abs(Self.heightSteps[$0].value - current) < abs(Self.heightSteps[$1].value - current)
+      } ?? 2
+      config.keyboard?.keyboardHeightScale =
+        Self.heightSteps[(index + 1) % Self.heightSteps.count].value
+    case "candidateFont":
+      let current = config.keyboard?.candidateFontSize ?? 20
+      let index = Self.fontSteps.indices.min {
+        abs(Self.fontSteps[$0].value - current) < abs(Self.fontSteps[$1].value - current)
+      } ?? 2
+      let next = Self.fontSteps[(index + 1) % Self.fontSteps.count].value
+      config.keyboard?.candidateFontSize = next
+      // 旧键同步同写 (与偏好设置页同一规则, 两处永远同值)。
+      config.toolbar?.candidateWordFontSize = Int(next.rounded())
+    case "keySound":
+      config.keyboard?.enableKeySounds = !(config.keyboard?.enableKeySounds ?? false)
+    case "vibration":
+      config.keyboard?.enableHapticFeedback = !(config.keyboard?.enableHapticFeedback ?? false)
+    case "swipeUp":
+      config.keyboard?.enableSwipeUpQuickInput =
+        !(config.keyboard?.enableSwipeUpQuickInput ?? true)
+    default:
+      return
+    }
+    keyboardContext.hamsterConfiguration = config
+    do {
+      try HamsterConfigurationRepositories.shared.saveToUserDefaults(config)
+      // app 配置层只同步本次改的字段, 不整份覆盖 (它可能含
+      // 键盘内存里没有的更新值)。
+      var appConfig = (try? HamsterConfigurationRepositories.shared
+        .loadAppConfigurationFromUserDefaults()) ?? HamsterConfiguration(
+          general: GeneralConfiguration(),
+          toolbar: KeyboardToolbarConfiguration(),
+          keyboard: KeyboardConfiguration(),
+          rime: RimeConfiguration(),
+          swipe: KeyboardSwipeConfiguration(),
+          keyboards: nil)
+      if appConfig.keyboard == nil { appConfig.keyboard = KeyboardConfiguration() }
+      appConfig.keyboard?.keyboardHeightScale = config.keyboard?.keyboardHeightScale
+      appConfig.keyboard?.candidateFontSize = config.keyboard?.candidateFontSize
+      appConfig.keyboard?.enableKeySounds = config.keyboard?.enableKeySounds
+      appConfig.keyboard?.enableHapticFeedback = config.keyboard?.enableHapticFeedback
+      appConfig.keyboard?.enableSwipeUpQuickInput = config.keyboard?.enableSwipeUpQuickInput
+      appConfig.toolbar?.candidateWordFontSize = config.toolbar?.candidateWordFontSize
+      try HamsterConfigurationRepositories.shared.saveAppConfigurationToUserDefaults(appConfig)
+      try HamsterConfigurationRepositories.shared.saveToPropertyList(
+        config: config,
+        path: FileManager.appGroupUserDataDirectoryURL
+          .appendingPathComponent("/build/hamster.plist"))
+    } catch {
+      Logger.statistics.error("tool menu setting save error: \(error.localizedDescription)")
+    }
+    NotificationCenter.default.post(
+      name: Self.didChangeToolSettingsNotification, object: self)
+  }
+
+  /// 工具菜单偏好变更通知: 控制器据此刷新反馈设置与布局。
+  static let didChangeToolSettingsNotification =
+    Notification.Name("KeyboardToolbarView.didChangeToolSettings")
 
   /// 覆盖面板打开时隐藏键盘内容: 容器 (键盘根视图) 里除覆盖面板外、
   /// 除工具栏自身外的视图, 即按键容器。面板透明, 露出的就是根视图自身的底色,
@@ -1607,10 +1719,11 @@ class KeyboardToolbarView: NibLessView {
       guard let toolID = toolID(for: button) else { continue }
       let badge = UIButton(type: .custom)
       badge.translatesAutoresizingMaskIntoConstraints = false
-      badge.setImage(UIImage(systemName: "minus.circle.fill"), for: .normal)
-      badge.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 11), scale: .default), forImageIn: .normal)
+      badge.setImage(QiziIcons.image("minusCircle", size: 12), for: .normal)
       badge.tintColor = .systemRed
-      badge.backgroundColor = .clear
+      badge.backgroundColor = QiziIcons.keyBackground
+      badge.layer.cornerRadius = 6
+      badge.layer.cornerCurve = .continuous
       badge.accessibilityIdentifier = toolID
       badge.addTarget(self, action: #selector(toolbarDeleteBadgeTapped(_:)), for: .touchUpInside)
       button.addSubview(badge)
@@ -2052,13 +2165,13 @@ class KeyboardToolbarView: NibLessView {
   private func displayPasteRow(text: String) {
     // 单行显示, 换行符转空格, 超长由 label 截断
     let singleLine = text.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
-    pasteRowIconView.image = QiziIcons.image(QiziIcons.clipboard, configuration: QiziIcons.bottomBarConfiguration())
+    pasteRowIconView.image = QiziIcons.image(QiziIcons.clipboard, size: QiziIcons.bottomBarIconSize)
     pasteRowExpandButton.isHidden = false
     isPasteRowShowingImage = false
     pasteRowTextButton.setTitle(singleLine, for: .normal)
     pasteRowView.isHidden = false
     isPasteRowVisible = true
-    [iconButton, clipboardButton, phrasesButton, dismissKeyboardButton].forEach { $0.isHidden = true }
+    setToolbarToolsHiddenForPasteRow(true)
   }
 
   /// 显示图片粘贴提示行 (仿微信, 用户 2026-11-27):
@@ -2066,13 +2179,13 @@ class KeyboardToolbarView: NibLessView {
   /// X 保留。点文字打开图片面板; 点 X / 打字时折成右侧临时图片图标。
   /// 与文字行共用 pasteRowView (剪贴板里文字和图片互斥, 不会同时出现)。
   private func displayImagePasteRow() {
-    pasteRowIconView.image = QiziIcons.image(QiziIcons.tempImage, configuration: QiziIcons.bottomBarConfiguration())
+    pasteRowIconView.image = QiziIcons.image(QiziIcons.tempImage, size: QiziIcons.bottomBarIconSize)
     pasteRowTextButton.setTitle("拷贝的图片", for: .normal)
     pasteRowExpandButton.isHidden = true
     isPasteRowShowingImage = true
     pasteRowView.isHidden = false
     isPasteRowVisible = true
-    [iconButton, clipboardButton, phrasesButton, dismissKeyboardButton].forEach { $0.isHidden = true }
+    setToolbarToolsHiddenForPasteRow(true)
     hideTempImageIcon()
   }
 
@@ -2121,8 +2234,34 @@ class KeyboardToolbarView: NibLessView {
     // 并藏起 ⌄, 下一条文字行要恢复原样)。
     isPasteRowShowingImage = false
     pasteRowExpandButton.isHidden = false
-    // 恢复工具栏按钮 (不在布局里的按钮改 isHidden 也没影响)
-    [iconButton, clipboardButton, phrasesButton, dismissKeyboardButton].forEach { $0.isHidden = false }
+    setToolbarToolsHiddenForPasteRow(false)
+  }
+
+  /// 粘贴行展示期间藏起全部工具按钮 (build-109 反馈: 旧实现
+  /// 只藏写死的 4 个, 自定义上栏的切换布局/同步/设置等圆钮
+  /// 还留在原地压住剪贴板文字)。恢复时只亮回栏上工具组里
+  /// 的按钮 + 收起钮, 菜单钮仍受 displayAppIconButton 管。
+  private func setToolbarToolsHiddenForPasteRow(_ hidden: Bool) {
+    defer { updatePasteRowTrailingInset() }
+    if hidden {
+      [iconButton, dismissKeyboardButton, clipboardButton, phrasesButton,
+       switchLayoutButton, syncNowButton, settingsButton, managePhrasesButton]
+        .forEach { $0.isHidden = true }
+    } else {
+      toolbarToolButtons.forEach { $0.isHidden = false }
+      dismissKeyboardButton.isHidden = false
+      iconButton.isHidden = !keyboardContext.displayAppIconButton
+    }
+  }
+
+  /// 按当前可见的临时图标数给粘贴行右侧留位 (每个 36 = 图标
+  /// 24 + 间距 12): 图标钉在右侧工具组左侧, 粘贴行不让位
+  /// 就会被图标压住尾部文字。
+  private func updatePasteRowTrailingInset() {
+    let transientCount = [tempCopyButton, tempImageButton, undoDeleteButton]
+      .filter { !$0.isHidden }.count
+    pasteRowTrailingConstraint?.constant = isPasteRowVisible
+      ? -CGFloat(transientCount) * 36 : 0
   }
 
   /// 点粘贴提示行右侧 ⌄: 展开复制内容、分段粘贴 (仿微信)。
@@ -2315,6 +2454,7 @@ class KeyboardToolbarView: NibLessView {
     undoTrailingToImageConstraint?.isActive = undoVisible && imageVisible
     undoTrailingToTempCopyConstraint?.isActive = undoVisible && !imageVisible && tempCopyVisible
     undoTrailingToRightStackConstraint?.isActive = undoVisible && !imageVisible && !tempCopyVisible
+    updatePasteRowTrailingInset()
   }
 
   /// 撤回快照变化 (控制器发来的通知): 有快照 → 展示撤回图标;

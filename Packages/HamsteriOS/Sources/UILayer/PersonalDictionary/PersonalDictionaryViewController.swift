@@ -125,11 +125,36 @@ class PersonalDictionaryViewController: NibLessViewController {
     } else {
       emptyText = nil
     }
+    rootView.diagnosticText = Self.diagnosticLine()
     rootView.reload(
       rows: filtered,
       totalCount: allRows.count,
       snapshotDate: snapshot?.snapshotDate,
       emptyText: emptyText)
+  }
+
+  /// 页脚诊断行 (build-109): 记忆词为 0 时分清是键盘没走到
+  /// 记录 (最近上屏无/很久以前)、记了但容器写不进 (兜底中/
+  /// 错误)、还是主 App 侧容器不可达。
+  private static func diagnosticLine() -> String {
+    let diagnostics = LearnedWordJournal.diagnostics()
+    func timeText(_ date: Date?) -> String {
+      guard let date else { return "无" }
+      return PersonalWordCell.relativeTimeText(from: date)
+    }
+    var parts = [
+      "诊断: 日志 \(diagnostics.entryCount) 条",
+      "最近写入 \(timeText(diagnostics.lastWriteAt))",
+      "键盘最近上屏 \(timeText(diagnostics.lastCommitSeenAt))",
+      diagnostics.containerReachable ? "共享容器可达" : "共享容器不可达",
+    ]
+    if diagnostics.usingFallback {
+      parts.append("兜底存储中")
+    }
+    if let lastError = diagnostics.lastError {
+      parts.append("写入错误: \(lastError)")
+    }
+    return parts.joined(separator: " · ")
   }
 
   private func filteredRows() -> [PersonalWordRow] {

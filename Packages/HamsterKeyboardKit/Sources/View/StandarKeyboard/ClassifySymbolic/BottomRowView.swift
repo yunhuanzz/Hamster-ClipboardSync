@@ -35,7 +35,7 @@ class BottomRowView: NibLessView {
   /// ← 返回圆钮: 键帽底圆 + 墨色细线箭头 (与 EmojisKeyboard 同款)。
   lazy var returnButton: UIButton = {
     let button = UIButton(type: .system)
-    button.setImage(QiziIcons.image(QiziIcons.back, configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.back, size: QiziIcons.bottomBarIconSize), for: .normal)
     button.tintColor = QiziIcons.ink
     button.backgroundColor = QiziIcons.keyBackground
     button.layer.cornerRadius = 18
@@ -74,7 +74,7 @@ class BottomRowView: NibLessView {
   // 锁定状态
   lazy var lockStateButton: UIButton = {
     let button = UIButton(type: .custom)
-    button.setImage(QiziIcons.image(keyboardContext.classifySymbolKeyboardLockState ? "lock" : "lock.open", configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
+    button.setImage(QiziIcons.image(keyboardContext.classifySymbolKeyboardLockState ? QiziIcons.lock : QiziIcons.lockOpen, size: QiziIcons.bottomBarIconSize), for: .normal)
     button.tintColor = QiziIcons.ink2
     button.addTarget(self, action: #selector(lockStatePressHandled(_:)), for: .touchDown)
     button.addTarget(self, action: #selector(lockStateReleaseHandled(_:)), for: .touchUpInside)
@@ -84,9 +84,9 @@ class BottomRowView: NibLessView {
 
   lazy var backspaceButton: UIButton = {
     let button = UIButton(type: .custom)
-    button.setImage(UIImage(systemName: "delete.left"), for: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.delete, size: QiziIcons.bottomBarIconSize), for: .normal)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.tintColor = .label
+    button.tintColor = QiziIcons.ink2
     button.addTarget(self, action: #selector(backspacePressHandled(_:)), for: .touchDown)
     button.addTarget(self, action: #selector(backspaceReleaseHandled(_:)), for: .touchUpInside)
     // 上滑/长按回退键弹「清空内容」气泡 (与主键盘同一套交互:
@@ -234,9 +234,22 @@ class BottomRowView: NibLessView {
 
   @objc private func categoryTapped(_ sender: UIButton) {
     let category = SymbolCategory.all[sender.tag]
+    guard category != viewModel.currentCategory else { return }
     viewModel.currentCategory = category
     updateCategorySelection()
     scrollSelectedCategoryIntoView(animated: true)
+    // 与 emoji 分类栏同一反馈语言: selection tick + 选中胶囊 pop。
+    UISelectionFeedbackGenerator().selectionChanged()
+    if !QiziMotion.reduceMotion {
+      sender.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+      UIView.animate(
+        withDuration: 0.3, delay: 0,
+        usingSpringWithDamping: 0.55, initialSpringVelocity: 0.6,
+        options: [.allowUserInteraction]
+      ) {
+        sender.transform = .identity
+      }
+    }
   }
 }
 
@@ -262,7 +275,7 @@ extension BottomRowView {
 
   @objc func lockStateReleaseHandled(_ button: UIButton) {
     let state = keyboardContext.classifySymbolKeyboardLockState
-    button.setImage(QiziIcons.image(state ? "lock.open" : "lock", configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
+    button.setImage(QiziIcons.image(state ? QiziIcons.lockOpen : QiziIcons.lock, size: QiziIcons.bottomBarIconSize), for: .normal)
     keyboardContext.classifySymbolKeyboardLockState = !state
   }
 

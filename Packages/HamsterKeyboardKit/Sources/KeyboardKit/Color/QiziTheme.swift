@@ -23,8 +23,13 @@ public enum QiziTheme {
   /// 键帽（功能键同底，靠字色退后）。浅色 #F5F5F7 为参考截图键面
   /// 采样值 (非纯白, 与画布的明度差比纯白柔和); 深色 #2C2C2E。
   public static func key(dark: Bool) -> UIColor { rgb(dark ? 0x2C2C2E : 0xF5F5F7) }
-  /// 按下态
-  public static func keyPressed(dark: Bool) -> UIColor { rgb(dark ? 0x3A3A3C : 0xD8D9DE) }
+  /// 按下态 (build-109 用户: 按下颜色太不明显, 加深)。
+  /// 浅色 #D8D9DE -> #B7B9C1 (明显深于画布 #E1E2E6 一档
+  /// 以上, 按下/未按一眼可分); 深色 #3A3A3C -> #55555B
+  /// (深色下靠提亮拉开与键帽 #2C2C2E 的差距)。本 token
+  /// 同时是 shift 锁定态/工具栏钮按下/设置行按下底色,
+  /// 一并变明显, 语义一致。
+  public static func keyPressed(dark: Bool) -> UIColor { rgb(dark ? 0x55555B : 0xB7B9C1) }
   /// 主文字
   public static func ink(dark: Bool) -> UIColor { rgb(dark ? 0xF2F2F4 : 0x1A1A1C) }
   /// 次文字（功能键/次选）
@@ -60,6 +65,12 @@ public enum QiziTheme {
   /// 工具栏圆形钮底
   public static func toolCircle(dark: Bool) -> UIColor { key(dark: dark) }
 
+  /// 按键字重 token (build-109 反馈: regular 太细、旧 medium
+  /// 又太粗): 取两者之间 0.12, 全键盘键面共用; 发送/前往
+  /// 强调键再加一档到 semibold 0.30。
+  public static let keyLabelWeight = UIFont.Weight(rawValue: 0.12)
+  public static let emphasizedKeyLabelWeight = UIFont.Weight(rawValue: 0.30)
+
   /// 偏好设置颜色主题 (qiziColorTheme) 的强调色: 首选候选字色 +
   /// 发送/前往键底色。nil/"default"/未知值返回 nil, 调用方回落
   /// 冷灰默认 (墨色候选 + 黑/白发送键)。深色档比浅色档亮一阶,
@@ -85,45 +96,52 @@ public enum QiziTheme {
   }
 }
 
-/// 栖字图标语言 (build-105 反馈, 小而美): 全部工具/菜单/设置镜像
-/// 共用这一套 SF Symbols 名 + 细线配置, 不再各处写死名字导致
-/// 同一工具两个图标 (常用语 text.bubble vs quote.bubble、设置
-/// gearshape vs gear)。线条细 (light)、尺寸小, 墨色单色
-/// (apple_design sf-symbols.md: 同一层级图标同字重同尺寸;
-/// liquid-glass.md: 玻璃上符号单色)。设置页 ToolbarSettingsRootView
-/// 的工具表与这里一一对应, 改名同步改那边。
+/// 栖字图标语言 (build-109 反馈 PART C 重做): 全部工具/菜单/
+/// 表情分类/设置镜像共用自绘线图标集 QiziIconSet (24 网格、
+/// 单一线宽、圆头, 规范见该文件头), 不再用 SF Symbols 拼凑
+/// (同一层级粗细/光学尺寸不一致, 用户: 简陋)。这里的常量是
+/// 图标 id (= QiziIconSet 的名字), 设置页 ToolbarSettingsRootView
+/// 的映射表与这里一一对应, 改名同步改那边。
 public enum QiziIcons {
   public static let clipboard = "clipboard"
-  public static let phrases = "text.bubble"
+  public static let phrases = "phrases"
   public static let switchLayout = "keyboard"
-  public static let customize = "slider.horizontal.3"
-  public static let syncNow = "arrow.triangle.2.circlepath"
-  public static let settings = "gearshape"
-  public static let managePhrases = "square.and.pencil"
-  public static let dismissKeyboard = "chevron.down"
-  public static let back = "chevron.left"
-  public static let delete = "delete.left"
-  public static let tempCopy = "doc.on.doc"
-  public static let tempImage = "photo"
-  public static let undoDelete = "arrow.uturn.backward"
+  public static let customize = "customize"
+  public static let syncNow = "syncNow"
+  public static let settings = "settings"
+  public static let managePhrases = "managePhrases"
+  public static let dismissKeyboard = "dismissKeyboard"
+  public static let collapseUp = "collapseUp"
+  public static let back = "back"
+  public static let delete = "delete"
+  public static let tempCopy = "tempCopy"
+  public static let tempImage = "tempImage"
+  public static let undoDelete = "undoDelete"
+  public static let lock = "lock"
+  public static let lockOpen = "lockOpen"
+  public static let trash = "trash"
+  public static let pin = "pin"
+  public static let forget = "forget"
+  public static let check = "check"
+  public static let xmark = "xmark"
+  public static let plus = "plus"
+  public static let pencil = "pencil"
+  public static let keyboardHeight = "keyboardHeight"
+  public static let keySound = "keySound"
+  public static let vibration = "vibration"
+  public static let swipeUp = "swipeUp"
+  public static let candidateFont = "candidateFont"
+  public static let mic = "mic"
 
-  /// 工具栏圆钮内图标: 15.5pt light (原 17pt regular 显粗大)。
-  public static func toolbarConfiguration() -> UIImage.SymbolConfiguration {
-    UIImage.SymbolConfiguration(font: .systemFont(ofSize: 15.5, weight: .light), scale: .default)
-  }
+  /// 工具栏圆钮内图标边长 (35pt 圆钮里 17pt, 小而美)。
+  public static let toolbarIconSize: CGFloat = 17
+  /// 菜单格子图标边长。
+  public static let tileIconSize: CGFloat = 23
+  /// 底栏 (符号/表情分类) 图标边长。
+  public static let bottomBarIconSize: CGFloat = 19
 
-  /// 菜单宫格/定制池图标: 同一细线, 按格子放大一档。
-  public static func tileConfiguration(size: CGFloat = 22) -> UIImage.SymbolConfiguration {
-    UIImage.SymbolConfiguration(font: .systemFont(ofSize: size, weight: .light), scale: .default)
-  }
-
-  /// 底栏 (符号/表情) 图标: 16pt light。
-  public static func bottomBarConfiguration() -> UIImage.SymbolConfiguration {
-    UIImage.SymbolConfiguration(font: .systemFont(ofSize: 16, weight: .light), scale: .default)
-  }
-
-  public static func image(_ name: String, configuration: UIImage.SymbolConfiguration) -> UIImage? {
-    UIImage(systemName: name, withConfiguration: configuration)
+  public static func image(_ name: String, size: CGFloat) -> UIImage? {
+    QiziIconSet.image(name, size: size)
   }
 
   /// 墨色动态色 (跟随 trait 深浅, 与 QiziTheme.ink 同值):
@@ -133,6 +151,15 @@ public enum QiziIcons {
   public static let ink3 = UIColor { QiziTheme.ink3(dark: $0.userInterfaceStyle == .dark) }
   public static let keyBackground = UIColor { QiziTheme.key(dark: $0.userInterfaceStyle == .dark) }
   public static let capsuleBackground = UIColor { QiziTheme.capsule(dark: $0.userInterfaceStyle == .dark) }
+  /// 画布色 (选中分类圆钮里图标的反色)。
+  public static let canvas = UIColor { QiziTheme.canvas(dark: $0.userInterfaceStyle == .dark) }
+  /// 玻璃面板内的卡片底: 半透明白 (浅) / 半透明白低 alpha (深),
+  /// 让玻璃材质透出来, 不再是实心白卡压在玻璃上。
+  public static let cardBackground = UIColor { trait in
+    trait.userInterfaceStyle == .dark
+      ? UIColor.white.withAlphaComponent(0.09)
+      : UIColor.white.withAlphaComponent(0.55)
+  }
 }
 
 /// 栖字标记：抽象「字」——墨点 + 宝盖弧顶 + 一横 + 中竖钩。
@@ -204,5 +231,232 @@ public enum QiziGlass {
     view.layer.cornerCurve = .continuous
     view.clipsToBounds = true
     return view
+  }
+
+  /// 玻璃卡背景 (build-109 反馈 PART C): 所有弹出子菜单/工具菜单/
+  /// 语音卡/清空泡共用这一层, 不再各处平涂。
+  /// 关键修复: 旧实现把不透明键帽色垫在 UIGlassEffect 下面,
+  /// 玻璃折射/采样到的全是那块平色, 看起来就是平涂 (用户:
+  /// 「还是不是液态玻璃」)。这里容器背景必须透明, 玻璃直接
+  /// 采样下层键盘内容; 无玻璃 (iOS<26) 回落 systemThinMaterial
+  /// 模糊 + 顶部高光 + 发丝亮边, 仍是材质感而非平涂;
+  /// 「降低透明度」时回落不透明键帽色 (可读性优先)。
+  /// 用法: 作为卡片的第一个子视图四边贴齐, 卡片自身 backgroundColor
+  /// 设 .clear, 阴影加在卡片 layer 上 (本视图自带圆角裁切)。
+  /// 扩展内存: 每面板只建一层模糊, 格子/行内不再叠玻璃。
+  public static func makeCardBackground(cornerRadius: CGFloat) -> UIView {
+    let container = UIView()
+    container.isUserInteractionEnabled = false
+    container.backgroundColor = .clear
+    container.layer.cornerRadius = cornerRadius
+    container.layer.cornerCurve = .continuous
+    container.clipsToBounds = true
+
+    if UIAccessibility.isReduceTransparencyEnabled {
+      container.backgroundColor = QiziIcons.keyBackground
+    } else if let glass = makeEffectView(cornerRadius: cornerRadius) {
+      glass.translatesAutoresizingMaskIntoConstraints = false
+      container.addSubview(glass)
+      NSLayoutConstraint.activate([
+        glass.topAnchor.constraint(equalTo: container.topAnchor),
+        glass.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        glass.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+        glass.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      ])
+    } else {
+      // 回落材质: 薄模糊采样下层内容 (键盘按键/候选), 不是平涂。
+      let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+      blur.translatesAutoresizingMaskIntoConstraints = false
+      container.addSubview(blur)
+      NSLayoutConstraint.activate([
+        blur.topAnchor.constraint(equalTo: container.topAnchor),
+        blur.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        blur.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+        blur.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      ])
+      // 材质上再叠一层极淡的键帽色, 保证文字对比 (liquid-glass.md:
+      // 大面积玻璃更不透明, 保证可读)。
+      let tint = UIView()
+      tint.backgroundColor = UIColor { trait in
+        QiziTheme.key(dark: trait.userInterfaceStyle == .dark).withAlphaComponent(0.45)
+      }
+      tint.translatesAutoresizingMaskIntoConstraints = false
+      container.addSubview(tint)
+      NSLayoutConstraint.activate([
+        tint.topAnchor.constraint(equalTo: container.topAnchor),
+        tint.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        tint.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+        tint.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      ])
+    }
+
+    // 顶部高光带: 玻璃的镜面反射 (上缘最亮, 向下 45% 衰减到无)。
+    // 真玻璃自带边缘光, 这里只在回落路径需要; 但叠在真玻璃上
+    // 也只是极淡一层, 两条路径观感统一, 故都加。
+    let sheen = QiziGlassSheenView()
+    sheen.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(sheen)
+    NSLayoutConstraint.activate([
+      sheen.topAnchor.constraint(equalTo: container.topAnchor),
+      sheen.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+      sheen.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      sheen.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+    ])
+
+    // 发丝亮边: 玻璃边缘的折射亮线 (浅色白 0.55 / 深色白 0.22)。
+    container.layer.borderWidth = 0.6
+    container.layer.borderColor = UIColor { trait in
+      trait.userInterfaceStyle == .dark
+        ? UIColor.white.withAlphaComponent(0.22)
+        : UIColor.white.withAlphaComponent(0.55)
+    }.cgColor
+    return container
+  }
+
+  /// 覆盖面板的玻璃底: 内缩 8pt、圆角 24 的一整块玻璃卡,
+  /// 面板自身底色保持画布色 (玻璃采样画布 + 高光边, 与工具
+  /// 菜单同一语言)。内容约束不变, 只作最底层背景。
+  @discardableResult
+  public static func installPanelBackground(in panel: UIView) -> UIView {
+    let background = makeCardBackground(cornerRadius: 24)
+    background.translatesAutoresizingMaskIntoConstraints = false
+    panel.insertSubview(background, at: 0)
+    NSLayoutConstraint.activate([
+      background.topAnchor.constraint(equalTo: panel.topAnchor, constant: 8),
+      background.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 8),
+      background.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -8),
+      background.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -8),
+    ])
+    return background
+  }
+
+  /// 把玻璃卡背景装进卡片 (第一个子视图, 四边贴齐), 并把卡片
+  /// 自身底色清掉——不透明底色垫在玻璃下正是旧版假玻璃的根源。
+  @discardableResult
+  public static func installCardBackground(in card: UIView, cornerRadius: CGFloat) -> UIView {
+    card.backgroundColor = .clear
+    let background = makeCardBackground(cornerRadius: cornerRadius)
+    background.translatesAutoresizingMaskIntoConstraints = false
+    card.insertSubview(background, at: 0)
+    NSLayoutConstraint.activate([
+      background.topAnchor.constraint(equalTo: card.topAnchor),
+      background.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+      background.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+      background.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+    ])
+    return background
+  }
+}
+
+/// 玻璃顶部高光: 线性渐变白 0.20 -> 0 (上 45%), 深色减半。
+/// 用 layer 渐变而非图片, 尺寸变化时在 layoutSubviews 里跟随。
+private final class QiziGlassSheenView: UIView {
+  private let gradient = CAGradientLayer()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isUserInteractionEnabled = false
+    backgroundColor = .clear
+    gradient.startPoint = CGPoint(x: 0.5, y: 0)
+    gradient.endPoint = CGPoint(x: 0.5, y: 0.45)
+    layer.addSublayer(gradient)
+    applyColors()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    gradient.frame = bounds
+  }
+
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    applyColors()
+  }
+
+  private func applyColors() {
+    let dark = traitCollection.userInterfaceStyle == .dark
+    gradient.colors = [
+      UIColor.white.withAlphaComponent(dark ? 0.10 : 0.20).cgColor,
+      UIColor.white.withAlphaComponent(0).cgColor,
+    ]
+  }
+}
+
+
+/// 栖字动效 token (build-109 PART C, 借鉴 transitions.dev /
+/// beui.dev / kobra.systems 的动效原则, 翻译成 UIKit):
+/// - 开/关不对称 (transitions.dev): 打开是邀请 250ms, 关闭
+///   让路 150ms, 关闭永不回弹;
+/// - stagger 40ms/项且总时长封顶 (transitions.dev), 格子依次
+///   浮现而不是整块砸下来;
+/// - 按压反馈 100~160ms 小幅 spring 缩放 (beui press feedback),
+///   先回应手指再执行动作;
+/// - 高频动作近乎即时 (kobra: 一天重复几百次的动效为反馈而非
+///   表演), 每次点按有触感回执 (kobra sound layer 的键盘等价物
+///   是 haptic tick);
+/// - 减弱动态效果时保留淡入淡出、去掉位移/缩放 (beui reduced
+///   motion 是设计态不是事后补丁)。
+public enum QiziMotion {
+  public static let openDuration: TimeInterval = 0.25
+  public static let closeDuration: TimeInterval = 0.15
+  public static let pressDuration: TimeInterval = 0.12
+  public static let staggerStep: TimeInterval = 0.025
+
+  public static var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
+
+  /// 面板/弹窗打开: 淡入 + 8pt 上浮 + 0.96->1 (transitions.dev
+  /// modal scale token), smooth-out 曲线近似 (spring 高阻尼)。
+  public static func animateIn(_ view: UIView) {
+    if reduceMotion {
+      view.alpha = 0
+      UIView.animate(withDuration: closeDuration) { view.alpha = 1 }
+      return
+    }
+    view.alpha = 0
+    view.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+      .translatedBy(x: 0, y: 8)
+    UIView.animate(
+      withDuration: openDuration, delay: 0,
+      usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
+      options: [.allowUserInteraction, .beginFromCurrentState]
+    ) {
+      view.alpha = 1
+      view.transform = .identity
+    }
+  }
+
+  /// 关闭: 更快更安静, 只淡出微缩, 不回弹, 完成后回调。
+  public static func animateOut(_ view: UIView, completion: @escaping () -> Void) {
+    UIView.animate(
+      withDuration: closeDuration, delay: 0,
+      options: [.curveEaseIn, .beginFromCurrentState]
+    ) {
+      view.alpha = 0
+      if !reduceMotion {
+        view.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
+      }
+    } completion: { _ in completion() }
+  }
+
+  /// 格子 stagger 入场: 依次淡入上浮, 总时长封顶 ~250ms。
+  public static func staggerIn(_ views: [UIView]) {
+    guard !reduceMotion else { return }
+    for (index, view) in views.enumerated() {
+      view.alpha = 0
+      view.transform = CGAffineTransform(translationX: 0, y: 10)
+        .scaledBy(x: 0.92, y: 0.92)
+      UIView.animate(
+        withDuration: openDuration,
+        delay: min(Double(index) * staggerStep, 0.2),
+        usingSpringWithDamping: 0.82, initialSpringVelocity: 0.5,
+        options: [.allowUserInteraction]
+      ) {
+        view.alpha = 1
+        view.transform = .identity
+      }
+    }
   }
 }

@@ -90,6 +90,12 @@ open class SpaceCursorDragGestureHandler: DragGestureHandler {
     let verticalDistance = abs(startLocation.y - currentLocation.y)
     guard verticalDistance < verticalThreshold else { return }
     action(-offsetDelta)
+    // 空格滑光标每步一震 (build-109): 走 feedbackHandler 的
+    // repeat 档 (震动开时是 selectionChanged 轻 tick, 关时
+    // noFeedback), 自动尊重偏好设置的震动开关; 一次跨多步
+    // 只震一下, 不连珠炮。feedbackHandler 以前注入了却从未
+    // 在拖动里触发, 这是「滑光标没震动」的根源。
+    feedbackHandler.triggerHapticFeedback(for: .repeatPress, on: .space)
   }
 }
 

@@ -134,7 +134,7 @@ public class VoiceSettingsViewController: NibLessViewController {
       accessory: enableToggle)
 
     engineSegmented.addTarget(self, action: #selector(engineChanged), for: .valueChanged)
-    engineSegmented.heightAnchor.constraint(equalToConstant: 36).isActive = true
+    engineSegmented.heightAnchor.constraint(equalToConstant: 44).isActive = true
     let engineTitle = makeLabel("识别引擎", size: 16, color: SettingsAppearance.ink)
     engineNoteLabel.font = .systemFont(ofSize: 13)
     engineNoteLabel.textColor = SettingsAppearance.ink3

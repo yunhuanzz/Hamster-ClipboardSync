@@ -93,7 +93,7 @@ class FinderRootView: NibLessView {
       segmentedControl.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 12),
       segmentedControl.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
       segmentedControl.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
-      segmentedControl.heightAnchor.constraint(equalToConstant: 36),
+      segmentedControl.heightAnchor.constraint(equalToConstant: 44),
 
       contentView.topAnchor.constraint(equalToSystemSpacingBelow: segmentedControl.bottomAnchor, multiplier: 1.0),
       contentView.bottomAnchor.constraint(equalTo: bottomAnchor),

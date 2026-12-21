@@ -36,23 +36,19 @@ final class VoiceListeningOverlayView: UIView {
     dimView.translatesAutoresizingMaskIntoConstraints = false
     addSubview(dimView)
 
-    cardView.layer.cornerRadius = 24
+    cardView.layer.cornerRadius = 26
     cardView.layer.cornerCurve = .continuous
-    cardView.clipsToBounds = true
+    cardView.layer.shadowColor = UIColor.black.cgColor
+    cardView.layer.shadowOpacity = 0.16
+    cardView.layer.shadowRadius = 20
+    cardView.layer.shadowOffset = CGSize(width: 0, height: 8)
     cardView.translatesAutoresizingMaskIntoConstraints = false
     addSubview(cardView)
 
-    // 玻璃层 (iOS 26) 垫在卡片内容下; 没有就用键帽色实底。
-    if let glass = QiziGlass.makeEffectView(cornerRadius: 24) {
-      glass.translatesAutoresizingMaskIntoConstraints = false
-      cardView.addSubview(glass)
-      NSLayoutConstraint.activate([
-        glass.topAnchor.constraint(equalTo: cardView.topAnchor),
-        glass.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
-        glass.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-        glass.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-      ])
-    }
+    // 真液态玻璃背景 (build-109 PART C): 卡片自身透明, 玻璃
+    // 直接采样下层键盘; 旧版不透明键帽色垫在玻璃下 = 平涂。
+    // 无玻璃回落薄材质模糊 + 高光边 (QiziGlass 统一处理)。
+    QiziGlass.installCardBackground(in: cardView, cornerRadius: 26)
 
     dotView.backgroundColor = .systemRed
     dotView.layer.cornerRadius = 4
@@ -120,7 +116,7 @@ final class VoiceListeningOverlayView: UIView {
 
   private func applyTheme() {
     let dark = traitCollection.userInterfaceStyle == .dark
-    cardView.backgroundColor = QiziTheme.key(dark: dark)
+    // 卡片底色保持透明 (玻璃采样下层), 不要在这里写回平色。
     titleLabel.textColor = QiziTheme.ink(dark: dark)
     timeLabel.textColor = QiziTheme.ink3(dark: dark)
     previewLabel.textColor = QiziTheme.ink(dark: dark)
@@ -137,7 +133,8 @@ final class VoiceListeningOverlayView: UIView {
     waveformView.reset()
     alpha = 0
     isHidden = false
-    UIView.animate(withDuration: 0.18) { self.alpha = 1 }
+    QiziMotion.animateIn(cardView)
+    UIView.animate(withDuration: QiziMotion.openDuration) { self.alpha = 1 }
     startDotPulse()
     timer?.invalidate()
     timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in

@@ -63,6 +63,7 @@ class TextFieldTableViewCell: NibLessTableViewCell, UITextFieldDelegate {
     let label = UILabel(frame: .zero)
     label.font = SettingsAppearance.rowTitleFont
     label.textColor = SettingsAppearance.ink
+    label.numberOfLines = 0
     label.translatesAutoresizingMaskIntoConstraints = false
     label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
     label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
@@ -113,6 +114,7 @@ class TextFieldTableViewCell: NibLessTableViewCell, UITextFieldDelegate {
       contentView.bottomAnchor.constraint(equalToSystemSpacingBelow: leftTextLabel.bottomAnchor, multiplier: 1),
 
       leftTextLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+      leftTextLabel.widthAnchor.constraint(lessThanOrEqualTo: contentView.widthAnchor, multiplier: 0.45),
 
       textField.topAnchor.constraint(equalToSystemSpacingBelow: contentView.topAnchor, multiplier: 1),
       contentView.bottomAnchor.constraint(equalToSystemSpacingBelow: textField.bottomAnchor, multiplier: 1),

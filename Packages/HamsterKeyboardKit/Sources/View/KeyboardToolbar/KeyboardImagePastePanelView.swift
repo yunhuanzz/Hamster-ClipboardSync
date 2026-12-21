@@ -43,8 +43,7 @@ class KeyboardImagePastePanelView: NibLessView {
   /// 无边框, 只靠图标本身; 美术统一, 见用户 2026-11-27 纠正)。
   private lazy var backButton: UIButton = {
     let button = UIButton(type: .custom)
-    button.setImage(UIImage(systemName: "chevron.up"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18, weight: .semibold), scale: .default), forImageIn: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.collapseUp, size: 18), for: .normal)
     button.tintColor = .label
     button.backgroundColor = .clear
     button.translatesAutoresizingMaskIntoConstraints = false
@@ -56,8 +55,9 @@ class KeyboardImagePastePanelView: NibLessView {
   /// 卡片尺寸由小图决定 (小图宽高有显式约束封顶), 不随面板拉伸。
   private lazy var cardView: UIView = {
     let view = UIView()
-    view.backgroundColor = .systemBackground
+    view.backgroundColor = QiziIcons.cardBackground
     view.layer.cornerRadius = 16
+    view.layer.cornerCurve = .continuous
     view.translatesAutoresizingMaskIntoConstraints = false
     return view
   }()
@@ -101,6 +101,8 @@ class KeyboardImagePastePanelView: NibLessView {
   }
 
   override func constructViewHierarchy() {
+    // 玻璃卡底 (build-109 PART C, 与工具菜单同一语言)。
+    QiziGlass.installPanelBackground(in: self)
     addSubview(backButton)
     addSubview(cardView)
     cardView.addSubview(imageView)

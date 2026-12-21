@@ -193,8 +193,8 @@ final class QiziToggle: UIControl {
 
   override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
     super.traitCollectionDidChange(previousTraitCollection)
-    trackView.layer.borderColor = SettingsAppearance.hairline
-      .resolvedColor(with: traitCollection).cgColor
+    // 深浅切换后按当前开/关重设轨道色与描边。
+    refresh(animated: false)
   }
 
   func setOn(_ on: Bool, animated: Bool) {
@@ -229,7 +229,11 @@ final class QiziToggle: UIControl {
     let apply = { [self] in
       trackView.backgroundColor = isOn
         ? SettingsAppearance.switchOnColor
-        : SettingsAppearance.capsuleBackgroundColor
+        : SettingsAppearance.switchOffColor
+      // 开态轨道自带颜色对比, 描边退场; 关态靠描边+亮两档底色辨界。
+      trackView.layer.borderColor = (isOn
+        ? UIColor.clear
+        : SettingsAppearance.hairline).resolvedColor(with: traitCollection).cgColor
       layoutThumb()
     }
     if animated {

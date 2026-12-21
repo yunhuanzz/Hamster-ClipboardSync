@@ -55,7 +55,8 @@ public extension KeyboardButton {
     }
 
     // 清空气泡接管了本次按压: 松手在气泡上才整段删除,
-    // 滑出气泡/键外松手取消 (不触发 release, 按下时已删的一字不回滚)。
+    // 滑出气泡/键外松手取消 (不触发 release; 长按连续删掉
+    // 的不回滚, 那是用户按住删除的本意)。
     if clearAllBubbleActive {
       let confirmed = (actionHandler as? StandardKeyboardActionHandler)?
         .updateClearAllBubble(fingerInWindow: touch.location(in: nil)) ?? clearAllBubbleHighlighted
@@ -345,10 +346,15 @@ public extension KeyboardButton {
     }
   }
 
-  /// 弹出清空气泡并认领本次按压: 停重复删除/长按计时,
-  /// 松手不再触发 release。无内容可清返回 false 不认领。
+  /// 弹出清空气泡并认领本次按压, 松手不再触发 release。
+  /// 无内容可清返回 false 不认领。
+  /// stopRepeat: 上滑触发时停重复删除 (手指在往气泡滑,
+  /// 继续删会边瞄边删); 长按触发时不停 (build-109 用户
+  /// 明确: 长按退格必须保留连续删除, 气泡只是额外多一个
+  /// 清空入口——按住不动连续删, 想整段清就滑到气泡松手,
+  /// 滑出松手取消清空、已连续删掉的不回滚)。
   @discardableResult
-  func beginClearAllBubble() -> Bool {
+  func beginClearAllBubble(stopRepeat: Bool = true) -> Bool {
     guard !clearAllBubbleActive else { return true }
     guard let handler = actionHandler as? StandardKeyboardActionHandler,
           handler.beginClearAllBubble() != nil else { return false }
@@ -357,15 +363,19 @@ public extension KeyboardButton {
     shouldApplyReleaseAction = false
     swipeGestureHandle = nil
     longPressDate = nil
-    repeatDate = nil
-    repeatTimer.stop()
+    if stopRepeat {
+      repeatDate = nil
+      repeatTimer.stop()
+    }
     return true
   }
 
   func longPressAction() {
-    // 回退键长按: 与上滑同一套清空气泡 (build-105), 手指滑到
-    // 气泡上松手才删; 无内容可清时不认领, 回落原长按/重复行为。
-    if item.action == .backspace, beginClearAllBubble() {
+    // 回退键长按: 气泡额外出现, 重复删除照常 (stopRepeat
+    // false, repeat 计时在按下时已排好, 0.5s 起连续删);
+    // 手指滑到气泡上松手才整段清, 滑出松手取消。
+    // 无内容可清时不认领, 回落原长按/重复行为。
+    if item.action == .backspace, beginClearAllBubble(stopRepeat: false) {
       return
     }
     // 空格长按不需要应用 release

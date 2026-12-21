@@ -27,6 +27,10 @@ final class SettingRowTitleView: UIView {
     label.adjustsFontForContentSizeCategory = true
     label.textColor = SettingsAppearance.ink
     label.numberOfLines = 0
+    // 标题优先保完整: 右侧数值/控件先让宽 (build-109 反馈:
+    // 「清空学习数据」被右侧长文案挤成两行)。
+    label.setContentCompressionResistancePriority(.required, for: .horizontal)
+    label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
     return label
   }()
 
@@ -69,7 +73,7 @@ final class SettingRowTitleView: UIView {
       iconView.heightAnchor.constraint(equalToConstant: 24),
     ])
     setContentHuggingPriority(.defaultLow, for: .horizontal)
-    setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
   }
 
   @available(*, unavailable)

@@ -1,19 +1,22 @@
 //
 //  CandidateLongPressMenuView.swift
 //
-//  长按候选词弹出的菜单 (第 14 轮第 5 项 b/c)。
+//  长按候选词弹出的菜单 (build-109 反馈 PART C 重做):
+//  液态玻璃卡 (QiziGlass) + 整句备选列表 + 忘记记忆/置顶行
+//  (自绘细线图标)。旧版白方块卡在整句备选多时高过键盘被
+//  上下截断 (用户截图), 新版卡高钳制在键盘内, 备选列表
+//  滚动收缩。打开 250ms / 关闭 150ms (QiziMotion)。
 //
-//  注意 (热修复 2026-11-24): 这里原来用的是 UIAlertController (actionSheet),
-//  但 UIAlertController 在键盘扩展进程里不可用——创建时
-//  _UIApplicationAssertForExtensionType 直接抛异常, 键盘闪退 (EXC_CRASH /
-//  SIGABRT, 2026-11-24 14:48 崩溃日志)。所以菜单必须是键盘内的自定义 UIView,
-//  盖在键盘根视图上, 绝不能再用 UIAlertController / present。
+//  注意 (热修复 2026-11-24): UIAlertController 在键盘扩展进程
+//  里不可用 (创建即抛异常闪退), 菜单必须是键盘内自定义
+//  UIView, 绝不能再用 UIAlertController / present。
 //
 
 import UIKit
 
-/// 长按候选词的自定义菜单: 遮罩 + 居中卡片 (标题 = 候选词; 忘记记忆 / 置顶或
-/// 取消置顶 / 取消)。点遮罩或取消收掉; 点功能键先收菜单再执行操作。
+/// 长按候选词的自定义菜单: 遮罩 + 居中玻璃卡 (标题 = 候选词;
+/// 整句备选可选; 忘记记忆 / 置顶或取消置顶 / 取消)。
+/// 点遮罩或取消收掉; 点功能行先收菜单再执行操作。
 final class CandidateLongPressMenuView: UIView {
   private let onForget: () -> Void
   private let onTogglePin: () -> Void
@@ -22,9 +25,7 @@ final class CandidateLongPressMenuView: UIView {
 
   private let dimView = UIButton(type: .custom)
   private let cardView = UIView()
-  private let titleLabel = UILabel()
 
-  /// 在 sourceView 所在的键盘根视图上弹出菜单。已有菜单先收掉。
   static func show(
     from sourceView: UIView,
     text: String,
@@ -34,13 +35,15 @@ final class CandidateLongPressMenuView: UIView {
     onTogglePin: @escaping () -> Void,
     onSelectAlternative: ((Int) -> Void)? = nil
   ) {
-    // 找到键盘根视图 (最顶层 superview, 不含 UIWindow), 菜单盖在整个键盘上。
     var container: UIView = sourceView
     while let superview = container.superview, !(superview is UIWindow) {
       container = superview
     }
     container.subviews.compactMap { $0 as? CandidateLongPressMenuView }.forEach { $0.dismiss() }
-    let menu = CandidateLongPressMenuView(text: text, pinned: pinned, alternatives: alternatives, onForget: onForget, onTogglePin: onTogglePin, onSelectAlternative: onSelectAlternative)
+    let menu = CandidateLongPressMenuView(
+      text: text, pinned: pinned, alternatives: alternatives,
+      onForget: onForget, onTogglePin: onTogglePin,
+      onSelectAlternative: onSelectAlternative)
     menu.translatesAutoresizingMaskIntoConstraints = false
     container.addSubview(menu)
     NSLayoutConstraint.activate([
@@ -69,7 +72,7 @@ final class CandidateLongPressMenuView: UIView {
   private func setup(text: String, pinned: Bool) {
     backgroundColor = .clear
 
-    dimView.backgroundColor = UIColor.black.withAlphaComponent(0.4)
+    dimView.backgroundColor = UIColor.black.withAlphaComponent(0.28)
     dimView.addTarget(self, action: #selector(dismissTapped), for: .touchUpInside)
     dimView.translatesAutoresizingMaskIntoConstraints = false
     addSubview(dimView)
@@ -80,41 +83,53 @@ final class CandidateLongPressMenuView: UIView {
       dimView.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
 
-    cardView.backgroundColor = UIColor.systemBackground
-    cardView.layer.cornerRadius = 14
+    cardView.layer.cornerRadius = 24
+    cardView.layer.cornerCurve = .continuous
     cardView.layer.shadowColor = UIColor.black.cgColor
-    cardView.layer.shadowOpacity = 0.2
-    cardView.layer.shadowRadius = 12
-    cardView.layer.shadowOffset = CGSize(width: 0, height: 4)
+    cardView.layer.shadowOpacity = 0.18
+    cardView.layer.shadowRadius = 20
+    cardView.layer.shadowOffset = CGSize(width: 0, height: 8)
     cardView.translatesAutoresizingMaskIntoConstraints = false
     addSubview(cardView)
+    QiziGlass.installCardBackground(in: cardView, cornerRadius: 24)
     NSLayoutConstraint.activate([
       cardView.centerXAnchor.constraint(equalTo: centerXAnchor),
       cardView.centerYAnchor.constraint(equalTo: centerYAnchor),
-      cardView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -48),
-      cardView.widthAnchor.constraint(lessThanOrEqualToConstant: 280),
+      cardView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
+      // 卡高钳制在键盘内 (旧版整句备选多时上下截断的根源)。
+      cardView.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 12),
+      cardView.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -12),
     ])
-    // 首选宽度 280pt (低优先级): 窄屏时让给上面两条上限约束, 不冲突。
-    let preferredWidth = cardView.widthAnchor.constraint(equalToConstant: 280)
+    let preferredWidth = cardView.widthAnchor.constraint(equalToConstant: 320)
     preferredWidth.priority = .defaultHigh
     preferredWidth.isActive = true
 
+    let titleLabel = UILabel()
     titleLabel.text = text
-    titleLabel.font = UIFont.boldSystemFont(ofSize: 17)
-    titleLabel.textColor = UIColor.label
+    titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+    titleLabel.textColor = QiziIcons.ink
     titleLabel.textAlignment = .center
+    titleLabel.lineBreakMode = .byTruncatingTail
     titleLabel.translatesAutoresizingMaskIntoConstraints = false
+    titleLabel.heightAnchor.constraint(equalToConstant: 48).isActive = true
 
-    let forgetButton = makeButton(title: "忘记记忆", color: UIColor.systemRed, action: #selector(forgetTapped))
-    let pinButton = makeButton(title: pinned ? "取消置顶" : "置顶", color: UIColor.label, action: #selector(pinTapped))
-    let cancelButton = makeButton(title: "取消", color: UIColor.systemBlue, action: #selector(dismissTapped))
+    let forgetRow = makeActionRow(
+      title: "忘记记忆", icon: QiziIcons.forget,
+      color: .systemRed, action: #selector(forgetTapped))
+    let pinRow = makeActionRow(
+      title: pinned ? "取消置顶" : "置顶", icon: QiziIcons.pin,
+      color: QiziIcons.ink, action: #selector(pinTapped))
+    let cancelRow = makeActionRow(
+      title: "取消", icon: QiziIcons.xmark,
+      color: QiziIcons.ink2, action: #selector(dismissTapped))
 
     var rows: [UIView] = [titleLabel]
     if !alternatives.isEmpty {
       rows.append(makeSeparator())
       rows.append(makeAlternativesSection())
     }
-    rows += [makeSeparator(), forgetButton, makeSeparator(), pinButton, makeSeparator(), cancelButton]
+    rows += [makeSeparator(), forgetRow, makeSeparator(), pinRow,
+             makeSeparator(), cancelRow]
     let stack = UIStackView(arrangedSubviews: rows)
     stack.axis = .vertical
     stack.translatesAutoresizingMaskIntoConstraints = false
@@ -124,24 +139,24 @@ final class CandidateLongPressMenuView: UIView {
       stack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
       stack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
-      titleLabel.heightAnchor.constraint(equalToConstant: 52),
-      forgetButton.heightAnchor.constraint(equalToConstant: 48),
-      pinButton.heightAnchor.constraint(equalToConstant: 48),
-      cancelButton.heightAnchor.constraint(equalToConstant: 48),
     ])
   }
 
-  /// 整句备选区 (智能纠错): 标题行 + 可滚动备选列表 (最多
-  /// 180pt 高, 键盘高度内放得下)。每行点选走 onSelectAlternative
-  /// (显示下标), 先收菜单再选, 与忘词/置顶同序。
+  /// 整句备选区: 小标题 + 可滚动备选行 (左对齐, 与候选阅读
+  /// 方向一致)。高度期望值封顶 176, 卡高不够时先收缩滚动区
+  /// (压缩阻力最低), 标题/功能行永不被截。
   private func makeAlternativesSection() -> UIView {
     let header = UILabel()
     header.text = "整句备选"
-    header.font = UIFont.systemFont(ofSize: 13)
-    header.textColor = UIColor.secondaryLabel
-    header.textAlignment = .center
+    header.font = .systemFont(ofSize: 12, weight: .medium)
+    header.textColor = QiziIcons.ink3
     header.translatesAutoresizingMaskIntoConstraints = false
-    header.heightAnchor.constraint(equalToConstant: 28).isActive = true
+    header.heightAnchor.constraint(equalToConstant: 26).isActive = true
+
+    let headerRow = UIStackView(arrangedSubviews: [header])
+    headerRow.axis = .horizontal
+    headerRow.isLayoutMarginsRelativeArrangement = true
+    headerRow.layoutMargins = UIEdgeInsets(top: 0, left: 18, bottom: 0, right: 18)
 
     let listStack = UIStackView()
     listStack.axis = .vertical
@@ -149,19 +164,22 @@ final class CandidateLongPressMenuView: UIView {
     for (row, alternative) in alternatives.enumerated() {
       let button = UIButton(type: .system)
       button.setTitle(alternative.text, for: .normal)
-      button.setTitleColor(UIColor.label, for: .normal)
-      button.titleLabel?.font = UIFont.systemFont(ofSize: 16)
+      button.setTitleColor(QiziIcons.ink, for: .normal)
+      button.titleLabel?.font = .systemFont(ofSize: 16)
       button.titleLabel?.lineBreakMode = .byTruncatingTail
-      button.contentHorizontalAlignment = .center
+      button.contentHorizontalAlignment = .left
+      button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 18, bottom: 0, right: 18)
       button.tag = row
       button.addTarget(self, action: #selector(alternativeTapped(_:)), for: .touchUpInside)
       button.translatesAutoresizingMaskIntoConstraints = false
-      button.heightAnchor.constraint(equalToConstant: 40).isActive = true
+      button.heightAnchor.constraint(equalToConstant: 42).isActive = true
       listStack.addArrangedSubview(button)
     }
 
     let scrollView = UIScrollView()
+    scrollView.showsVerticalScrollIndicator = false
     scrollView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
     scrollView.addSubview(listStack)
     NSLayoutConstraint.activate([
       listStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
@@ -169,12 +187,52 @@ final class CandidateLongPressMenuView: UIView {
       listStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
       listStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
       listStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
-      scrollView.heightAnchor.constraint(equalToConstant: min(180, CGFloat(alternatives.count) * 40)),
     ])
+    let scrollHeight = scrollView.heightAnchor.constraint(
+      equalToConstant: min(176, CGFloat(alternatives.count) * 42))
+    scrollHeight.priority = .defaultHigh
+    scrollHeight.isActive = true
 
-    let section = UIStackView(arrangedSubviews: [header, scrollView])
+    let section = UIStackView(arrangedSubviews: [headerRow, scrollView])
     section.axis = .vertical
     return section
+  }
+
+  /// 功能行: 左图标 + 左标题 (与系统菜单行同构), 高 48。
+  private func makeActionRow(title: String, icon: String, color: UIColor, action: Selector) -> UIButton {
+    let button = UIButton(type: .system)
+    button.setTitle(title, for: .normal)
+    button.setTitleColor(color, for: .normal)
+    button.titleLabel?.font = .systemFont(ofSize: 16)
+    button.setImage(QiziIcons.image(icon, size: 19), for: .normal)
+    button.tintColor = color
+    button.contentHorizontalAlignment = .left
+    button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 18, bottom: 0, right: 18)
+    button.titleEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 0)
+    button.addTarget(self, action: action, for: .touchUpInside)
+    button.translatesAutoresizingMaskIntoConstraints = false
+    button.heightAnchor.constraint(equalToConstant: 48).isActive = true
+    return button
+  }
+
+  private func makeSeparator() -> UIView {
+    let view = UIView()
+    view.backgroundColor = UIColor { trait in
+      QiziTheme.hairline(dark: trait.userInterfaceStyle == .dark)
+    }
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
+    // 分隔线左右内缩与文字对齐 (系统菜单同款), 不通栏。
+    let wrapper = UIView()
+    wrapper.translatesAutoresizingMaskIntoConstraints = false
+    wrapper.addSubview(view)
+    NSLayoutConstraint.activate([
+      view.topAnchor.constraint(equalTo: wrapper.topAnchor),
+      view.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+      view.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 18),
+      view.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -18),
+    ])
+    return wrapper
   }
 
   @objc private func alternativeTapped(_ sender: UIButton) {
@@ -184,37 +242,17 @@ final class CandidateLongPressMenuView: UIView {
     onSelectAlternative?(displayIndex)
   }
 
-  private func makeButton(title: String, color: UIColor, action: Selector) -> UIButton {
-    let button = UIButton(type: .system)
-    button.setTitle(title, for: .normal)
-    button.setTitleColor(color, for: .normal)
-    button.titleLabel?.font = UIFont.systemFont(ofSize: 17)
-    button.addTarget(self, action: action, for: .touchUpInside)
-    button.translatesAutoresizingMaskIntoConstraints = false
-    return button
-  }
-
-  private func makeSeparator() -> UIView {
-    let view = UIView()
-    view.backgroundColor = UIColor.separator
-    view.translatesAutoresizingMaskIntoConstraints = false
-    view.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
-    return view
-  }
-
   private func animateIn() {
     dimView.alpha = 0
-    cardView.alpha = 0
-    cardView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
-    UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut]) {
-      self.dimView.alpha = 1
-      self.cardView.alpha = 1
-      self.cardView.transform = .identity
-    }
+    UIView.animate(withDuration: QiziMotion.openDuration) { self.dimView.alpha = 1 }
+    QiziMotion.animateIn(cardView)
   }
 
   func dismiss() {
-    removeFromSuperview()
+    isUserInteractionEnabled = false
+    QiziMotion.animateOut(self) { [weak self] in
+      self?.removeFromSuperview()
+    }
   }
 
   @objc private func dismissTapped() {

@@ -47,6 +47,8 @@ public class PullDownMenuCell: NibLessTableViewCell {
     valueButton.configuration?.imagePlacement = .trailing
 
     valueButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    valueButton.titleLabel?.numberOfLines = 2
+    valueButton.titleLabel?.lineBreakMode = .byTruncatingTail
 
     return valueButton
   }()
@@ -72,6 +74,7 @@ public class PullDownMenuCell: NibLessTableViewCell {
       valueButton.topAnchor.constraint(equalToSystemSpacingBelow: contentView.topAnchor, multiplier: 1),
       contentView.bottomAnchor.constraint(equalToSystemSpacingBelow: valueButton.bottomAnchor, multiplier: 1),
       valueButton.leadingAnchor.constraint(greaterThanOrEqualTo: titleView.trailingAnchor, constant: 12),
+      valueButton.widthAnchor.constraint(lessThanOrEqualTo: contentView.widthAnchor, multiplier: 0.5),
       contentView.trailingAnchor.constraint(equalTo: valueButton.trailingAnchor, constant: 20),
 
     ])

@@ -244,8 +244,8 @@ open class HamsterAppDependencyContainer {
     force(&toolbar.displayCommentOfCandidateWord, false)
     force(&toolbar.candidateCommentFontSize, 12)
     force(&toolbar.heightOfToolbar, 50)
-    force(&toolbar.heightOfCodingArea, 10)
-    force(&toolbar.codingAreaFontSize, 12)
+    force(&toolbar.heightOfCodingArea, 17)
+    force(&toolbar.codingAreaFontSize, 14)
 
     var keyboard = configuration.keyboard ?? KeyboardConfiguration()
     force(&keyboard.swipeLabelUpAndDownIrregularLayout, false)

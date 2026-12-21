@@ -261,6 +261,35 @@ public class RimeContext {
   @MainActor
   private var pendingCommitCode = ""
 
+  /// 本次组字里已逐段记进记忆词日志的选词 (码, 词), 按选中
+  /// 顺序。build-109 根因修复: 记忆词以前只在整段提交时记,
+  /// 分段选词不产生 commit、整句提交又 >8 字被拒, 正常打字
+  /// 页面恒为 0。现在每次点选候选即逐段记 (recordSegmentSelection),
+  /// 整段提交时若 commitText 正好是这些段的拼接, 不再整段
+  /// 重记一遍。reset() 清空。
+  @MainActor
+  var recordedSegmentsThisComposition: [(code: String, text: String)] = []
+
+  /// 正在执行的点选 (引擎 select 前记下, syncContext 提交
+  /// 分支靠它判断本次 commit 是否已被分段记录覆盖, 免得
+  /// 单段词点选上屏被记两次)。previousText 是点选前的
+  /// 上一段, 联想对子按它记 (提交分支会改 previousCommitText
+  /// 为整段, 不能等选完再读)。
+  @MainActor
+  var pendingSegmentSelection: (text: String, subtitle: String?, remainingBefore: String, previousText: String?)?
+
+  /// 上一段提交的时刻 (联想链时效): 空提交/标点不再断链
+  /// (以前提交福建省后按一下空格, 链就断了, 厦门市永远
+  /// 学不到), 改为超过 2 分钟没接续才断, 免得隔很久的
+  /// 两句不相干的话被记成对子。
+  @MainActor
+  var previousCommitAt: Date?
+
+  /// 最近一次整段提交的分段记录 (退格撤销时逐段撤销日志
+  /// 计数; 空格整段上屏时为空, 撤销走整段码)。
+  @MainActor
+  var lastCommitSegments: [(code: String, text: String)] = []
+
   /// 本次组字期间选中过的最差显示名次 (1-based, 栖字上下文学习
   /// 闸①): selectCandidate 按显示序记, 空格/回车上屏按高亮
   /// 名次记; 分段选词时任一段选了非首选, 整句上屏都算纠正
@@ -330,6 +359,10 @@ public extension RimeContext {
     // 组字没了, 本次组字的选中名次随之失效 (上屏分支在 reset
     // 之前已消费它学习, 见 syncContext)。
     self.pendingSelectionRank = nil
+    // 分段记录随组字结束清掉 (段词已即时进日志, 这里只是
+    // 防整段提交重复记的账本; 提交分支在 reset 前已消费)。
+    self.recordedSegmentsThisComposition = []
+    self.pendingSegmentSelection = nil
     Rime.shared.cleanComposition()
   }
 
@@ -1220,7 +1253,13 @@ public extension RimeContext {
       let kind = externalSuggestionsKind
       clearExternalSuggestions()
       if kind == .association {
+        // 点选联想 = 确认这条接续: 强化对子计数 (以前只上屏
+        // 不记, 联想越用越弱、最后掉出展示), 再链到下一句。
+        if let prev = previousCommitText, prev != text {
+          AssociationStore.recordLearnedPair(previous: prev, next: text)
+        }
         previousCommitText = text
+        previousCommitAt = Date()
         onApplyAssociationText?(text)
         showAssociationSuggestions(afterCommit: text)
       } else if kind == .englishCorrection {
@@ -1257,13 +1296,32 @@ public extension RimeContext {
       let deleteCount = completion.deletePrefixCount
       let typedInput = phraseCompletionInput
       reset()
+      // 常用语上屏也接联想链: 下一段与它成对学习, 并立刻
+      // 给它的下文联想 (与普通提交同一待遇)。
+      if let prev = previousCommitText, prev != phrase {
+        AssociationStore.recordLearnedPair(previous: prev, next: phrase)
+      }
+      previousCommitText = phrase
+      previousCommitAt = Date()
       onApplyPhraseCompletion?(phrase, deleteCount, typedInput)
+      showAssociationSuggestions(afterCommit: phrase)
       return
     }
     // 候选栏可能因置顶重排过显示顺序: 显示下标 -> 引擎下标 (见
     // applyPinnedCandidates; 未置顶时两者相同)。必须在序幕前算好,
     // 序幕会刷新 suggestions。
     let engineIndex = engineIndexForDisplayIndex(index)
+    // 分段记录账本 (build-109): 选词前记下候选文字/注释/剩余
+    // 输入/上一段, 选成功后逐段进记忆词日志 + 联想对子。
+    // 前缀模式下剩余输入就是前缀码本身。
+    let segment: (text: String, subtitle: String?, remainingBefore: String, previousText: String?)? =
+      (index >= 0 && index < suggestions.count && suggestions[index].index >= 0)
+        ? (text: suggestions[index].text,
+           subtitle: suggestions[index].subtitle,
+           remainingBefore: isShowingPrefixCandidates ? prefixCandidateInput : sidebarRemainder().remainingKeys,
+           previousText: freshPreviousCommitText())
+        : nil
+    pendingSegmentSelection = segment
     // 刚提交的归属: 选词前快照输入码并清掉旧的 lastCommit (新操作开始)。
     // 前缀模式下快照的是前缀码 (序幕换回前缀之后, 见下)。
     if !isShowingPrefixCandidates {
@@ -1288,6 +1346,7 @@ public extension RimeContext {
       guard Rime.shared.replaceInputKeys(prefix, startPos: 0, count: fullLength) else {
         // 换不回去就照常同步一次: syncContext 会重新算前缀候选并恢复状态,
         // 显示不变, 只是这次选词没生效。
+        pendingSegmentSelection = nil
         syncContext()
         return
       }
@@ -1296,24 +1355,148 @@ public extension RimeContext {
       lastCommit = nil
       // 同上: 清掉提交前的边栏点选记录 (见 selectCandidate 开头)。
       selectCandidatePinyin = nil
-      _ = Rime.shared.selectCandidate(index: engineIndex)
+      // syncContext 刚刷新过 suggestions, 但 pendingSegmentSelection
+      // 还在 (reset 才清); 提交分支靠它防重复记, 这里补回保险。
+      pendingSegmentSelection = segment
+      let selected = Rime.shared.selectCandidate(index: engineIndex)
       syncContext()
       // (Round 20) 不自动提交的方案下前缀选词只关闭段不提交:
       // 先兜底提交前缀 (与 express_editor 的自动提交等价, 提交
       // 历史记下前缀, 后面尾巴组字才有上文、整句才学得回来),
       // 再敲尾巴。自动提交的方案下这是无操作。
       commitFinishedCompositionIfNeeded()
+      if selected, let segment {
+        recordSegmentSelection(segment)
+      }
+      pendingSegmentSelection = nil
       for digit in tail {
         _ = Rime.shared.inputKey(String(digit))
       }
       syncContext()
       return
     }
-    _ = Rime.shared.selectCandidate(index: engineIndex)
+    let selected = Rime.shared.selectCandidate(index: engineIndex)
     syncContext()
     // (Round 20) 组字已全部选定但引擎未自动提交时兜底提交,
     // 让用户词典学到整句 (自动提交的方案下恒为无操作)。
     commitFinishedCompositionIfNeeded()
+    if selected, let segment {
+      recordSegmentSelection(segment)
+    }
+    pendingSegmentSelection = nil
+  }
+
+  /// 联想链的上一段 (过期返回 nil 并断链): 2 分钟内接续才
+  /// 算同一串话。空提交/标点不主动断链, 靠时效收口。
+  @MainActor
+  func freshPreviousCommitText() -> String? {
+    guard let previousCommitText else { return nil }
+    if let previousCommitAt, Date().timeIntervalSince(previousCommitAt) > 120 {
+      self.previousCommitText = nil
+      self.previousCommitAt = nil
+      return nil
+    }
+    return previousCommitText
+  }
+
+  /// 逐段记一次点选 (build-109 记忆词/联想根因修复):
+  /// 段词进记忆词日志 (带段码与拼音), 与上一段成联想对子,
+  /// 并把上一段推进到本段。整段提交分支已靠
+  /// pendingSegmentSelection 跳过整段重记, 这里是段词的
+  /// 唯一记录点 (空格整段上屏不走这里, 走提交分支)。
+  @MainActor
+  func recordSegmentSelection(
+    _ segment: (text: String, subtitle: String?, remainingBefore: String, previousText: String?)
+  ) {
+    let composing = Rime.shared.status().isComposing
+    let remainingAfter = composing ? sidebarRemainder().remainingKeys : ""
+    let pinyin = validatedSegmentPinyin(subtitle: segment.subtitle, text: segment.text)
+    let code = segmentCode(
+      pinyin: pinyin,
+      remainingBefore: segment.remainingBefore,
+      remainingAfter: remainingAfter)
+    if !code.isEmpty {
+      LearnedWordJournal.record(word: segment.text, code: code, pinyin: pinyin)
+    }
+    if let prev = segment.previousText, prev != segment.text {
+      AssociationStore.recordLearnedPair(previous: prev, next: segment.text)
+    }
+    previousCommitText = segment.text
+    previousCommitAt = Date()
+    if composing {
+      recordedSegmentsThisComposition.append((code: code, text: segment.text))
+    } else {
+      // 本段收尾了整段提交: 账本转 lastCommitSegments 供
+      // 退格撤销逐段回滚, 本次组字账本清掉。提交分支已把
+      // 先前段转存进 lastCommitSegments (reset 清了原账本),
+      // 只在它与末段正好拼成本次 commit 时才接上, 防陈旧账本。
+      let priorSegments = recordedSegmentsThisComposition.isEmpty
+        && (lastCommitSegments.map { $0.text }.joined() + segment.text
+            == LearnedWordJournal.cleanedWord(lastCommit?.text ?? ""))
+        ? lastCommitSegments
+        : recordedSegmentsThisComposition
+      lastCommitSegments = priorSegments + [(code: code, text: segment.text)]
+      recordedSegmentsThisComposition = []
+    }
+  }
+
+  /// 候选注释里的拼音是否可信: 音节数与词字数一致且每个
+  /// 音节都在拼音表里 (九宫格注释是拼音; 26 键注释可能是
+  /// 声调/释义, 校验不过返回 nil, 段码走输入码差分)。
+  @MainActor
+  private func validatedSegmentPinyin(subtitle: String?, text: String) -> String? {
+    guard let subtitle,
+          let pinyin = PersonalDictionaryStore.normalizedPinyin(subtitle) else { return nil }
+    let syllables = pinyin.split(separator: " ")
+    guard syllables.count == text.count,
+          syllables.allSatisfy({ pinyinToT9Mapping[String($0)] != nil }) else { return nil }
+    return pinyin
+  }
+
+  /// 段词的原始输入码: 有可信拼音时按当前方案取字母码/
+  /// 九键数字码 (与记忆词页 rawCodes 同口径, 置顶匹配得上);
+  /// 没有时用选词前后剩余输入的差分 (剩余段被本段吃掉的
+  /// 前缀); 差分不成立就用选词前剩余输入整段。
+  @MainActor
+  private func segmentCode(pinyin: String?, remainingBefore: String, remainingAfter: String) -> String {
+    if let pinyin {
+      let codes = PersonalDictionaryStore.rawCodes(pinyin: pinyin)
+      if currentSchema?.schemaId == "t9", codes.count > 1 {
+        return codes[1]
+      }
+      return codes.first ?? ""
+    }
+    if !remainingAfter.isEmpty, remainingBefore.hasSuffix(remainingAfter),
+       remainingBefore.count > remainingAfter.count {
+      return String(remainingBefore.dropLast(remainingAfter.count))
+    }
+    return remainingBefore
+  }
+
+  /// 标点/语音顶字上屏的直接提交记录 (VC insertSymbol /
+  /// commitVoiceText 绕过引擎 commit 直接插首选/预览时调):
+  /// 以前这条路不记记忆词、不学联想、不接链。code 用当前
+  /// 剩余输入, 词面/拼音取首选候选; 没有候选时只接链。
+  @MainActor
+  public func recordDirectCommit(text: String) {
+    let cleaned = LearnedWordJournal.cleanedWord(text)
+    guard !cleaned.isEmpty else { return }
+    let first = firstEngineSuggestion
+    let pinyin = validatedSegmentPinyin(subtitle: first?.subtitle, text: cleaned)
+    let code = segmentCode(
+      pinyin: pinyin,
+      remainingBefore: sidebarRemainder().remainingKeys,
+      remainingAfter: "")
+    if !code.isEmpty {
+      LearnedWordJournal.record(word: cleaned, code: code, pinyin: pinyin)
+    }
+    if let prev = freshPreviousCommitText(), prev != cleaned {
+      AssociationStore.recordLearnedPair(previous: prev, next: cleaned)
+    }
+    previousCommitText = cleaned
+    previousCommitAt = Date()
+    recordedSegmentsThisComposition = []
+    lastCommitSegments = code.isEmpty ? [] : [(code: code, text: cleaned)]
   }
 
   // 同步中文简繁状态
@@ -1759,44 +1942,69 @@ public extension RimeContext {
           lastCommit = (pendingCommitCode, commitText)
         }
         flushUserDictionary()
-        // 记忆词日志 (栖字个人词库): 上屏即记词/次数/真实时间,
-        // 主 App 不再只靠 userdb 快照导出才看得到记忆词
-        // (build-100: 快照链任一环没对上页面就一直是 0)。
-        // 拼音取提交前候选注释 (九宫格注释是拼音), 校验不过就
-        // 只记码。reset() 会清 suggestions, 必须在它之前取。
-        if !pendingCommitCode.isEmpty {
-          let comment = suggestions.first { $0.text == commitText }?.subtitle
-          LearnedWordJournal.record(
-            word: commitText,
-            code: pendingCommitCode,
-            pinyin: comment.flatMap { PersonalDictionaryStore.normalizedPinyin($0) })
+        // 学习口径用清洗后的文字 (尾随标点去掉; 纯标点提交
+        // 清洗后为空, 不记词、不成对、不断联想链)。文档插入
+        // 仍用原始 commitText, 不受影响。
+        let cleanedCommit = LearnedWordJournal.cleanedWord(commitText)
+        // 本次 commit 是否已被分段记录覆盖 (点选逐段记过):
+        // 是则整段不再重记记忆词/联想对子 (段与段的对子已记,
+        // 整句进联想表只会污染预测)。空格/回车整段上屏没有
+        // 分段账本, 走整段记录 (<=8 字才进日志)。
+        let segmentTexts = recordedSegmentsThisComposition.map { $0.text }
+          + (pendingSegmentSelection.map { [$0.text] } ?? [])
+        let coveredBySegments = !segmentTexts.isEmpty
+          && segmentTexts.joined() == cleanedCommit
+        if coveredBySegments {
+          // 先把已记的段账本转存 (reset 会清 recordedSegments),
+          // 末段由 recordSegmentSelection 随后补上, 供退格撤销。
+          lastCommitSegments = recordedSegmentsThisComposition
+        } else {
+          lastCommitSegments = []
+          // 记忆词日志 (栖字个人词库): 上屏即记词/次数/真实时间。
+          // 拼音取提交前候选注释 (九宫格注释是拼音), 校验不过就
+          // 只记码。reset() 会清 suggestions, 必须在它之前取。
+          if !pendingCommitCode.isEmpty, !cleanedCommit.isEmpty {
+            let comment = suggestions.first { $0.text == commitText }?.subtitle
+            LearnedWordJournal.record(
+              word: cleanedCommit,
+              code: pendingCommitCode,
+              pinyin: comment.flatMap { PersonalDictionaryStore.normalizedPinyin($0) })
+          }
         }
         // (第 15 轮联想词) 记一对学习联想 (上一段 -> 这段), 再算本次提交
         // 的联想。顺序: 先记 previousCommitText, 再 reset() (它清掉旧的
         // 联想显示), 最后挂新联想——reset 里也清 kind, 所以新联想必须在
-        // reset 之后挂。
-        let prevCommit = previousCommitText
-        previousCommitText = commitText
-        if let prev = prevCommit, prev != commitText {
-          AssociationStore.recordLearnedPair(previous: prev, next: commitText)
+        // reset 之后挂。分段覆盖时对子已逐段记过, 这里只推进
+        // 上一段 (recordSegmentSelection 随后会把它收敛到末段)。
+        let prevCommit = freshPreviousCommitText()
+        if !cleanedCommit.isEmpty {
+          previousCommitText = cleanedCommit
+          previousCommitAt = Date()
+          if !coveredBySegments, let prev = prevCommit, prev != cleanedCommit {
+            AssociationStore.recordLearnedPair(previous: prev, next: cleanedCommit)
+          }
         }
         // 栖字上下文学习 (智能候选排序开时才学; 关 = 停学停排):
         // 名次取本次组字选中过的最差显示名次, 没选过按 1
         // (闸①不计数, 误上屏首选不自我强化)。必须在 reset()
         // 之前消费, reset 会清 pendingSelectionRank。
-        if UserDefaults.hamster.smartCandidateRankingEnabled {
+        if UserDefaults.hamster.smartCandidateRankingEnabled, !cleanedCommit.isEmpty {
           ContextFreqStore.shared.learn(
-            commitText: commitText,
+            commitText: cleanedCommit,
             rank: pendingSelectionRank ?? 1,
             previousText: prevCommit)
         }
         pendingSelectionRank = nil
         self.reset()
-        self.showAssociationSuggestions(afterCommit: commitText)
+        if !cleanedCommit.isEmpty {
+          self.showAssociationSuggestions(afterCommit: cleanedCommit)
+        }
         return
       }
-      // 空提交 (只清组字、没有文字上屏): 联想链断开。
-      previousCommitText = nil
+      // 空提交 (只清组字、没有文字上屏): 不断联想链。以前
+      // 这里清 previousCommitText, 提交福建省后按空格/标点
+      // 再打厦门市就永远学不到对子; 链的时效由
+      // freshPreviousCommitText 的 2 分钟窗口收口。
       self.reset()
       return
     }
@@ -2172,10 +2380,19 @@ public extension RimeContext {
     if UserDefaults.hamster.smartCandidateRankingEnabled {
       ContextFreqStore.shared.undoLast()
     }
-    // 记忆词日志同步撤销这次计数。
-    LearnedWordJournal.undo(word: commit.text, code: commit.code)
+    // 记忆词日志同步撤销这次计数: 分段提交逐段撤销 (段码
+    // 与整段码不同, 只撤整段会撤不到), 整段上屏撤整段。
+    if lastCommitSegments.isEmpty {
+      LearnedWordJournal.undo(word: commit.text, code: commit.code)
+    } else {
+      for segment in lastCommitSegments {
+        LearnedWordJournal.undo(word: segment.text, code: segment.code)
+      }
+      lastCommitSegments = []
+    }
     // (第 15 轮) 刚提交的词被删了, 联想链也断开。
     previousCommitText = nil
+    previousCommitAt = nil
     reset()
     for key in commit.code {
       _ = Rime.shared.inputKey(String(key))
@@ -2294,11 +2511,65 @@ public extension RimeContext {
   /// 前缀候选模式传 moveHighlight: false: 引擎里是完整输入、菜单为空,
   /// 高亮无处可移。
   @MainActor
+  /// 显示层状态的码匹配 (build-109): 以前只认与完整输入码
+  /// 精确相等, 简拼 (nh 打你好)、只打了前缀 (ni)、组字里已
+  /// 选定前段 (完整码含已选段的码) 时置顶/提升/降权全部
+  /// 静默失效。现在匹配码集合 = 完整码 + 剩余输入码, 关系
+  /// 放宽到互为前缀 (至少 2 位, 且候选文字还须相等才生效,
+  /// 误伤面很小)。overlay 另认拼音首字母码 (nh / 64)。
+  @MainActor
+  private func displayStateCodeMatches(storedCode: String, matchCodes: [String]) -> Bool {
+    matchCodes.contains { matchCode in
+      storedCode == matchCode
+        || (matchCode.count >= 2 && storedCode.hasPrefix(matchCode))
+        || (storedCode.count >= 2 && matchCode.hasPrefix(storedCode))
+    }
+  }
+
+  @MainActor
+  private func overlayMatches(_ overlay: PersonalWordOverlay, matchCodes: [String]) -> Bool {
+    let rawCodes = PersonalDictionaryStore.rawCodes(pinyin: overlay.pinyin)
+    if rawCodes.contains(where: { displayStateCodeMatches(storedCode: $0, matchCodes: matchCodes) }) {
+      return true
+    }
+    // 首字母简拼: 你好 ni hao -> nh (26 键) / 64 (九键)。
+    let initials = overlay.pinyin.split(separator: " ").compactMap { $0.first }
+    guard initials.count >= 2 else { return false }
+    let letterInitials = String(initials)
+    let digitMap: [Character: Character] = [
+      "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3",
+      "g": "4", "h": "4", "i": "4", "j": "5", "k": "5", "l": "5",
+      "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
+      "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
+    ]
+    let digitInitials = String(initials.compactMap { digitMap[$0] })
+    return matchCodes.contains(letterInitials) || matchCodes.contains(digitInitials)
+  }
+
+  @MainActor
   private func applyPinnedCandidates(_ candidates: [CandidateSuggestion], code: String, moveHighlight: Bool) -> [CandidateSuggestion] {
     guard !code.isEmpty, !candidates.isEmpty else { return candidates }
-    let pinnedTexts = UserDefaults.hamster.pinnedCandidates.filter { $0.code == code }.map { $0.text }
-    let suppressed = UserDefaults.hamster.suppressedCandidates.filter { $0.code == code }
-    guard !pinnedTexts.isEmpty || !suppressed.isEmpty else { return candidates }
+    var matchCodes = [code]
+    if !isShowingPrefixCandidates {
+      let remaining = sidebarRemainder().remainingKeys
+      if !remaining.isEmpty, remaining != code {
+        matchCodes.append(remaining)
+      }
+    }
+    let pinnedTexts = UserDefaults.hamster.pinnedCandidates
+      .filter { displayStateCodeMatches(storedCode: $0.code, matchCodes: matchCodes) }
+      .map { $0.text }
+    let suppressed = UserDefaults.hamster.suppressedCandidates
+      .filter { displayStateCodeMatches(storedCode: $0.code, matchCodes: matchCodes) }
+    // 覆盖层置顶/提升也在显示层立即生效 (不只靠 custom_phrase
+    // 部署后的引擎权重): 置顶进置顶组, 提升紧随其后。
+    let overlays = PersonalDictionaryStore.loadOverlays()
+      .filter { $0.level == .pinned || $0.level == .boosted }
+      .filter { overlayMatches($0, matchCodes: matchCodes) }
+    let overlayPinnedTexts = overlays.filter { $0.level == .pinned }.map { $0.word }
+    let overlayBoostedTexts = overlays.filter { $0.level == .boosted }.map { $0.word }
+    guard !pinnedTexts.isEmpty || !suppressed.isEmpty
+      || !overlayPinnedTexts.isEmpty || !overlayBoostedTexts.isEmpty else { return candidates }
 
     var rest = candidates
     // 删除 (hidden) 先摘: 与置顶同词时删除赢 (pinCandidateAt 已清抑制,
@@ -2315,14 +2586,22 @@ public extension RimeContext {
       demoted = rest.filter { demotedTexts.contains($0.text) }
       rest = rest.filter { !demotedTexts.contains($0.text) }
     }
-    // 置顶挪到最前 (已删除/已降权的词不在 rest 里, 自然不会被置顶)。
+    // 置顶挪到最前 (显示层置顶 + 覆盖层置顶, 去重; 已删除/
+    // 已降权的词不在 rest 里, 自然不会被置顶), 覆盖层提升
+    // 紧随置顶组。
     var pinned: [CandidateSuggestion] = []
-    for text in pinnedTexts {
+    for text in pinnedTexts + overlayPinnedTexts where !pinned.contains(where: { $0.text == text }) {
       if let i = rest.firstIndex(where: { $0.text == text }) {
         pinned.append(rest.remove(at: i))
       }
     }
-    let ordered = pinned + rest + demoted
+    var boosted: [CandidateSuggestion] = []
+    for text in overlayBoostedTexts where !boosted.contains(where: { $0.text == text }) {
+      if let i = rest.firstIndex(where: { $0.text == text }) {
+        boosted.append(rest.remove(at: i))
+      }
+    }
+    let ordered = pinned + boosted + rest + demoted
     guard ordered.map({ $0.index }) != candidates.map({ $0.index }) else { return candidates }
     if moveHighlight, let first = ordered.first {
       let target = first.index
@@ -2464,15 +2743,16 @@ public extension RimeContext {
     // 保持清空。与智能候选排序独立。
     guard UserDefaults.hamster.associationSuggestionsEnabled else { return }
     var nexts = AssociationStore.suggestions(after: text)
-    // 上下文续接预测 (智能候选排序开时): 按刚上屏文字尾2字
-    // 查 ContextFreqStore 续接, 补在联想对子之后去重。
-    if UserDefaults.hamster.smartCandidateRankingEnabled {
-      for prediction in ContextFreqStore.shared.predictions(after: text)
-      where !nexts.contains(prediction) {
-        nexts.append(prediction)
-      }
-      nexts = Array(nexts.prefix(AssociationStore.maxSuggestions))
+    // 上下文续接预测: 按刚上屏文字尾2字查 ContextFreqStore
+    // 续接, 补在联想对子之后去重。展示只受下文联想开关管
+    // (build-109: 以前还被智能候选排序门控, 那个开关默认关,
+    // 联想因此更少出现; 学习仍受智能排序门控, 没学过的数据
+    // 这里自然为空)。
+    for prediction in ContextFreqStore.shared.predictions(after: text)
+    where !nexts.contains(prediction) {
+      nexts.append(prediction)
     }
+    nexts = Array(nexts.prefix(AssociationStore.maxSuggestions))
     guard !nexts.isEmpty else { return }
     let items = nexts.enumerated().map { offset, next in
       CandidateSuggestion(index: -1, label: "", text: next, isAutocomplete: offset == 0)

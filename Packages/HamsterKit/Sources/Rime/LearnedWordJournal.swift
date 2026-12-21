@@ -24,6 +24,17 @@
 //  写入后发 Darwin 通知, 主 App 记忆词页收到就自动刷新,
 //  不需要手动刷新按钮。
 //
+//  build-109 反馈 (记忆词又 0 条) 补强:
+//  - 记录入口不再只有「整段提交」一处: 分段选词由
+//    RimeContext 在每次点选候选时逐段记 (见 selectCandidate),
+//    整句提交 >8 字被拒时, 段词已经进日志, 页面不会是 0。
+//  - 码/词先归一化再判: 26 键分隔符 (xi'an)、尾随标点
+//    (你好。) 以前会让 shouldRecord 直接拒绝/记成脏词。
+//  - 容器写失败不再静默: 落共享 UserDefaults 兜底 (主 App
+//    读时与文件合并), 失败原因与最近上屏/写入时间记进
+//    共享 defaults, 记忆词页脚诊断行直接可见, 不用猜是
+//    键盘没调、被拒、还是容器不可达。
+//
 
 import Foundation
 import os
@@ -69,14 +80,40 @@ public enum LearnedWordJournal {
 
   private static let lock = NSLock()
 
+  // 兜底存储与诊断的共享 defaults 键 (键盘写、主 App 读)。
+  private static let fallbackDataKey = "com.ihsiao.apps.Hamster.learnedWordsJournalFallback"
+  private static let fallbackDateKey = "com.ihsiao.apps.Hamster.learnedWordsJournalFallbackDate"
+  private static let lastSeenKey = "com.ihsiao.apps.Hamster.learnedWordsJournalLastCommitSeen"
+  private static let lastErrorKey = "com.ihsiao.apps.Hamster.learnedWordsJournalLastError"
+
   // MARK: - 纯逻辑 (可测)
 
+  /// 归一化输入码: 只留 ASCII 字母/数字并小写。26 键分隔符
+  /// (xi'an 的撇号)、方案带出的空格都不是码的一部分, 以前
+  /// 带分隔符的码被 shouldRecord 整条拒绝。
+  public static func normalizedCode(_ code: String) -> String {
+    String(code.lowercased().filter { $0.isNumber || ($0.isASCII && $0.isLetter) })
+  }
+
+  /// 清洗上屏文字: 去首尾空白与尾随标点 (引擎把标点并进
+  /// commit 时词面是「你好。」, 记忆词应记「你好」)。
+  public static func cleanedWord(_ word: String) -> String {
+    var result = word.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trailingPunctuation = CharacterSet(charactersIn: "，。！？；：、,.!?;:…·~～\"'”’）)】」")
+    while let last = result.unicodeScalars.last, trailingPunctuation.contains(last) {
+      result.removeLast()
+    }
+    return result.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   /// 这次上屏该不该记: 有输入码、词含汉字、长度在词的量级。
-  /// 英文/数字/标点直输不记 (不是拼音学习)。
+  /// 英文/数字/标点直输不记 (不是拼音学习)。判定走归一化后
+  /// 的码/词, 与 recording 实际存的一致。
   public static func shouldRecord(word: String, code: String) -> Bool {
-    guard !code.isEmpty, !word.isEmpty, word.count <= maxWordLength else { return false }
-    guard code.allSatisfy({ $0.isNumber || ($0.isASCII && $0.isLetter) }) else { return false }
-    return word.containsChineseCharacters
+    let cleaned = cleanedWord(word)
+    guard !normalizedCode(code).isEmpty, !cleaned.isEmpty,
+          cleaned.count <= maxWordLength else { return false }
+    return cleaned.containsChineseCharacters
   }
 
   /// 把一次上屏并进日志数组 (同词同码计数 +1, 拼音有则更新)。
@@ -84,6 +121,8 @@ public enum LearnedWordJournal {
     word: String, code: String, pinyin: String?, at date: Date,
     into entries: [LearnedWordJournalEntry]
   ) -> [LearnedWordJournalEntry] {
+    let word = cleanedWord(word)
+    let code = normalizedCode(code)
     var result = entries
     if let index = result.firstIndex(where: { $0.word == word && $0.code == code }) {
       result[index].count += 1
@@ -108,6 +147,8 @@ public enum LearnedWordJournal {
     in entries: [LearnedWordJournalEntry]
   ) -> [LearnedWordJournalEntry] {
     var result = entries
+    let word = cleanedWord(word)
+    let code = normalizedCode(code)
     guard let index = result.firstIndex(where: { $0.word == word && $0.code == code }) else {
       return result
     }
@@ -118,34 +159,154 @@ public enum LearnedWordJournal {
     return result
   }
 
+  /// 合并两路日志 (容器文件 + defaults 兜底): 同 (词, 码)
+  /// 次数/时间取较大, 拼音取有的一边。纯逻辑可测。
+  public static func merging(
+    _ lhs: [LearnedWordJournalEntry], _ rhs: [LearnedWordJournalEntry]
+  ) -> [LearnedWordJournalEntry] {
+    var byKey: [String: LearnedWordJournalEntry] = [:]
+    for entry in lhs + rhs {
+      let key = "\(entry.word)|\(entry.code)"
+      guard var existing = byKey[key] else {
+        byKey[key] = entry
+        continue
+      }
+      existing.count = max(existing.count, entry.count)
+      if entry.lastUsedAt > existing.lastUsedAt {
+        existing.lastUsedAt = entry.lastUsedAt
+        if let pinyin = entry.pinyin, !pinyin.isEmpty {
+          existing.pinyin = pinyin
+        }
+      } else if existing.pinyin == nil {
+        existing.pinyin = entry.pinyin
+      }
+      byKey[key] = existing
+    }
+    return Array(byKey.values)
+  }
+
   // MARK: - 读写
 
-  public static func load() -> [LearnedWordJournalEntry] {
-    guard let url = fileURL, let data = try? Data(contentsOf: url),
+  private static func loadFileEntries() -> [LearnedWordJournalEntry] {
+    guard let url = fileURL, let data = try? Data(contentsOf: url) else { return [] }
+    guard let entries = try? JSONDecoder().decode([LearnedWordJournalEntry].self, from: data) else {
+      // 文件在但解不开: 以前 load 返回 [] 后下一次 save 就把
+      // 旧日志整份盖掉。记下错误供诊断行显示, save 前会先
+      // 把坏文件改名留底 (见 save)。
+      Logger.statistics.error("learned word journal decode failed, keeping file for backup")
+      return []
+    }
+    return entries
+  }
+
+  private static func loadFallbackEntries() -> [LearnedWordJournalEntry] {
+    guard let data = UserDefaults.hamster.data(forKey: fallbackDataKey),
           let entries = try? JSONDecoder().decode([LearnedWordJournalEntry].self, from: data)
     else { return [] }
     return entries
   }
 
-  private static func save(_ entries: [LearnedWordJournalEntry]) {
-    guard let url = fileURL,
-          let data = try? JSONEncoder().encode(entries) else { return }
-    do {
-      try data.write(to: url, options: .atomic)
-    } catch {
-      Logger.statistics.error("learned word journal save error: \(error.localizedDescription)")
+  public static func load() -> [LearnedWordJournalEntry] {
+    merging(loadFileEntries(), loadFallbackEntries())
+  }
+
+  /// 落盘: 优先 App Group 容器文件; 容器不可达/写失败时落
+  /// 共享 UserDefaults 兜底并记错误 (主 App load 时合并两路,
+  /// 页面照样看得到)。文件写成功则清兜底, 免得已删条目从
+  /// 兜底里复活。返回是否写进了容器文件。
+  @discardableResult
+  private static func save(_ entries: [LearnedWordJournalEntry]) -> Bool {
+    guard let data = try? JSONEncoder().encode(entries) else { return false }
+    if let url = fileURL {
+      do {
+        // 坏文件留底: 存在但解不开时先改名, 不直接覆盖。
+        if let existing = try? Data(contentsOf: url), !existing.isEmpty,
+           (try? JSONDecoder().decode([LearnedWordJournalEntry].self, from: existing)) == nil {
+          let backup = url.deletingLastPathComponent()
+            .appendingPathComponent("learned-words.corrupt-\(Int(Date().timeIntervalSince1970)).json")
+          try? FileManager.default.moveItem(at: url, to: backup)
+        }
+        try data.write(to: url, options: .atomic)
+        UserDefaults.hamster.removeObject(forKey: fallbackDataKey)
+        UserDefaults.hamster.removeObject(forKey: fallbackDateKey)
+        UserDefaults.hamster.removeObject(forKey: lastErrorKey)
+        return true
+      } catch {
+        Logger.statistics.error("learned word journal save error: \(error.localizedDescription)")
+        UserDefaults.hamster.set(error.localizedDescription, forKey: lastErrorKey)
+      }
+    } else {
+      Logger.statistics.error("learned word journal: app group container unreachable")
+      UserDefaults.hamster.set("App Group 容器不可达", forKey: lastErrorKey)
     }
+    UserDefaults.hamster.set(data, forKey: fallbackDataKey)
+    UserDefaults.hamster.set(Date().timeIntervalSince1970, forKey: fallbackDateKey)
+    return false
   }
 
   /// 键盘上屏时记一条。同步小文件读写 (千级条目 JSON),
   /// 与 ContextFreqStore 的落盘量级一致, 不卡打字。
+  /// 每次调用先打「最近上屏」诊断戳 (60 秒节流): 页面 0 条时
+  /// 能分清是键盘根本没调到这里, 还是调了但被拒/写不进。
   public static func record(word: String, code: String, pinyin: String?) {
+    noteCommitSeen()
     guard shouldRecord(word: word, code: code) else { return }
     lock.lock()
     let entries = recording(word: word, code: code, pinyin: pinyin, at: Date(), into: load())
     save(entries)
     lock.unlock()
     postDidChange()
+  }
+
+  private static func noteCommitSeen() {
+    let now = Date().timeIntervalSince1970
+    let last = UserDefaults.hamster.double(forKey: lastSeenKey)
+    if now - last >= 60 {
+      UserDefaults.hamster.set(now, forKey: lastSeenKey)
+    }
+  }
+
+  // MARK: - 诊断 (记忆词页脚)
+
+  public struct Diagnostics {
+    /// 日志条目数 (文件 + 兜底合并后)。
+    public let entryCount: Int
+    /// 最近一次成功写入 (容器文件 mtime 与兜底写入取新)。
+    public let lastWriteAt: Date?
+    /// 键盘最近一次走到 record 的时间 (节流戳)。
+    public let lastCommitSeenAt: Date?
+    /// 本进程看 App Group 容器是否可达且可写。
+    public let containerReachable: Bool
+    /// 当前是否在靠 defaults 兜底 (容器写失败过)。
+    public let usingFallback: Bool
+    /// 最近一次写失败原因; 成功后清掉。
+    public let lastError: String?
+  }
+
+  public static func diagnostics() -> Diagnostics {
+    var lastWrite: Date?
+    var reachable = false
+    if let url = fileURL {
+      let container = url.deletingLastPathComponent()
+      reachable = FileManager.default.fileExists(atPath: container.path)
+        && FileManager.default.isWritableFile(atPath: container.path)
+      if let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+        .contentModificationDate {
+        lastWrite = modified
+      }
+    }
+    let fallbackDate = UserDefaults.hamster.double(forKey: fallbackDateKey)
+    if fallbackDate > 0 {
+      lastWrite = max(lastWrite ?? .distantPast, Date(timeIntervalSince1970: fallbackDate))
+    }
+    let lastSeen = UserDefaults.hamster.double(forKey: lastSeenKey)
+    return Diagnostics(
+      entryCount: load().count,
+      lastWriteAt: lastWrite,
+      lastCommitSeenAt: lastSeen > 0 ? Date(timeIntervalSince1970: lastSeen) : nil,
+      containerReachable: reachable,
+      usingFallback: UserDefaults.hamster.data(forKey: fallbackDataKey) != nil,
+      lastError: UserDefaults.hamster.string(forKey: lastErrorKey))
   }
 
   /// 退格撤销学习时同步撤销日志计数。
@@ -166,7 +327,8 @@ public enum LearnedWordJournal {
   public static func remove(word: String, codes: [String]) {
     lock.lock()
     let before = load()
-    let after = before.filter { !($0.word == word && codes.contains($0.code)) }
+    let normalizedCodes = Set(codes.map { normalizedCode($0) })
+    let after = before.filter { !($0.word == cleanedWord(word) && normalizedCodes.contains($0.code)) }
     if after.count != before.count {
       save(after)
     }

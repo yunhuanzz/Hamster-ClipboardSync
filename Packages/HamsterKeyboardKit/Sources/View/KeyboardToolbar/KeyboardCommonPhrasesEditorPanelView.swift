@@ -34,7 +34,7 @@ class KeyboardCommonPhrasesEditorPanelView: NibLessView {
   var panelBackgroundColor: UIColor = HamsterUIColor.shared.standardKeyboardBackground {
     didSet {
       backgroundColor = panelBackgroundColor
-      tableView.backgroundColor = panelBackgroundColor
+      tableView.backgroundColor = .clear
     }
   }
 
@@ -117,7 +117,7 @@ class KeyboardCommonPhrasesEditorPanelView: NibLessView {
     tableView.estimatedRowHeight = 44
     // 不透明: 面板本身已是不透明底色, 列表用同一颜色, 按键透不出来;
     // 深色模式下是深灰, 不是纯黑, 不会出现黑斑。
-    tableView.backgroundColor = panelBackgroundColor
+    tableView.backgroundColor = .clear
     tableView.register(UITableViewCell.self, forCellReuseIdentifier: "CommonPhraseCell")
     return tableView
   }()
@@ -150,6 +150,8 @@ class KeyboardCommonPhrasesEditorPanelView: NibLessView {
   }
 
   override func constructViewHierarchy() {
+    // 玻璃卡底 (build-109 PART C, 与工具菜单同一语言)。
+    QiziGlass.installPanelBackground(in: self)
     addSubview(titleLabel)
     addSubview(closeButton)
     addSubview(inputTextField)

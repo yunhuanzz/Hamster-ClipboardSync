@@ -112,18 +112,6 @@ class CustomPhrasesRootView: NibLessView {
     return tableView
   }()
 
-  private lazy var emptyLabel: UILabel = {
-    let label = UILabel()
-    label.translatesAutoresizingMaskIntoConstraints = false
-    label.text = "还没有词组。\n添加后打字时优先出现。"
-    label.font = .systemFont(ofSize: 15)
-    label.textColor = SettingsAppearance.ink3
-    label.textAlignment = .center
-    label.numberOfLines = 0
-    label.isHidden = true
-    return label
-  }()
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     constructViewHierarchy()
@@ -134,7 +122,6 @@ class CustomPhrasesRootView: NibLessView {
   override func constructViewHierarchy() {
     addSubview(headerCard)
     addSubview(tableView)
-    addSubview(emptyLabel)
   }
 
   override func activateViewConstraints() {
@@ -146,10 +133,6 @@ class CustomPhrasesRootView: NibLessView {
       tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
       tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
       tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      emptyLabel.centerXAnchor.constraint(equalTo: tableView.centerXAnchor),
-      emptyLabel.topAnchor.constraint(equalTo: tableView.topAnchor, constant: 48),
-      emptyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 32),
-      emptyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -32),
     ])
   }
 
@@ -159,7 +142,6 @@ class CustomPhrasesRootView: NibLessView {
 
   func reload(with phrases: [CustomPhrase]) {
     self.phrases = phrases
-    emptyLabel.isHidden = !phrases.isEmpty
     tableView.reloadData()
   }
 
@@ -201,7 +183,10 @@ extension CustomPhrasesRootView: UITableViewDataSource {
   }
 
   func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-    SettingsAppearance.footerView(text: "添加的词组打字时优先出现, 拼音音节用空格分隔。改完自动生效; 已选过的词会自动学习加权, 在「个人词库」里管理。")
+    phrases.isEmpty
+      ? SettingsAppearance.emptyStateFooterView(
+          emptyText: "还没有词组。\n添加后打字时优先出现。", footerText: "添加的词组打字时优先出现, 拼音音节用空格分隔。改完自动生效; 已选过的词会自动学习加权, 在「个人词库」里管理。")
+      : SettingsAppearance.footerView(text: "添加的词组打字时优先出现, 拼音音节用空格分隔。改完自动生效; 已选过的词会自动学习加权, 在「个人词库」里管理。")
   }
 
   func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {

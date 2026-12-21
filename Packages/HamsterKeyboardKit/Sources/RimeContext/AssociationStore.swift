@@ -13,9 +13,14 @@
 //  - 内置表: 手选名篇名句的链 (公有领域古诗文, 不用授权、不用下载)。
 //    锚点诗《念奴娇·赤壁怀古》按 gushiwen.cn 全文核对过;
 //    其余是课本级名篇。异文见注释 (樯橹/强虏, 尊/樽)。
-//  - 学到的对子: 用户自己连续提交的两段, 记在 App Group UserDefaults
-//    (见 UserDefaults.hamster.learnedAssociations), 展示时只取出现过
-//    >= 2 次的。
+//  - 学到的对子: 用户自己连续提交/选中的两段, 记在 App Group
+//    UserDefaults (见 UserDefaults.hamster.learnedAssociations)。
+//    build-109 反馈「下文联想很少出现」: 对子以前只在整段提交
+//    时记 (分段选词/整句提交都记不到), 又要求出现 >=2 次才
+//    展示, 两头叠加几乎永远不触发。现在分段选词也记对子
+//    (RimeContext.recordSegmentSelection), 出现 1 次就展示,
+//    且学到的排在内置表前面 (自己的习惯优先); 不想看的点
+//    候选栏右侧 ✕ 关掉本次联想。
 //  扩充内置表的正规路: 从开源古诗文集 (如 GitHub chinese-poetry,
 //  公有领域) 按“句 -> 下一句”自动抽表替换 seed, 不用改机制。
 //
@@ -40,8 +45,14 @@ public enum AssociationStore {
   /// 一次最多展示几条联想。
   public static let maxSuggestions = 5
 
-  /// 学到的对子要出现几次才展示 (一次可能是两句不相干的话恰好连着打)。
-  public static let minLearnedCount = 2
+  /// 学到的对子要出现几次才展示。build-109 起 1 次就展示:
+  /// 对子只记连续提交/选中的中文段, 一次接续已是信号;
+  /// 要求 2 次时用户感知就是「联想从来不出现」。
+  public static let minLearnedCount = 1
+
+  /// 对子单段长度上限: 整句提交不进联想表 (预测出整句
+  /// 既占栏又多半不对), 词/短语量级才记。
+  public static let maxSegmentLength = 10
 
   /// 内置联想链: 每条链按顺序读, 相邻两句就是一对联想。
   /// 句一律不带标点 (用户提交的段本身也不带标点, 标点是另一次提交)。
@@ -104,23 +115,26 @@ public enum AssociationStore {
   /// 给定刚提交的文字, 返回联想的下一句列表 (最多 maxSuggestions 条)。
   /// 先精确匹配整段; 没有则取提交文字的最长后缀 (>= 2 字) 匹配——
   /// 用户一段提交里可能含多个分句 (一次上屏整句), 后缀能接上链。
-  /// 内置表在前, 学到的对子在后 (按出现次数倒序), 去重。
+  /// 学到的对子在前 (按出现次数倒序, 同次按最近记的在前),
+  /// 内置表补在后面, 去重。例: 反复打 福建省->厦门市 后,
+  /// 提交福建省时厦门市排第一。
   public static func suggestions(after committedText: String) -> [String] {
     guard isCJKText(committedText) else { return [] }
     let key = lookupKey(for: committedText)
     guard let key else { return [] }
-    var result: [String] = bundledNextLines[key] ?? []
-    let learned = learnedNextLines(for: key)
-    for next in learned where !result.contains(next) {
+    var result = learnedNextLines(for: key)
+    for next in bundledNextLines[key] ?? [] where !result.contains(next) {
       result.append(next)
     }
     return Array(result.prefix(maxSuggestions))
   }
 
-  /// 记一对学习联想 (上一段 -> 这段): 两段都得是中文才记,
-  /// 计数与持久化见 UserDefaults.hamster.recordLearnedAssociation。
+  /// 记一对学习联想 (上一段 -> 这段): 两段都得是中文且在
+  /// 词/短语量级才记, 计数与持久化见
+  /// UserDefaults.hamster.recordLearnedAssociation。
   public static func recordLearnedPair(previous prev: String, next: String) {
-    guard isCJKText(prev), isCJKText(next), prev != next else { return }
+    guard isCJKText(prev), isCJKText(next), prev != next,
+          prev.count <= maxSegmentLength, next.count <= maxSegmentLength else { return }
     UserDefaults.hamster.recordLearnedAssociation(previous: prev, next: next)
   }
 

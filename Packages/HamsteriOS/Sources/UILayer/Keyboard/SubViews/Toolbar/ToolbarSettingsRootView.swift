@@ -10,6 +10,7 @@
 //  也可以在键盘里长按工具直接拖动排序/换侧。
 //
 
+import HamsterKeyboardKit
 import HamsterKit
 import HamsterUIKit
 import UIKit
@@ -19,13 +20,15 @@ class ToolbarSettingsRootView: NibLessView {
 
   /// 全部可上工具栏的工具 (与 KeyboardToolbarView.toolbarToolDefinitions
   /// 及 UserDefaults.toolbarToolAllIDs 一一对应, 改一处记得同步三处)。
+  /// 图标 id 与键盘侧 QiziIcons 一一对应 (自绘线图标集,
+  /// build-109 PART C; 改名同步改那边)。
   private static let toolDefinitions: [(id: String, title: String, systemImage: String)] = [
-    (id: "clipboard", title: "剪贴板", systemImage: "clipboard"),
-    (id: "phrases", title: "常用语", systemImage: "text.bubble"),
-    (id: "switchLayout", title: "切换九宫格/26键", systemImage: "keyboard"),
-    (id: "syncNow", title: "立即同步剪贴板", systemImage: "arrow.triangle.2.circlepath"),
-    (id: "settings", title: "设置", systemImage: "gearshape"),
-    (id: "managePhrases", title: "常用语管理", systemImage: "square.and.pencil"),
+    (id: "clipboard", title: "剪贴板", systemImage: QiziIcons.clipboard),
+    (id: "phrases", title: "常用语", systemImage: QiziIcons.phrases),
+    (id: "switchLayout", title: "切换九宫格/26键", systemImage: QiziIcons.switchLayout),
+    (id: "syncNow", title: "立即同步剪贴板", systemImage: QiziIcons.syncNow),
+    (id: "settings", title: "设置", systemImage: QiziIcons.settings),
+    (id: "managePhrases", title: "常用语管理", systemImage: QiziIcons.managePhrases),
   ]
 
   private static let toolCellIdentifier = "ToolbarToolCell"
@@ -132,7 +135,7 @@ extension ToolbarSettingsRootView: UITableViewDataSource {
       let cell = tableView.dequeueReusableCell(withIdentifier: Self.toolCellIdentifier, for: indexPath)
       cell.applyQiziSettingsCellStyle()
       var config = UIListContentConfiguration.cell()
-      config.image = UIImage(systemName: tool.systemImage)
+      config.image = QiziIcons.image(tool.systemImage, size: 20)
       config.imageProperties.tintColor = SettingsAppearance.ink
       config.text = tool.title
       config.textProperties.font = SettingsAppearance.rowTitleFont
@@ -151,7 +154,7 @@ extension ToolbarSettingsRootView: UITableViewDataSource {
       let cell = tableView.dequeueReusableCell(withIdentifier: Self.toolCellIdentifier, for: indexPath)
       cell.applyQiziSettingsCellStyle()
       var config = UIListContentConfiguration.cell()
-      config.image = UIImage(systemName: tool.systemImage)
+      config.image = QiziIcons.image(tool.systemImage, size: 20)
       config.imageProperties.tintColor = SettingsAppearance.ink3
       config.text = tool.title
       config.textProperties.font = SettingsAppearance.rowTitleFont

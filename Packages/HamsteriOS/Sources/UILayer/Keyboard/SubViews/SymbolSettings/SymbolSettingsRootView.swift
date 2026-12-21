@@ -125,7 +125,7 @@ class SymbolSettingsRootView: NibLessView {
       segmentedView.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 12),
       segmentedView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
       segmentedView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
-      segmentedView.heightAnchor.constraint(equalToConstant: 36),
+      segmentedView.heightAnchor.constraint(equalToConstant: 44),
 
       containerView.topAnchor.constraint(equalToSystemSpacingBelow: segmentedView.bottomAnchor, multiplier: 1.0),
       containerView.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),

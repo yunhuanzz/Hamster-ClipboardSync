@@ -387,8 +387,9 @@ public enum PersonalDictionaryStore {
 
   // MARK: 合并列表
 
-  /// 拼音 -> (26 键码, 九宫格码)。
-  static func rawCodes(pinyin: String) -> [String] {
+  /// 拼音 -> (26 键码, 九宫格码)。键盘分段记录段码也用
+  /// 同一口径, 保证记忆词页置顶的码与键盘记录的码一致。
+  public static func rawCodes(pinyin: String) -> [String] {
     var codes = [pinyin.replacingOccurrences(of: " ", with: "")]
     if let digits = CustomPhraseStore.pinyinCodeToT9Digits(pinyin) {
       codes.append(digits)
@@ -411,6 +412,9 @@ public enum PersonalDictionaryStore {
       var word: String
       var pinyin: String?
       var codeT9: String?
+      /// 日志条目的 26 键原始码 (无拼音时靠它, 以前合并时
+      /// 被丢掉, 行的 rawCodes 为空、置顶/删除都动不了)。
+      var code26: String? = nil
       var learnedCount: Int? = nil
       var tick: Int? = nil
       var lastUsedAt: Date? = nil
@@ -473,15 +477,16 @@ public enum PersonalDictionaryStore {
       // 先找同词且任一原始码相同的已有行合并 (快照行/另一布局日志行)。
       let existingKey = drafts.first { _, draft in
         guard draft.word == entry.word else { return false }
-        let draftCode26 = draft.pinyin?.replacingOccurrences(of: " ", with: "")
+        let draftCode26 = draft.code26 ?? draft.pinyin?.replacingOccurrences(of: " ", with: "")
         return (codeT9 != nil && draft.codeT9 == codeT9)
           || (code26 != nil && draftCode26 == code26)
           || (pinyin != nil && draft.pinyin == pinyin)
       }?.key
-      let k = existingKey ?? key(word: entry.word, pinyin: pinyin, codeT9: codeT9)
+      let k = existingKey ?? key(word: entry.word, pinyin: pinyin, codeT9: codeT9 ?? code26)
       var draft = drafts[k] ?? Draft(word: entry.word, pinyin: pinyin, codeT9: codeT9)
       if draft.pinyin == nil { draft.pinyin = pinyin }
       if draft.codeT9 == nil { draft.codeT9 = codeT9 }
+      if draft.code26 == nil { draft.code26 = code26 }
       draft.learnedCount = max(draft.learnedCount ?? 0, entry.count)
       draft.lastUsedAt = max(draft.lastUsedAt ?? .distantPast, entry.lastUsedAt)
       drafts[k] = draft
@@ -510,7 +515,7 @@ public enum PersonalDictionaryStore {
     }
 
     var rows: [PersonalWordRow] = drafts.values.map { draft in
-      let code26 = draft.pinyin?.replacingOccurrences(of: " ", with: "")
+      let code26 = draft.code26 ?? draft.pinyin?.replacingOccurrences(of: " ", with: "")
       let codes = [code26, draft.codeT9].compactMap { $0 }
       let isPinned = pinned.contains { $0.text == draft.word && codes.contains($0.code) }
       let suppression = suppressed.first { $0.text == draft.word && codes.contains($0.code) }?.mode

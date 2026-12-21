@@ -89,16 +89,13 @@ class PersonalDictionaryRootView: NibLessView {
     return tableView
   }()
 
-  private lazy var emptyLabel: UILabel = {
-    let label = UILabel()
-    label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 15)
-    label.textColor = SettingsAppearance.ink3
-    label.textAlignment = .center
-    label.numberOfLines = 0
-    label.isHidden = true
-    return label
-  }()
+  /// 空状态文案 (进表尾文档流, 不浮在列表上与页脚重叠)。
+  private var emptyText: String?
+
+  /// 诊断行 (VC 每次 reload 时算好传入, 页脚末尾展示):
+  /// 日志条数/最近写入/最近上屏/容器可达, 记忆词为 0 时
+  /// 一眼分清键盘没记、记了写不进、还是主 App 读不到。
+  var diagnosticText: String?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -112,7 +109,6 @@ class PersonalDictionaryRootView: NibLessView {
     addSubview(sortControl)
     addSubview(countLabel)
     addSubview(tableView)
-    addSubview(emptyLabel)
   }
 
   override func activateViewConstraints() {
@@ -136,10 +132,6 @@ class PersonalDictionaryRootView: NibLessView {
       tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
       tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-      emptyLabel.centerXAnchor.constraint(equalTo: tableView.centerXAnchor),
-      emptyLabel.topAnchor.constraint(equalTo: tableView.topAnchor, constant: 48),
-      emptyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 32),
-      emptyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -32),
     ])
   }
 
@@ -153,8 +145,7 @@ class PersonalDictionaryRootView: NibLessView {
     self.rows = rows
     self.snapshotDate = snapshotDate
     countLabel.text = "共 \(totalCount) 条记忆词"
-    emptyLabel.text = emptyText
-    emptyLabel.isHidden = emptyText == nil
+    self.emptyText = emptyText
     tableView.reloadData()
   }
 
@@ -181,11 +172,15 @@ extension PersonalDictionaryRootView: UITableViewDataSource {
   }
 
   func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-    SettingsAppearance.footerView(text: """
+    let footer = """
     打字时选过的词会自动记在这里, 不用手动刷新。置顶/提升/手动加词写入自定义短语覆盖层 \
     (与「我的词组」同一份), 改完自动在后台重新部署编进词库; 置顶另在显示层立即排到首位。\
     降权沉到候选末尾, 删除直接隐藏并在下次打开键盘时清掉学习记录。全部数据只存本机, 不上云。
-    """)
+    """ + (diagnosticText.map { "\n\($0)" } ?? "")
+    if let emptyText {
+      return SettingsAppearance.emptyStateFooterView(emptyText: emptyText, footerText: footer)
+    }
+    return SettingsAppearance.footerView(text: footer)
   }
 
   func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
@@ -292,6 +287,7 @@ final class PersonalWordCell: UITableViewCell {
     textStack.spacing = 3
     let rightStack = UIStackView(arrangedSubviews: [badgeLabel, timeLabel])
     rightStack.translatesAutoresizingMaskIntoConstraints = false
+    rightStack.setContentCompressionResistancePriority(.required, for: .horizontal)
     rightStack.axis = .vertical
     rightStack.alignment = .trailing
     rightStack.spacing = 4

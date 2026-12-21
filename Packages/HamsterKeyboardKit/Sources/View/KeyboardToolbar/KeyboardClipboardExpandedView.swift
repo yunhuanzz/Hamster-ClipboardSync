@@ -50,7 +50,7 @@ class KeyboardClipboardExpandedView: NibLessView {
   /// 用 semibold 粗细——用户说打钩不要太细; 纯图标, 不带字。
   private lazy var confirmButton: UIButton = {
     let button = UIButton(type: .system)
-    button.setImage(UIImage(systemName: "checkmark"), for: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.check, size: 16), for: .normal)
     button.setPreferredSymbolConfiguration(
       .init(font: .systemFont(ofSize: 18, weight: .semibold), scale: .default), forImageIn: .normal)
     button.tintColor = .label
@@ -62,7 +62,7 @@ class KeyboardClipboardExpandedView: NibLessView {
   /// 下箭头 = 关闭: 与键盘上收键盘的 ⌄ 同一套语言。
   private lazy var closeButton: UIButton = {
     let button = UIButton(type: .system)
-    button.setImage(UIImage(systemName: "chevron.down"), for: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.dismissKeyboard, size: 18), for: .normal)
     button.setPreferredSymbolConfiguration(
       .init(font: .systemFont(ofSize: 18), scale: .default), forImageIn: .normal)
     button.tintColor = .label
@@ -75,8 +75,9 @@ class KeyboardClipboardExpandedView: NibLessView {
   /// 白底 (.systemBackground) + 1pt 细边线 (systemGray4)。
   private lazy var bubbleView: UIView = {
     let view = UIView()
-    view.backgroundColor = .systemBackground
+    view.backgroundColor = QiziIcons.cardBackground
     view.layer.cornerRadius = 12
+    view.layer.cornerCurve = .continuous
     view.layer.borderWidth = 1
     view.layer.borderColor = UIColor.systemGray4.cgColor
     view.translatesAutoresizingMaskIntoConstraints = false
@@ -110,6 +111,8 @@ class KeyboardClipboardExpandedView: NibLessView {
   }
 
   override func constructViewHierarchy() {
+    // 玻璃卡底 (build-109 PART C, 与工具菜单同一语言)。
+    QiziGlass.installPanelBackground(in: self)
     addSubview(titleLabel)
     addSubview(confirmButton)
     addSubview(closeButton)

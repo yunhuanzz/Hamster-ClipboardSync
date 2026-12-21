@@ -91,7 +91,7 @@ class KeyboardTextListPanelView: NibLessView {
   var panelBackgroundColor: UIColor = HamsterUIColor.shared.standardKeyboardBackground {
     didSet {
       backgroundColor = panelBackgroundColor
-      tableView.backgroundColor = panelBackgroundColor
+      tableView.backgroundColor = .clear
     }
   }
 
@@ -100,8 +100,8 @@ class KeyboardTextListPanelView: NibLessView {
     let control = UISegmentedControl(items: ["剪贴板", "常用语"])
     control.selectedSegmentIndex = self.currentPage == .clipboard ? 0 : 1
     // 灰底药丸 + 白底选中段: 浅色下与微信的分段条一致, 深色下自动变深。
-    control.backgroundColor = .systemGray5
-    control.selectedSegmentTintColor = .systemBackground
+    control.backgroundColor = QiziIcons.capsuleBackground
+    control.selectedSegmentTintColor = QiziIcons.keyBackground
     control.translatesAutoresizingMaskIntoConstraints = false
     control.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
     return control
@@ -110,8 +110,7 @@ class KeyboardTextListPanelView: NibLessView {
   /// 左上角 ⌃ 收起按钮 = 关闭面板 (与功能菜单面板的 ⌃ 收起同一套入口)。
   private lazy var closeButton: UIButton = {
     let button = UIButton(type: .system)
-    button.setImage(UIImage(systemName: "chevron.up"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 18, weight: .semibold), scale: .default), forImageIn: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.collapseUp, size: 18), for: .normal)
     button.tintColor = .label
     button.translatesAutoresizingMaskIntoConstraints = false
     button.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
@@ -173,7 +172,7 @@ class KeyboardTextListPanelView: NibLessView {
     tableView.separatorStyle = .none
     // 不透明: 面板本身已是不透明底色, 列表用同一颜色, 按键透不出来;
     // 深色模式下是深灰, 不是纯黑, 不会出现黑斑。
-    tableView.backgroundColor = panelBackgroundColor
+    tableView.backgroundColor = .clear
     tableView.register(KeyboardTextListCardCell.self, forCellReuseIdentifier: "TextListCardCell")
     return tableView
   }()
@@ -195,8 +194,9 @@ class KeyboardTextListPanelView: NibLessView {
     button.setTitle(title, for: .normal)
     button.setTitleColor(.label, for: .normal)
     button.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-    button.backgroundColor = UIColor.systemGray6
+    button.backgroundColor = QiziIcons.capsuleBackground
     button.layer.cornerRadius = 13
+    button.layer.cornerCurve = .continuous
     button.contentEdgeInsets = UIEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
     button.translatesAutoresizingMaskIntoConstraints = false
     return button
@@ -223,6 +223,8 @@ class KeyboardTextListPanelView: NibLessView {
   }
 
   override func constructViewHierarchy() {
+    // 玻璃卡底 (build-109 PART C, 与工具菜单同一语言)。
+    QiziGlass.installPanelBackground(in: self)
     addSubview(closeButton)
     addSubview(segmentedControl)
     actionRowView.addSubview(statusLabel)
@@ -391,12 +393,12 @@ class KeyboardTextListPanelView: NibLessView {
     switch currentPage {
     case .clipboard:
       rows = [
-        .init(title: "+ 常用语", systemImageName: "plus", isDestructive: false) { [weak self, weak cell] in
+        .init(title: "+ 常用语", systemImageName: QiziIcons.plus, isDestructive: false) { [weak self, weak cell] in
           guard let self, let cell, self.resolveRow(for: cell, expectedText: text) != nil else { return }
           self.dismissMoreMenu()
           self.onAddClipboardToPhrases?(text)
         },
-        .init(title: "删除", systemImageName: "trash", isDestructive: true) { [weak self, weak cell] in
+        .init(title: "删除", systemImageName: QiziIcons.trash, isDestructive: true) { [weak self, weak cell] in
           guard let self, let cell, let row = self.resolveRow(for: cell, expectedText: text) else { return }
           self.dismissMoreMenu()
           self.onDeleteClipboardItem?(row)
@@ -404,12 +406,12 @@ class KeyboardTextListPanelView: NibLessView {
       ]
     case .phrases:
       rows = [
-        .init(title: "编辑", systemImageName: "square.and.pencil", isDestructive: false) { [weak self, weak cell] in
+        .init(title: "编辑", systemImageName: QiziIcons.pencil, isDestructive: false) { [weak self, weak cell] in
           guard let self, let cell, let row = self.resolveRow(for: cell, expectedText: text) else { return }
           self.dismissMoreMenu()
           self.onEditPhrase?(row)
         },
-        .init(title: "删除", systemImageName: "trash", isDestructive: true) { [weak self, weak cell] in
+        .init(title: "删除", systemImageName: QiziIcons.trash, isDestructive: true) { [weak self, weak cell] in
           guard let self, let cell, let row = self.resolveRow(for: cell, expectedText: text) else { return }
           self.dismissMoreMenu()
           self.onDeletePhrase?(row)
@@ -535,14 +537,13 @@ private final class KeyboardTextListMoreMenuView: UIView {
 
   init(rows: [Row]) {
     super.init(frame: .zero)
-    backgroundColor = .systemBackground
-    layer.cornerRadius = 12
-    layer.borderWidth = 1
-    layer.borderColor = UIColor.systemGray4.cgColor
+    layer.cornerRadius = 16
+    layer.cornerCurve = .continuous
     layer.shadowColor = UIColor.black.cgColor
-    layer.shadowOpacity = 0.15
-    layer.shadowRadius = 8
-    layer.shadowOffset = CGSize(width: 0, height: 2)
+    layer.shadowOpacity = 0.16
+    layer.shadowRadius = 14
+    layer.shadowOffset = CGSize(width: 0, height: 5)
+    QiziGlass.installCardBackground(in: self, cornerRadius: 16)
     translatesAutoresizingMaskIntoConstraints = false
     addSubview(stackView)
     NSLayoutConstraint.activate([
@@ -554,7 +555,7 @@ private final class KeyboardTextListMoreMenuView: UIView {
     for row in rows {
       let button = UIButton(type: .system)
       button.setTitle(row.title, for: .normal)
-      button.setImage(UIImage(systemName: row.systemImageName), for: .normal)
+      button.setImage(QiziIcons.image(row.systemImageName, size: 17), for: .normal)
       button.titleLabel?.font = .systemFont(ofSize: 14)
       button.contentHorizontalAlignment = .left
       button.imageEdgeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 0)
@@ -585,8 +586,9 @@ private final class KeyboardTextListCardCell: UITableViewCell {
   let cardView: UIView = {
     let view = UIView()
     // 浅色白底、深色自动变深; 圆角 12pt 向微信/菜单宫格看齐。
-    view.backgroundColor = .systemBackground
-    view.layer.cornerRadius = 12
+    view.backgroundColor = QiziIcons.cardBackground
+    view.layer.cornerRadius = 16
+    view.layer.cornerCurve = .continuous
     view.translatesAutoresizingMaskIntoConstraints = false
     return view
   }()
@@ -618,7 +620,7 @@ private final class KeyboardTextListCardCell: UITableViewCell {
   /// 网址/验证码用图标区分 (link / key.fill) + 截断文字; 点按只粘贴该部分。
   private func makeExtractedChip(for item: ClipboardContentExtractor.ExtractedItem) -> UIButton {
     let button = UIButton(type: .system)
-    let iconName = item.kind == .url ? "link" : "key.fill"
+    let iconName = item.kind == .url ? "link" : "key"
     let displayText: String
     if item.kind == .url {
       displayText = item.text.count > 28
@@ -627,13 +629,13 @@ private final class KeyboardTextListCardCell: UITableViewCell {
       displayText = item.text
     }
     button.setTitle(displayText, for: .normal)
-    button.setImage(UIImage(systemName: iconName), for: .normal)
+    button.setImage(QiziIcons.image(iconName, size: 13), for: .normal)
     button.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 11, weight: .medium), scale: .default), forImageIn: .normal)
     button.tintColor = .label
-    button.backgroundColor = UIColor.systemBackground
+    button.backgroundColor = QiziIcons.capsuleBackground
     button.layer.cornerRadius = 11
-    button.layer.borderColor = UIColor.systemGray4.cgColor
+    button.layer.cornerCurve = .continuous
+    button.layer.borderColor = UIColor { QiziTheme.hairline(dark: $0.userInterfaceStyle == .dark) }.cgColor
     button.layer.borderWidth = 1
     button.contentEdgeInsets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
     button.translatesAutoresizingMaskIntoConstraints = false

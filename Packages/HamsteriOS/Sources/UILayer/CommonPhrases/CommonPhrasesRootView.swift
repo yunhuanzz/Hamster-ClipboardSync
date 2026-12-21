@@ -88,18 +88,6 @@ class CommonPhrasesRootView: NibLessView {
     return tableView
   }()
 
-  private lazy var emptyLabel: UILabel = {
-    let label = UILabel()
-    label.translatesAutoresizingMaskIntoConstraints = false
-    label.text = "还没有常用语。\n添加后在键盘工具栏的常用语面板里点选上屏。"
-    label.font = .systemFont(ofSize: 15)
-    label.textColor = SettingsAppearance.ink3
-    label.textAlignment = .center
-    label.numberOfLines = 0
-    label.isHidden = true
-    return label
-  }()
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     constructViewHierarchy()
@@ -110,7 +98,6 @@ class CommonPhrasesRootView: NibLessView {
   override func constructViewHierarchy() {
     addSubview(headerCard)
     addSubview(tableView)
-    addSubview(emptyLabel)
   }
 
   override func activateViewConstraints() {
@@ -122,10 +109,6 @@ class CommonPhrasesRootView: NibLessView {
       tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
       tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
       tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      emptyLabel.centerXAnchor.constraint(equalTo: tableView.centerXAnchor),
-      emptyLabel.topAnchor.constraint(equalTo: tableView.topAnchor, constant: 48),
-      emptyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 32),
-      emptyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -32),
     ])
   }
 
@@ -135,7 +118,6 @@ class CommonPhrasesRootView: NibLessView {
 
   func reload(with phrases: [String]) {
     self.phrases = phrases
-    emptyLabel.isHidden = !phrases.isEmpty
     tableView.reloadData()
   }
 
@@ -167,7 +149,10 @@ extension CommonPhrasesRootView: UITableViewDataSource {
   }
 
   func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-    SettingsAppearance.footerView(text: "常用语保存后即时生效: 键盘工具栏常用语面板点选上屏, 打字时也会按拼音/九键码补全整句。")
+    phrases.isEmpty
+      ? SettingsAppearance.emptyStateFooterView(
+          emptyText: "还没有常用语。\n添加后在键盘工具栏的常用语面板里点选上屏。", footerText: "常用语保存后即时生效: 键盘工具栏常用语面板点选上屏, 打字时也会按拼音/九键码补全整句。")
+      : SettingsAppearance.footerView(text: "常用语保存后即时生效: 键盘工具栏常用语面板点选上屏, 打字时也会按拼音/九键码补全整句。")
   }
 
   func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {

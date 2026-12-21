@@ -48,6 +48,17 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // setupNextKeyboardBehavior()
     // KeyboardUrlOpener.shared.controller = self
     setupCombineRIMEInput()
+    // 工具菜单偏好格 (声音/震动/高度/字号/上滑) 原地生效:
+    // 工具栏已改内存配置并写盘, 这里刷新反馈设置 + 重排布局。
+    NotificationCenter.default.addObserver(
+      forName: KeyboardToolbarView.didChangeToolSettingsNotification,
+      object: nil, queue: .main
+    ) { [weak self] _ in
+      guard let self else { return }
+      self.refreshKeyboardFeedbackSettings()
+      self.view.setNeedsLayout()
+      self.view.layoutIfNeeded()
+    }
   }
 
   override open func viewWillAppear(_ animated: Bool) {
@@ -102,12 +113,14 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       if keyboardContext.enableEmbeddedInputMode {
         textDocumentProxy.setMarkedText("", selectedRange: NSMakeRange(0, 0))
       }
-      if keyboardContext.swipePaging {
-        if let firstCandidate = rimeContext.firstEngineSuggestion {
-          textDocumentProxy.insertText(firstCandidate.text)
-        }
-      } else if let commit = rimeContext.rimeContext?.commitTextPreview {
-        textDocumentProxy.insertText(commit)
+      // 顶字上屏绕过引擎 commit: 先记记忆词/联想链再 reset
+      // (build-109, 见 RimeContext.recordDirectCommit)。
+      let toppedText = keyboardContext.swipePaging
+        ? rimeContext.firstEngineSuggestion?.text
+        : rimeContext.rimeContext?.commitTextPreview
+      if let toppedText {
+        rimeContext.recordDirectCommit(text: toppedText)
+        textDocumentProxy.insertText(toppedText)
       }
       rimeContext.reset()
     }
@@ -697,6 +710,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /// 手指未抬起时展示, 不拦截触摸 (手指由按键触摸层跟踪),
   /// 滑到气泡上高亮、松手确认, 滑出松手取消。无超时/点按逻辑。
   private var clearAllBubbleView: UIView?
+  private var clearAllBubbleGlass: UIView?
   private var clearAllBubbleIcon: UIImageView?
   private var clearAllBubbleLabel: UILabel?
   private var clearAllBubbleHighlighted = false
@@ -763,7 +777,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   // MARK: - 上滑/长按回退「清空内容」气泡 (build-105 反馈)
 
   /// 手指未抬起时弹气泡: 红色 trash + 「清空内容」真胶囊,
-  /// 键帽底 + 小面积液态玻璃 (iOS 26, 无玻璃回落键帽底)。
+  /// 真液态玻璃 (build-109 PART C: 旧版不透明键帽色垫在玻璃
+  /// 下, 玻璃采不到下层内容, 看着是平涂——用户明确指出;
+  /// 新版气泡透明, 玻璃直接采样按键, 无玻璃回落薄材质)。
   /// 气泡不接收触摸——手指跟踪在按键层, 这里只管展示/高亮/收尾。
   /// 光标前确知为空且无组字时不弹 (返回 nil, 按键层不认领手势)。
   open func beginClearAllBubble() -> CGRect? {
@@ -777,7 +793,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     let bubble = UIView()
     bubble.isUserInteractionEnabled = false
     bubble.accessibilityLabel = "清空内容"
-    bubble.backgroundColor = QiziTheme.key(dark: dark)
+    bubble.backgroundColor = .clear
     bubble.layer.cornerCurve = .continuous
     bubble.layer.shadowColor = UIColor.black.cgColor
     bubble.layer.shadowOpacity = dark ? 0.35 : 0.14
@@ -787,16 +803,11 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     let bubbleSize = CGSize(width: 132, height: 44)
     bubble.layer.cornerRadius = bubbleSize.height / 2
 
-    // 小面积液态玻璃垫在内容下 (与工具圆钮同一套 QiziGlass)。
-    if let glass = QiziGlass.makeEffectView(cornerRadius: bubbleSize.height / 2) {
-      glass.frame = CGRect(origin: .zero, size: bubbleSize)
-      glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      bubble.addSubview(glass)
-    }
+    // 玻璃卡背景 (真玻璃/材质回落/高光边, QiziGlass 统一)。
+    clearAllBubbleGlass = QiziGlass.installCardBackground(
+      in: bubble, cornerRadius: bubbleSize.height / 2)
 
-    let icon = UIImageView(image: UIImage(
-      systemName: "trash",
-      withConfiguration: UIImage.SymbolConfiguration(font: .systemFont(ofSize: 16, weight: .light))))
+    let icon = UIImageView(image: QiziIcons.image(QiziIcons.trash, size: 18))
     icon.tintColor = .systemRed
     let label = UILabel()
     label.text = "清空内容"
@@ -857,9 +868,11 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     let highlighted = frameInWindow.insetBy(dx: -8, dy: -8).contains(point)
     guard highlighted != clearAllBubbleHighlighted else { return highlighted }
     clearAllBubbleHighlighted = highlighted
-    let dark = keyboardContext.hasDarkColorScheme
     UIView.animate(withDuration: 0.15) {
-      bubble.backgroundColor = highlighted ? .systemRed : QiziTheme.key(dark: dark)
+      // 高亮: 玻璃淡出, 红底实心 (危险确认态要一眼分明);
+      // 滑出恢复玻璃 (底色回透明, 玻璃重新采样下层)。
+      self.clearAllBubbleGlass?.alpha = highlighted ? 0 : 1
+      bubble.backgroundColor = highlighted ? .systemRed : .clear
       self.clearAllBubbleIcon?.tintColor = highlighted ? .white : .systemRed
       self.clearAllBubbleLabel?.textColor = highlighted ? .white : .systemRed
       bubble.transform = highlighted && !UIAccessibility.isReduceMotionEnabled
@@ -896,6 +909,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   private func dismissClearAllConfirmation(animated: Bool) {
     guard let bubble = clearAllBubbleView else { return }
     clearAllBubbleView = nil
+    clearAllBubbleGlass = nil
     clearAllBubbleIcon = nil
     clearAllBubbleLabel = nil
     clearAllBubbleHighlighted = false
@@ -955,17 +969,22 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.001) { [weak self] in
         guard let self = self else { return }
         // 顶码上屏 (只顶引擎候选的首选; 常用语补全项只能点选, 不顶)。
-        if keyboardContext.swipePaging {
-          if let firstCandidate = self.rimeContext.firstEngineSuggestion {
-            self.textDocumentProxy.insertText(firstCandidate.text)
-          }
-        } else {
-          if let commit = self.rimeContext.rimeContext?.commitTextPreview {
-            self.textDocumentProxy.insertText(commit)
-          }
+        // 顶字绕过引擎 commit: 先记记忆词/联想链再 reset
+        // (build-109, 以前标点顶字打的词永远不进记忆词),
+        // 上屏后给下文联想 (标点后预测下一段, ✕ 可关)。
+        let toppedText = self.keyboardContext.swipePaging
+          ? self.rimeContext.firstEngineSuggestion?.text
+          : self.rimeContext.rimeContext?.commitTextPreview
+        if let toppedText {
+          self.rimeContext.recordDirectCommit(text: toppedText)
+          self.textDocumentProxy.insertText(toppedText)
         }
         self.rimeContext.reset()
         self.insertTextPatch(symbol.char)
+        if let toppedText {
+          self.rimeContext.showAssociationSuggestions(
+            afterCommit: LearnedWordJournal.cleanedWord(toppedText))
+        }
       }
       return
     }

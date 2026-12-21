@@ -39,8 +39,20 @@ public enum SettingsAppearance {
   public static let capsuleBackgroundColor = dynamic { QiziTheme.capsule(dark: $0) }
   /// 墨底上的反白字 (分段指示块/发送键同款, 深色随墨色翻转)。
   public static let onInkTextColor = dynamic { QiziTheme.sendKeyText(dark: $0) }
-  /// 开关开启色: 墨色 (深色用 ink2, 免得近白轨道吞掉白色滑块)。
-  public static let switchOnColor = dynamic { $0 ? QiziTheme.ink2(dark: true) : QiziTheme.ink(dark: false) }
+  /// 开关开启色: 浅色墨色; 深色改饱和蓝 (build-109 反馈: 深色
+  /// ink2 浅灰轨道 + 白滑块一片惨白, 开/关分不清)。蓝轨道对
+  /// 深色卡片与白滑块都有足够对比, 状态另靠滑块位置区分
+  /// (toggles.md › Best practices: 不只靠颜色)。
+  public static let switchOnColor = dynamic {
+    $0 ? UIColor(red: 0x2F / 255, green: 0x7C / 255, blue: 0xF6 / 255, alpha: 1)
+       : QiziTheme.ink(dark: false)
+  }
+  /// 开关关闭色: 深色比卡片亮两档, 轨道边界可辨 (旧 capsule
+  /// #3A3A3C 贴在 #2C2C2E 卡片上几乎隐形)。
+  public static let switchOffColor = dynamic {
+    $0 ? UIColor(red: 0x4A / 255, green: 0x4A / 255, blue: 0x50 / 255, alpha: 1)
+       : QiziTheme.capsule(dark: false)
+  }
 
   /// Dynamic Type 缩放字体: 保持既定字阶 (16/15/13), 随系统字号缩放
   /// (typography.md › Supporting Dynamic Type)。使用处需同时设
@@ -81,6 +93,39 @@ public enum SettingsAppearance {
   /// 分组页脚视图: 13 ink3 说明文字。
   public static func footerView(text: String) -> UIView {
     sectionLabelView(text: text, topInset: 8, bottomInset: 6)
+  }
+
+  /// 空状态 + 页脚说明合成为一个表尾视图 (build-109 反馈:
+  /// 记忆词页空状态标签浮在 tableView 上、与 0 行时的页脚
+  /// 说明重叠成一团)。空状态进文档流排在说明上方, 两者
+  /// 永远不重叠; 有数据时调用方仍用普通 footerView。
+  public static func emptyStateFooterView(emptyText: String, footerText: String) -> UIView {
+    let emptyLabel = UILabel()
+    emptyLabel.text = emptyText
+    emptyLabel.font = scaledFont(ofSize: 15, textStyle: .subheadline)
+    emptyLabel.adjustsFontForContentSizeCategory = true
+    emptyLabel.textColor = ink3
+    emptyLabel.textAlignment = .center
+    emptyLabel.numberOfLines = 0
+    let footerLabel = UILabel()
+    footerLabel.text = footerText
+    footerLabel.font = sectionFont
+    footerLabel.adjustsFontForContentSizeCategory = true
+    footerLabel.textColor = ink3
+    footerLabel.numberOfLines = 0
+    let stack = UIStackView(arrangedSubviews: [emptyLabel, footerLabel])
+    stack.axis = .vertical
+    stack.spacing = 28
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    let container = UIView()
+    container.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 40),
+      stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
+      stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
+      stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
+    ])
+    return container
   }
 
   private static func sectionLabelView(text: String, topInset: CGFloat, bottomInset: CGFloat) -> UIView {

@@ -190,18 +190,20 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
     return QiziTheme.canvas(dark: keyboardContext.hasDarkColorScheme)
   }
 
-  /// 默认拼写区文字大小
+  /// 默认拼写区 (拼音行) 文字大小: 14pt (build-109 反馈:
+  /// 12pt 太小且被 10pt 编码区裁顶; 编码区已固定 17pt)。
   open var phoneticTextFontSize: CGFloat {
-    12
+    14
   }
 
   /// 候选栏样式
   open var candidateBarStyle: CandidateBarStyle {
     var phoneticTextFontSize: CGFloat = phoneticTextFontSize
     if let size = keyboardContext.hamsterConfiguration?.toolbar?.codingAreaFontSize {
-      phoneticTextFontSize = CGFloat(size)
+      // 存量配置 12 不再采信下限: 钳到 14~16, 免得拼音又变小裁字。
+      phoneticTextFontSize = min(16, max(14, CGFloat(size)))
     }
-    let phoneticTextFont = UIFont.systemFont(ofSize: phoneticTextFontSize)
+    let phoneticTextFont = UIFont.systemFont(ofSize: phoneticTextFontSize, weight: .medium)
 
     // 候选字号 (build-100 反馈): 默认 20pt; 偏好设置
     // candidateFontSize 优先, 其次旧 toolbar.candidateWordFontSize。
@@ -578,16 +580,16 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   ///
   /// 用于特定操作的字体粗细。
   open func buttonFontWeight(for action: KeyboardAction) -> UIFont.Weight? {
-    // 全键盘 regular (2026-12-20: medium 仍显粗), 仅发送/前往键
-    // medium 强调; 无 bold。
-    if action.isEmphasizedPrimaryAction { return .medium }
-    return .regular
+    // 键面字重走 QiziTheme token: regular 太细、medium 太粗,
+    // 取中间档; 发送/前往键再加一档强调 (build-109 反馈)。
+    if action.isEmphasizedPrimaryAction { return QiziTheme.emphasizedKeyLabelWeight }
+    return QiziTheme.keyLabelWeight
   }
 
   open func buttonFontWeight(for key: Key) -> UIFont.Weight? {
     let action = key.action
-    if action.isEmphasizedPrimaryAction { return .medium }
-    return .regular
+    if action.isEmphasizedPrimaryAction { return QiziTheme.emphasizedKeyLabelWeight }
+    return QiziTheme.keyLabelWeight
   }
 
   /// The foreground color to use for a certain action.

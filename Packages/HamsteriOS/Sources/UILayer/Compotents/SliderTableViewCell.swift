@@ -31,6 +31,7 @@ class SliderTableViewCell: NibLessTableViewCell {
     label.font = SettingsAppearance.rowTitleFont
     label.adjustsFontForContentSizeCategory = true
     label.textColor = SettingsAppearance.ink
+    label.numberOfLines = 0
     label.setContentHuggingPriority(.defaultLow, for: .horizontal)
     label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     return label

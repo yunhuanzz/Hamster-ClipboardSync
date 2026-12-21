@@ -357,18 +357,24 @@ private class PreferencesRootView: NibLessView {
   }
 }
 
-/// 主题行: 名称 + 浅/深两档预览 (候选字色样字 + 发送键样丸) + 勾选。
+/// 主题行 (build-109 反馈重做, 紧凑一行一方案): 名称 +
+/// 浅/深两枚预览 chip + 勾选位 (常驻占位, 选中不跳版)。
+/// chip 内左「候选」样字 (候选字色) 右「发送」样丸 (发送键
+/// 底/字色), 底是该档键盘画布色, 一眼看清两档实际效果。
+/// 行高 52 (旧 68), 7 个方案一屏看全大半。
 private class ThemeRowView: UIControl {
   var onTap: (() -> Void)?
 
   private let theme: QiziColorTheme
+  private var isSelectedRow = false
+  private let nameLabel = UILabel()
   private let checkmarkView: UIImageView = {
     let imageView = UIImageView(image: UIImage(systemName: "checkmark"))
     imageView.tintColor = SettingsAppearance.ink
     imageView.contentMode = .scaleAspectFit
     imageView.translatesAutoresizingMaskIntoConstraints = false
-    imageView.widthAnchor.constraint(equalToConstant: 20).isActive = true
-    imageView.heightAnchor.constraint(equalToConstant: 20).isActive = true
+    imageView.widthAnchor.constraint(equalToConstant: 18).isActive = true
+    imageView.heightAnchor.constraint(equalToConstant: 18).isActive = true
     return imageView
   }()
 
@@ -376,30 +382,32 @@ private class ThemeRowView: UIControl {
     self.theme = theme
     super.init(frame: .zero)
 
-    let nameLabel = UILabel()
     nameLabel.text = theme.displayName
     nameLabel.font = SettingsAppearance.rowTitleFont
     nameLabel.adjustsFontForContentSizeCategory = true
     nameLabel.textColor = SettingsAppearance.ink
+    nameLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+    let lightPreview = makePreview(dark: false)
+    let darkPreview = makePreview(dark: true)
+    // 两枚 chip 等宽平分剩余空间, 名称与勾选位先占位。
+    lightPreview.widthAnchor.constraint(equalTo: darkPreview.widthAnchor).isActive = true
 
     let row = UIStackView(arrangedSubviews: [
-      nameLabel,
-      makePreview(dark: false),
-      makePreview(dark: true),
-      checkmarkView,
+      nameLabel, lightPreview, darkPreview, checkmarkView,
     ])
     row.axis = .horizontal
     row.alignment = .center
-    row.spacing = 12
+    row.spacing = 10
     row.isUserInteractionEnabled = false
     row.translatesAutoresizingMaskIntoConstraints = false
     addSubview(row)
     NSLayoutConstraint.activate([
-      row.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-      row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
+      row.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+      row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
       row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
-      row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
-      heightAnchor.constraint(greaterThanOrEqualToConstant: 68),
+      row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+      heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
     ])
 
     accessibilityLabel = "键盘配色 \(theme.displayName)"
@@ -413,7 +421,14 @@ private class ThemeRowView: UIControl {
   }
 
   func setSelected(_ selected: Bool) {
-    checkmarkView.isHidden = !selected
+    isSelectedRow = selected
+    // 勾选位常驻: 只切透明度, 选中/取消不引起 chip 宽度跳动。
+    checkmarkView.alpha = selected ? 1 : 0
+    nameLabel.font = SettingsAppearance.scaledFont(
+      ofSize: 16, weight: selected ? .semibold : .regular)
+    backgroundColor = selected
+      ? SettingsAppearance.capsuleBackgroundColor
+      : .clear
     accessibilityTraits = selected ? [.button, .selected] : .button
     accessibilityValue = selected ? "已选" : nil
   }
@@ -425,37 +440,51 @@ private class ThemeRowView: UIControl {
 
   override var isHighlighted: Bool {
     didSet {
-      backgroundColor = isHighlighted ? SettingsAppearance.pressedBackgroundColor : .clear
+      if isHighlighted {
+        backgroundColor = SettingsAppearance.pressedBackgroundColor
+      } else {
+        setSelected(isSelectedRow)
+      }
     }
   }
 
-  /// 一档预览: 画布底小丸, 左候选样字 (主题色), 右发送样丸 (主题底)。
+  /// 一档预览 chip: 画布底, 左候选样字 (主题色 semibold,
+  /// 与键盘首选加粗一致), 右发送样丸 (主题底)。
   private func makePreview(dark: Bool) -> UIView {
     let candidateLabel = UILabel()
     candidateLabel.text = "候选"
-    candidateLabel.font = .systemFont(ofSize: 15, weight: .medium)
+    candidateLabel.font = .systemFont(ofSize: 13, weight: .semibold)
     candidateLabel.textColor = theme.accentColor(dark: dark)
+    candidateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
     let sendLabel = UILabel()
-    sendLabel.text = " 发送 "
-    sendLabel.font = .systemFont(ofSize: 13, weight: .medium)
+    sendLabel.text = "发送"
+    sendLabel.font = .systemFont(ofSize: 11, weight: .medium)
     sendLabel.textColor = theme.sendKeyTextColor(dark: dark)
     sendLabel.backgroundColor = theme.accentColor(dark: dark)
-    sendLabel.layer.cornerRadius = 10
+    sendLabel.layer.cornerRadius = 8
     sendLabel.clipsToBounds = true
     sendLabel.textAlignment = .center
-    sendLabel.heightAnchor.constraint(equalToConstant: 28).isActive = true
+    sendLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    NSLayoutConstraint.activate([
+      sendLabel.heightAnchor.constraint(equalToConstant: 22),
+      sendLabel.widthAnchor.constraint(equalToConstant: 38),
+    ])
 
     let stack = UIStackView(arrangedSubviews: [candidateLabel, sendLabel])
     stack.axis = .horizontal
     stack.alignment = .center
-    stack.spacing = 8
+    stack.spacing = 6
     stack.isLayoutMarginsRelativeArrangement = true
-    stack.layoutMargins = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 8)
+    stack.layoutMargins = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 7)
     let container = UIView()
     container.backgroundColor = QiziTheme.canvas(dark: dark)
-    container.layer.cornerRadius = 14
+    container.layer.cornerRadius = 12
+    container.layer.cornerCurve = .continuous
     container.clipsToBounds = true
+    // 深色 chip 在深色卡片上靠发丝描边辨界, 浅色 chip 同理。
+    container.layer.borderWidth = 1
+    container.layer.borderColor = QiziTheme.hairline(dark: dark).cgColor
     stack.translatesAutoresizingMaskIntoConstraints = false
     container.addSubview(stack)
     NSLayoutConstraint.activate([

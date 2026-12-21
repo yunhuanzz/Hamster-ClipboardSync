@@ -37,8 +37,8 @@ class CandidateWordCell: UICollectionViewCell {
 
     contentView.addSubview(capsuleView)
     NSLayoutConstraint.activate([
-      capsuleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
-      capsuleView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
+      capsuleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 3),
+      capsuleView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -3),
       capsuleView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
       capsuleView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
     ])
@@ -174,9 +174,11 @@ public extension CandidateSuggestion {
     }
 
     let textColor = isAutocomplete ? style.preferredCandidateTextColor : style.candidateTextColor
-    // 栖字: 候选一律 regular 不加粗 (统一美术, build-100 反馈);
-    // 首选靠胶囊底 + 主题字色区分, 不靠字重。
-    let textFont = style.candidateTextFont
+    // 首选加粗 (build-109 反馈): semibold + 胶囊底 + 主题字色;
+    // 次选保持 regular。测宽走同一 attributeString, 不截字。
+    let textFont = isAutocomplete
+      ? UIFont.systemFont(ofSize: style.candidateTextFont.pointSize, weight: .semibold)
+      : style.candidateTextFont
     let textAttributeString = NSAttributedString(string: (showIndex && !label.isEmpty) ? " \(title)" : title, attributes: [.foregroundColor: textColor, .font: textFont])
     result.append(textAttributeString)
 

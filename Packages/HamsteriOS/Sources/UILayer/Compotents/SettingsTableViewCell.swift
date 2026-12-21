@@ -3,9 +3,10 @@
 //  Hamster
 //
 //  导航/数值行: 左侧图标 + 标题 + 灰色副标题, 右侧数值 + 箭头。
-//  .navigation 的数值取 navigationLinkLabel, 副标题取 secondaryText;
-//  .settings (关于页版本/许可证) 的 secondaryText 是右侧数值本身,
-//  不再重复显示为副标题。
+//  数值取 navigationLinkLabel, 副标题取 secondaryText; 只有
+//  .settings 且没给 navigationLinkLabel 时 (关于页版本/许可证)
+//  secondaryText 才兼作右侧数值。build-109 反馈: 清空学习数据
+//  两处都给了, 旧逻辑把长副标题塞右侧挤爆标题、已学对数反而不显示。
 //
 
 import HamsterUIKit
@@ -29,9 +30,11 @@ public class SettingTableViewCell: NibLessTableViewCell {
     label.font = SettingsAppearance.rowSecondaryFont
     label.textColor = SettingsAppearance.ink4
     label.textAlignment = .right
+    label.numberOfLines = 0
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-    label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+    // 数值先让宽、可换行, 不挤标题 (标题侧 resistance required)。
+    label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     return label
   }()
 
@@ -48,6 +51,8 @@ public class SettingTableViewCell: NibLessTableViewCell {
       titleView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
 
       valueLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleView.trailingAnchor, constant: 12),
+      // 长数值最多占行宽 45%, 超出换行而不是压扁标题。
+      valueLabel.widthAnchor.constraint(lessThanOrEqualTo: contentView.widthAnchor, multiplier: 0.45),
       valueLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
       // 无箭头时贴右边距 20, 有箭头时系统会把 contentView 收窄,
       // 这里的 20 变成与箭头的间距, 与旧 valueCell 观感接近。
@@ -70,14 +75,16 @@ public class SettingTableViewCell: NibLessTableViewCell {
     super.updateConfiguration(using: state)
     guard let item = state.settingItemModel else { return }
 
-    let isSettingsValueRow = item.type == .settings
+    let navigationValue = item.navigationLinkLabel()
+    let secondaryAsValue = item.type == .settings
+      && navigationValue.isEmpty
     titleView.configure(
       icon: item.icon,
       iconTintColor: item.iconBackgroundColor,
       title: item.text,
-      subtitle: isSettingsValueRow ? nil : item.secondaryText,
+      subtitle: secondaryAsValue ? nil : item.secondaryText,
       titleColor: item.textTintColor)
-    valueLabel.text = isSettingsValueRow ? item.secondaryText : item.navigationLinkLabel()
+    valueLabel.text = secondaryAsValue ? item.secondaryText : navigationValue
     accessoryType = item.accessoryType
   }
 }

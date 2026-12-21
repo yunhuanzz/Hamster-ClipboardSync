@@ -34,7 +34,7 @@ class KeyboardPasteSegmentsPanelView: NibLessView {
   var panelBackgroundColor: UIColor = HamsterUIColor.shared.standardKeyboardBackground {
     didSet {
       backgroundColor = panelBackgroundColor
-      tableView.backgroundColor = panelBackgroundColor
+      tableView.backgroundColor = .clear
     }
   }
 
@@ -77,7 +77,7 @@ class KeyboardPasteSegmentsPanelView: NibLessView {
     tableView.estimatedRowHeight = 44
     // 不透明: 面板本身已是不透明底色, 列表用同一颜色, 按键透不出来;
     // 深色模式下是深灰, 不是纯黑, 不会出现黑斑。
-    tableView.backgroundColor = panelBackgroundColor
+    tableView.backgroundColor = .clear
     tableView.register(UITableViewCell.self, forCellReuseIdentifier: "PasteSegmentCell")
     return tableView
   }()
@@ -110,7 +110,7 @@ class KeyboardPasteSegmentsPanelView: NibLessView {
   /// 网址/验证码用图标区分 (link / key.fill) + 截断文字; 点按只粘贴该部分。
   private func makeExtractedChip(for item: ClipboardContentExtractor.ExtractedItem) -> UIButton {
     let button = UIButton(type: .system)
-    let iconName = item.kind == .url ? "link" : "key.fill"
+    let iconName = item.kind == .url ? "link" : "key"
     let displayText: String
     if item.kind == .url {
       // 链接太长只留首尾 (前 24 字 + … + 后 8 字), 药丸不把行撑爆。
@@ -120,13 +120,13 @@ class KeyboardPasteSegmentsPanelView: NibLessView {
       displayText = item.text
     }
     button.setTitle(displayText, for: .normal)
-    button.setImage(UIImage(systemName: iconName), for: .normal)
+    button.setImage(QiziIcons.image(iconName, size: 14), for: .normal)
     button.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 12, weight: .medium), scale: .default), forImageIn: .normal)
     button.tintColor = .label
-    button.backgroundColor = UIColor.systemBackground
+    button.backgroundColor = QiziIcons.cardBackground
     button.layer.cornerRadius = 13
-    button.layer.borderColor = UIColor.systemGray4.cgColor
+    button.layer.cornerCurve = .continuous
+    button.layer.borderColor = UIColor { QiziTheme.hairline(dark: $0.userInterfaceStyle == .dark) }.cgColor
     button.layer.borderWidth = 1
     button.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
     button.translatesAutoresizingMaskIntoConstraints = false
@@ -148,6 +148,8 @@ class KeyboardPasteSegmentsPanelView: NibLessView {
   }
 
   override func constructViewHierarchy() {
+    // 玻璃卡底 (build-109 PART C, 与工具菜单同一语言)。
+    QiziGlass.installPanelBackground(in: self)
     addSubview(titleLabel)
     addSubview(closeButton)
     addSubview(pasteAllButton)

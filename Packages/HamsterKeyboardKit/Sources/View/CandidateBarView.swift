@@ -5,6 +5,7 @@
 //  Created by morse on 2023/8/19.
 //
 
+import Combine
 import HamsterKit
 import HamsterUIKit
 import UIKit
@@ -30,6 +31,7 @@ public class CandidateBarView: NibLessView {
   private var keyboardContext: KeyboardContext
   private var rimeContext: RimeContext
   private var userInterfaceStyle: UIUserInterfaceStyle
+  private var cancellables = Set<AnyCancellable>()
 
   /// 拼音Label
   lazy var phoneticLabel: UILabel = {
@@ -131,6 +133,15 @@ public class CandidateBarView: NibLessView {
     constructViewHierarchy()
     activateViewConstraints()
     setupAppearance()
+    // 下文联想/英文纠错展示时, 右侧展开箭头变 ✕ (点按关掉
+    // 本次联想, 候选栏收起回工具栏); 引擎候选时恢复箭头。
+    // 联想只有几条, 展开分页对它没有意义, ✕ 是唯一需要的动作。
+    rimeContext.$externalSuggestionsKind
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.refreshStateImage()
+      }
+      .store(in: &cancellables)
   }
 
   /// 构建视图层次
@@ -180,7 +191,8 @@ public class CandidateBarView: NibLessView {
       if keyboardContext.swipePaging {
         NSLayoutConstraint.activate([
           phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
-          phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+          // 右侧留 44 给展开 chevron/临时图标, 拼音不钻到图标下。
+          phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -44),
           phoneticLabel.topAnchor.constraint(equalTo: topAnchor),
           phoneticLabel.heightAnchor.constraint(equalToConstant: codingAreaHeight),
 
@@ -197,7 +209,8 @@ public class CandidateBarView: NibLessView {
       } else {
         NSLayoutConstraint.activate([
           phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: buttonInsets.left),
-          phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+          // 右侧留 44 给展开 chevron/临时图标, 拼音不钻到图标下。
+          phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -44),
           phoneticLabel.topAnchor.constraint(equalTo: topAnchor),
           phoneticLabel.heightAnchor.constraint(equalToConstant: codingAreaHeight),
 
@@ -228,10 +241,33 @@ public class CandidateBarView: NibLessView {
   }
 
   @objc func changeState() {
+    // 联想/纠错展示中: 右侧是 ✕, 点按关掉本次外部建议
+    // (不打断联想链学习, 下次上屏照常给联想)。
+    if rimeContext.externalSuggestionsKind != .none {
+      rimeContext.clearExternalSuggestions()
+      if !keyboardContext.candidatesViewState.isCollapse() {
+        keyboardContext.candidatesViewState = .collapse
+      }
+      refreshStateImage()
+      return
+    }
     let state: State = keyboardContext.candidatesViewState.isCollapse() ? .expand : .collapse
-    stateImageView.image = stateImage(state)
-    verticalLine.isHidden = state == .expand
     keyboardContext.candidatesViewState = state
+    refreshStateImage()
+  }
+
+  private func refreshStateImage() {
+    if rimeContext.externalSuggestionsKind != .none {
+      let config = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular, scale: .default)
+      stateImageView.image = UIImage(systemName: "xmark", withConfiguration: config)
+      stateImageView.accessibilityLabel = "关闭联想"
+      verticalLine.isHidden = false
+      return
+    }
+    let state = keyboardContext.candidatesViewState
+    stateImageView.image = stateImage(state)
+    stateImageView.accessibilityLabel = state.isCollapse() ? "展开候选" : "收起候选"
+    verticalLine.isHidden = state == .expand
   }
 
   // 状态图片

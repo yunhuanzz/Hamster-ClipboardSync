@@ -26,33 +26,16 @@ class ClipboardHistoryViewController: NibLessViewController {
     return tableView
   }()
 
-  private lazy var emptyLabel: UILabel = {
-    let label = UILabel()
-    label.translatesAutoresizingMaskIntoConstraints = false
-    label.text = "还没有剪贴板历史。\n在键盘里复制/粘贴过的内容会出现在这里。"
-    label.font = .systemFont(ofSize: 15)
-    label.textColor = SettingsAppearance.ink3
-    label.textAlignment = .center
-    label.numberOfLines = 0
-    label.isHidden = true
-    return label
-  }()
-
   override func loadView() {
     title = "剪贴板历史"
     let root = UIView()
     root.backgroundColor = SettingsAppearance.pageBackgroundColor
     root.addSubview(tableView)
-    root.addSubview(emptyLabel)
     NSLayoutConstraint.activate([
       tableView.topAnchor.constraint(equalTo: root.topAnchor),
       tableView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
       tableView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       tableView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-      emptyLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-      emptyLabel.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 64),
-      emptyLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 32),
-      emptyLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -32),
     ])
     view = root
     navigationItem.rightBarButtonItem = UIBarButtonItem(
@@ -66,7 +49,6 @@ class ClipboardHistoryViewController: NibLessViewController {
 
   private func reload() {
     items = UserDefaults.hamster.clipboardHistory
-    emptyLabel.isHidden = !items.isEmpty
     navigationItem.rightBarButtonItem?.isEnabled = !items.isEmpty
     tableView.reloadData()
   }
@@ -104,7 +86,11 @@ extension ClipboardHistoryViewController: UITableViewDataSource {
   }
 
   func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-    SettingsAppearance.footerView(text: "最多保留最近 20 条文本, 只存本机。点一行复制到系统剪贴板。")
+    items.isEmpty
+      ? SettingsAppearance.emptyStateFooterView(
+          emptyText: "还没有剪贴板历史。\n在键盘里复制/粘贴过的内容会出现在这里。",
+          footerText: "最多保留最近 20 条文本, 只存本机。点一行复制到系统剪贴板。")
+      : SettingsAppearance.footerView(text: "最多保留最近 20 条文本, 只存本机。点一行复制到系统剪贴板。")
   }
 
   func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {

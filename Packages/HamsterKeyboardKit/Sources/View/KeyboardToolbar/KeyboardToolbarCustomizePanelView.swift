@@ -138,18 +138,10 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   private static let poolDropLandingScale: CGFloat = 0.5
 
   /// 工具池容器底色: 浅色纯白, 深色半透明白 (≈深灰), 与菜单格子一致。
-  static let poolContainerBackgroundColor = UIColor { trait in
-    trait.userInterfaceStyle == .dark
-      ? UIColor.white.withAlphaComponent(0.22)
-      : UIColor.white
-  }
+  static let poolContainerBackgroundColor = QiziIcons.cardBackground
 
   /// 工具池圆图标底色: 白容器里要有对比——浅色用浅灰, 深色用更亮的半透明白。
-  static let poolCircleBackgroundColor = UIColor { trait in
-    trait.userInterfaceStyle == .dark
-      ? UIColor.white.withAlphaComponent(0.30)
-      : UIColor.systemGray6
-  }
+  static let poolCircleBackgroundColor = QiziIcons.capsuleBackground
 
   /// 已在栏上的贴纸绿底 (与菜单格子 activeTileBackgroundColor 同一套绿,
   /// 浅色 12% / 深色 20% 透明度)。
@@ -170,7 +162,7 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   /// 与发送键同色; 绿只留给池子「已在栏上」状态语义)。
   private lazy var checkmarkCircleButton: UIButton = {
     let button = UIButton(type: .system)
-    button.setImage(UIImage(systemName: "checkmark"), for: .normal)
+    button.setImage(QiziIcons.image(QiziIcons.check, size: 16), for: .normal)
     button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 15, weight: .medium), scale: .default), forImageIn: .normal)
     button.tintColor = UIColor { QiziTheme.sendKeyText(dark: $0.userInterfaceStyle == .dark) }
     button.backgroundColor = UIColor { QiziTheme.sendKey(dark: $0.userInterfaceStyle == .dark) }
@@ -257,6 +249,8 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   }
 
   override func constructViewHierarchy() {
+    // 玻璃卡底 (build-109 PART C, 与工具菜单同一语言)。
+    QiziGlass.installPanelBackground(in: self)
     addSubview(checkmarkCircleButton)
     addSubview(titleLabel)
     addSubview(resetButton)
@@ -624,7 +618,7 @@ private class PoolToolView: UIView {
       titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -6),
     ])
     titleLabel.text = tool.title
-    iconImageView.image = QiziIcons.image(tool.systemImage, configuration: QiziIcons.tileConfiguration(size: 18))
+    iconImageView.image = QiziIcons.image(tool.systemImage, size: 18)
     let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
     addGestureRecognizer(tap)
   }

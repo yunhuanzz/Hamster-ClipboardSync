@@ -41,6 +41,10 @@ class SegmentedTableViewCell: NibLessTableViewCell {
     applyQiziSettingsCellStyle()
     contentView.addSubview(titleView)
     contentView.addSubview(segmentedControl)
+    let proportionalWidth = segmentedControl.widthAnchor
+      .constraint(equalTo: contentView.widthAnchor, multiplier: 0.52)
+    proportionalWidth.priority = .defaultHigh
+    proportionalWidth.isActive = true
     NSLayoutConstraint.activate([
       titleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
       contentView.bottomAnchor.constraint(equalTo: titleView.bottomAnchor, constant: 12),
@@ -48,7 +52,8 @@ class SegmentedTableViewCell: NibLessTableViewCell {
       segmentedControl.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
       segmentedControl.leadingAnchor.constraint(greaterThanOrEqualTo: titleView.trailingAnchor, constant: 12),
       contentView.trailingAnchor.constraint(equalTo: segmentedControl.trailingAnchor, constant: 20),
-      segmentedControl.widthAnchor.constraint(equalToConstant: 196),
+      // 窄屏/大字号时分段先让宽, 不挤标题 (旧固定 196)。
+      segmentedControl.widthAnchor.constraint(lessThanOrEqualToConstant: 196),
       segmentedControl.heightAnchor.constraint(equalToConstant: 44),
     ])
   }
