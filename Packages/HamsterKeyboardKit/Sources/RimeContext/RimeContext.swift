@@ -302,6 +302,30 @@ public class RimeContext {
   @MainActor
   private var pendingSelectionRank: Int?
 
+  /// 输入统计 (InputStatisticsStore, 本地 only): 本次组字
+  /// 翻页/展开候选次数, 下一次选词/上屏事件消费后清零。
+  @MainActor
+  private var statsPageFlipsThisComposition = 0
+
+  /// 输入统计: 本次点选候选的显示名次 (1-based), 供
+  /// recordSegmentSelection 记事件; selectCandidate 在
+  /// 选词前写入 (与 pendingSelectionRank 的最差名次不同,
+  /// 统计要的是每段各自的名次)。
+  @MainActor
+  private var statsPendingSegmentRank: Int?
+
+  /// 输入统计: 上一次上屏后联想列表展示过的时刻。紧接着
+  /// 的下一次上屏事件记 predictionShown 并消费; 超过
+  /// 120 秒没接续视为过期 (与联想链时效一致), 不计分母。
+  @MainActor
+  private var statsPredictionShownAt: Date?
+
+  /// 输入统计: 最近一次已记事件 (id, 上屏文字剩余部分,
+  /// 时刻), 供上屏后退格纠错逐字核对归属 (30 秒窗口,
+  /// 见 noteBackspaceBeforeDelete)。
+  @MainActor
+  private var statsLastCommit: (id: String, remainingText: String, at: Date)?
+
   @MainActor @Published
   public var rimeContext: IRimeContext? = nil
 
@@ -1246,6 +1270,8 @@ public extension RimeContext {
   /// 根据索引选择候选字
   @MainActor
   func selectCandidate(index: Int) {
+    // 输入统计段名次只认本次点选, 先清掉上次残留。
+    statsPendingSegmentRank = nil
     // 外部建议 (第 15 轮: 联想词 / 英文纠错) 不在引擎菜单里, 不能按引擎
     // 下标选: 联想词点选 = 原文上屏 + 链到下一句; 英文纠错点选 = 回调给
     // VC 换词。必须在算 engineIndexForDisplayIndex 之前先分支——外部项
@@ -1257,6 +1283,10 @@ public extension RimeContext {
       let kind = externalSuggestionsKind
       clearExternalSuggestions()
       if kind == .association {
+        // 输入统计: 联想点选记命中, 名次是它在联想列表里的位置。
+        recordStatsEvent(
+          word: text, code: "", pinyin: nil, rank: index + 1,
+          source: "association", predictionHit: true)
         // 点选联想 = 确认这条接续: 强化对子计数 (以前只上屏
         // 不记, 联想越用越弱、最后掉出展示), 再链到下一句。
         if let prev = previousCommitText, prev != text {
@@ -1278,6 +1308,10 @@ public extension RimeContext {
     if index >= 0, index < suggestions.count, suggestions[index].index == -2 {
       let emoji = suggestions[index].text
       let word = firstEngineSuggestion?.text ?? ""
+      // 输入统计: emoji 上屏不进名次统计 (rank=nil)。
+      recordStatsEvent(
+        word: word, code: Rime.shared.getInputKeys(), pinyin: nil,
+        rank: nil, source: "emoji")
       reset()
       previousCommitText = word + emoji
       onApplyAssociationText?(word + emoji)
@@ -1288,6 +1322,7 @@ public extension RimeContext {
     if index >= 0, index < suggestions.count, suggestions[index].index >= 0 {
       let rank = suggestions[..<index].filter { $0.index >= 0 }.count + 1
       pendingSelectionRank = max(pendingSelectionRank ?? rank, rank)
+      statsPendingSegmentRank = rank
     }
     // 常用语补全 (index == -1, 不在引擎菜单里): 不能按引擎下标选。
     // 先清状态 (reset 会清掉组字/候选/补全记录), 再回调给 VC 写文档
@@ -1299,6 +1334,9 @@ public extension RimeContext {
       let phrase = completion.phrase
       let deleteCount = completion.deletePrefixCount
       let typedInput = phraseCompletionInput
+      // 输入统计: 常用语上屏不进名次统计 (rank=nil)。
+      recordStatsEvent(
+        word: phrase, code: typedInput, pinyin: nil, rank: nil, source: "phrase")
       reset()
       // 常用语上屏也接联想链: 下一段与它成对学习, 并立刻
       // 给它的下文联想 (与普通提交同一待遇)。
@@ -1422,6 +1460,11 @@ public extension RimeContext {
     if !code.isEmpty {
       LearnedWordJournal.record(word: segment.text, code: code, pinyin: pinyin)
     }
+    // 输入统计: 每段选词一条事件, 名次是本段点选时的显示名次。
+    recordStatsEvent(
+      word: segment.text, code: code, pinyin: pinyin,
+      rank: statsPendingSegmentRank, source: "candidate")
+    statsPendingSegmentRank = nil
     if let prev = segment.previousText, prev != segment.text {
       AssociationStore.recordLearnedPair(previous: prev, next: segment.text)
     }
@@ -1501,6 +1544,71 @@ public extension RimeContext {
     previousCommitAt = Date()
     recordedSegmentsThisComposition = []
     lastCommitSegments = code.isEmpty ? [] : [(code: code, text: cleaned)]
+    // 输入统计: 顶字上屏的是首选, 名次记 1。
+    recordStatsEvent(word: cleaned, code: code, pinyin: pinyin, rank: 1, source: "direct")
+  }
+
+  // MARK: - 输入统计记录 (本地 only, 口径见 InputStatisticsStore)
+
+  /// 记一条输入统计事件并消费本次组字的翻页数与联想展示
+  /// 标记。开关关时 store 直接丢弃, 这里仍消费标记免得
+  /// 开关重开后把旧标记算到新事件头上。
+  @MainActor
+  func recordStatsEvent(
+    word: String, code: String, pinyin: String?, rank: Int?, source: String,
+    predictionHit: Bool = false
+  ) {
+    let pageFlips = statsPageFlipsThisComposition
+    statsPageFlipsThisComposition = 0
+    var predictionShown = predictionHit
+    if let shownAt = statsPredictionShownAt {
+      statsPredictionShownAt = nil
+      if Date().timeIntervalSince(shownAt) <= 120 {
+        predictionShown = true
+      }
+    }
+    guard InputStatisticsStore.shouldRecord(word: word) else { return }
+    let event = InputStatisticsEvent(
+      code: LearnedWordJournal.normalizedCode(code),
+      pinyin: pinyin,
+      word: LearnedWordJournal.cleanedWord(word),
+      rank: rank,
+      pageFlips: pageFlips,
+      predictionShown: predictionShown,
+      predictionHit: predictionHit,
+      layout: currentSchema?.schemaId == "t9" ? "9" : "26",
+      source: source)
+    InputStatisticsStore.record(event)
+    if UserDefaults.hamster.inputStatisticsEnabled {
+      statsLastCommit = (id: event.id, remainingText: event.word, at: event.timestamp)
+    }
+  }
+
+  /// 候选翻页/展开一次 (展开候选网格、横滑到底加载下一批
+  /// 时由候选栏调): 记进本次组字, 下一次选词/上屏消费。
+  @MainActor
+  public func noteCandidatePageFlip() {
+    statsPageFlipsThisComposition += 1
+  }
+
+  /// 无组字退格前调 (VC deleteBackward): 30 秒内退格删的
+  /// 正是最近一次上屏文字的尾字时, 记一次退格纠错到那条
+  /// 事件; 删的不是它 (光标移走、删旧文) 不计, 并断开
+  /// 归属免得后面误删。组字中退格删拼音不走这里。
+  @MainActor
+  public func noteBackspaceBeforeDelete(beforeInput: String) {
+    guard var last = statsLastCommit else { return }
+    guard Date().timeIntervalSince(last.at) <= 30, !last.remainingText.isEmpty else {
+      statsLastCommit = nil
+      return
+    }
+    guard beforeInput.hasSuffix(last.remainingText) else {
+      statsLastCommit = nil
+      return
+    }
+    InputStatisticsStore.recordBackspaceCorrection(eventId: last.id)
+    last.remainingText = String(last.remainingText.dropLast())
+    statsLastCommit = last.remainingText.isEmpty ? nil : last
   }
 
   // 同步中文简繁状态
@@ -1974,6 +2082,18 @@ public extension RimeContext {
               code: pendingCommitCode,
               pinyin: comment.flatMap { PersonalDictionaryStore.normalizedPinyin($0) })
           }
+          // 输入统计: 整段上屏一条事件 (分段覆盖时段事件已记,
+          // 不走这里防重复)。名次取本次组字选中过的最差显示
+          // 名次 (空格/回车上屏记的是高亮名次), 没选过按首选 1。
+          if !cleanedCommit.isEmpty {
+            let comment = suggestions.first { $0.text == commitText }?.subtitle
+            recordStatsEvent(
+              word: cleanedCommit,
+              code: pendingCommitCode,
+              pinyin: comment.flatMap { PersonalDictionaryStore.normalizedPinyin($0) },
+              rank: pendingSelectionRank ?? 1,
+              source: "whole")
+          }
         }
         // (第 15 轮联想词) 记一对学习联想 (上一段 -> 这段), 再算本次提交
         // 的联想。顺序: 先记 previousCommitText, 再 reset() (它清掉旧的
@@ -2257,6 +2377,8 @@ public extension RimeContext {
     let candidates = self.candidateListLimit(index: candidateIndex, highlightIndex: highlightIndex, count: maximumNumberOfCandidateWords)
     if !candidates.isEmpty {
       self.suggestions.append(contentsOf: candidates)
+      // 输入统计: 横滑到底加载下一批候选算一次翻页。
+      noteCandidatePageFlip()
     } else {
       self.pageIndex -= 1
     }
@@ -2768,6 +2890,8 @@ public extension RimeContext {
     }
     nexts = Array(nexts.prefix(AssociationStore.maxSuggestions))
     guard !nexts.isEmpty else { return }
+    // 输入统计: 联想展示过, 下一次上屏记 predictionShown。
+    statsPredictionShownAt = Date()
     let items = nexts.enumerated().map { offset, next in
       CandidateSuggestion(index: -1, label: "", text: next, isAutocomplete: offset == 0)
     }

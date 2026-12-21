@@ -466,6 +466,27 @@ public extension UserDefaults {
     set { set(newValue, forKey: Self.contextFreqClearEpochKey) }
   }
 
+  /// 输入统计 (默认开): 每次选词/上屏本地记一条事件
+  /// (InputStatisticsStore), 纯本地、不上云、不进备份;
+  /// 关 = 停记, 已记数据保留, 统计页可一键清空。
+  public var inputStatisticsEnabled: Bool {
+    get {
+      if object(forKey: Self.inputStatisticsEnabledKey) != nil {
+        return bool(forKey: Self.inputStatisticsEnabledKey)
+      }
+      return true
+    }
+    set { set(newValue, forKey: Self.inputStatisticsEnabledKey) }
+  }
+
+  /// 输入统计清空代次: 主 App 清空统计时 +1, 键盘进程
+  /// 刷盘前发现代次变化就丢弃未刷的旧事件, 防止已清
+  /// 数据被写回 (与 contextFreqClearEpoch 同款)。
+  public var inputStatisticsClearEpoch: Int {
+    get { integer(forKey: Self.inputStatisticsClearEpochKey) }
+    set { set(newValue, forKey: Self.inputStatisticsClearEpochKey) }
+  }
+
   /// 是否启用剪贴板同步 (默认关闭)
   var clipboardSyncEnabled: Bool {
     get { bool(forKey: Self.clipboardSyncEnabledKey) }
@@ -1433,6 +1454,8 @@ extension UserDefaults {
   private static let smartCorrectionEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.smartCorrectionEnabled"
   private static let emojiAssociationEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.emojiAssociationEnabled"
   private static let contextFreqClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.contextFreqClearEpoch"
+  private static let inputStatisticsEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsEnabled"
+  private static let inputStatisticsClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsClearEpoch"
   private static let clipboardSyncEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncEnabled"
   private static let clipboardSyncServerURLKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncServerURL"
   private static let clipboardSyncUsernameKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncUsername"

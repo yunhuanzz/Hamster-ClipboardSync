@@ -22,6 +22,8 @@ public enum KeyboardSettingsSubView {
   case symbolConfig
   /// 预览键盘 (试打输入框)。
   case keyboardPreview
+  /// 输入统计 (本地选词统计/导出/清空)。
+  case inputStatistics
 }
 
 public enum KeyboardLayoutSegmentAction {
@@ -898,7 +900,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     return [
       .init(
         title: "智能输入",
-        footer: "智能候选排序与下文联想都纯本地学习, 不上云、不进备份; 智能候选排序默认关, 关掉停学停排, 已学数据保留, 点「清空学习数据」把两者一起彻底删掉。",
+        footer: "智能候选排序与下文联想都纯本地学习, 不上云、不进备份; 智能候选排序默认关, 关掉停学停排, 已学数据保留, 点「清空学习数据」把两者一起彻底删掉。输入统计默认开, 只在本机记录选词名次等数据供查看与导出, 可随时关掉或在统计页清空。",
         items: [
           .init(
             icon: UIImage(systemName: "wand.and.stars"),
@@ -928,6 +930,22 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             type: .toggle,
             toggleValue: { UserDefaults.hamster.emojiAssociationEnabled },
             toggleHandled: { UserDefaults.hamster.emojiAssociationEnabled = $0 }),
+          .init(
+            icon: UIImage(systemName: "chart.bar"),
+            text: "输入统计",
+            secondaryText: "本地记录选词名次/翻页/联想命中, 不上云",
+            type: .toggle,
+            toggleValue: { UserDefaults.hamster.inputStatisticsEnabled },
+            toggleHandled: { UserDefaults.hamster.inputStatisticsEnabled = $0 }),
+          .init(
+            icon: UIImage(systemName: "list.bullet.rectangle"),
+            text: "输入统计详情",
+            secondaryText: "首选命中率、高频低排名词与导出",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationAction: { [unowned self] in
+              self.subViewSubject.send(.inputStatistics)
+            }),
           .init(
             icon: UIImage(systemName: "trash"),
             text: "清空学习数据",

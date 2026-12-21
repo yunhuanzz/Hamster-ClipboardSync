@@ -274,6 +274,10 @@ public class CandidateBarView: NibLessView {
     }
     let state: State = keyboardContext.candidatesViewState.isCollapse() ? .expand : .collapse
     keyboardContext.candidatesViewState = state
+    // 输入统计: 展开候选网格找词算一次翻页。
+    if state == .expand {
+      rimeContext.noteCandidatePageFlip()
+    }
     refreshStateImage()
   }
 

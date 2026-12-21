@@ -639,6 +639,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     guard !rimeContext.userInputKey.isEmpty else {
       // 获取光标前后上下文，用于删除需要光标居中的符号
       let beforeInput = self.textDocumentProxy.documentContextBeforeInput ?? ""
+      // 输入统计: 上屏后短时间内退格删掉刚上屏的文字记纠错
+      // (逐字核对在 RimeContext 里, 组字中退格不走这里)。
+      rimeContext.noteBackspaceBeforeDelete(beforeInput: beforeInput)
       let afterInput = self.textDocumentProxy.documentContextAfterInput ?? ""
       // (第 14 轮第 5 项 a) 刚提交的词又被退格删掉, 就撤销它那次学习:
       // 先看光标前是不是正好是上次提交的文字, 删完文档后再撤销。

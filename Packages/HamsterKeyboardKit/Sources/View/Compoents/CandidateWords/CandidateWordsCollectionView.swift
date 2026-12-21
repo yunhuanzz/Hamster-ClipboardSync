@@ -106,6 +106,8 @@ public class CandidateWordsCollectionView: UICollectionView {
   @objc func downSwipeGesture(_ sender: CandidateWordsCollectionView) {
     if candidatesViewState.isCollapse() {
       keyboardContext.candidatesViewState = .expand
+      // 输入统计: 下滑展开候选网格找词算一次翻页。
+      rimeContext.noteCandidatePageFlip()
     }
   }
 

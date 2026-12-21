@@ -29,6 +29,7 @@ public class KeyboardSettingsViewController: NibLessViewController {
   private lazy var symbolConfigViewController =
     SymbolConfigViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
   private lazy var keyboardPreviewViewController = KeyboardPreviewViewController()
+  private lazy var inputStatisticsViewController = InputStatisticsViewController()
 
   private lazy var layoutPickerView: PinyinLayoutPickerView = {
     let picker = PinyinLayoutPickerView()
@@ -71,6 +72,8 @@ public class KeyboardSettingsViewController: NibLessViewController {
       navigationController?.pushViewController(symbolConfigViewController, animated: true)
     case .keyboardPreview:
       navigationController?.pushViewController(keyboardPreviewViewController, animated: true)
+    case .inputStatistics:
+      navigationController?.pushViewController(inputStatisticsViewController, animated: true)
     }
   }
 

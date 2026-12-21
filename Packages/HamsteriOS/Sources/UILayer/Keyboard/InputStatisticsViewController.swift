@@ -1,0 +1,346 @@
+//
+//  InputStatisticsViewController.swift
+//  Hamster
+//
+//  「输入统计」页 (打字与拼音 > 智能输入 > 输入统计详情):
+//  本地选词统计的聚合展示 + JSON/CSV 导出 + 清空。
+//  数据口径与存储见 HamsterKit.InputStatisticsStore 文件头:
+//  纯本地、不上云、不进备份, 开关默认开可关, 最多保留
+//  最近 20000 条上屏事件。美术与偏好设置统一: 冷灰画布、
+//  白卡大圆角、自绘开关 QiziToggle。
+//
+
+import HamsterKit
+import HamsterUIKit
+import UIKit
+
+class InputStatisticsViewController: NibLessViewController {
+  private let contentStack = UIStackView()
+  private var events: [InputStatisticsEvent] = []
+
+  override func loadView() {
+    title = "输入统计"
+    let root = UIView()
+    root.backgroundColor = SettingsAppearance.pageBackgroundColor
+
+    let scrollView = UIScrollView()
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.showsVerticalScrollIndicator = false
+    root.addSubview(scrollView)
+
+    contentStack.axis = .vertical
+    contentStack.spacing = 28
+    contentStack.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.addSubview(contentStack)
+
+    NSLayoutConstraint.activate([
+      scrollView.topAnchor.constraint(equalTo: root.topAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+      scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+
+      contentStack.topAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 20),
+      contentStack.bottomAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -32),
+      contentStack.leadingAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 20),
+      contentStack.trailingAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -20),
+      contentStack.widthAnchor.constraint(
+        equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -40),
+    ])
+    view = root
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    reload()
+  }
+
+  /// 后台读事件文件 (最多 20000 行 JSONL), 主线程渲染。
+  private func reload() {
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let loaded = InputStatisticsStore.load()
+      DispatchQueue.main.async {
+        guard let self else { return }
+        events = loaded
+        render()
+      }
+    }
+  }
+
+  // MARK: - 渲染
+
+  private func render() {
+    for subview in contentStack.arrangedSubviews {
+      contentStack.removeArrangedSubview(subview)
+      subview.removeFromSuperview()
+    }
+    let summary = InputStatisticsStore.summary(of: events)
+
+    contentStack.addArrangedSubview(makeSection(
+      title: "记录",
+      footer: "只在本机记录选词名次、翻页、退格纠错与联想命中, 不上云、不进备份。关掉后停记, 已记数据保留; 最多保留最近 20000 条上屏。",
+      rows: [makeToggleRow()]))
+
+    if events.isEmpty {
+      contentStack.addArrangedSubview(makeSection(
+        title: "概览",
+        footer: "还没有统计数据。用栖字打字选词后, 这里会显示首选命中率等指标。",
+        rows: [makeValueRow(title: "总上屏", value: "0")]))
+    } else {
+      contentStack.addArrangedSubview(makeSection(
+        title: "概览",
+        footer: "名次为显示名次 (1 = 首选); 首选命中率与平均名次只算候选选词/整段上屏, 联想与常用语不混入。翻页含展开候选网格与横滑加载下一批; 退格只算上屏后 30 秒内删掉刚上屏文字。联想命中率 = 点选联想次数 / 联想展示后有下一次上屏的次数。",
+        rows: [
+          makeValueRow(title: "总上屏", value: "\(summary.totalCommits)"),
+          makeValueRow(
+            title: "首选命中率",
+            value: percentText(summary.firstChoiceRate)
+              + " (\(summary.rankedCommits) 次选词)"),
+          makeValueRow(title: "平均选词名次", value: rankText(summary.averageRank)),
+          makeValueRow(
+            title: "翻页率",
+            value: percentText(summary.pageFlipRate)
+              + " (共 \(summary.totalPageFlips) 次)"),
+          makeValueRow(
+            title: "退格率",
+            value: percentText(summary.backspaceRate)
+              + " (共删 \(summary.totalBackspaceCorrections) 字)"),
+          makeValueRow(
+            title: "联想命中率",
+            value: percentText(summary.predictionHitRate)
+              + " (\(summary.predictionHitCount)/\(summary.predictionShownCount))"),
+        ]))
+
+      let topWords = InputStatisticsStore.topLowRankWords(in: events)
+      contentStack.addArrangedSubview(makeSection(
+        title: "高频低排名词",
+        footer: topWords.isEmpty
+          ? "暂无: 同一个词选中至少 2 次且平均名次不在首位时会出现在这里, 是排序最该修的词。"
+          : "打得多却总不在首位的词, 排序最该修的就是它们。",
+        rows: topWords.isEmpty
+          ? [makeValueRow(title: "暂无", value: "")]
+          : topWords.map { word in
+            makeValueRow(
+              title: word.word,
+              subtitle: word.pinyin ?? word.code,
+              value: "\(word.count) 次 · 平均第 \(rankText(word.averageRank)) 名")
+          }))
+    }
+
+    contentStack.addArrangedSubview(makeSection(
+      title: "数据",
+      footer: "导出 JSON 含每条上屏的编码、词、名次、翻页、退格、联想、布局与日期, 以及当前抑制词列表 (删除/降权的词); CSV 只含上屏事件。分享到哪里由你决定。",
+      rows: [
+        makeButtonRow(title: "导出 JSON", action: #selector(exportJSONTapped(_:))),
+        makeButtonRow(title: "导出 CSV", action: #selector(exportCSVTapped(_:))),
+        makeButtonRow(
+          title: "清空统计数据", destructive: true,
+          action: #selector(clearTapped(_:))),
+      ]))
+  }
+
+  private func percentText(_ rate: Double?) -> String {
+    guard let rate else { return "—" }
+    return String(format: "%.1f%%", rate * 100)
+  }
+
+  private func rankText(_ rank: Double?) -> String {
+    guard let rank else { return "—" }
+    return String(format: "%.2f", rank)
+  }
+
+  // MARK: - 动作
+
+  @objc private func exportJSONTapped(_ sender: UIControl) {
+    guard let data = InputStatisticsStore.exportJSON(events: events) else { return }
+    share(data: data, fileName: exportFileName(extension: "json"), sender: sender)
+  }
+
+  @objc private func exportCSVTapped(_ sender: UIControl) {
+    let csv = InputStatisticsStore.exportCSV(events: events)
+    share(
+      data: Data(csv.utf8), fileName: exportFileName(extension: "csv"), sender: sender)
+  }
+
+  private func exportFileName(extension fileExtension: String) -> String {
+    let day = InputStatisticsStore.dayString(for: Date())
+      .replacingOccurrences(of: "-", with: "")
+    return "qizi-input-statistics-\(day).\(fileExtension)"
+  }
+
+  private func share(data: Data, fileName: String, sender: UIControl) {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+    do {
+      try data.write(to: url, options: .atomic)
+    } catch {
+      return
+    }
+    let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    activity.popoverPresentationController?.sourceView = sender
+    activity.popoverPresentationController?.sourceRect = sender.bounds
+    present(activity, animated: true)
+  }
+
+  @objc private func clearTapped(_ sender: UIControl) {
+    let alert = UIAlertController(
+      title: "清空统计数据?",
+      message: "本机记录的全部输入统计会被删掉, 不能恢复。开关状态不受影响。",
+      preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+    alert.addAction(UIAlertAction(title: "清空", style: .destructive) { [weak self] _ in
+      InputStatisticsStore.clearAll()
+      self?.events = []
+      self?.render()
+    })
+    alert.popoverPresentationController?.sourceView = sender
+    alert.popoverPresentationController?.sourceRect = sender.bounds
+    present(alert, animated: true)
+  }
+
+  // MARK: - 行与分组卡 (与偏好设置同一套)
+
+  private func makeSection(title: String, footer: String, rows: [UIView]) -> UIView {
+    let titleLabel = UILabel()
+    titleLabel.text = title
+    titleLabel.font = SettingsAppearance.sectionFont
+    titleLabel.adjustsFontForContentSizeCategory = true
+    titleLabel.textColor = SettingsAppearance.ink3
+
+    let card = UIView()
+    card.backgroundColor = SettingsAppearance.cardBackgroundColor
+    card.layer.cornerRadius = 24
+    card.clipsToBounds = true
+    let cardStack = UIStackView()
+    cardStack.axis = .vertical
+    cardStack.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(cardStack)
+    NSLayoutConstraint.activate([
+      cardStack.topAnchor.constraint(equalTo: card.topAnchor),
+      cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+      cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+      cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+    ])
+    for (index, row) in rows.enumerated() {
+      if index > 0 {
+        cardStack.addArrangedSubview(makeHairline())
+      }
+      cardStack.addArrangedSubview(row)
+    }
+
+    let footerLabel = UILabel()
+    footerLabel.text = footer
+    footerLabel.font = SettingsAppearance.sectionFont
+    footerLabel.adjustsFontForContentSizeCategory = true
+    footerLabel.textColor = SettingsAppearance.ink3
+    footerLabel.numberOfLines = 0
+
+    let section = UIStackView(arrangedSubviews: [titleLabel, card, footerLabel])
+    section.axis = .vertical
+    section.spacing = 8
+    section.setCustomSpacing(10, after: card)
+    return section
+  }
+
+  private func makeHairline() -> UIView {
+    let line = UIView()
+    line.backgroundColor = SettingsAppearance.hairline
+    line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+    let container = UIView()
+    container.addSubview(line)
+    line.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      line.topAnchor.constraint(equalTo: container.topAnchor),
+      line.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+      line.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
+      line.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+    ])
+    return container
+  }
+
+  private func makeTitleLabel(_ text: String) -> UILabel {
+    let label = UILabel()
+    label.text = text
+    label.font = SettingsAppearance.rowTitleFont
+    label.adjustsFontForContentSizeCategory = true
+    label.textColor = SettingsAppearance.ink
+    label.numberOfLines = 0
+    return label
+  }
+
+  private func makeToggleRow() -> UIView {
+    let toggle = QiziToggle()
+    toggle.setOn(UserDefaults.hamster.inputStatisticsEnabled, animated: false)
+    toggle.accessibilityLabel = "输入统计"
+    toggle.addAction(UIAction { [weak toggle] _ in
+      guard let toggle else { return }
+      UserDefaults.hamster.inputStatisticsEnabled = toggle.isOn
+    }, for: .valueChanged)
+
+    let row = UIStackView(arrangedSubviews: [makeTitleLabel("输入统计"), toggle])
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 12
+    row.isLayoutMarginsRelativeArrangement = true
+    row.layoutMargins = UIEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+    return row
+  }
+
+  private func makeValueRow(title: String, subtitle: String? = nil, value: String) -> UIView {
+    let titleLabel = makeTitleLabel(title)
+    let textStack = UIStackView(arrangedSubviews: [titleLabel])
+    textStack.axis = .vertical
+    textStack.spacing = 2
+    if let subtitle, !subtitle.isEmpty {
+      let subtitleLabel = UILabel()
+      subtitleLabel.text = subtitle
+      subtitleLabel.font = SettingsAppearance.sectionFont
+      subtitleLabel.adjustsFontForContentSizeCategory = true
+      subtitleLabel.textColor = SettingsAppearance.ink3
+      textStack.addArrangedSubview(subtitleLabel)
+    }
+
+    let valueLabel = UILabel()
+    valueLabel.text = value
+    valueLabel.font = SettingsAppearance.rowSecondaryFont
+    valueLabel.adjustsFontForContentSizeCategory = true
+    valueLabel.textColor = SettingsAppearance.ink4
+    valueLabel.textAlignment = .right
+    valueLabel.numberOfLines = 0
+    valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+    let row = UIStackView(arrangedSubviews: [textStack, valueLabel])
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 12
+    row.isLayoutMarginsRelativeArrangement = true
+    row.layoutMargins = UIEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
+    return row
+  }
+
+  private func makeButtonRow(
+    title: String, destructive: Bool = false, action: Selector
+  ) -> UIView {
+    let row = UIControl()
+    row.accessibilityLabel = title
+    row.accessibilityTraits = .button
+    let label = makeTitleLabel(title)
+    if destructive {
+      label.textColor = .systemRed
+    }
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.isUserInteractionEnabled = false
+    row.addSubview(label)
+    NSLayoutConstraint.activate([
+      label.topAnchor.constraint(equalTo: row.topAnchor, constant: 16),
+      label.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -16),
+      label.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 20),
+      label.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor, constant: -20),
+      row.heightAnchor.constraint(greaterThanOrEqualToConstant: 56),
+    ])
+    row.addTarget(self, action: action, for: .touchUpInside)
+    return row
+  }
+}
