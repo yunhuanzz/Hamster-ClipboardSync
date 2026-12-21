@@ -64,8 +64,8 @@ class InputStatisticsViewController: NibLessViewController {
       let loaded = InputStatisticsStore.load()
       DispatchQueue.main.async {
         guard let self else { return }
-        events = loaded
-        render()
+        self.events = loaded
+        self.render()
       }
     }
   }
