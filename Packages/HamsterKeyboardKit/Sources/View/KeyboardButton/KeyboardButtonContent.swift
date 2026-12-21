@@ -38,14 +38,16 @@ public class KeyboardButtonContentView: NibLessView {
   /// 中英切换键 (中文侧 .keyboardType(.alphabetic) / 英文侧返回中文键):
   /// 干净小字横排「中英」(恒定字序, 当前语言墨色、另一
   /// 语言次墨, 无转换标记), 不再用旧的上下错位图片资产。
-  /// currentIsChinese 为当前是否中文侧。
-  private var languageSwitchText: (currentIsChinese: Bool)? {
+  /// 返回值即当前是否中文侧; nil 表示不是中英切换键。
+  /// (Swift 不允许单元素带标签元组, 故用 Bool? 而非
+  /// (currentIsChinese: Bool)?。)
+  private var languageSwitchText: Bool? {
     guard item.key?.label.text.isEmpty ?? true else { return nil }
     guard !keyboardContext.keyboardType.isNumber, !keyboardContext.keyboardType.isSymbol else { return nil }
     guard case .keyboardType(let type) = action else { return nil }
     switch type {
-    case .alphabetic: return (currentIsChinese: true)
-    case .chinese, .chineseNineGrid, .custom: return (currentIsChinese: false)
+    case .alphabetic: return true
+    case .chinese, .chineseNineGrid, .custom: return false
     default: return nil
     }
   }
@@ -66,7 +68,7 @@ public class KeyboardButtonContentView: NibLessView {
   }()
 
   private func applyLanguageSwitchText() {
-    guard let text = languageSwitchText else { return }
+    guard let currentIsChinese = languageSwitchText else { return }
     let dark = keyboardContext.hasDarkColorScheme
     // 字号比功能键 15pt 小一档 (13.5pt): 两字横排不挤键面
     // (九键中英键约 51pt 宽), 视觉重量退到与符号/123
@@ -77,14 +79,14 @@ public class KeyboardButtonContentView: NibLessView {
       string: "中",
       attributes: [
         .font: font,
-        .foregroundColor: text.currentIsChinese
+        .foregroundColor: currentIsChinese
           ? QiziTheme.ink(dark: dark) : QiziTheme.ink3(dark: dark),
       ])
     attributed.append(NSAttributedString(
       string: "英",
       attributes: [
         .font: font,
-        .foregroundColor: text.currentIsChinese
+        .foregroundColor: currentIsChinese
           ? QiziTheme.ink3(dark: dark) : QiziTheme.ink(dark: dark),
       ]))
     textContentView.label.attributedText = attributed
