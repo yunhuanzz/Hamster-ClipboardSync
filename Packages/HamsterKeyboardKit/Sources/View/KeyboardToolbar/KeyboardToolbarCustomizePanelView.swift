@@ -105,11 +105,11 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   private static let poolRowsPerColumn = 2
   /// 每列宽度 (贴纸宽)。
   private static let poolColumnWidth: CGFloat = 84
-  /// 工具池格高: 圆图标 36pt + 间距 3pt + 名称 11pt 两行 (26.4pt)
-  /// + 底边 6pt = 71.4, 取整 72。
+  /// 工具池格高 76: 圆图标 44pt + 间距 2pt + 名称区 28pt + 底边 2pt。
   /// 7 字名如“立即同步剪贴板”在 11pt 下一行放得下 (7×11=77 < 列宽
-  /// 84 − 两侧 2pt), 两行是给更长名字的兜底; 格内留给名称的空间
-  /// 是 72−36−3−6=27pt ≥ 两行 26.4pt, 不会把第二行挤掉。
+  /// 84), 两行是给更长名字的兜底; 名称区 28pt ≥ 两行 11pt 的
+  /// 26.4pt, 不会把第二行挤掉 (12pt 时代曾截成“立即同步剪…”,
+  /// 见 PoolToolView.titleLabel)。
   /// PoolToolView 的格高约束也用这个值 (fileprivate, 同文件共享)。
   /// 两排时 72*2+8=152pt。
   /// (build #51 反馈: 面板实测只有 223.7pt 高, 顶行 44pt + 底边 6pt,
@@ -556,11 +556,21 @@ private class PoolToolView: UIView {
   private let titleLabel: UILabel = {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 12, weight: .medium)
+    // 11pt: 7 字名 ("立即同步剪贴板") 7×11=77 < 列宽 84, 一行放得下。
+    // 之前 12pt 时 7×12=84 > 格内可用宽 80 (两侧各留 2), 默认
+    // truncatingTail 直接截成 "立即同步剪…", 两行也没救回来——格高
+    // 76 − 圆 44 − 间距 3 − 底边 6 = 23pt, 挤不下两行 12pt (28.8pt),
+    // 第二行被压没。改 11pt + 按字折行 + 可缩小兜底, 永不截断:
+    // 更长的名字先折两行 (格内留给名称 76−44−2−2=28pt ≥ 两行
+    // 11pt 的 26.4pt), 还放不下再等比缩小到 80%。
+    label.font = .systemFont(ofSize: 11, weight: .medium)
     label.textColor = .label
     label.textAlignment = .center
-    // 7 字工具名 ("立即同步剪贴板") 在列宽 84 的格子里也可能折行, 允许两行。
     label.numberOfLines = 2
+    label.lineBreakMode = .byCharWrapping
+    label.adjustsFontSizeToFitWidth = true
+    label.minimumScaleFactor = 0.8
+    label.baselineAdjustment = .alignCenters
     return label
   }()
 
@@ -617,14 +627,15 @@ private class PoolToolView: UIView {
       iconImageView.heightAnchor.constraint(equalToConstant: 24),
       iconImageView.widthAnchor.constraint(equalToConstant: 24),
 
-      titleLabel.topAnchor.constraint(equalTo: circleView.bottomAnchor, constant: 3),
-      titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-      titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-      // 第 14 轮: 底边留 6pt (原来 -2pt): 面板矮时格高被压缩
-      // (格高约束是 defaultHigh), 文字底边会被压到离白框底边只剩
-      // 约 1.5pt (build #36 实测); -6pt 保证压缩后文字与底框
-      // 仍有 6pt 间隔, 不贴边。未压缩时文字位置由 top 锚定, 不变。
-      titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -6),
+      // 间距 2pt + 两侧贴边 (列宽 84 全给名称): 给两行 11pt 名称
+      // 留足 76−44−2−2=28pt 高、84pt 宽, 不再截断 (见 titleLabel)。
+      titleLabel.topAnchor.constraint(equalTo: circleView.bottomAnchor, constant: 2),
+      titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+      titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+      // 底边 -2pt (原 -6pt 是给单行文字防贴边的, 现在两行名称需要
+      // 这 4pt 高度; 面板矮时格高被压缩, 文字靠 adjustsFontSizeToFitWidth
+      // 缩小而不是被切掉)。
+      titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
     ])
     titleLabel.text = tool.title
     iconImageView.image = QiziIcons.image(tool.systemImage, size: 24)
