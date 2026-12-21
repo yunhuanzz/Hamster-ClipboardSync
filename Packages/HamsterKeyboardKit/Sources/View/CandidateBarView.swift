@@ -70,46 +70,55 @@ public class CandidateBarView: NibLessView {
     return view
   }()
 
-  /// 状态图片视图
-  lazy var stateImageView: UIImageView = {
-    let view = UIImageView(frame: .zero)
-    view.contentMode = .center
-    view.translatesAutoresizingMaskIntoConstraints = false
-    view.image = stateImage(.collapse)
-    return view
-  }()
+  /// 展开/收起圆钮直径: 候选行高约 29pt, 28pt 正圆与工具栏
+  /// 35pt 圆钮同语言 (小而美), 玻璃底 + 细线 chevron。
+  static let controlCircleDiameter: CGFloat = 28
+  /// 圆钮距键盘右缘内缩 (build-113 反馈: 下箭头贴边易误触),
+  /// 与候选区左 inset 对称留白, 不再顶到屏幕边缘。
+  static let controlTrailingInset: CGFloat = 12
+  /// 热区宽: 视觉圆 28, 命中区扩到 HIG 最小 44 (含内缩区)。
+  static let controlHitWidth: CGFloat = 44
 
-  /// 竖线
-  lazy var verticalLine: UIView = {
-    let view = UIView(frame: .zero)
-    view.backgroundColor = .secondarySystemFill
-    view.translatesAutoresizingMaskIntoConstraints = false
-    return view
-  }()
-
-  /// 候选区展开或收起控制按钮
+  /// 候选区展开或收起控制按钮: 容器即热区 (44 宽), 内含
+  /// 28pt 玻璃圆钮右对齐内缩; 联想态同钮换 ✕。
   lazy var controlStateView: UIView = {
     let view = UIView(frame: .zero)
     view.translatesAutoresizingMaskIntoConstraints = false
     view.backgroundColor = .clear
-    view.addSubview(stateImageView)
-    view.addSubview(verticalLine)
+    view.addSubview(controlCircleButton)
 
     NSLayoutConstraint.activate([
-      verticalLine.topAnchor.constraint(equalTo: view.topAnchor, constant: 3),
-      view.bottomAnchor.constraint(equalTo: verticalLine.bottomAnchor, constant: 3),
-      view.leadingAnchor.constraint(equalTo: verticalLine.leadingAnchor),
-      verticalLine.widthAnchor.constraint(equalToConstant: 1),
-
-      stateImageView.leadingAnchor.constraint(equalTo: verticalLine.trailingAnchor),
-      stateImageView.topAnchor.constraint(equalTo: view.topAnchor),
-      stateImageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      stateImageView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+      controlCircleButton.widthAnchor.constraint(equalToConstant: Self.controlCircleDiameter),
+      controlCircleButton.heightAnchor.constraint(equalToConstant: Self.controlCircleDiameter),
+      controlCircleButton.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      controlCircleButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
     ])
 
-    // 添加状态控制
     view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(changeState)))
     return view
+  }()
+
+  lazy var controlCircleButton: UIButton = {
+    let button = UIButton(type: .custom)
+    button.translatesAutoresizingMaskIntoConstraints = false
+    button.backgroundColor = style.toolbarButtonBackgroundColor
+    button.tintColor = style.candidateTextColor
+    button.layer.cornerRadius = Self.controlCircleDiameter / 2
+    button.layer.cornerCurve = .continuous
+    button.clipsToBounds = true
+    button.setImage(stateImage(.collapse), for: .normal)
+    button.isUserInteractionEnabled = false
+    if let glassView = QiziGlass.makeEffectView(cornerRadius: Self.controlCircleDiameter / 2) {
+      glassView.translatesAutoresizingMaskIntoConstraints = false
+      button.insertSubview(glassView, at: 0)
+      NSLayoutConstraint.activate([
+        glassView.topAnchor.constraint(equalTo: button.topAnchor),
+        glassView.bottomAnchor.constraint(equalTo: button.bottomAnchor),
+        glassView.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+        glassView.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+      ])
+    }
+    return button
   }()
 
   // MARK: - 计算属性
@@ -185,9 +194,9 @@ public class CandidateBarView: NibLessView {
           candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
           candidatesView.trailingAnchor.constraint(equalTo: controlStateView.leadingAnchor),
 
-          controlStateView.heightAnchor.constraint(equalTo: controlStateView.widthAnchor, multiplier: 1.0),
+          controlStateView.widthAnchor.constraint(equalToConstant: Self.controlHitWidth),
           controlStateView.topAnchor.constraint(equalTo: topAnchor),
-          controlStateView.trailingAnchor.constraint(equalTo: trailingAnchor),
+          controlStateView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.controlTrailingInset),
           controlStateView.heightAnchor.constraint(equalToConstant: controlStateHeight)
         ])
       } else {
@@ -202,8 +211,8 @@ public class CandidateBarView: NibLessView {
       if keyboardContext.swipePaging {
         NSLayoutConstraint.activate([
           phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: phoneticLeadingInset),
-          // 右侧留 44 给展开 chevron/临时图标, 拼音不钻到图标下。
-          phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -44),
+          // 右侧留热区+内缩给展开圆钮, 拼音不钻到图标下。
+          phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(Self.controlHitWidth + Self.controlTrailingInset)),
           phoneticLabel.topAnchor.constraint(equalTo: topAnchor, constant: phoneticTopInset),
           phoneticLabel.heightAnchor.constraint(equalToConstant: codingAreaHeight),
 
@@ -212,16 +221,16 @@ public class CandidateBarView: NibLessView {
           candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
           candidatesView.trailingAnchor.constraint(equalTo: controlStateView.leadingAnchor),
 
-          controlStateView.heightAnchor.constraint(equalTo: controlStateView.widthAnchor, multiplier: 1.0),
+          controlStateView.widthAnchor.constraint(equalToConstant: Self.controlHitWidth),
           controlStateView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
-          controlStateView.trailingAnchor.constraint(equalTo: trailingAnchor),
+          controlStateView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.controlTrailingInset),
           controlStateView.heightAnchor.constraint(equalToConstant: controlStateHeight)
         ])
       } else {
         NSLayoutConstraint.activate([
           phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: phoneticLeadingInset),
-          // 右侧留 44 给展开 chevron/临时图标, 拼音不钻到图标下。
-          phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -44),
+          // 右侧留热区+内缩给展开圆钮, 拼音不钻到图标下。
+          phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(Self.controlHitWidth + Self.controlTrailingInset)),
           phoneticLabel.topAnchor.constraint(equalTo: topAnchor, constant: phoneticTopInset),
           phoneticLabel.heightAnchor.constraint(equalToConstant: codingAreaHeight),
 
@@ -237,7 +246,8 @@ public class CandidateBarView: NibLessView {
   override public func setupAppearance() {
     phoneticLabel.font = style.phoneticTextFont
     phoneticLabel.textColor = style.phoneticTextColor
-    stateImageView.tintColor = style.candidateTextColor
+    controlCircleButton.tintColor = style.candidateTextColor
+    controlCircleButton.backgroundColor = style.toolbarButtonBackgroundColor
 
     if keyboardContext.swipePaging {
       candidatesArea.setupStyle(style)
@@ -269,21 +279,19 @@ public class CandidateBarView: NibLessView {
 
   private func refreshStateImage() {
     if rimeContext.externalSuggestionsKind != .none {
-      let config = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular, scale: .default)
-      stateImageView.image = UIImage(systemName: "xmark", withConfiguration: config)
-      stateImageView.accessibilityLabel = "关闭联想"
-      verticalLine.isHidden = false
+      let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold, scale: .default)
+      controlCircleButton.setImage(UIImage(systemName: "xmark", withConfiguration: config), for: .normal)
+      controlStateView.accessibilityLabel = "关闭联想"
       return
     }
     let state = keyboardContext.candidatesViewState
-    stateImageView.image = stateImage(state)
-    stateImageView.accessibilityLabel = state.isCollapse() ? "展开候选" : "收起候选"
-    verticalLine.isHidden = state == .expand
+    controlCircleButton.setImage(stateImage(state), for: .normal)
+    controlStateView.accessibilityLabel = state.isCollapse() ? "展开候选" : "收起候选"
   }
 
   // 状态图片
   func stateImage(_ state: State) -> UIImage? {
-    let config = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular, scale: .default)
+    let config = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold, scale: .default)
     return state == .collapse
       ? UIImage(systemName: "chevron.down", withConfiguration: config)
       : UIImage(systemName: "chevron.up", withConfiguration: config)

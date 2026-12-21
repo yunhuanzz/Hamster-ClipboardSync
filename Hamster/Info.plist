@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -33,6 +35,15 @@
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>长按空格语音输入时使用麦克风录音。Apple 离线引擎在设备上识别；豆包引擎会把音频发送到火山引擎识别。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>长按空格语音输入时，把录音转成文字（Apple 离线识别，音频不出设备）。</string>
 	<key>NSUbiquitousContainers</key>
 	<dict>
 		<key>iCloud.dev.fuxiao.app.hamsterapp</key>
@@ -68,14 +79,5 @@
 	<true/>
 	<key>rimeVersion</key>
 	<string>1.9.0</string>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>长按空格语音输入时使用麦克风录音。Apple 离线引擎在设备上识别；豆包引擎会把音频发送到火山引擎识别。</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>长按空格语音输入时，把录音转成文字（Apple 离线识别，音频不出设备）。</string>
 </dict>
 </plist>
