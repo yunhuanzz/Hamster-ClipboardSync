@@ -297,26 +297,9 @@ extension HamsterAppDependencyContainer: FinderViewModelFactory {
 }
 
 extension HamsterAppDependencyContainer: KeyboardSettingsSubViewControllerFactory {
-  func makeNumberNineGridSettingsViewController() -> NumberNineGridSettingsViewController {
-    NumberNineGridSettingsViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
-  }
-
   func makeSymbolSettingsViewController() -> SymbolSettingsViewController {
     SymbolSettingsViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
   }
-
-  func makeSymbolKeyboardSettingsViewController() -> SymbolKeyboardSettingsViewController {
-    SymbolKeyboardSettingsViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
-  }
-
-  func makeToolbarSettingsViewController() -> ToolbarSettingsViewController {
-    ToolbarSettingsViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
-  }
-
-  func makeKeyboardLayoutViewController() -> KeyboardLayoutViewController {
-    KeyboardLayoutViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
-  }
-
 }
 
 extension HamsterAppDependencyContainer: FileBrowserViewModelFactory {
@@ -361,11 +344,6 @@ extension HamsterAppDependencyContainer: SubViewControllerFactory {
     return settingViewController
   }
 
-  func makeFinderViewController() -> FinderViewController {
-    let finderViewController = FinderViewController(finderViewModelFactory: self, fileBrowserViewModelFactory: self)
-    return finderViewController
-  }
-
   func makeKeyboardSettingsViewController() -> KeyboardSettingsViewController {
     let keyboardSettingsViewController = KeyboardSettingsViewController(
       keyboardSettingsViewModel: keyboardSettingsViewModel,
@@ -375,7 +353,9 @@ extension HamsterAppDependencyContainer: SubViewControllerFactory {
   }
 
   func makePreferencesViewController() -> PreferencesViewController {
-    PreferencesViewController(preferencesViewModel: preferencesViewModel)
+    PreferencesViewController(
+      preferencesViewModel: preferencesViewModel,
+      keyboardSettingsViewModel: keyboardSettingsViewModel)
   }
 
   func makeAppleCloudViewController() -> AppleCloudViewController {

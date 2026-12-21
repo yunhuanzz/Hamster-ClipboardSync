@@ -2,9 +2,9 @@
 //  SettingsRootView.swift
 //
 //  栖字设置首页: 品牌头 + 键盘预览 hero 卡 + 两列大卡宫格
-//  (8 卡, 每张都进真实页面; 无部署快捷操作, 内部自动生效)。
+//  (7 卡, 每张都进真实页面; 无部署快捷操作, 内部自动生效)。
 //  美术与键盘同一套 QiziTheme: 冷灰画布、白卡、墨色线条图标
-//  (8 卡同一套 SF 线条图标同一墨色, 剪贴板不再单独用绿色
+//  (7 卡同一套 SF 线条图标同一墨色, 剪贴板不再单独用绿色
 //  填充图, build-112 反馈)。未建成的功能 (辅助/单机) 不占卡,
 //  原"更多"页的入口已拆进各卡 (见 SettingsViewModel 枢纽页)。
 //
@@ -33,16 +33,15 @@ public class SettingsRootView: NibLessView {
     return stack
   }()
 
-  /// 8 张卡: (SF Symbol, 图标色, 标题, 副标题, 目标页)。
+  /// 7 张卡: (SF Symbol, 图标色, 标题, 副标题, 目标页)。
   private var cards: [(icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)] {
     [
       ("keyboard", SettingsAppearance.ink, "打字与拼音", "布局、词库、模糊拼音与符号", .keyboardSettings),
       ("mic", SettingsAppearance.ink, "语音输入", "长按空格，Apple 离线与豆包", .voiceInput),
       ("clipboard", SettingsAppearance.ink, "剪贴板与跨设备", "局域网同步到电脑，不上云", .clipboardSync),
       ("text.bubble", SettingsAppearance.ink, "词库与常用语", "记忆词、我的词组与常用语", .phrases),
-      ("slider.horizontal.3", SettingsAppearance.ink, "偏好设置", "键盘高度、候选字号、声音与配色", .preferences),
-      ("wrench.and.screwdriver", SettingsAppearance.ink, "定制工具栏", "工具显示、排序与左右摆放", .toolbarSettings),
-      ("arrow.triangle.2.circlepath", SettingsAppearance.ink, "备份与同步", "备份、iCloud 与文件", .backupHub),
+      ("slider.horizontal.3", SettingsAppearance.ink, "偏好设置", "高度、候选字号、配色与工具栏", .preferences),
+      ("arrow.triangle.2.circlepath", SettingsAppearance.ink, "备份与同步", "软件备份与 iCloud", .backupHub),
       ("info.circle", SettingsAppearance.ink, "关于栖字", "版本、许可证与开源库", .about),
     ]
   }

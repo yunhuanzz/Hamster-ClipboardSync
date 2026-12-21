@@ -14,18 +14,12 @@ import HamsterUIKit
 import UIKit
 
 protocol KeyboardSettingsSubViewControllerFactory {
-  func makeNumberNineGridSettingsViewController() -> NumberNineGridSettingsViewController
   func makeSymbolSettingsViewController() -> SymbolSettingsViewController
-  func makeSymbolKeyboardSettingsViewController() -> SymbolKeyboardSettingsViewController
-  func makeKeyboardLayoutViewController() -> KeyboardLayoutViewController
 }
 
 public class KeyboardSettingsViewController: NibLessViewController {
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
-  private let numberNineGridSettingsViewController: NumberNineGridSettingsViewController
   private let symbolSettingsViewController: SymbolSettingsViewController
-  private let symbolKeyboardSettingsViewController: SymbolKeyboardSettingsViewController
-  private let keyboardLayoutViewController: KeyboardLayoutViewController
 
   // 本页自有子页 (只依赖同一个 ViewModel, 不走容器工厂)。
   private lazy var spaceLongPressSettingsViewController =
@@ -34,8 +28,6 @@ public class KeyboardSettingsViewController: NibLessViewController {
     FuzzyPinyinSettingsViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
   private lazy var symbolConfigViewController =
     SymbolConfigViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
-  private lazy var layoutSettingsViewController =
-    LayoutSettingsViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
   private lazy var keyboardPreviewViewController = KeyboardPreviewViewController()
 
   private lazy var layoutPickerView: PinyinLayoutPickerView = {
@@ -55,10 +47,7 @@ public class KeyboardSettingsViewController: NibLessViewController {
 
   init(keyboardSettingsViewModel: KeyboardSettingsViewModel, keyboardSettingsSubViewControllerFactory: KeyboardSettingsSubViewControllerFactory) {
     self.keyboardSettingsViewModel = keyboardSettingsViewModel
-    self.numberNineGridSettingsViewController = keyboardSettingsSubViewControllerFactory.makeNumberNineGridSettingsViewController()
     self.symbolSettingsViewController = keyboardSettingsSubViewControllerFactory.makeSymbolSettingsViewController()
-    self.symbolKeyboardSettingsViewController = keyboardSettingsSubViewControllerFactory.makeSymbolKeyboardSettingsViewController()
-    self.keyboardLayoutViewController = keyboardSettingsSubViewControllerFactory.makeKeyboardLayoutViewController()
 
     super.init()
 
@@ -72,24 +61,14 @@ public class KeyboardSettingsViewController: NibLessViewController {
 
   func presentSubView(keyboardSettingsSubView: KeyboardSettingsSubView) {
     switch keyboardSettingsSubView {
-    case .numberNineGrid:
-      navigationController?.pushViewController(numberNineGridSettingsViewController, animated: true)
     case .symbols:
       navigationController?.pushViewController(symbolSettingsViewController, animated: true)
-    case .symbolKeyboard:
-      navigationController?.pushViewController(symbolKeyboardSettingsViewController, animated: true)
-    case .keyboardLayout:
-      navigationController?.pushViewController(keyboardLayoutViewController, animated: true)
     case .spaceLongPress:
       navigationController?.pushViewController(spaceLongPressSettingsViewController, animated: true)
     case .fuzzyPinyin:
       navigationController?.pushViewController(fuzzyPinyinSettingsViewController, animated: true)
     case .symbolConfig:
       navigationController?.pushViewController(symbolConfigViewController, animated: true)
-    case .chinese26Keys:
-      // 26 键按键页与键盘布局列表左滑共用同一页 (含划动设置)。
-      keyboardSettingsViewModel.settingsKeyboardType = .chinese(.lowercased)
-      navigationController?.pushViewController(layoutSettingsViewController, animated: true)
     case .keyboardPreview:
       navigationController?.pushViewController(keyboardPreviewViewController, animated: true)
     }
