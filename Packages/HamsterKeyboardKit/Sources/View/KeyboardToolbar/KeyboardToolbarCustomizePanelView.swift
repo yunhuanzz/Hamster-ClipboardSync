@@ -116,16 +116,16 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   /// 容器最多 173.7pt; 旧格高 78 时容器要 186pt, 被压到 161.7pt,
   /// 第二行贴纸的文字被白卡下沿切掉。池子改紧凑后容器 152+16=168pt,
   /// 余 5.7pt。)
-  fileprivate static let poolCellHeight: CGFloat = 72
+  fileprivate static let poolCellHeight: CGFloat = 76
   /// 工具池圆图标直径 (PoolToolView 也用这个值, 同文件共享)。
   /// 46 -> 36 (build #51 反馈: 池子改紧凑, 见 poolCellHeight)。
-  static let poolCircleDiameter: CGFloat = 36
+  static let poolCircleDiameter: CGFloat = 44
   /// 两行池高: 72*2+8=152pt (8 是列内两行间距, 见 makePoolColumn)。
   private static let poolHeight: CGFloat = poolCellHeight * 2 + 8
   /// 工具池容器圆角 (微信式白色大圆角容器)。
-  private static let poolContainerCornerRadius: CGFloat = 16
+  private static let poolContainerCornerRadius: CGFloat = 22
   /// 工具池容器内边距 (10 -> 8, build #51 反馈: 池子改紧凑)。
-  private static let poolContainerPadding: CGFloat = 8
+  private static let poolContainerPadding: CGFloat = 6
   /// ✓ 确认圆钮直径 (与真实工具栏按钮同级大小, 不是原来 56pt 的大圆)。
   /// 32 -> 28 (build #51 反馈: 顶行省 4pt 给池子)。
   private static let checkmarkDiameter: CGFloat = 28
@@ -145,18 +145,10 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
 
   /// 已在栏上的贴纸绿底 (与菜单格子 activeTileBackgroundColor 同一套绿,
   /// 浅色 12% / 深色 20% 透明度)。
-  static let onToolbarTileBackgroundColor = UIColor { trait in
-    trait.userInterfaceStyle == .dark
-      ? UIColor(red: 0.03, green: 0.76, blue: 0.38, alpha: 0.20)
-      : UIColor(red: 0.03, green: 0.76, blue: 0.38, alpha: 0.12)
-  }
+  static let onToolbarTileBackgroundColor = QiziIcons.ink
 
   /// 已在栏上的贴纸图标绿 (与菜单格子 activeIconColor 同一套绿)。
-  static let onToolbarIconColor = UIColor { trait in
-    trait.userInterfaceStyle == .dark
-      ? UIColor(red: 0.20, green: 0.85, blue: 0.50, alpha: 1)
-      : UIColor(red: 0.03, green: 0.76, blue: 0.38, alpha: 1)
-  }
+  static let onToolbarIconColor = QiziIcons.canvas
 
   /// ✓ 关闭圆钮: 墨色实心圆 + 反色 ✓ (build-105 统一墨色板,
   /// 与发送键同色; 绿只留给池子「已在栏上」状态语义)。
@@ -176,8 +168,8 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   private lazy var titleLabel: UILabel = {
     let label = UILabel()
     label.text = "定制工具栏"
-    label.font = .systemFont(ofSize: 15, weight: .medium)
-    label.textColor = .label
+    label.font = .systemFont(ofSize: 16, weight: .semibold)
+    label.textColor = QiziIcons.ink
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()
@@ -564,7 +556,7 @@ private class PoolToolView: UIView {
   private let titleLabel: UILabel = {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 11)
+    label.font = .systemFont(ofSize: 12, weight: .medium)
     label.textColor = .label
     label.textAlignment = .center
     // 7 字工具名 ("立即同步剪贴板") 在列宽 84 的格子里也可能折行, 允许两行。
@@ -589,6 +581,23 @@ private class PoolToolView: UIView {
     if isOnToolbar {
       circleView.backgroundColor = KeyboardToolbarCustomizePanelView.onToolbarTileBackgroundColor
       iconImageView.tintColor = KeyboardToolbarCustomizePanelView.onToolbarIconColor
+      // 选中勾徽标: 圆右上角内侧, 不出格不被裁。
+      let badge = UIImageView(image: QiziIcons.image(QiziIcons.check, size: 10))
+      badge.translatesAutoresizingMaskIntoConstraints = false
+      badge.tintColor = QiziIcons.canvas
+      badge.backgroundColor = QiziIcons.ink
+      badge.layer.cornerRadius = 8
+      badge.layer.borderWidth = 1.5
+      badge.layer.borderColor = QiziIcons.canvas.cgColor
+      badge.contentMode = .center
+      badge.isUserInteractionEnabled = false
+      addSubview(badge)
+      NSLayoutConstraint.activate([
+        badge.widthAnchor.constraint(equalToConstant: 16),
+        badge.heightAnchor.constraint(equalToConstant: 16),
+        badge.topAnchor.constraint(equalTo: circleView.topAnchor, constant: -2),
+        badge.trailingAnchor.constraint(equalTo: circleView.trailingAnchor, constant: 2),
+      ])
     }
     // 格子高与 poolCellHeight 一致 (72pt: 圆 36 + 间距 3 + 两行名称 11pt);
     // 是期望值, 不是硬性: 面板矮时 (小屏/横屏) 可压缩,
@@ -605,8 +614,8 @@ private class PoolToolView: UIView {
 
       iconImageView.centerXAnchor.constraint(equalTo: circleView.centerXAnchor),
       iconImageView.centerYAnchor.constraint(equalTo: circleView.centerYAnchor),
-      iconImageView.heightAnchor.constraint(equalToConstant: 22),
-      iconImageView.widthAnchor.constraint(equalToConstant: 22),
+      iconImageView.heightAnchor.constraint(equalToConstant: 24),
+      iconImageView.widthAnchor.constraint(equalToConstant: 24),
 
       titleLabel.topAnchor.constraint(equalTo: circleView.bottomAnchor, constant: 3),
       titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
@@ -618,7 +627,7 @@ private class PoolToolView: UIView {
       titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -6),
     ])
     titleLabel.text = tool.title
-    iconImageView.image = QiziIcons.image(tool.systemImage, size: 18)
+    iconImageView.image = QiziIcons.image(tool.systemImage, size: 24)
     let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
     addGestureRecognizer(tap)
   }

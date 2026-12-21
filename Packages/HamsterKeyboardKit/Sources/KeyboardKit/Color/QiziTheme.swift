@@ -152,8 +152,8 @@ public enum QiziIcons {
   public static let candidateFont = "candidateFont"
   public static let mic = "mic"
 
-  /// 工具栏圆钮内图标边长 (35pt 圆钮里 17pt, 小而美)。
-  public static let toolbarIconSize: CGFloat = 17
+  /// 工具栏圆钮内图标边长 (35pt 圆钮里 21pt, build-117 反馈加大)。
+  public static let toolbarIconSize: CGFloat = 21
   /// 菜单格子图标边长。
   public static let tileIconSize: CGFloat = 23
   /// 底栏 (符号/表情分类) 图标边长。

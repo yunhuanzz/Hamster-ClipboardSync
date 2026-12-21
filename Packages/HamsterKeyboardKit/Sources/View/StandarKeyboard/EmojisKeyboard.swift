@@ -122,6 +122,7 @@ class EmojisKeyboard: NibLessView {
     view.layer.cornerRadius = 15
     view.layer.cornerCurve = .continuous
     view.isUserInteractionEnabled = false
+    view.isHidden = true // build-117: 选中底改按钮自绘, 气泡停用
     return view
   }()
 
@@ -333,7 +334,9 @@ class EmojisKeyboard: NibLessView {
       let selected = EmojiPanelCategory.allCases[index] == selectedCategory
       // 选中底色由气泡画, 按钮只换图标色: 选中画布色
       // (压在墨色气泡上), 未选次墨细线。
-      button.backgroundColor = .clear
+      // build-117 bug: 独立气泡没落位时选中图标画布色压浅底消失;
+      // 改按钮自绘墨底, 深浅都高对比。
+      button.backgroundColor = selected ? QiziIcons.ink : .clear
       button.tintColor = selected ? QiziIcons.canvas : QiziIcons.ink3
       button.layer.cornerRadius = 15
       button.layer.cornerCurve = .continuous
