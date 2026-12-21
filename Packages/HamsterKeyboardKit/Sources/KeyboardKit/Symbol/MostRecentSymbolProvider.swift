@@ -20,7 +20,7 @@ import HamsterKit
 public class MostRecentSymbolProvider: FrequentSymbolProvider {
 public init(
 maxCount: Int = 60,
-defaults: UserDefaults =.hamster
+defaults: UserDefaults = .hamster
 ) {
 self.maxCount = maxCount
 self.defaults = defaults
@@ -42,7 +42,7 @@ private static let recencyKey = "com.ihsiao.app.hamster.keyboard.mostRecentSymbo
 private static let common = [
 "，", "。", "？", "！", "、", "：", "；",
 "“", "”", "‘", "’",
-"（", "）", "", "《", "》",
+"（", "）", "【", "】", "《", "》",
 "…", "—", "·", "～",
 "@", "#", "¥", "$", "%", "&", "*",
 "+", "-", "×", "÷", "=", "/", "\\", "°",
@@ -61,7 +61,7 @@ func registerSymbol(_ symbol: Symbol) {
 ensureMigrated()
 var counts = loadCounts()
 counts[symbol.char, default: 0] += 1
-var recency = loadRecency().filter { $0!= symbol.char}
+var recency = loadRecency().filter { $0 != symbol.char}
 recency.insert(symbol.char, at: 0)
 
 // 超出上限时淘汰排序最靠后的已用符号 (默认表成员只清
@@ -95,15 +95,15 @@ recency.enumerated().map { ($1, $0)}, uniquingKeysWith: { first, _ in first})
 let defaultIndex = Dictionary(
 Self.common.enumerated().map { ($1, $0)}, uniquingKeysWith: { first, _ in first})
 let sorted = universe.sorted { lhs, rhs in
-let lhsCount = counts[lhs]?? 0
-let rhsCount = counts[rhs]?? 0
-if lhsCount!= rhsCount { return lhsCount > rhsCount}
-let lhsRecency = recencyIndex[lhs]?? Int.max
-let rhsRecency = recencyIndex[rhs]?? Int.max
-if lhsRecency!= rhsRecency { return lhsRecency < rhsRecency}
-let lhsDefault = defaultIndex[lhs]?? Int.max
-let rhsDefault = defaultIndex[rhs]?? Int.max
-if lhsDefault!= rhsDefault { return lhsDefault < rhsDefault}
+let lhsCount = counts[lhs] ?? 0
+let rhsCount = counts[rhs] ?? 0
+if lhsCount != rhsCount { return lhsCount > rhsCount }
+let lhsRecency = recencyIndex[lhs] ?? Int.max
+let rhsRecency = recencyIndex[rhs] ?? Int.max
+if lhsRecency != rhsRecency { return lhsRecency < rhsRecency }
+let lhsDefault = defaultIndex[lhs] ?? Int.max
+let rhsDefault = defaultIndex[rhs] ?? Int.max
+if lhsDefault != rhsDefault { return lhsDefault < rhsDefault }
 return lhs < rhs
 }
 return Array(sorted.prefix(maxCount))
@@ -112,7 +112,7 @@ return Array(sorted.prefix(maxCount))
 // MARK: - 持久化与迁移
 
 private func loadCounts() -> [String: Int] {
-guard let stored = defaults.dictionary(forKey: Self.countsKey) else { return [:]}
+guard let stored = defaults.dictionary(forKey: Self.countsKey) else { return [:] }
 var counts: [String: Int] = [:]
 for (char, value) in stored {
 if let number = value as? NSNumber {
@@ -123,7 +123,7 @@ return counts
 }
 
 private func loadRecency() -> [String] {
-defaults.stringArray(forKey: Self.recencyKey)?? []
+defaults.stringArray(forKey: Self.recencyKey) ?? []
 }
 
 private func persist(counts: [String: Int], recency: [String]) {
@@ -139,9 +139,9 @@ defaults.set(sortedChars(counts: counts, recency: recency), forKey: Self.key)
 /// (新符号用满 5 次即可登顶)。无旧数据 (新装) 直接
 /// 写空表标记已迁移, 展示纯默认表。
 private func ensureMigrated() {
-guard defaults.object(forKey: Self.countsKey) == nil else { return}
+guard defaults.object(forKey: Self.countsKey) == nil else { return }
 var seen = Set<String>()
-let legacy = (defaults.stringArray(forKey: Self.key)?? [])
+let legacy = (defaults.stringArray(forKey: Self.key) ?? [])
 .filter { seen.insert($0).inserted}
 var counts: [String: Int] = [:]
 for (index, char) in legacy.enumerated() {
