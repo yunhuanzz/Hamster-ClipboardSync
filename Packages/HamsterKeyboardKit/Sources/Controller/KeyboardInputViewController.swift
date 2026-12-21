@@ -100,6 +100,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     VoiceDictationController.shared.detach()
     // 键盘收起: 清空确认气泡一并收掉, 不留到下次弹出。
     dismissClearAllConfirmation(animated: false)
+    // 键盘收起: 导航栈清空, 下次弹出停在次级键盘时
+    // 返回键回配置主键盘, 不回上次会话的来源。
+    keyboardContext.resetKeyboardNavigationStack()
   }
 
   /// 语音转写上屏 (VoiceDictationController 调用)。
@@ -1157,7 +1160,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func returnLastKeyboard() {
-    keyboardContext.setKeyboardType(keyboardContext.returnKeyboardType())
+    // 返回键短按: 回导航栈上一键盘 (从哪来回哪去)。
+    keyboardContext.navigateBack()
   }
 
   // MARK: - Syncing
@@ -1763,10 +1767,10 @@ private extension KeyboardInputViewController {
       }
     }
 
-    // 检测是否需要返回主键盘
+    // 检测是否需要返回主键盘 (沿导航栈回最近的主键盘)
     let returnToPrimaryKeyboard = keyboardContext.returnToPrimaryKeyboardOfSymbols(key: insertText)
     if returnToPrimaryKeyboard {
-      keyboardContext.setKeyboardType(keyboardContext.returnKeyboardType())
+      keyboardContext.returnToPrimaryKeyboard()
     }
 
     // 直输补全同步触发 (build #44 回归): 数字键 (insertSymbol) 与

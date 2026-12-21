@@ -6,7 +6,7 @@
 //  圆角 26 与键盘顶角同语言; 格子圆角 = 外圆角 - 间距的同心
 //  规则, beui.dev radius 原则) + 每页 4 列 × 2 行共 8 格
 //  (build-118 反馈: 格子加大, 超出横滑分页 + 页点指示):
-//  图标在柔色圆里 + 标题 + 状态副标题 (开关开/关、档位名)。
+//  图标在圆里 + 标题 + 圆右上角状态徽标 (档位名/开关); 已启用浅绿 tint 圆 + 绿图标, 关/动作灰圆墨图标。
 //  动作格点按执行并关菜单; 开关/档位格点按原地生效不关菜单
 //  (状态即时刷新 + haptic tick, kobra「每次点按有回执」)。
 //  入场: 玻璃卡淡入上浮 + 格子 stagger (transitions.dev:
@@ -19,8 +19,10 @@ import HamsterKit
 import HamsterUIKit
 import UIKit
 
-/// 工具菜单格子。subtitle 为状态行 (nil 时不占位但保持等高);
-/// isOn 非 nil 时圆底走墨色实心 (开) / 柔色 (关)。
+/// 工具菜单格子。subtitle 为状态徽标文字 (圆右上角小药丸,
+/// 如档位「适中/轻」或开关「开/关」, nil 时无徽标);
+/// isOn 为 true 时圆底走浅绿 tint + 绿图标 (已启用),
+/// 关/动作格走灰圆 + 墨图标, 不再黑圆反白。
 struct QiziToolTile {
   let id: String
   let title: String
@@ -390,7 +392,7 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
     }
   }
 
-  /// 返回格子网格 (档位已即时生效, 格子副标题由调用方刷新)。
+  /// 返回格子网格 (档位已即时生效, 格子徽标由调用方刷新)。
   func hideAdjustment() {
     adjustment = nil
     titleLabel.text = "工具"
@@ -436,8 +438,8 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
   }
 }
 
-/// 具名档位条: 一条胶囊轨道等分档位, 选中档墨色实心 pill
-/// + 画布色字, 其余次墨字; 点选与横拖都按 x 落到最近档,
+/// 具名档位条: 一条胶囊轨道等分档位, 选中档浅绿 tint pill
+/// + 绿字 (与格子已启用态同一语言), 其余次墨字; 点选与横拖都按 x 落到最近档,
 /// 跨档即回调 (拖动中实时生效, 不等松手)。档位名直接写在
 /// 轨道里, 不用记数字 (与偏好设置页同名同序)。
 private class QiziStopSlider: UIControl {
@@ -452,7 +454,7 @@ private class QiziStopSlider: UIControl {
     super.init(frame: frame)
     backgroundColor = QiziIcons.capsuleBackground
     layer.cornerCurve = .continuous
-    pillView.backgroundColor = QiziIcons.ink
+    pillView.backgroundColor = QiziIcons.selectedTintBackground
     pillView.layer.cornerCurve = .continuous
     pillView.isUserInteractionEnabled = false
     addSubview(pillView)
@@ -495,7 +497,7 @@ private class QiziStopSlider: UIControl {
         x: CGFloat(index) * segmentWidth, y: 0,
         width: segmentWidth, height: bounds.height)
       label.textColor = index == selectedIndex
-        ? QiziIcons.canvas : QiziIcons.ink2
+        ? QiziIcons.selectedTintIcon : QiziIcons.ink2
     }
   }
 
@@ -548,11 +550,14 @@ private class QiziStopSlider: UIControl {
   }
 }
 
-/// 菜单格子: 柔色圆图标 + 标题 + 状态副标题 (4 列大格:
-/// 圆直径上限 48、图标 tileIconSize; 键盘高度调低时圆按行高
-/// 收缩, 标题/副标题不被挤出格子)。
-/// 开关开: 圆底墨色实心 + 画布色图标 (与 emoji 选中圆同一语言);
-/// 关/动作: 胶囊柔色圆 + 墨色图标。按压 spring 缩放 (beui)。
+/// 菜单格子: 圆图标 + 标题 + 圆右上角状态徽标药丸
+/// (4 列大格: 圆直径上限 48、图标 tileIconSize; 键盘高度
+/// 调低时圆按行高收缩, 标题不被挤出格子)。
+/// 已启用: 浅绿 tint 圆 + 绿图标 (参考竞品工具菜单,
+/// 色相压冷合冷灰主题); 关/动作: 灰圆 + 墨图标。
+/// 徽标: 白底绿字小药丸写档位/开关状态 (「关」用次墨字,
+/// 免得绿字误读成已启用), 状态不只靠圆底颜色。
+/// 按压 spring 缩放 (beui)。
 private class MenuTileButton: UIControl {
   var tileID: String = ""
 
@@ -561,7 +566,9 @@ private class MenuTileButton: UIControl {
   private var circleSizeConstraint: NSLayoutConstraint?
   private var iconSizeConstraint: NSLayoutConstraint?
   private let titleLabel = UILabel()
-  private let subtitleLabel = UILabel()
+  /// 状态徽标药丸 (圆右上角): 底色 + 档位/开关文字。
+  private let badgeView = UIView()
+  private let badgeLabel = UILabel()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -584,12 +591,20 @@ private class MenuTileButton: UIControl {
     titleLabel.translatesAutoresizingMaskIntoConstraints = false
     addSubview(titleLabel)
 
-    subtitleLabel.font = .systemFont(ofSize: 11.5)
-    subtitleLabel.textColor = QiziIcons.ink3
-    subtitleLabel.textAlignment = .center
-    subtitleLabel.isUserInteractionEnabled = false
-    subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(subtitleLabel)
+    badgeView.backgroundColor = QiziIcons.selectedTintBadgeBackground
+    badgeView.layer.cornerRadius = 9
+    badgeView.layer.cornerCurve = .continuous
+    badgeView.isUserInteractionEnabled = false
+    badgeView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(badgeView)
+    badgeLabel.font = .systemFont(ofSize: 11, weight: .medium)
+    badgeLabel.textColor = QiziIcons.selectedTintIcon
+    badgeLabel.textAlignment = .center
+    badgeLabel.isUserInteractionEnabled = false
+    badgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+    badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+    badgeView.addSubview(badgeLabel)
 
     let circleSize = circleView.widthAnchor.constraint(
       equalToConstant: Self.maxCircleDiameter)
@@ -608,34 +623,42 @@ private class MenuTileButton: UIControl {
       iconSize,
       iconImageView.heightAnchor.constraint(equalTo: iconImageView.widthAnchor),
 
-      titleLabel.topAnchor.constraint(equalTo: circleView.bottomAnchor, constant: 4),
+      titleLabel.topAnchor.constraint(equalTo: circleView.bottomAnchor, constant: 5),
       titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
       titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
+      titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
 
-      subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor),
-      subtitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
-      subtitleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
-      subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
+      // 徽标压在圆右上角外侧 (参考图同位): 药丸宽随文字
+      // (两侧各 6pt 内边距), 高 18pt; 不裁切, 格子间 8pt
+      // 间距足够容纳探出的 4pt。
+      badgeView.topAnchor.constraint(equalTo: circleView.topAnchor, constant: -4),
+      badgeView.trailingAnchor.constraint(equalTo: circleView.trailingAnchor, constant: 4),
+      badgeView.heightAnchor.constraint(equalToConstant: 18),
+      badgeLabel.topAnchor.constraint(equalTo: badgeView.topAnchor),
+      badgeLabel.bottomAnchor.constraint(equalTo: badgeView.bottomAnchor),
+      badgeLabel.leadingAnchor.constraint(equalTo: badgeView.leadingAnchor, constant: 6),
+      badgeLabel.trailingAnchor.constraint(equalTo: badgeView.trailingAnchor, constant: -6),
     ])
     circleView.layer.cornerRadius = Self.maxCircleDiameter / 2
-    // 内容组纵向居中: 圆心上移标题块一半 (约 15pt); 行高
-    // 不足时 top>=/bottom<= 两条硬约束优先, 居中让位。
+    // 内容组纵向居中: 圆心上移标题块一半 (约 10pt, 状态
+    // 已移进徽标不再占副标题行); 行高不足时 top>=/bottom<=
+    // 两条硬约束优先, 居中让位。
     let centering = circleView.centerYAnchor.constraint(
-      equalTo: centerYAnchor, constant: -15)
+      equalTo: centerYAnchor, constant: -10)
     centering.priority = UILayoutPriority(900)
     centering.isActive = true
   }
 
   /// 圆直径上限 (4 列大格); 行高不足时按行高收缩:
-  /// 预留标题+副标题+间距约 38pt, 下限 32 不至于太小。
-  /// 标准高度 (行高 56×4) 下行约 82pt, 圆约 44pt。
+  /// 预留标题+间距约 30pt, 下限 32 不至于太小。
+  /// 标准高度 (行高 56×4) 下行约 82pt, 圆到上限 48pt。
   private static let maxCircleDiameter: CGFloat = 48
 
   override func layoutSubviews() {
     super.layoutSubviews()
     guard bounds.height > 0 else { return }
     let diameter = min(
-      Self.maxCircleDiameter, max(32, bounds.height - 38))
+      Self.maxCircleDiameter, max(32, bounds.height - 30))
     guard let circleSizeConstraint,
           abs(circleSizeConstraint.constant - diameter) > 0.5 else { return }
     circleSizeConstraint.constant = diameter
@@ -651,17 +674,19 @@ private class MenuTileButton: UIControl {
 
   func configure(with tile: QiziToolTile, animated: Bool) {
     titleLabel.text = tile.title
-    subtitleLabel.text = tile.subtitle ?? " "
+    badgeLabel.text = tile.subtitle
+    badgeView.isHidden = tile.subtitle == nil
+    // 「关」徽标用次墨字: 绿字只表示已启用/当前档位。
+    badgeLabel.textColor = tile.subtitle == "关"
+      ? QiziIcons.ink3 : QiziIcons.selectedTintIcon
     iconImageView.image = QiziIcons.image(tile.icon, size: QiziIcons.tileIconSize)
     let apply = {
       if tile.isOn == true {
-        self.circleView.backgroundColor = QiziIcons.ink
-        self.iconImageView.tintColor = QiziIcons.canvas
-        self.subtitleLabel.textColor = QiziIcons.ink
+        self.circleView.backgroundColor = QiziIcons.selectedTintBackground
+        self.iconImageView.tintColor = QiziIcons.selectedTintIcon
       } else {
         self.circleView.backgroundColor = QiziIcons.capsuleBackground
         self.iconImageView.tintColor = QiziIcons.ink
-        self.subtitleLabel.textColor = QiziIcons.ink3
       }
     }
     if animated && !QiziMotion.reduceMotion {

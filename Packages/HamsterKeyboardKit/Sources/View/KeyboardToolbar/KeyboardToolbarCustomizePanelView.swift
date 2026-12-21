@@ -3,7 +3,7 @@
 //
 //  键盘内"定制工具栏"面板 (第 13 轮: 就地编辑):
 //  面板不再自己画一排放大的工具栏复制品, 而是贴在真实工具栏下方
-//  (顶贴工具栏底边); 打开面板时真实工具栏进入编辑态 (晃动 + ⊖,
+//  (顶贴工具栏底边); 打开面板时真实工具栏进入编辑态 (晃动,
 //  见 KeyboardToolbarView.enterToolbarCustomizeMode), 被编辑的那行
 //  就是键盘界面上的那行、图标就是真实大小 (~24pt 按钮, 不是 56pt 圆)。
 //  工具栏上的长按拖动换位/换侧、贴边吸附、提起动画都在工具栏本体上
@@ -14,7 +14,7 @@
 //  可滑 130pt, 第 4 列露半边、提示可以左滑; 显示全部 9 个工具,
 //  已在栏上的带绿底 (绿 = 在栏上, 与菜单绿格的"亲手加上去"不是同一回事)。
 //  池子点按加入 (进左侧末尾, 可再拖); 点按已在栏上的绿贴纸是开关
-//  (第 14 轮): 点一下从工具栏拿掉 (与 ⊖ 同一语义, 同时清掉
+//  (第 14 轮): 点一下从工具栏拿掉 (同时清掉
 //  "亲手加上去"标记), 再点一下重新加入 (与点按加入同一入口 onAddTool)。
 //  之前点绿的只给一个轻微缩放反馈, 没有实现开关。
 //  池子贴纸也可以长按拿起、拖到真实工具栏上放下 (落点由调用方在栏上
@@ -54,13 +54,13 @@ import UIKit
 /// 定制工具栏面板: 绿色 ✓ 圆钮 + "定制工具栏"标题 + 恢复默认
 /// (顶行) + 白色圆角容器里的两行工具池 (连续横向滑动, 显示全部工具,
 /// 已在栏上的带绿底, 点按加入) 。被编辑的工具栏是面板上方真实的
-/// 键盘工具栏 (晃动 + ⊖), 不在面板里。
+/// 键盘工具栏 (晃动), 不在面板里。
 class KeyboardToolbarCustomizePanelView: NibLessView {
   /// 某一池中工具被点按加入时的回调 (toolID), 由调用方加进顺序并重建工具栏。
   /// 灰贴纸点按走这里 (与拖入同一入口, 标记为亲手加上去)。
   var onAddTool: ((String) -> Void)?
   /// 已在栏上的绿贴纸被点按时的回调 (toolID): 开关的"关"——
-  /// 由调用方从工具栏拿掉 (与 ⊖ 同一语义: 顺序里删掉 + 隐藏 +
+  /// 由调用方从工具栏拿掉 (顺序里删掉 + 隐藏 +
   /// 清掉"亲手加上去"标记), 池子绿底跟着去掉。灰贴纸不走这里。
   var onRemoveTool: ((String) -> Void)?
   /// 点"恢复默认"时的回调 (由调用方恢复默认顺序并全部显示, 再刷新列表)。
@@ -143,12 +143,14 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   /// 工具池圆图标底色: 白容器里要有对比——浅色用浅灰, 深色用更亮的半透明白。
   static let poolCircleBackgroundColor = QiziIcons.capsuleBackground
 
-  /// 已在栏上的贴纸绿底 (与菜单格子 activeTileBackgroundColor 同一套绿,
-  /// 浅色 12% / 深色 20% 透明度)。
-  static let onToolbarTileBackgroundColor = QiziIcons.ink
+  /// 已在栏上 (已固定) 的贴纸 tint 圆底: 浅绿 tint + 绿图标
+  /// (与工具菜单已启用格同一套, 见 QiziTheme.selectedTint*),
+  /// 不再墨色实心圆 + 反白图标; 未上栏是灰圆 + 墨图标。
+  /// 点按贴纸即开关固定状态, 不需要删除徽标。
+  static let onToolbarTileBackgroundColor = QiziIcons.selectedTintBackground
 
-  /// 已在栏上的贴纸图标绿 (与菜单格子 activeIconColor 同一套绿)。
-  static let onToolbarIconColor = QiziIcons.canvas
+  /// 已在栏上的贴纸图标色 (tint 圆上的绿)。
+  static let onToolbarIconColor = QiziIcons.selectedTintIcon
 
   /// ✓ 关闭圆钮: 墨色实心圆 + 反色 ✓ (build-105 统一墨色板,
   /// 与发送键同色; 绿只留给池子「已在栏上」状态语义)。
@@ -549,7 +551,7 @@ private class PoolToolView: UIView {
     let imageView = UIImageView()
     imageView.translatesAutoresizingMaskIntoConstraints = false
     imageView.contentMode = .scaleAspectFit
-    imageView.tintColor = .label
+    imageView.tintColor = QiziIcons.ink
     return imageView
   }()
 
@@ -587,27 +589,12 @@ private class PoolToolView: UIView {
     addSubview(titleLabel)
     iconImageView.isUserInteractionEnabled = false
     titleLabel.isUserInteractionEnabled = false
-    // 已在栏上的绿底 + 绿图标 (只表示在栏上, 与"亲手加上去"无关)。
+    // 已在栏上 (已固定): 浅绿 tint 圆 + 绿图标; 未上栏:
+    // 灰圆 + 墨图标。点按即开关, 不挂勾/删除徽标
+    // (状态靠 tint 与图标色区分, 与工具菜单同语言)。
     if isOnToolbar {
       circleView.backgroundColor = KeyboardToolbarCustomizePanelView.onToolbarTileBackgroundColor
       iconImageView.tintColor = KeyboardToolbarCustomizePanelView.onToolbarIconColor
-      // 选中勾徽标: 圆右上角内侧, 不出格不被裁。
-      let badge = UIImageView(image: QiziIcons.image(QiziIcons.check, size: 10))
-      badge.translatesAutoresizingMaskIntoConstraints = false
-      badge.tintColor = QiziIcons.canvas
-      badge.backgroundColor = QiziIcons.ink
-      badge.layer.cornerRadius = 8
-      badge.layer.borderWidth = 1.5
-      badge.layer.borderColor = QiziIcons.canvas.cgColor
-      badge.contentMode = .center
-      badge.isUserInteractionEnabled = false
-      addSubview(badge)
-      NSLayoutConstraint.activate([
-        badge.widthAnchor.constraint(equalToConstant: 16),
-        badge.heightAnchor.constraint(equalToConstant: 16),
-        badge.topAnchor.constraint(equalTo: circleView.topAnchor, constant: -2),
-        badge.trailingAnchor.constraint(equalTo: circleView.trailingAnchor, constant: 2),
-      ])
     }
     // 格子高与 poolCellHeight 一致 (72pt: 圆 36 + 间距 3 + 两行名称 11pt);
     // 是期望值, 不是硬性: 面板矮时 (小屏/横屏) 可压缩,
@@ -650,7 +637,7 @@ private class PoolToolView: UIView {
   @objc private func tapped() {
     if isOnToolbar {
       // 已在栏上: 点按是开关的"关"——从工具栏拿掉 (调用方走
-      // onRemoveTool, 与 ⊖ 同一语义 + 清掉"亲手加上去"标记);
+      // onRemoveTool, 清掉"亲手加上去"标记);
       // 拿掉后池子重建, 这格变回灰色 (反馈就是颜色本身)。
       onToggleOff?()
       return

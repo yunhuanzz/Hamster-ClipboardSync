@@ -183,11 +183,19 @@ open class iPhoneKeyboardLayoutProvider: SystemKeyboardLayoutProvider {
     var result = KeyboardActions()
     if let action = keyboardSwitchActionForBottomRow(for: context) { result.append(action) }
 
-    // 网址栏 (returnKeyType == .go) 的 "." 键放 123 键后面、空格前面 (第 13 轮):
-    // 第 12 轮把它放最左端是为了让中/英对齐九宫格第 4 位; 用户反馈 . 与 123
-    // 位置反了, 换位后中/英仍在第 4 位, 对齐关系不变。邮箱键盘已有自己的 "@" "."，不另加。
-    if context.textDocumentProxy.returnKeyType == .go,
+    // 英文 26 键底行左侧加表情键 + '.' 键 (与中文 26 键同位):
+    // [123][表情][.][中][空格][发送], '.' 紧贴表情键右侧。
+    // 网址栏 (returnKeyType == .go) 原来单独加的 '.' 由这把
+    // 常驻 '.' 覆盖, 不再重复; 邮箱键盘右下已有 "@" ".",
+    // 不另加这一对 (免得两个 '.' + 空格被挤没)。
+    // 栖字设置关掉表情键时只留 '.'。宽度: 表情/中/123 各
+    // 12.3%、'.' 走 .input、发送 19%, 空格约 34%
+    // (地球键出现时约 22%, 仍可用)。
+    if context.keyboardType.isAlphabetic,
        context.textDocumentProxy.keyboardType != .emailAddress {
+      if context.displayEmojiButton {
+        result.append(.keyboardType(.emojis))
+      }
       result.append(.symbol(.init(char: ".")))
     }
 

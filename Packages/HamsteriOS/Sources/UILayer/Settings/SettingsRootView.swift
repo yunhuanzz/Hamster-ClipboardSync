@@ -363,7 +363,7 @@ public class SettingsRootView: NibLessView {
         label.textColor = SettingsAppearance.ink2
       }
     case .icon(let name):
-      // 退格是墨色线图标, 表情键是 B 版实心圆脸 (与键盘一致),
+      // 退格与表情键都是线图标 (表情键线版圆脸, 与键盘一致),
       // 都不是文字/彩色 emoji。
       container.backgroundColor = SettingsAppearance.cardBackgroundColor
       let imageView = UIImageView(image: name == "emojiKey"
@@ -371,8 +371,7 @@ public class SettingsRootView: NibLessView {
         : UIImage(
           systemName: name,
           withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)))
-      imageView.tintColor = name == "emojiKey"
-        ? SettingsAppearance.ink : SettingsAppearance.ink2
+      imageView.tintColor = SettingsAppearance.ink2
       imageView.contentMode = .scaleAspectFit
       imageView.translatesAutoresizingMaskIntoConstraints = false
       container.addSubview(imageView)
