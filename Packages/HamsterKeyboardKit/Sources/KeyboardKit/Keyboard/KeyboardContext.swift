@@ -551,9 +551,11 @@ public class KeyboardContext: ObservableObject {
     hamsterConfiguration?.keyboard?.lockShiftState ?? true
   }
 
-  /// 内置成对符号全表 (第 17 轮反馈): 用户配置 (hamster.yaml) 优先,
-  /// 代码表兜底——老用户配置不自动更新, 只改 YAML 不够
-  /// (见 swipeUpDistanceThreshold 的教训)。
+  /// 成对符号全表 (烘进代码, 符号设置页已删): 成对上屏与
+  /// 光标居中共用这一张表——输入开符号自动带上闭符号,
+  /// 光标回到中间。旧配置 (hamster.yaml) 里的
+  /// pairsOfSymbols / symbolsOfCursorBack 自定义值不再读取,
+  /// 解码时未知键自动忽略, 无需迁移。
   /// ASCII 单引号 '' 不在表里: 英文里它是缩写撇 (don't), 配对会打坏单词;
   /// 中文单引号 ‘’ 是独立开闭符, 可以配对。
   static let builtinPairSymbols: [String] = [
@@ -561,23 +563,19 @@ public class KeyboardContext: ObservableObject {
     "《》", "〈〉", "〔〕", "［］", "\"\"", "“”", "‘’",
   ]
 
+  /// 返回主键盘: 在符号键盘输入这些符号后自动返回主键盘。
+  /// 同样烘进代码, 旧配置 symbolsOfReturnToMainKeyboard 不再读取。
+  static let builtinReturnToMainSymbols: [String] = ["，", "。", "！"]
+
   /// 光标回退: 成对符号上屏后光标回到中间。
-  /// 配置表优先, 内置表兜底 (与 getPairSymbols 同理)。
   func cursorBackOfSymbols(key: String) -> Bool {
-    if hamsterConfiguration?.keyboard?.symbolsOfCursorBack?.contains(key) ?? false {
-      return true
-    }
-    return Self.builtinPairSymbols.contains(key)
+    Self.builtinPairSymbols.contains(key)
   }
 
   /// 成对上屏符号: 输入是某对符号的开符号时返回整对, 否则原样返回。
-  /// 配置表优先, 内置表兜底。空键直接原样返回 (空串是所有串的前缀,
-  /// 不守住会误配成第一对)。
+  /// 空键直接原样返回 (空串是所有串的前缀, 不守住会误配成第一对)。
   func getPairSymbols(_ key: String) -> String {
     guard !key.isEmpty else { return key }
-    if let pairValue = hamsterConfiguration?.keyboard?.pairsOfSymbols?.first(where: { $0.hasPrefix(key) }) {
-      return pairValue
-    }
     if let pairValue = Self.builtinPairSymbols.first(where: { $0.hasPrefix(key) }) {
       return pairValue
     }
@@ -587,13 +585,12 @@ public class KeyboardContext: ObservableObject {
   /// 该键是不是某个成对符号的闭符号 (按到闭符号时越过用)。
   func isPairedSymbolCloser(_ key: String) -> Bool {
     guard key.count == 1 else { return false }
-    let pairs = (hamsterConfiguration?.keyboard?.pairsOfSymbols ?? []) + Self.builtinPairSymbols
-    return pairs.contains(where: { $0.hasSuffix(key) && $0.count == 2 })
+    return Self.builtinPairSymbols.contains(where: { $0.hasSuffix(key) && $0.count == 2 })
   }
 
   /// 返回主键盘
   func returnToPrimaryKeyboardOfSymbols(key: String) -> Bool {
-    hamsterConfiguration?.keyboard?.symbolsOfReturnToMainKeyboard?.contains(key) ?? false
+    Self.builtinReturnToMainSymbols.contains(key)
   }
 
   /// 划动阈值

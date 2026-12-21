@@ -95,25 +95,6 @@ keyboard:
   lockShiftState: true
   enableEmbeddedInputMode: false
   widthOfOneHandedKeyboard: 80
-  symbolsOfCursorBack:
-    - "[]"
-    - "()"
-    - "{}"
-    - "（）"
-    - "【】"
-    - "「」"
-    - "『』"
-    - "《》"
-    - "〈〉"
-    - "〔〕"
-    - "［］"
-    - '""'
-    - "“”"
-    - "‘’"
-  symbolsOfReturnToMainKeyboard:
-    - "，"
-    - "。"
-    - "！"
   symbolsOfChineseNineGridKeyboard:
     - "，"
     - "。"
@@ -123,21 +104,6 @@ keyboard:
     - "~"
     - "'"
     - "、"
-  pairsOfSymbols:
-    - "[]"
-    - "()"
-    - "{}"
-    - "（）"
-    - "【】"
-    - "「」"
-    - "『』"
-    - "《》"
-    - "〈〉"
-    - "〔〕"
-    - "［］"
-    - '""'
-    - "“”"
-    - "‘’"
   enableSymbolKeyboard: true
   lockForSymbolKeyboard: false
 

@@ -202,8 +202,8 @@ public extension KeyboardInputViewController {
     case XK_BackSpace:
       let beforeInput = self.textDocumentProxy.documentContextBeforeInput ?? ""
       let afterInput = self.textDocumentProxy.documentContextAfterInput ?? ""
-      // 光标可以居中的符号，成对删除
-      let symbols = self.keyboardContext.hamsterConfiguration?.keyboard?.symbolsOfCursorBack ?? []
+      // 光标可以居中的符号，成对删除 (内置成对表, 符号设置已删)
+      let symbols = KeyboardContext.builtinPairSymbols
       if symbols.contains(String(beforeInput.suffix(1) + afterInput.prefix(1))) {
         self.textDocumentProxy.adjustTextPosition(byCharacterOffset: 1)
         self.textDocumentProxy.deleteBackward(times: 2)

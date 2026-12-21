@@ -13,7 +13,6 @@ import ProgressHUD
 import UIKit
 
 public enum KeyboardSettingsSubView {
-  case symbols
   /// 长按空格键 (灵敏度 + 长按触发时长)。
   case spaceLongPress
   /// 模糊拼音 (8 组开关)。
@@ -498,36 +497,6 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     }
   }
 
-  public var pairsOfSymbols: [String] {
-    get {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.pairsOfSymbols ?? []
-    }
-    set {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.pairsOfSymbols = newValue
-      HamsterAppDependencyContainer.shared.applicationConfiguration.keyboard?.pairsOfSymbols = newValue
-    }
-  }
-
-  public var symbolsOfCursorBack: [String] {
-    get {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.symbolsOfCursorBack ?? []
-    }
-    set {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.symbolsOfCursorBack = newValue
-      HamsterAppDependencyContainer.shared.applicationConfiguration.keyboard?.symbolsOfCursorBack = newValue
-    }
-  }
-
-  public var symbolsOfReturnToMainKeyboard: [String] {
-    get {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.symbolsOfReturnToMainKeyboard ?? []
-    }
-    set {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.symbolsOfReturnToMainKeyboard = newValue
-      HamsterAppDependencyContainer.shared.applicationConfiguration.keyboard?.symbolsOfReturnToMainKeyboard = newValue
-    }
-  }
-
   public var symbolsOfChineseNineGridKeyboard: [String] {
     get {
       HamsterAppDependencyContainer.shared.configuration.keyboard?.symbolsOfChineseNineGridKeyboard ?? []
@@ -696,9 +665,6 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
   @Published
   public var symbolsOfChineseNineGridIsEditing: Bool = false
 
-  @Published
-  public var symbolTableIsEditing: Bool = false
-
   /// 键盘类型
   /// 注意：没有为属性 useKeyboardType 加 @Published 是因为不想进入键盘布局页面解决跳转
   public var useKeyboardTypeSubject = PassthroughSubject<KeyboardType, Never>()
@@ -716,12 +682,6 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
   private let subViewSubject = PassthroughSubject<KeyboardSettingsSubView, Never>()
   public var subViewPublished: AnyPublisher<KeyboardSettingsSubView, Never> {
     subViewSubject.eraseToAnyPublisher()
-  }
-
-  /// 符号设置页面切换
-  private let symbolSettingsSubviewSwitchSubject = CurrentValueSubject<Int, Never>(0)
-  public var symbolSettingsSubviewPublished: AnyPublisher<Int, Never> {
-    symbolSettingsSubviewSwitchSubject.eraseToAnyPublisher()
   }
 
   /// 键盘布局 segment 切换
@@ -1100,15 +1060,6 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             navigationAction: { [unowned self] in
               self.subViewSubject.send(.symbolConfig)
             }),
-          .init(
-            icon: UIImage(systemName: "textformat.abc"),
-            text: "符号设置",
-            secondaryText: "符号键盘的符号列表与配对符号",
-            accessoryType: .disclosureIndicator,
-            type: .navigation,
-            navigationAction: { [unowned self] in
-              self.subViewSubject.send(.symbols)
-            }),
           // 原「分类符号键盘」子页只有一个开关 + 恢复常用符号,
           // 与数字九宫格/26 键按键页同属无意义子页 (build-114
           // 反馈): 开关内联到这一行, 子页删除, 配置键不变。
@@ -1402,16 +1353,8 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
 // MARK: - target-action
 
 extension KeyboardSettingsViewModel {
-  @objc func changeTableEditModel() {
-    symbolTableIsEditing.toggle()
-  }
-
   @objc func changeSymbolsOfChineseNineGridEditorState() {
     symbolsOfChineseNineGridIsEditing.toggle()
-  }
-
-  @objc func symbolsSegmentedControlChange(_ sender: QiziSegmentedControl) {
-    symbolSettingsSubviewSwitchSubject.send(sender.selectedIndex)
   }
 
   @objc func chineseLayoutSegmentChangeAction(_ sender: QiziSegmentedControl) {

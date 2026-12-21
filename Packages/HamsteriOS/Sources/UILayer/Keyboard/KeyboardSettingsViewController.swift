@@ -13,13 +13,8 @@ import HamsterKeyboardKit
 import HamsterUIKit
 import UIKit
 
-protocol KeyboardSettingsSubViewControllerFactory {
-  func makeSymbolSettingsViewController() -> SymbolSettingsViewController
-}
-
 public class KeyboardSettingsViewController: NibLessViewController {
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
-  private let symbolSettingsViewController: SymbolSettingsViewController
 
   // 本页自有子页 (只依赖同一个 ViewModel, 不走容器工厂)。
   private lazy var spaceLongPressSettingsViewController =
@@ -46,9 +41,8 @@ public class KeyboardSettingsViewController: NibLessViewController {
 
   private var subscriptions = Set<AnyCancellable>()
 
-  init(keyboardSettingsViewModel: KeyboardSettingsViewModel, keyboardSettingsSubViewControllerFactory: KeyboardSettingsSubViewControllerFactory) {
+  init(keyboardSettingsViewModel: KeyboardSettingsViewModel) {
     self.keyboardSettingsViewModel = keyboardSettingsViewModel
-    self.symbolSettingsViewController = keyboardSettingsSubViewControllerFactory.makeSymbolSettingsViewController()
 
     super.init()
 
@@ -62,8 +56,6 @@ public class KeyboardSettingsViewController: NibLessViewController {
 
   func presentSubView(keyboardSettingsSubView: KeyboardSettingsSubView) {
     switch keyboardSettingsSubView {
-    case .symbols:
-      navigationController?.pushViewController(symbolSettingsViewController, animated: true)
     case .spaceLongPress:
       navigationController?.pushViewController(spaceLongPressSettingsViewController, animated: true)
     case .fuzzyPinyin:

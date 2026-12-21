@@ -95,17 +95,8 @@ public struct KeyboardConfiguration: Codable, Hashable {
   /// 单手键盘宽度
   public var widthOfOneHandedKeyboard: Int?
 
-  /// 符号上屏后光标回退
-  public var symbolsOfCursorBack: [String]?
-
-  /// 符号上屏后，键盘返回主键盘
-  public var symbolsOfReturnToMainKeyboard: [String]?
-
   /// 中文九宫格符号列
   public var symbolsOfChineseNineGridKeyboard: [String]?
-
-  /// 成对上屏的符号
-  public var pairsOfSymbols: [String]?
 
   /// 启用符号键盘
   public var enableSymbolKeyboard: Bool?
@@ -184,7 +175,7 @@ public struct KeyboardConfiguration: Codable, Hashable {
   /// 旧 colorSchemas 配色方案开启时优先于本主题。
   public var qiziColorTheme: String?
 
-  public init(useKeyboardType: String? = nil, disableSwipeLabel: Bool? = nil, upSwipeOnLeft: Bool? = nil, swipeLabelUpAndDownLayout: Bool? = nil, swipeLabelUpAndDownIrregularLayout: Bool? = nil, displayButtonBubbles: Bool? = nil, enableKeySounds: Bool? = nil, enableHapticFeedback: Bool? = nil, hapticFeedbackIntensity: Int? = nil, displaySemicolonButton: Bool? = nil, displayClassifySymbolButton: Bool? = nil, displaySpaceLeftButton: Bool? = nil, spaceLeftButtonProcessByRIME: Bool? = nil, keyValueOfSpaceLeftButton: String? = nil, displaySpaceRightButton: Bool? = nil, spaceRightButtonProcessByRIME: Bool? = nil, keyValueOfSpaceRightButton: String? = nil, displayChineseEnglishSwitchButton: Bool? = nil, chineseEnglishSwitchButtonIsOnLeftOfSpaceButton: Bool? = nil, enableNineGridOfNumericKeyboard: Bool? = nil, numberKeyProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, leftSymbolProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, rightSymbolProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, symbolsOfGridOfNumericKeyboard: [String]? = nil, lockShiftState: Bool? = nil, enableEmbeddedInputMode: Bool? = nil, widthOfOneHandedKeyboard: Int? = nil, symbolsOfCursorBack: [String]? = nil, symbolsOfReturnToMainKeyboard: [String]? = nil, symbolsOfChineseNineGridKeyboard: [String]? = nil, pairsOfSymbols: [String]? = nil, enableSymbolKeyboard: Bool? = nil, lockForSymbolKeyboard: Bool? = nil, enableColorSchema: Bool? = nil, useColorSchemaForLight: String? = nil, useColorSchemaForDark: String? = nil, colorSchemas: [KeyboardColorSchema]? = nil, enableLoadingTextForSpaceButton: Bool? = nil, loadingTextForSpaceButton: String? = nil, labelTextForSpaceButton: String? = nil, showCurrentInputSchemaNameForSpaceButton: Bool? = nil, showCurrentInputSchemaNameOnLoadingTextForSpaceButton: Bool? = nil, showUppercasedCharacterOnChineseKeyboard: Bool? = nil, enableButtonUnderBorder: Bool? = nil, displayEmojiButton: Bool? = nil, enableSwipeUpQuickInput: Bool? = nil, punctuationStyle: String? = nil, autoSpaceBetweenChineseAndEnglish: Bool? = nil, autoSpaceBetweenChineseAndNumber: Bool? = nil, keyboardHeightScale: Double? = nil, candidateFontSize: Double? = nil, qiziColorTheme: String? = nil) {
+  public init(useKeyboardType: String? = nil, disableSwipeLabel: Bool? = nil, upSwipeOnLeft: Bool? = nil, swipeLabelUpAndDownLayout: Bool? = nil, swipeLabelUpAndDownIrregularLayout: Bool? = nil, displayButtonBubbles: Bool? = nil, enableKeySounds: Bool? = nil, enableHapticFeedback: Bool? = nil, hapticFeedbackIntensity: Int? = nil, displaySemicolonButton: Bool? = nil, displayClassifySymbolButton: Bool? = nil, displaySpaceLeftButton: Bool? = nil, spaceLeftButtonProcessByRIME: Bool? = nil, keyValueOfSpaceLeftButton: String? = nil, displaySpaceRightButton: Bool? = nil, spaceRightButtonProcessByRIME: Bool? = nil, keyValueOfSpaceRightButton: String? = nil, displayChineseEnglishSwitchButton: Bool? = nil, chineseEnglishSwitchButtonIsOnLeftOfSpaceButton: Bool? = nil, enableNineGridOfNumericKeyboard: Bool? = nil, numberKeyProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, leftSymbolProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, rightSymbolProcessByRimeOnNineGridOfNumericKeyboard: Bool? = nil, symbolsOfGridOfNumericKeyboard: [String]? = nil, lockShiftState: Bool? = nil, enableEmbeddedInputMode: Bool? = nil, widthOfOneHandedKeyboard: Int? = nil, symbolsOfChineseNineGridKeyboard: [String]? = nil, enableSymbolKeyboard: Bool? = nil, lockForSymbolKeyboard: Bool? = nil, enableColorSchema: Bool? = nil, useColorSchemaForLight: String? = nil, useColorSchemaForDark: String? = nil, colorSchemas: [KeyboardColorSchema]? = nil, enableLoadingTextForSpaceButton: Bool? = nil, loadingTextForSpaceButton: String? = nil, labelTextForSpaceButton: String? = nil, showCurrentInputSchemaNameForSpaceButton: Bool? = nil, showCurrentInputSchemaNameOnLoadingTextForSpaceButton: Bool? = nil, showUppercasedCharacterOnChineseKeyboard: Bool? = nil, enableButtonUnderBorder: Bool? = nil, displayEmojiButton: Bool? = nil, enableSwipeUpQuickInput: Bool? = nil, punctuationStyle: String? = nil, autoSpaceBetweenChineseAndEnglish: Bool? = nil, autoSpaceBetweenChineseAndNumber: Bool? = nil, keyboardHeightScale: Double? = nil, candidateFontSize: Double? = nil, qiziColorTheme: String? = nil) {
     self.useKeyboardType = useKeyboardType
     self.disableSwipeLabel = disableSwipeLabel
     self.upSwipeOnLeft = upSwipeOnLeft
@@ -212,10 +203,7 @@ public struct KeyboardConfiguration: Codable, Hashable {
     self.lockShiftState = lockShiftState
     self.enableEmbeddedInputMode = enableEmbeddedInputMode
     self.widthOfOneHandedKeyboard = widthOfOneHandedKeyboard
-    self.symbolsOfCursorBack = symbolsOfCursorBack
-    self.symbolsOfReturnToMainKeyboard = symbolsOfReturnToMainKeyboard
     self.symbolsOfChineseNineGridKeyboard = symbolsOfChineseNineGridKeyboard
-    self.pairsOfSymbols = pairsOfSymbols
     self.enableSymbolKeyboard = enableSymbolKeyboard
     self.lockForSymbolKeyboard = lockForSymbolKeyboard
     self.enableColorSchema = enableColorSchema
@@ -268,10 +256,7 @@ public struct KeyboardConfiguration: Codable, Hashable {
     self.lockShiftState = try container.decodeIfPresent(Bool.self, forKey: .lockShiftState)
     self.enableEmbeddedInputMode = try container.decodeIfPresent(Bool.self, forKey: .enableEmbeddedInputMode)
     self.widthOfOneHandedKeyboard = try container.decodeIfPresent(Int.self, forKey: .widthOfOneHandedKeyboard)
-    self.symbolsOfCursorBack = try container.decodeIfPresent([String].self, forKey: .symbolsOfCursorBack)
-    self.symbolsOfReturnToMainKeyboard = try container.decodeIfPresent([String].self, forKey: .symbolsOfReturnToMainKeyboard)
     self.symbolsOfChineseNineGridKeyboard = try container.decodeIfPresent([String].self, forKey: .symbolsOfChineseNineGridKeyboard)
-    self.pairsOfSymbols = try container.decodeIfPresent([String].self, forKey: .pairsOfSymbols)
     self.enableSymbolKeyboard = try container.decodeIfPresent(Bool.self, forKey: .enableSymbolKeyboard)
     self.lockForSymbolKeyboard = try container.decodeIfPresent(Bool.self, forKey: .lockForSymbolKeyboard)
     self.enableColorSchema = try container.decodeIfPresent(Bool.self, forKey: .enableColorSchema)
@@ -323,10 +308,7 @@ public struct KeyboardConfiguration: Codable, Hashable {
     case lockShiftState
     case enableEmbeddedInputMode
     case widthOfOneHandedKeyboard
-    case symbolsOfCursorBack
-    case symbolsOfReturnToMainKeyboard
     case symbolsOfChineseNineGridKeyboard
-    case pairsOfSymbols
     case enableSymbolKeyboard
     case lockForSymbolKeyboard
     case enableColorSchema
@@ -379,10 +361,7 @@ public struct KeyboardConfiguration: Codable, Hashable {
     try container.encodeIfPresent(self.lockShiftState, forKey: .lockShiftState)
     try container.encodeIfPresent(self.enableEmbeddedInputMode, forKey: .enableEmbeddedInputMode)
     try container.encodeIfPresent(self.widthOfOneHandedKeyboard, forKey: .widthOfOneHandedKeyboard)
-    try container.encodeIfPresent(self.symbolsOfCursorBack, forKey: .symbolsOfCursorBack)
-    try container.encodeIfPresent(self.symbolsOfReturnToMainKeyboard, forKey: .symbolsOfReturnToMainKeyboard)
     try container.encodeIfPresent(self.symbolsOfChineseNineGridKeyboard, forKey: .symbolsOfChineseNineGridKeyboard)
-    try container.encodeIfPresent(self.pairsOfSymbols, forKey: .pairsOfSymbols)
     try container.encodeIfPresent(self.enableSymbolKeyboard, forKey: .enableSymbolKeyboard)
     try container.encodeIfPresent(self.lockForSymbolKeyboard, forKey: .lockForSymbolKeyboard)
     try container.encodeIfPresent(self.enableColorSchema, forKey: .enableColorSchema)

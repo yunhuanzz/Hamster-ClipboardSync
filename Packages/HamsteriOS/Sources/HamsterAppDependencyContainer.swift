@@ -296,12 +296,6 @@ extension HamsterAppDependencyContainer: FinderViewModelFactory {
   }
 }
 
-extension HamsterAppDependencyContainer: KeyboardSettingsSubViewControllerFactory {
-  func makeSymbolSettingsViewController() -> SymbolSettingsViewController {
-    SymbolSettingsViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
-  }
-}
-
 extension HamsterAppDependencyContainer: FileBrowserViewModelFactory {
   func makeFileBrowserViewModel(rootURL: URL) -> FileBrowserViewModel {
     let fileBrowserViewModel = FileBrowserViewModel(rootURL: rootURL)
@@ -346,8 +340,7 @@ extension HamsterAppDependencyContainer: SubViewControllerFactory {
 
   func makeKeyboardSettingsViewController() -> KeyboardSettingsViewController {
     let keyboardSettingsViewController = KeyboardSettingsViewController(
-      keyboardSettingsViewModel: keyboardSettingsViewModel,
-      keyboardSettingsSubViewControllerFactory: self
+      keyboardSettingsViewModel: keyboardSettingsViewModel
     )
     return keyboardSettingsViewController
   }
