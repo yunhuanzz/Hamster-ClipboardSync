@@ -56,7 +56,8 @@ class SymbolCell: UICollectionViewListCell {
     label.numberOfLines = 1
 //    label.adjustsFontSizeToFitWidth = true
 //    label.minimumScaleFactor = 0.2
-    label.font = UIFont.systemFont(ofSize: UIFont.labelFontSize)
+    // 15pt 与键面功能字同档 (build-105 字号统一, 原 labelFontSize 17)
+    label.font = UIFont.systemFont(ofSize: 15)
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()

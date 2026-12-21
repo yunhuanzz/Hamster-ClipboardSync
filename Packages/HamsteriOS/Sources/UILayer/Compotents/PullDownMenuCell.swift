@@ -14,6 +14,13 @@ public class PullDownMenuCell: NibLessTableViewCell {
 
   var settingItem: SettingItemModel?
 
+  /// 菜单缓存: 同一行 (item.id 不变) 只构建一次。
+  /// pullDownMenuActionsBuilder 可能很贵 (拼音词库行要扫
+  /// 词库目录), 而 updateConfiguration 在 cell 复用与
+  /// 状态变化时反复触发, 滚动期不能每次都重建菜单。
+  /// 选项变化时行数据会重建 (新 id), 缓存自然失效。
+  private var menuBuiltForItemID: UUID?
+
   override public var configurationState: UICellConfigurationState {
     var state = super.configurationState
     state.settingItemModel = self.settingItem
@@ -76,20 +83,21 @@ public class PullDownMenuCell: NibLessTableViewCell {
   }
 
   override public func updateConfiguration(using state: UICellConfigurationState) {
-    if let item = state.settingItemModel {
-      titleView.configure(
-        icon: item.icon,
-        iconTintColor: item.iconBackgroundColor,
-        title: item.text,
-        subtitle: item.secondaryText)
-    }
-    valueButton.setTitle(state.settingItemModel?.textValue?(), for: .normal)
+    guard let item = state.settingItemModel else { return }
+    titleView.configure(
+      icon: item.icon,
+      iconTintColor: item.iconBackgroundColor,
+      title: item.text,
+      subtitle: item.secondaryText)
+    // textValue 只求值一次 (词库行求值曾触发全目录扫描)。
+    let value = item.textValue?()
+    valueButton.setTitle(value, for: .normal)
     // VoiceOver 把设置名与当前值一起报 (按钮标题只有值)。
-    if let item = state.settingItemModel {
-      valueButton.accessibilityLabel = item.text
-      valueButton.accessibilityValue = item.textValue?()
-    }
-    if let actions = state.settingItemModel?.pullDownMenuActionsBuilder?() {
+    valueButton.accessibilityLabel = item.text
+    valueButton.accessibilityValue = value
+    if menuBuiltForItemID != item.id,
+       let actions = item.pullDownMenuActionsBuilder?() {
+      menuBuiltForItemID = item.id
       valueButton.menu = UIMenu(title: "", children: actions)
       valueButton.showsMenuAsPrimaryAction = true
     }

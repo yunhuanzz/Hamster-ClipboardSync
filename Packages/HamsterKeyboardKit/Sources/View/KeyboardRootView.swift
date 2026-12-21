@@ -223,9 +223,55 @@ class KeyboardRootView: NibLessView {
     subviews.forEach { $0.removeFromSuperview() }
   }
 
+  /// 顶部玻璃高光: 一层不可交互的渐变 (白 -> 透明, 56pt),
+  /// 盖在画布与工具行之上。整面板真模糊在键盘扩展里内存/功耗
+  /// 都贵 (apple_design liquid-glass.md: 玻璃只给功能层小面积),
+  /// 故背景用「半透明画布 + 顶部高光 + 发丝亮线 + 大圆角」
+  /// 做液态玻璃感; 真玻璃只留在工具圆钮与清空胶囊小面积上。
+  private lazy var topSheenView: UIView = {
+    let view = UIView()
+    view.isUserInteractionEnabled = false
+    view.translatesAutoresizingMaskIntoConstraints = false
+    return view
+  }()
+
+  private let topSheenLayer = CAGradientLayer()
+
   override func setupAppearance() {
-    backgroundColor = appearance.backgroundStyle.backgroundColor
+    // 半透明画布: 透一点系统面板底, 玻璃感的来源之一;
+    // 0.96 保证按键/候选对比度不受背后 App 内容影响。
+    // 「降低透明度」开启时回落不透明 (liquid-glass 审查清单)。
+    let canvas = appearance.backgroundStyle.backgroundColor
+    backgroundColor = UIAccessibility.isReduceTransparencyEnabled
+      ? canvas
+      : canvas.withAlphaComponent(0.96)
     contentMode = .redraw
+    // 顶部左右大圆角 (对参考截图面板圆角约 26pt), 底部贴
+    // 系统底区不裁。clipsToBounds 只裁根视图边界, 首行气泡
+    // 在工具栏区内 (顶距约 10pt) 不受影响。
+    layer.cornerRadius = 26
+    layer.cornerCurve = .continuous
+    layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+    clipsToBounds = true
+    let dark = keyboardContext.hasDarkColorScheme
+    topSheenLayer.colors = [
+      UIColor.white.withAlphaComponent(dark ? 0.08 : 0.16).cgColor,
+      UIColor.white.withAlphaComponent(0).cgColor,
+    ]
+    topSheenLayer.locations = [0, 1]
+    if topSheenView.layer.sublayers?.contains(topSheenLayer) != true {
+      topSheenView.layer.addSublayer(topSheenLayer)
+    }
+    if topSheenView.superview == nil {
+      addSubview(topSheenView)
+      NSLayoutConstraint.activate([
+        topSheenView.topAnchor.constraint(equalTo: topAnchor),
+        topSheenView.leadingAnchor.constraint(equalTo: leadingAnchor),
+        topSheenView.trailingAnchor.constraint(equalTo: trailingAnchor),
+        topSheenView.heightAnchor.constraint(equalToConstant: 56),
+      ])
+    }
+    bringSubviewToFront(topSheenView)
   }
 
   // MARK: - Layout
@@ -393,6 +439,7 @@ class KeyboardRootView: NibLessView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    topSheenLayer.frame = topSheenView.bounds
     // Logger.statistics.debug("KeyboardRootView: layoutSubviews()")
 
     // 检测候选栏状态是否发生变化

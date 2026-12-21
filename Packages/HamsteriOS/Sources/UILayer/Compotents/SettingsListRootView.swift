@@ -3,7 +3,11 @@
 //  Hamster
 //
 //  通用设置列表根视图: insetGrouped 分组卡 + QiziTheme 外观,
-//  行数据由 sectionsProvider 提供 ([SettingSectionModel])。
+//  行数据由 sectionsProvider 提供 ([SettingSectionModel]),
+//  只在 reloadSections() 时取一次并缓存: dataSource 每个回调
+//  (组数/行数/每 cell/组头组尾) 都现取会把整页模型重建
+//  几十次, 滚动时 cell 复用直接卡 (build-105 打字与拼音
+//  滑动卡顿的主因之一)。
 //  以前每个设置子页各抄一份 tableView 样板, 现在统一走这里:
 //  分组标题/页脚、行渲染、点按分发 (navigation 跳转 / button 执行)
 //  都只有一份实现, 内页美术不会再各走各的。
@@ -16,6 +20,15 @@ import UIKit
 class SettingsListRootView: NibLessView {
   private let sectionsProvider: () -> [SettingSectionModel]
   private var subscriptions = Set<AnyCancellable>()
+
+  /// 缓存的行数据: reloadSections() 时刷新, 滚动期只读。
+  private var cachedSections: [SettingSectionModel] = []
+
+  /// 表头/表尾上次测高时的表宽: 宽度没变就不重测
+  /// (systemLayoutSizeFitting 要走完整棵约束树, 表头是
+  /// 几十个迷你键格的布局选择器, 每次 layout 都测很贵)。
+  private var lastHeaderFittingWidth: CGFloat = 0
+  private var lastFooterFittingWidth: CGFloat = 0
 
   let tableView: UITableView = {
     let tableView = UITableView(frame: .zero, style: .insetGrouped)
@@ -52,9 +65,17 @@ class SettingsListRootView: NibLessView {
     reloadPublisher?
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in
-        self?.tableView.reloadData()
+        self?.reloadSections()
       }
       .store(in: &subscriptions)
+  }
+
+  /// 重新取行数据并刷新列表。外部要刷新本页时调这个,
+  /// 不要直接 tableView.reloadData() (那只重排 cell,
+  /// 行数据还是缓存里的旧值)。
+  func reloadSections() {
+    cachedSections = sectionsProvider()
+    tableView.reloadData()
   }
 
   /// 表头/表尾按表宽自适应高度 (如打字与拼音的布局选择器与
@@ -68,6 +89,15 @@ class SettingsListRootView: NibLessView {
 
   private func sizeTableAccessoryView(_ accessoryView: UIView?, isHeader: Bool) {
     guard let accessoryView, tableView.bounds.width > 0 else { return }
+    // 宽度没变直接跳过测高 (字号变化在 traitCollectionDidChange
+    // 里清掉记录, 下一轮 layout 会重测)。
+    let lastWidth = isHeader ? lastHeaderFittingWidth : lastFooterFittingWidth
+    guard abs(lastWidth - tableView.bounds.width) > 0.5 else { return }
+    if isHeader {
+      lastHeaderFittingWidth = tableView.bounds.width
+    } else {
+      lastFooterFittingWidth = tableView.bounds.width
+    }
     let targetSize = CGSize(width: tableView.bounds.width, height: UIView.layoutFittingCompressedSize.height)
     let height = accessoryView.systemLayoutSizeFitting(
       targetSize,
@@ -87,14 +117,24 @@ class SettingsListRootView: NibLessView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil {
-      tableView.reloadData()
+      reloadSections()
+    }
+  }
+
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    if traitCollection.preferredContentSizeCategory
+      != previousTraitCollection?.preferredContentSizeCategory {
+      // 字号变了表头/表尾高度会变, 允许下一轮 layout 重测。
+      lastHeaderFittingWidth = 0
+      lastFooterFittingWidth = 0
+      setNeedsLayout()
     }
   }
 
   private func item(at indexPath: IndexPath) -> SettingItemModel? {
-    let sections = sectionsProvider()
-    guard sections.indices.contains(indexPath.section) else { return nil }
-    let items = sections[indexPath.section].items
+    guard cachedSections.indices.contains(indexPath.section) else { return nil }
+    let items = cachedSections[indexPath.section].items
     guard items.indices.contains(indexPath.row) else { return nil }
     return items[indexPath.row]
   }
@@ -102,13 +142,12 @@ class SettingsListRootView: NibLessView {
 
 extension SettingsListRootView: UITableViewDataSource {
   func numberOfSections(in tableView: UITableView) -> Int {
-    sectionsProvider().count
+    cachedSections.count
   }
 
   func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-    let sections = sectionsProvider()
-    guard sections.indices.contains(section) else { return 0 }
-    return sections[section].items.count
+    guard cachedSections.indices.contains(section) else { return 0 }
+    return cachedSections[section].items.count
   }
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -117,16 +156,14 @@ extension SettingsListRootView: UITableViewDataSource {
   }
 
   func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-    let sections = sectionsProvider()
-    guard sections.indices.contains(section) else { return nil }
-    let title = sections[section].title
+    guard cachedSections.indices.contains(section) else { return nil }
+    let title = cachedSections[section].title
     guard !title.isEmpty else { return nil }
     return SettingsAppearance.headerView(title: title)
   }
 
   func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-    let sections = sectionsProvider()
-    guard sections.indices.contains(section), let footer = sections[section].footer, !footer.isEmpty else {
+    guard cachedSections.indices.contains(section), let footer = cachedSections[section].footer, !footer.isEmpty else {
       return nil
     }
     return SettingsAppearance.footerView(text: footer)

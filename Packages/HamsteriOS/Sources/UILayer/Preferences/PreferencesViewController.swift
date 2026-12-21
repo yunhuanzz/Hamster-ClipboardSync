@@ -7,7 +7,9 @@
 //  键盘配色主题。原「布局和显示」其余项与原「按键效果」页已删,
 //  只留这里这一处。美术与全设置页统一: 冷灰画布、白卡大圆角、
 //  宽松行距 (settings.md › 一页只放常用项; sliders.md/toggles.md
-//  的自绘控件 QiziSlider/QiziToggle, 命中高 44)。
+//  的自绘控件 QiziSteppedSlider/QiziToggle)。滑杆全部离散
+//  档位: 刻度下带档位词 (标准/适中…), 右侧也显示档位词,
+//  不再显示 20 / 100% 这类数字。
 //  行数据与配置写入在 PreferencesViewModel。
 //
 
@@ -73,7 +75,7 @@ private class PreferencesRootView: NibLessView {
 
     stack.addArrangedSubview(makeSection(
       title: "键盘",
-      footer: "键盘高度只缩放按键行高, 候选栏不变。候选词字体大小默认 20。",
+      footer: "键盘高度只缩放按键行高, 候选栏不变。候选词字体大小默认「标准」, 键盘高度默认「适中」。",
       rows: [makeKeyboardHeightRow(), makeCandidateFontSizeRow()]))
     stack.addArrangedSubview(makeSection(
       title: "按键效果",
@@ -170,32 +172,32 @@ private class PreferencesRootView: NibLessView {
     return label
   }
 
-  /// 滑块行: 标题+数值一行, 全宽滑块一行, 可选预览一行。
-  private func makeSliderRow(
+  /// 档位滑块行: 标题+当前档位词一行, 全宽档位滑块一行
+  /// (刻度下自带每档标签), 可选预览一行。已存数值吸附到
+  /// 最近档显示, 用户变档才按档位值回调写回。
+  private func makeSteppedSliderRow(
     title: String,
-    valueText: String,
-    minimum: Float,
-    maximum: Float,
-    value: Float,
+    steps: [QiziSliderStep],
+    currentValue: Double,
     preview: UIView? = nil,
-    onChange: @escaping (Float, UILabel) -> Void
+    onChange: @escaping (QiziSliderStep, UILabel) -> Void
   ) -> UIView {
     let valueLabel = makeValueLabel()
-    valueLabel.text = valueText
     let titleRow = UIStackView(arrangedSubviews: [makeTitleLabel(title), valueLabel])
     titleRow.axis = .horizontal
     titleRow.alignment = .center
     titleRow.spacing = 8
 
-    let slider = QiziSlider()
-    slider.minimumValue = minimum
-    slider.maximumValue = maximum
-    slider.setValue(value, animated: false)
+    let slider = QiziSteppedSlider()
+    slider.steps = steps
+    slider.selectNearestValue(currentValue)
+    valueLabel.text = slider.selectedStep?.label
     slider.accessibilityLabel = title
-    slider.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    slider.heightAnchor.constraint(equalToConstant: 52).isActive = true
     slider.addAction(UIAction { [weak slider] _ in
-      guard let slider else { return }
-      onChange(slider.value, valueLabel)
+      guard let slider, let step = slider.selectedStep else { return }
+      valueLabel.text = step.label
+      onChange(step, valueLabel)
     }, for: .valueChanged)
 
     var arranged: [UIView] = [titleRow, slider]
@@ -235,43 +237,56 @@ private class PreferencesRootView: NibLessView {
   // MARK: - 键盘
 
   private func makeKeyboardHeightRow() -> UIView {
-    makeSliderRow(
+    // 档位值是 keyboardHeightScale (适中 = 1.0 默认,
+    // 低/高对齐量程两端 0.85/1.20)。
+    makeSteppedSliderRow(
       title: "键盘高度",
-      valueText: "\(Int((viewModel.keyboardHeightScale * 100).rounded()))%",
-      minimum: Float(PreferencesViewModel.keyboardHeightScaleRange.lowerBound),
-      maximum: Float(PreferencesViewModel.keyboardHeightScaleRange.upperBound),
-      value: Float(viewModel.keyboardHeightScale)
-    ) { [weak self] rawValue, valueLabel in
-      guard let self else { return }
-      // 步进 5%: 85/90/…/120, 默认 100%。
-      let snapped = (Double(rawValue) / 0.05).rounded() * 0.05
-      viewModel.keyboardHeightScale = snapped
-      valueLabel.text = "\(Int((viewModel.keyboardHeightScale * 100).rounded()))%"
+      steps: [
+        .init(value: 0.85, label: "低"),
+        .init(value: 0.95, label: "较低"),
+        .init(value: 1.00, label: "适中"),
+        .init(value: 1.10, label: "较高"),
+        .init(value: 1.20, label: "高"),
+      ],
+      currentValue: viewModel.keyboardHeightScale
+    ) { [weak self] step, _ in
+      self?.viewModel.keyboardHeightScale = step.value
     }
   }
 
   private func makeCandidateFontSizeRow() -> UIView {
+    // 预览字号与吸附后的档位一致 (旧存值 19 显示「标准」20)。
+    let steps: [QiziSliderStep] = [
+      .init(value: 16, label: "小"),
+      .init(value: 18, label: "较小"),
+      .init(value: 20, label: "标准"),
+      .init(value: 22, label: "较大"),
+      .init(value: 24, label: "大"),
+    ]
+    // 与 QiziSteppedSlider.selectNearestValue 同规则: 等距取较大档。
+    var snappedSize = steps[0].value
+    for step in steps where abs(step.value - viewModel.candidateFontSize)
+      <= abs(snappedSize - viewModel.candidateFontSize) {
+      snappedSize = step.value
+    }
     let preview = UILabel()
     preview.text = "生效吧  生效  升效"
     preview.textColor = SettingsAppearance.ink
-    preview.font = .systemFont(ofSize: CGFloat(viewModel.candidateFontSize))
+    preview.font = .systemFont(ofSize: CGFloat(snappedSize))
     preview.adjustsFontSizeToFitWidth = true
     preview.minimumScaleFactor = 0.7
     candidatePreviewLabel = preview
 
-    return makeSliderRow(
+    // 档位值是候选字号 (标准 = 20 默认, 两端对齐量程 16/24)。
+    return makeSteppedSliderRow(
       title: "候选词字体大小",
-      valueText: "\(Int(viewModel.candidateFontSize.rounded()))",
-      minimum: Float(PreferencesViewModel.candidateFontSizeRange.lowerBound),
-      maximum: Float(PreferencesViewModel.candidateFontSizeRange.upperBound),
-      value: Float(viewModel.candidateFontSize),
+      steps: steps,
+      currentValue: viewModel.candidateFontSize,
       preview: preview
-    ) { [weak self] rawValue, valueLabel in
+    ) { [weak self] step, _ in
       guard let self else { return }
-      let snapped = Double(rawValue).rounded()
-      viewModel.candidateFontSize = snapped
-      valueLabel.text = "\(Int(viewModel.candidateFontSize.rounded()))"
-      candidatePreviewLabel?.font = .systemFont(ofSize: CGFloat(viewModel.candidateFontSize))
+      viewModel.candidateFontSize = step.value
+      candidatePreviewLabel?.font = .systemFont(ofSize: CGFloat(step.value))
     }
   }
 
@@ -295,19 +310,19 @@ private class PreferencesRootView: NibLessView {
   }
 
   private func makeHapticIntensityRow() -> UIView {
-    let row = makeSliderRow(
+    // 档位与 HapticIntensity 一一对应 (默认 = rigidImpact)。
+    let row = makeSteppedSliderRow(
       title: "震动强度",
-      valueText: viewModel.hapticFeedbackIntensityText,
-      minimum: 0,
-      maximum: Float(HapticIntensity.allCases.count - 1),
-      value: Float(viewModel.hapticFeedbackIntensity)
-    ) { [weak self] rawValue, valueLabel in
+      steps: HapticIntensity.allCases.map {
+        QiziSliderStep(value: Double($0.rawValue), label: $0.text)
+      },
+      currentValue: Double(viewModel.hapticFeedbackIntensity)
+    ) { [weak self] step, _ in
       guard let self else { return }
-      let snapped = Int(Double(rawValue).rounded())
-      viewModel.hapticFeedbackIntensity = snapped
-      valueLabel.text = viewModel.hapticFeedbackIntensityText
-      if snapped != lastHapticIntensity {
-        lastHapticIntensity = snapped
+      let intensity = Int(step.value)
+      viewModel.hapticFeedbackIntensity = intensity
+      if intensity != lastHapticIntensity {
+        lastHapticIntensity = intensity
         viewModel.previewHapticFeedback()
       }
     }

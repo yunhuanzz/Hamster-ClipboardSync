@@ -20,11 +20,11 @@ class ToolbarSettingsRootView: NibLessView {
   /// 全部可上工具栏的工具 (与 KeyboardToolbarView.toolbarToolDefinitions
   /// 及 UserDefaults.toolbarToolAllIDs 一一对应, 改一处记得同步三处)。
   private static let toolDefinitions: [(id: String, title: String, systemImage: String)] = [
-    (id: "clipboard", title: "剪贴板", systemImage: "list.bullet.clipboard"),
-    (id: "phrases", title: "常用语", systemImage: "quote.bubble"),
+    (id: "clipboard", title: "剪贴板", systemImage: "clipboard"),
+    (id: "phrases", title: "常用语", systemImage: "text.bubble"),
     (id: "switchLayout", title: "切换九宫格/26键", systemImage: "keyboard"),
     (id: "syncNow", title: "立即同步剪贴板", systemImage: "arrow.triangle.2.circlepath"),
-    (id: "settings", title: "设置", systemImage: "gear"),
+    (id: "settings", title: "设置", systemImage: "gearshape"),
     (id: "managePhrases", title: "常用语管理", systemImage: "square.and.pencil"),
   ]
 

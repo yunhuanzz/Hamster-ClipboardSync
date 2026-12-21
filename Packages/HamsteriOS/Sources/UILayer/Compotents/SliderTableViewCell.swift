@@ -2,13 +2,12 @@
 //  SliderTableViewCell.swift
 //  Hamster
 //
-//  滑块行, 替代旧的 StepperTableViewCell (+/- 步进器)。
-//  布局: 第一行标题 + 数值, 第二行全宽滑块 (墨色轨道/滑块)。
-//  取值逻辑与旧步进器完全一致: min/max/step 全部取自 SettingItemModel,
-//  拖动时按 step 取整后回调 valueChangeHandled, 显示值与旧 cell 一样是 Int。
-//  不改任何设置键、范围与默认值。
-//  防御: 个别 .step 项若没给合法范围 (max <= min 或 step <= 0),
-//  只影响本行滑块的显示范围 (fallback 0...100 / step 1), 不碰配置值。
+//  滑块行: 第一行标题 + 当前档位词, 第二行全宽离散档位滑块
+//  (QiziSteppedSlider: 刻度点 + 每档标签, 弹簧吸附)。
+//  档位取 SettingItemModel.sliderSteps; 没给档位的 .step 项
+//  按 min/max/step 合成 (档数 > 9 时等距抽 5 档) 兜底,
+//  不改任何设置键与默认值, 已存数值吸附到最近档显示,
+//  用户动滑杆才按档位值回调 valueChangeHandled 写回。
 //
 
 import HamsterUIKit
@@ -56,9 +55,9 @@ class SliderTableViewCell: NibLessTableViewCell {
     return label
   }()
 
-  /// 自绘墨色滑块 (QiziSlider: 拖动放大滑块, 点按弹簧滑动)。
-  private lazy var slider: QiziSlider = {
-    let slider = QiziSlider()
+  /// 离散档位滑块 (拖动吸附档位, 刻度下带档位标签)。
+  private lazy var slider: QiziSteppedSlider = {
+    let slider = QiziSteppedSlider()
     slider.addTarget(
       self,
       action: #selector(sliderChanged(_:)),
@@ -111,34 +110,38 @@ class SliderTableViewCell: NibLessTableViewCell {
       contentView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: 12),
       containerView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
       containerView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
-      // 命中高 44 (accessibility.md › Mobility), 轨道/滑块视觉不变。
-      slider.heightAnchor.constraint(equalToConstant: 44),
+      // 轨道区 + 档位标签行 (控件 intrinsic 高 52)。
+      slider.heightAnchor.constraint(equalToConstant: 52),
     ])
   }
 
-  /// 与旧步进器同一语义: 按 step 取整后写回, 显示 Int 值。
-  @objc func sliderChanged(_ sender: QiziSlider) {
-    guard let item = settingItem else { return }
-    let snapped = Self.snappedValue(Double(sender.value), for: item)
-    // 拖动中只回写取整值不做动画, 免得与手指位置打架。
-    sender.setValue(Float(snapped), animated: false)
-    // 与 updateConfiguration 同格式: textValue 带单位时保留单位。
-    if let text = item.textValue?(), text.contains(" ") {
-      valueLabel.text = "\(Int(snapped)) \(text.split(separator: " ").last ?? "")"
-    } else {
-      valueLabel.text = String(Int(snapped))
-    }
-    item.valueChangeHandled?(snapped)
+  /// 变档才回调: 写档位值, 右侧显示档位词 (不显示数字)。
+  @objc func sliderChanged(_ sender: QiziSteppedSlider) {
+    guard let item = settingItem, let step = sender.selectedStep else { return }
+    valueLabel.text = step.label
+    item.valueChangeHandled?(step.value)
   }
 
-  /// 按 item 的 min/max/step 取整并夹紧 (旧步进器也是离散步进)。
-  static func snappedValue(_ value: Double, for item: SettingItemModel) -> Double {
+  /// 本行档位: 优先 item.sliderSteps; 没给时按 min/max/step
+  /// 合成, 档数过多 (>9, 标签会挤) 等距抽 5 档, 标签用数值。
+  static func steps(for item: SettingItemModel) -> [QiziSliderStep] {
+    if !item.sliderSteps.isEmpty {
+      return item.sliderSteps
+    }
     let min = item.minValue
     let max = item.maxValue > item.minValue ? item.maxValue : item.minValue + 100
     let step = item.stepValue > 0 ? item.stepValue : 1
-    var snapped = ((value - min) / step).rounded() * step + min
-    snapped = Swift.min(Swift.max(snapped, min), max)
-    return snapped
+    let count = Int(((max - min) / step).rounded()) + 1
+    if count <= 9 {
+      return (0..<count).map { index in
+        let value = min + Double(index) * step
+        return QiziSliderStep(value: value, label: String(Int(value.rounded())))
+      }
+    }
+    return (0..<5).map { index in
+      let value = min + (max - min) * Double(index) / 4
+      return QiziSliderStep(value: value, label: String(Int(value.rounded())))
+    }
   }
 
   func updateWithSettingItem(_ item: SettingItemModel) {
@@ -163,19 +166,14 @@ class SliderTableViewCell: NibLessTableViewCell {
     subtitleLabel.isHidden = item.secondaryText?.isEmpty ?? true
     slider.accessibilityLabel = item.text
 
-    let min = item.minValue
-    let max = item.maxValue > item.minValue ? item.maxValue : item.minValue + 100
-    slider.minimumValue = Float(min)
-    slider.maximumValue = Float(max)
-
+    slider.steps = Self.steps(for: item)
+    // 当前值仍从 textValue 解析 (可带单位如 "350 ms"),
+    // 吸附到最近档显示; 解析不到落第一档, 不碰配置。
     if let text = item.textValue?(), let value = Double(text.split(separator: " ").first ?? "") {
-      let clamped = Swift.min(Swift.max(value, min), max)
-      slider.setValue(Float(clamped), animated: false)
-      // textValue 带单位 (如 "350 ms") 时原样显示, 拖动时按同一格式刷新。
-      valueLabel.text = text.contains(" ") ? "\(Int(clamped)) \(text.split(separator: " ").last ?? "")" : String(Int(clamped))
+      slider.selectNearestValue(value)
     } else {
-      slider.setValue(Float(min), animated: false)
-      valueLabel.text = String(Int(min))
+      slider.setSelectedIndex(0, animated: false)
     }
+    valueLabel.text = slider.selectedStep?.label
   }
 }

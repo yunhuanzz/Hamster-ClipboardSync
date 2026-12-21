@@ -80,6 +80,45 @@ public class RimeContext {
   /// rime option 选项对应的值的缓存
   private var optionValueCache: [String: [Bool: String]] = [:]
 
+  /// RIME 通知延迟队列 (build-105 切 26 键冻结修复)。
+  ///
+  /// 根因: librime 的 Service::Notify 在持有 Service::mutex_
+  /// (非递归) 时同步回调 notification handler (service.cc:
+  /// lock_guard 后直接调 handler)。旧实现 onChangeMode /
+  /// onLoadingSchema 标了 @MainActor 却被 ObjC 在调用方线程
+  /// (切方案的 cooperative 线程) 同步执行, 里面又同步调
+  /// Rime API (onLoadingSchema -> applyAsciiPunctOption ->
+  /// setOption -> OnOptionUpdate -> Notify), 同一线程二次抢
+  /// 同一把锁自死锁, 键盘被 RunningBoard 以 0xdead10cc 杀掉。
+  ///
+  /// 修复: handler 本体只入队 (任意线程可调, 不碰 Rime API、
+  /// 不碰 @MainActor 状态), 真正处理延迟到主队列 flush,
+  /// 那时 Notify 已返回、锁已释放。flush 里调 setOption 触发
+  /// 的新通知也只是入队, 由同一 flush 循环排空, 不递归。
+  /// 同类通知 latest-wins 合并 (option 按选项名合并, 免得
+  /// ascii_mode 的变化被别的选项顶掉; schema 只留最新),
+  /// 合并后保留最新一次的位置, 先后顺序语义不变。
+  private enum PendingRimeNotification {
+    case option(String)
+    case loadedSchema(String)
+
+    /// 合并键: 同键只留最新一条。
+    var coalesceKey: String {
+      switch self {
+      case .option(let option):
+        let name = option.hasPrefix("!") ? String(option.dropFirst()) : option
+        return "option:" + name
+      case .loadedSchema:
+        return "schema"
+      }
+    }
+  }
+
+  private let rimeNotificationLock = NSLock()
+  private var pendingRimeNotifications: [PendingRimeNotification] = []
+  private var isRimeNotificationFlushScheduled = false
+  private var isFlushingRimeNotifications = false
+
   /// flushUserDictionary() 的重入守卫 (落盘键本身不触发 syncContext,
   /// 这里只是防御未来 processor 变化导致递归)。
   private var isFlushingUserDictionary = false
@@ -1347,6 +1386,12 @@ public extension RimeContext {
 // MARK: implementation IRimeNotificationDelegate
 
 extension RimeContext: IRimeNotificationDelegate {
+  // 注意: 以下 handler 都在 librime Service::Notify 持锁时被
+  // 同步回调 (见 pendingRimeNotifications 注释), 本体绝不能
+  // 同步调任何 Rime API, 也不能碰 @MainActor 状态。
+  // deploy 三个只打日志 (Logger 线程安全), 可以同步;
+  // option/schema 只入队, 延迟到主队列处理。
+
   public func onDeployStart() {
     Logger.statistics.info("HamsterRimeNotification: onDeployStart")
   }
@@ -1359,8 +1404,75 @@ extension RimeContext: IRimeNotificationDelegate {
     Logger.statistics.info("HamsterRimeNotification: onDeployFailure")
   }
 
-  @MainActor
   public func onChangeMode(_ option: String) {
+    enqueueRimeNotification(.option(option))
+  }
+
+  public func onLoadingSchema(_ loadSchema: String) {
+    enqueueRimeNotification(.loadedSchema(loadSchema))
+  }
+
+  /// 入队并在需要时安排一次主队列 flush。任意线程可调:
+  /// 只动锁保护的队列, 立即返回, Notify 的锁随即释放。
+  private func enqueueRimeNotification(_ notification: PendingRimeNotification) {
+    rimeNotificationLock.lock()
+    // latest-wins: 删掉同键旧条目, 新条目落在最新位置。
+    pendingRimeNotifications.removeAll { $0.coalesceKey == notification.coalesceKey }
+    pendingRimeNotifications.append(notification)
+    let shouldSchedule = !isRimeNotificationFlushScheduled
+    if shouldSchedule {
+      isRimeNotificationFlushScheduled = true
+    }
+    rimeNotificationLock.unlock()
+
+    if shouldSchedule {
+      Task { [weak self] in
+        await self?.flushRimeNotifications()
+      }
+    }
+  }
+
+  /// 主队列排空通知队列。这里调 Rime API (getStateLabel /
+  /// setOption) 是安全的: Notify 早已返回; 处理中触发的新
+  /// 通知只入队, 由本循环下一轮排空, 不递归进 flush。
+  /// 切方案若发生在后台线程, flush 可能在 ApplySchema 还没
+  /// 完全返回时跑到 setOption, 那也只是短暂等引擎锁释放
+  /// (不同线程), 不会自死锁; 切方案发生在主线程时 flush
+  /// 排在当前调用之后, 锁必然已释放。
+  @MainActor
+  private func flushRimeNotifications() {
+    // 重入守卫: 正常只有主队列串行调到这里; 万一处理中
+    // pump 了 runloop 导致重入, 直接返回, 外层循环会排空。
+    guard !isFlushingRimeNotifications else { return }
+    isFlushingRimeNotifications = true
+    defer { isFlushingRimeNotifications = false }
+
+    while true {
+      rimeNotificationLock.lock()
+      if pendingRimeNotifications.isEmpty {
+        // 与入队共用同一把锁: 这里置 false 后入队的通知
+        // 会自己再安排一次 flush, 不会丢。
+        isRimeNotificationFlushScheduled = false
+        rimeNotificationLock.unlock()
+        return
+      }
+      let batch = pendingRimeNotifications
+      pendingRimeNotifications.removeAll()
+      rimeNotificationLock.unlock()
+
+      for notification in batch {
+        switch notification {
+        case .option(let option):
+          handleChangeMode(option)
+        case .loadedSchema(let loadSchema):
+          handleLoadingSchema(loadSchema)
+        }
+      }
+    }
+  }
+
+  @MainActor
+  private func handleChangeMode(_ option: String) {
     Logger.statistics.info("HamsterRimeNotification: onChangeMode, mode: \(option)")
 
     let optionState = !option.hasPrefix("!")
@@ -1383,21 +1495,20 @@ extension RimeContext: IRimeNotificationDelegate {
   }
 
   @MainActor
-  public func onLoadingSchema(_ loadSchema: String) {
+  private func handleLoadingSchema(_ loadSchema: String) {
     Logger.statistics.info("HamsterRimeNotification: onLoadingSchema, schema: \(loadSchema)")
     // 引擎内部切方案 (switcher 热键等) 同样重置 switch 选项,
-    // 英文标点重打一次 (见 asciiPunct)。
+    // 英文标点重打一次 (见 asciiPunct)。这一步的 setOption
+    // 正是旧实现自死锁的那一调, 现在在 Notify 之外执行。
     applyAsciiPunctOption()
-    Task {
-      let currentSchema = self.currentSchema
-      let schemaID = loadSchema.split(separator: "/").map { String($0) }[0]
-      guard !schemaID.isEmpty, currentSchema?.schemaId != schemaID else { return }
-      // 从当前全部方案列表中获取
-      guard let changeSchema = self.schemas.first(where: { $0.schemaId == schemaID }) else { return }
-      self.setCurrentSchema(changeSchema)
-      self.optionState = changeSchema.schemaName
-      Logger.statistics.info("loading schema callback: currentSchema = \(changeSchema.schemaName), latestSchema = \(currentSchema?.schemaName)")
-    }
+    let currentSchema = self.currentSchema
+    guard let schemaID = loadSchema.split(separator: "/").first.map(String.init),
+          !schemaID.isEmpty, currentSchema?.schemaId != schemaID else { return }
+    // 从当前全部方案列表中获取
+    guard let changeSchema = self.schemas.first(where: { $0.schemaId == schemaID }) else { return }
+    self.setCurrentSchema(changeSchema)
+    self.optionState = changeSchema.schemaName
+    Logger.statistics.info("loading schema callback: currentSchema = \(changeSchema.schemaName), latestSchema = \(currentSchema?.schemaName)")
   }
 }
 

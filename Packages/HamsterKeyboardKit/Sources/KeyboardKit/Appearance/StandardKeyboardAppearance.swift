@@ -489,28 +489,29 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   /// 用于特定操作的字体大小。
   open func buttonFontSize(for action: KeyboardAction) -> CGFloat {
     if action.isShortCommand {
-      return 16
+      return 15
     }
     if let override = buttonFontSizePadOverride(for: action) { return override }
     if let override = buttonFontSizeActionOverride(for: action) { return override }
     if action == .returnLastKeyboard || action == .cleanSpellingArea {
-      return 16
+      return 15
     }
-    // 九宫格字母 (ABC/DEF…): 19pt regular (2026-12-20 用户反馈字体
-    // 太粗太大, 对参考截图 ABC 字高约 15pt; 原 20pt medium 偏重)。
-    if case .chineseNineGrid = action { return 19 }
+    // 九宫格字母 (ABC/DEF…): 15.5pt regular (build-105 对
+    // GistFlow 截图实测 ABC 字高 10.7pt ≈ 15pt 字号; 我们
+    // 19pt 字高 13.7pt, 明显偏大)。
+    if case .chineseNineGrid = action { return 15.5 }
     let text = buttonText(for: action) ?? ""
-    // 26 键小写字母: 20pt regular, 与九键统一字重。
-    if action.isInputAction && text.isLowercased { return 20 }
-    if action.isSystemAction || action.isPrimaryAction { return 17 }
-    return 23
+    // 26 键小写字母: 18pt regular, 与九键同一字号语言。
+    if action.isInputAction && text.isLowercased { return 18 }
+    if action.isSystemAction || action.isPrimaryAction { return 15 }
+    return 19
   }
 
   open func buttonFontSize(for key: Key) -> CGFloat {
     let action = key.action
 
     if action.isShortCommand {
-      return 16
+      return 15
     }
 
     // patch: 自定义键盘中 symbol 类型且 char 非单个字母的情况，比如 .com / http 等
@@ -521,17 +522,17 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
     if let override = buttonFontSizePadOverride(for: action) { return override }
     if let override = buttonFontSizeActionOverride(for: action) { return override }
     if action == .returnLastKeyboard || action == .cleanSpellingArea {
-      return 16
+      return 15
     }
-    // 九宫格字母 (ABC/DEF…): 19pt regular, 同上。
-    if case .chineseNineGrid = action { return 19 }
+    // 九宫格字母 (ABC/DEF…): 15.5pt regular, 同上。
+    if case .chineseNineGrid = action { return 15.5 }
     let text = key.labelText
     if action.isInputAction && text.isLowercased {
-      // 26 键字母 20pt regular, 与九键统一字重。
-      return 20
+      // 26 键字母 18pt regular, 与九键同一字号语言。
+      return 18
     }
-    if action.isSystemAction || action.isPrimaryAction { return 17 }
-    return 23
+    if action.isSystemAction || action.isPrimaryAction { return 15 }
+    return 19
   }
 
   /// The font size to override for a certain action.
@@ -540,7 +541,7 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   func buttonFontSizeActionOverride(for action: KeyboardAction) -> CGFloat? {
     switch action {
     case .keyboardType(let type): return buttonFontSize(for: type)
-    case .space: return 17
+    case .space: return 15
     default: return nil
     }
   }
@@ -563,10 +564,11 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   /// 用于特定键盘类型的字体大小。
   open func buttonFontSize(for keyboardType: KeyboardType) -> CGFloat {
     switch keyboardType {
-    // 中英切换键横排「中英」17pt (参考截图), 符号/123 与功能键同档。
-    case .alphabetic, .chinese, .chineseNineGrid, .custom: return 17
-    case .numeric, .numericNineGrid, .chineseNumeric: return 17
-    case .classifySymbolic, .classifySymbolicOfLight: return 17
+    // 中英切换键横排「中英」/符号/123 与功能键同档 15pt
+    // (build-105 对参考截图实测「符号」字高 13pt ≈ 15pt 字号)。
+    case .alphabetic, .chinese, .chineseNineGrid, .custom: return 15
+    case .numeric, .numericNineGrid, .chineseNumeric: return 15
+    case .classifySymbolic, .classifySymbolicOfLight: return 15
     case .symbolic: return 14
     default: return 14
     }

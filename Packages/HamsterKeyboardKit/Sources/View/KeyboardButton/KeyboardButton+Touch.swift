@@ -29,6 +29,8 @@ public extension KeyboardButton {
     spaceCursorDragClaimed = false
     spaceVoiceClaimed = false
     spaceMaxDisplacement = 0
+    clearAllBubbleActive = false
+    clearAllBubbleHighlighted = false
     tryTriggerLongPressAfterDelay()
     tryTriggerRepeatAfterDelay()
   }
@@ -50,6 +52,18 @@ public extension KeyboardButton {
       if item.action == .space, let actionHandler = actionHandler as? StandardKeyboardActionHandler, actionHandler.isSpaceDragGestureActive {
         actionHandler.isSpaceDragGestureActive = false
       }
+    }
+
+    // 清空气泡接管了本次按压: 松手在气泡上才整段删除,
+    // 滑出气泡/键外松手取消 (不触发 release, 按下时已删的一字不回滚)。
+    if clearAllBubbleActive {
+      let confirmed = (actionHandler as? StandardKeyboardActionHandler)?
+        .updateClearAllBubble(fingerInWindow: touch.location(in: nil)) ?? clearAllBubbleHighlighted
+      clearAllBubbleActive = false
+      clearAllBubbleHighlighted = false
+      swipeGestureHandle = nil
+      (actionHandler as? StandardKeyboardActionHandler)?.endClearAllBubble(confirmed: confirmed)
+      return
     }
 
     // 空格听写接管了本次按压: 松开 = 上屏 (或取消后收尾),
@@ -80,6 +94,12 @@ public extension KeyboardButton {
   }
 
   func tryHandleCancel() {
+    // 系统取消触摸: 清空气泡直接收掉, 不删除。
+    if clearAllBubbleActive {
+      clearAllBubbleActive = false
+      clearAllBubbleHighlighted = false
+      (actionHandler as? StandardKeyboardActionHandler)?.endClearAllBubble(confirmed: false)
+    }
     // 系统取消触摸 (来电/切 App): 听写直接丢弃, 不上屏。
     if item.action == .space, spaceVoiceClaimed {
       spaceVoiceClaimed = false
@@ -177,6 +197,28 @@ public extension KeyboardButton {
       if displacement >= 10, !isUpDominant {
         claimSpaceCursorDrag()
         dragAction(start: startLocation, current: currentPoint)
+        return
+      }
+    }
+
+    // 清空气泡展示中: 只跟踪手指位置更新高亮, 不走划动/拖动判定。
+    if clearAllBubbleActive {
+      clearAllBubbleHighlighted = (actionHandler as? StandardKeyboardActionHandler)?
+        .updateClearAllBubble(fingerInWindow: touch.location(in: nil)) ?? false
+      return
+    }
+
+    // 回退键上滑: 向上分量达 28pt 且方向以向上为主, 立刻弹
+    // 「清空内容」气泡 (不等松手、不等划满 48pt——气泡本身就是
+    // 确认, 滑出松手即取消, 误触成本只是本次不删)。受
+    // enableSwipeUpQuickInput 开关约束 (与旧上滑清空一致);
+    // 无内容可清时 begin 返回 nil, 不认领, 照常走下面的判定。
+    if item.action == .backspace, keyboardContext.enableSwipeUpQuickInput {
+      let dx = currentPoint.x - startLocation.x
+      let dy = currentPoint.y - startLocation.y
+      if dy <= -28, abs(dx) <= abs(dy) * 0.5, beginClearAllBubble() {
+        clearAllBubbleHighlighted = (actionHandler as? StandardKeyboardActionHandler)?
+          .updateClearAllBubble(fingerInWindow: touch.location(in: nil)) ?? false
         return
       }
     }
@@ -303,7 +345,29 @@ public extension KeyboardButton {
     }
   }
 
+  /// 弹出清空气泡并认领本次按压: 停重复删除/长按计时,
+  /// 松手不再触发 release。无内容可清返回 false 不认领。
+  @discardableResult
+  func beginClearAllBubble() -> Bool {
+    guard !clearAllBubbleActive else { return true }
+    guard let handler = actionHandler as? StandardKeyboardActionHandler,
+          handler.beginClearAllBubble() != nil else { return false }
+    clearAllBubbleActive = true
+    clearAllBubbleHighlighted = false
+    shouldApplyReleaseAction = false
+    swipeGestureHandle = nil
+    longPressDate = nil
+    repeatDate = nil
+    repeatTimer.stop()
+    return true
+  }
+
   func longPressAction() {
+    // 回退键长按: 与上滑同一套清空气泡 (build-105), 手指滑到
+    // 气泡上松手才删; 无内容可清时不认领, 回落原长按/重复行为。
+    if item.action == .backspace, beginClearAllBubble() {
+      return
+    }
     // 空格长按不需要应用 release
     shouldApplyReleaseAction = shouldApplyReleaseAction && item.action != .space
     Logger.statistics.debug("longPressAction()")

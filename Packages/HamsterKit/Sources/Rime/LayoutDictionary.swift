@@ -241,11 +241,16 @@ public enum LayoutDictionary {
       if $1.id == defaultDictionaryId { return false }
       return $0.id < $1.id
     }
-    // 目录还没解压 (首次启动前) 时扫描为空, 至少给一个默认选项,
-    // picker 不会空着; 部署后下次打开列表就全了。
-    if options.isEmpty {
+    // 默认词库永远在列表里: 目录还没解压 (首次启动前) 时扫描
+    // 为空, picker 不能空着; CI 瘦身后的全新安装用户数据里
+    // 没有 rime_ice.dict.yaml 源文件 (只有编译好的 table.bin,
+    // 见 Tools/slim_ipa_payload.py), 扫描也找不到它, 但它
+    // 仍是生效的默认绑定, 必须能显示和选中。
+    if !options.contains(where: { $0.id == defaultDictionaryId }) {
       let meta = bundledMetadata[defaultDictionaryId]!
-      return [DictionaryOption(id: defaultDictionaryId, displayName: meta.displayName, detail: meta.detail, isPinyinCapable: meta.isPinyinCapable)]
+      options.insert(
+        DictionaryOption(id: defaultDictionaryId, displayName: meta.displayName, detail: meta.detail, isPinyinCapable: meta.isPinyinCapable),
+        at: 0)
     }
     return options
   }
@@ -329,9 +334,16 @@ public enum LayoutDictionary {
   /// 而它实测是能编译的。第 12 轮第 7 项)。
   /// import 项去掉行内注释和引号, 只取第一个词 (如 "- cn_dicts/8105 # 字表")。
   static func dictionaryHeaderInfo(fileURL: URL) -> (name: String?, imports: [String]) {
-    guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else {
+    // 只读文件头: 最多前 1MiB (name:/import_tables 都在 "..." 之前,
+    // 注释再长也到不了 1MiB)。旧实现 String(contentsOf:) 读整文件再
+    // 全量 split, 大词典几十 MB, 是设置页滚动卡顿的根源之一。
+    guard let handle = try? FileHandle(forReadingFrom: fileURL),
+          let data = try? handle.read(upToCount: 1024 * 1024),
+          let content = String(data: data, encoding: .utf8)
+    else {
       return (nil, [])
     }
+    try? handle.close()
     var name: String?
     var imports: [String] = []
     var inImports = false

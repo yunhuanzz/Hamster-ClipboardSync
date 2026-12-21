@@ -175,6 +175,23 @@ open class StandardKeyboardActionHandler: NSObject, KeyboardActionHandler {
     tryHandleSpaceDrag(on: action, from: startLocation, to: currentLocation)
   }
 
+  // MARK: - 清空内容气泡 (上滑/长按回退键, 按键触摸层驱动)
+
+  /// 弹气泡, 返回气泡在窗口坐标系的 frame; 无内容可清返回 nil。
+  open func beginClearAllBubble() -> CGRect? {
+    keyboardController?.beginClearAllBubble()
+  }
+
+  /// 手指位置 (窗口坐标) 更新高亮, 返回是否在气泡上。
+  open func updateClearAllBubble(fingerInWindow point: CGPoint) -> Bool {
+    keyboardController?.updateClearAllBubble(fingerInWindow: point) ?? false
+  }
+
+  /// 松手收尾: confirmed 才整段删除。
+  open func endClearAllBubble(confirmed: Bool) {
+    keyboardController?.endClearAllBubble(confirmed: confirmed)
+  }
+
   // MARK: - Open Functions
 
   /**
@@ -189,10 +206,11 @@ open class StandardKeyboardActionHandler: NSObject, KeyboardActionHandler {
    您可以覆盖此函数，自定义操作的行为方式。默认情况下，使用标准动作。
    */
   open func action(for gesture: KeyboardGesture, on action: KeyboardAction) -> KeyboardAction.GestureAction? {
-    // 上滑回退键: 不再直接整段删除 (build-100 反馈), 先在回退键
-    // 上方弹「清空内容」确认气泡, 点气泡才删, 点别处/超时取消。
+    // 上滑回退键: 清空交互由按键触摸层直接驱动 (手指未抬起时
+    // 弹气泡、滑到气泡上松手才删, 见 KeyboardButton+Touch);
+    // 走到这里的上滑 (自定义键盘等) 不做整段删除, 也不误删一字。
     if case .swipeUp = gesture, action == .backspace {
-      return { $0?.requestDeleteTextBeforeCursorConfirmation() }
+      return { _ in }
     }
     if keyboardContext.keyboardType.isAlphabetic {
       return action.standardAction(for: gesture, processByRIME: false)

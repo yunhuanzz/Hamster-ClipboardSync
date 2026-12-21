@@ -9,10 +9,12 @@
 //    键盘扩展用已授权限; 还需系统设置里开「允许完全访问」)。
 //  - 豆包凭据: API Key 安全输入框 (Keychain 保存), 资源 ID 选择,
 //    旧版控制台 App ID + Access Token, 测试连接。
-//  - 长按触发时长滑杆 (250~600ms), 与「打字与拼音 > 长按空格键」
-//    共用同一配置 swipe.longPressDelay, 两处改的是同一个值。
+//  - 长按触发时长档位滑杆 (很快~很慢, 标准 = 350ms 默认),
+//    与「打字与拼音 > 长按空格键」共用同一组档位与同一配置
+//    swipe.longPressDelay, 两处改的是同一个值。
 //  美术与全设置页统一: 冷灰画布、白卡大圆角、墨色控件
-//  (QiziToggle/QiziSegmentedControl/QiziSlider), 深色跟随系统。
+//  (QiziToggle/QiziSegmentedControl/QiziSteppedSlider),
+//  深色跟随系统。
 //
 
 import AVFoundation
@@ -39,7 +41,7 @@ public class VoiceSettingsViewController: NibLessViewController {
   private let resourceButton = UIButton(type: .system)
   private let credentialNoteLabel = UILabel()
   private let testResultLabel = UILabel()
-  private let delaySlider = QiziSlider()
+  private let delaySlider = QiziSteppedSlider()
   private let delayValueLabel = UILabel()
 
   init(keyboardSettingsViewModel: KeyboardSettingsViewModel) {
@@ -232,15 +234,15 @@ public class VoiceSettingsViewController: NibLessViewController {
   private func makeGestureCard() -> UIView {
     let card = makeCard()
     let title = makeLabel("长按触发时长", size: 16, color: SettingsAppearance.ink)
-    delayValueLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .regular)
+    delayValueLabel.font = .systemFont(ofSize: 15)
     delayValueLabel.textColor = SettingsAppearance.ink4
     let titleRow = UIStackView(arrangedSubviews: [title, UIView(), delayValueLabel])
     titleRow.axis = .horizontal
     titleRow.alignment = .center
 
-    delaySlider.minimumValue = 250
-    delaySlider.maximumValue = 600
-    delaySlider.heightAnchor.constraint(equalToConstant: 32).isActive = true
+    delaySlider.steps = KeyboardSettingsViewModel.spaceLongPressDelaySteps
+    delaySlider.accessibilityLabel = "长按触发时长"
+    delaySlider.heightAnchor.constraint(equalToConstant: 52).isActive = true
     delaySlider.addTarget(self, action: #selector(delayChanged), for: .valueChanged)
 
     let note = makeLabel(
@@ -270,9 +272,9 @@ public class VoiceSettingsViewController: NibLessViewController {
     refreshResourceButton()
     refreshCredentialNote()
 
-    let delayMs = keyboardSettingsViewModel.spaceLongPressDelayMs
-    delaySlider.setValue(Float(delayMs), animated: false)
-    delayValueLabel.text = "\(delayMs) ms"
+    delaySlider.selectNearestValue(
+      Double(keyboardSettingsViewModel.spaceLongPressDelayMs))
+    delayValueLabel.text = delaySlider.selectedStep?.label
   }
 
   private func saveCredentials() {
@@ -347,10 +349,9 @@ public class VoiceSettingsViewController: NibLessViewController {
   }
 
   @objc private func delayChanged() {
-    // 按 10ms 取整, 与「长按空格键」页的步进一致。
-    let ms = Int((delaySlider.value / 10).rounded()) * 10
-    delayValueLabel.text = "\(ms) ms"
-    keyboardSettingsViewModel.spaceLongPressDelayMs = ms
+    guard let step = delaySlider.selectedStep else { return }
+    delayValueLabel.text = step.label
+    keyboardSettingsViewModel.spaceLongPressDelayMs = Int(step.value)
   }
 
   private func testDoubaoConnection() {

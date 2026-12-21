@@ -415,7 +415,17 @@ public extension FileManager {
     )
 
     if unzip {
-      let src = appSharedSupportDirectory.appendingPathComponent(HamsterConstants.userDataZipFile)
+      // CI 打包已把 rime-ice.zip (源词典文本) 从安装包去掉
+      // (见 Tools/slim_ipa_payload.py), 重置/首次启动回退改解
+      // 预部署包: 里面有编译好的 table/prism + 全部配置,
+      // 部署器走 librime 的 source-less 路径复用 table.bin
+      // (dict.yaml 源文件不在时不重编词典, prism 仍可由
+      // table 的音节表重建), 不需要源词典。本地开发包若还
+      // 带 rime-ice.zip 则优先用它, 行为与以前一致。
+      let userDataZip = appSharedSupportDirectory.appendingPathComponent(HamsterConstants.userDataZipFile)
+      let src = FileManager.default.fileExists(atPath: userDataZip.path)
+        ? userDataZip
+        : appSharedSupportDirectory.appendingPathComponent(HamsterConstants.prebuiltUserDataZipFile)
 
       // 解压缩输入方案zip文件
       try FileManager.default.unzipItem(at: src, to: sandboxUserDataDirectory)
@@ -438,12 +448,25 @@ public extension FileManager {
       for dst in [sandboxUserDataDirectory, appGroupUserDataDirectoryURL] {
         try FileManager.createDirectory(override: true, dst: dst)
         try FileManager.default.unzipItem(at: src, to: dst)
+        // 引擎真正读的是 build/ 下的部署产物 (librime
+        // staging_dir = user_data_dir/build, table/prism/
+        // reverse 都从那里解析); 顶层同名 .bin 只是 CI 以前
+        // 拷的副本, 打包瘦身已去掉, 校验也改查 build/
+        // (顶层 prism 仍认, 兼容旧包)。table.bin 是词典
+        // 本体, 缺了键盘零候选, 一并校验。
         for schemaId in [QiziLayoutSchema.rimeIce.schemaId, QiziLayoutSchema.t9.schemaId] {
-          let prism = dst.appendingPathComponent("\(schemaId).prism.bin")
-          guard FileManager.default.fileExists(atPath: prism.path) else {
+          let prism = dst.appendingPathComponent("build/\(schemaId).prism.bin")
+          let topPrism = dst.appendingPathComponent("\(schemaId).prism.bin")
+          guard FileManager.default.fileExists(atPath: prism.path)
+            || FileManager.default.fileExists(atPath: topPrism.path) else {
             Logger.statistics.error("prebuilt user data missing prism \(prism.path)")
             return false
           }
+        }
+        let table = dst.appendingPathComponent("build/\(QiziLayoutSchema.rimeIce.schemaId).table.bin")
+        guard FileManager.default.fileExists(atPath: table.path) else {
+          Logger.statistics.error("prebuilt user data missing table \(table.path)")
+          return false
         }
       }
       Logger.statistics.info("prebuilt user data installed (sandbox + app group)")

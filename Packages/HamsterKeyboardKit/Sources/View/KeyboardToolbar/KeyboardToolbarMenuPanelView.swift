@@ -378,8 +378,8 @@ private class MenuTileButton: UIControl {
       stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
       stack.leadingAnchor.constraint(equalTo: leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-      iconImageView.heightAnchor.constraint(equalToConstant: 28),
-      iconImageView.widthAnchor.constraint(equalToConstant: 28),
+      iconImageView.heightAnchor.constraint(equalToConstant: 24),
+      iconImageView.widthAnchor.constraint(equalToConstant: 24),
     ])
   }
 
@@ -390,9 +390,8 @@ private class MenuTileButton: UIControl {
   func configure(title: String, systemImage: String, isActive: Bool = false) {
     isActiveTile = isActive
     titleLabel.text = title
-    iconImageView.image = UIImage(
-      systemName: systemImage,
-      withConfiguration: UIImage.SymbolConfiguration(font: .systemFont(ofSize: 26)))
+    // 细线小图标 (build-105 小而美, 与工具栏同一套 QiziIcons)
+    iconImageView.image = QiziIcons.image(systemImage, configuration: QiziIcons.tileConfiguration(size: 22))
     // 已生效: 绿图标 + 深色标题 + 淡绿底; 未生效: 图标/标题都用深色
     // (第 12 轮: 原来图标 .tertiaryLabel / 标题 .secondaryLabel 太浅,
     // 微信的格子图标和文字都是近黑的; 绿与不绿靠图标颜色 + 淡绿底区分)。

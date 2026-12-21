@@ -41,15 +41,36 @@ jobs:
       - name: Copy schema zips
         run: |
           mkdir -p Resources/SharedSupport
-          cp .tmp/SharedSupport/SharedSupport.zip Resources/SharedSupport/ || true
-          cp .tmp/.rime-ice/rime-ice.zip Resources/SharedSupport/ || true
-          # Prebuilt is optional-but-loud: InputSchemaBuild.sh
-          # leaves a placeholder empty zip in Resources/SharedSupport
-          # (and .tmp/prebuilt-user) when prebuilding fails, so this
-          # copy must not fail the build; runtime falls back to
-          # background deployment. ls shows real (~MB) vs placeholder (22B).
-          cp .tmp/prebuilt-user/PrebuiltUserData.zip Resources/SharedSupport/ || true
-          ls -lh Resources/SharedSupport/PrebuiltUserData.zip || true
+          cp .tmp/SharedSupport/SharedSupport.zip Resources/SharedSupport/
+          cp .tmp/.rime-ice/rime-ice.zip Resources/SharedSupport/
+          # Prebuilt is mandatory: packaging strips the source
+          # dict texts from the bundle (Tools/slim_ipa_payload.py),
+          # so without the prebuilt table/prism a fresh install
+          # has no dictionary at all. Fail the build here rather
+          # than ship a broken keyboard. (InputSchemaBuild.sh
+          # already fails on prebuilt errors; this is the belt
+          # and braces check that the real zip, not a placeholder,
+          # is what gets copied into the bundle.)
+          cp .tmp/prebuilt-user/PrebuiltUserData.zip Resources/SharedSupport/
+          ls -lh Resources/SharedSupport/
+          python3 - <<'PYEOF'
+          import sys, zipfile
+          path = "Resources/SharedSupport/PrebuiltUserData.zip"
+          with zipfile.ZipFile(path) as z:
+              entries = {i.filename: i.file_size for i in z.infolist()}
+          required = {
+              "build/rime_ice.table.bin": 10_000_000,
+              "build/rime_ice.prism.bin": 1_000,
+              "build/t9.prism.bin": 1_000,
+              "build/rime_ice.reverse.bin": 1_000,
+          }
+          bad = [f"{name} ({entries.get(name, 0)}B < {size}B)"
+                 for name, size in required.items() if entries.get(name, 0) < size]
+          if bad:
+              print(f"::error title=prebuilt::PrebuiltUserData.zip is missing/short: {bad}")
+              sys.exit(1)
+          print("prebuilt check ok:", {k: entries[k] for k in required})
+          PYEOF
 
       - name: Build unsigned .app
         run: |
@@ -82,8 +103,22 @@ jobs:
           echo "App: $APP_PATH"
           mkdir -p Payload
           cp -r "$APP_PATH" Payload/
-          zip -r Qizi-unsigned.ipa Payload
+          # Slimming (build-105 IPA was 162MB): drop the three
+          # copies of the source dict texts, the duplicate
+          # top-level table.bin, unused schemas and essay.txt.
+          # See Tools/slim_ipa_payload.py for what stays and why.
+          python3 Tools/slim_ipa_payload.py "Payload/$(basename "$APP_PATH")"
+          zip -9 -r Qizi-unsigned.ipa Payload
+          # Size report + hard cap: target IPA <= 80MB.
+          echo "== IPA size report"
           ls -lh Qizi-unsigned.ipa
+          find Payload -type f -exec ls -l {} + | sort -k5 -nr | head -15
+          IPA_BYTES=$(stat -f%z Qizi-unsigned.ipa)
+          echo "IPA bytes: $IPA_BYTES (cap 80000000)"
+          if [ "$IPA_BYTES" -gt 80000000 ]; then
+            echo "::error title=ipa-size::Qizi-unsigned.ipa is $IPA_BYTES bytes, over the 80MB cap"
+            exit 1
+          fi
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4

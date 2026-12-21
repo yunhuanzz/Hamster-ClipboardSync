@@ -13,14 +13,14 @@ import UIKit
 
 /// 底部类别条 (第 10 轮第 5 条: 仿微信符号菜单底部栏重排)。
 ///
-/// 自左而右: 绿色 ← 返回 | 横向滚动的类别按钮 (全部 16 个分类) | 锁定 | ⌫。
+/// 自左而右: 墨色 ← 返回圆钮 | 横向滚动的类别按钮 (全部 16 个分类) | 锁定 | ⌫。
 /// 类别按钮是 UIButton + 显式 15pt 字体, 不再复用 SymbolCell 做分类标签
 /// —— 旧左侧栏 ClassifyView 里 "特殊"一栏在列表 cell 中被缩成约 40%
 /// 的部首簇 (乱码观感) 的根因就是列表 cell 的渲染, 新按钮与之无关。
 /// 第 5 个分类 (特殊) 仍在类别条里, 横向滚动可达。
 ///
-/// 返回 / 锁定 / 退格 (含上滑清全部) 的动作与原来一致,
-/// 只把返回由文字 "返回" 改成微信同款绿色 ← 按钮。
+/// 返回 / 锁定 / 退格 (含上滑清全部) 的动作与原来一致;
+/// build-105: 返回由绿色块改统一墨色圆钮 (与表情面板/工具栏同款)。
 class BottomRowView: NibLessView {
   private var style: NonStandardKeyboardStyle
   private let actionHandler: KeyboardActionHandler
@@ -30,15 +30,16 @@ class BottomRowView: NibLessView {
 
   /// 类别按钮显式字体: 写死 15pt, 不经过 SymbolCell / 列表 cell 的
   /// 自动字号, 杜绝 "特殊"一栏那种缩小渲染再次出现。
-  private static let categoryFont = UIFont.systemFont(ofSize: 15)
+  private static let categoryFont = UIFont.systemFont(ofSize: 14)
 
-  /// 绿色 ← 返回 (仿微信 / 与 EmojisKeyboard 的返回键同款)。
+  /// ← 返回圆钮: 键帽底圆 + 墨色细线箭头 (与 EmojisKeyboard 同款)。
   lazy var returnButton: UIButton = {
     let button = UIButton(type: .system)
-    button.setImage(UIImage(systemName: "chevron.left"), for: .normal)
-    button.tintColor = .white
-    button.backgroundColor = .systemGreen
-    button.layer.cornerRadius = 8
+    button.setImage(QiziIcons.image(QiziIcons.back, configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
+    button.tintColor = QiziIcons.ink
+    button.backgroundColor = QiziIcons.keyBackground
+    button.layer.cornerRadius = 18
+    button.layer.cornerCurve = .continuous
     button.addTarget(self, action: #selector(returnKeyboardPressHandled(_:)), for: .touchDown)
     button.addTarget(self, action: #selector(returnKeyboardReleaseHandled(_:)), for: .touchUpInside)
     button.addTarget(self, action: #selector(returnKeyboardCancelled(_:)), for: [.touchUpOutside, .touchCancel])
@@ -66,10 +67,15 @@ class BottomRowView: NibLessView {
   /// 类别按钮 (与 SymbolCategory.all 一一对应, 顺序与旧左侧栏一致)。
   private var categoryButtons: [UIButton] = []
 
+  /// 清空内容气泡状态 (退格上滑/长按, 见文件末尾手势处理)。
+  var clearAllBubbleActive = false
+  var clearAllBubbleConsumedRelease = false
+
   // 锁定状态
   lazy var lockStateButton: UIButton = {
     let button = UIButton(type: .custom)
-    button.setImage(UIImage(systemName: keyboardContext.classifySymbolKeyboardLockState ? "lock" : "lock.open"), for: .normal)
+    button.setImage(QiziIcons.image(keyboardContext.classifySymbolKeyboardLockState ? "lock" : "lock.open", configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
+    button.tintColor = QiziIcons.ink2
     button.addTarget(self, action: #selector(lockStatePressHandled(_:)), for: .touchDown)
     button.addTarget(self, action: #selector(lockStateReleaseHandled(_:)), for: .touchUpInside)
     button.translatesAutoresizingMaskIntoConstraints = false
@@ -83,12 +89,18 @@ class BottomRowView: NibLessView {
     button.tintColor = .label
     button.addTarget(self, action: #selector(backspacePressHandled(_:)), for: .touchDown)
     button.addTarget(self, action: #selector(backspaceReleaseHandled(_:)), for: .touchUpInside)
-    // 上滑回退键清空全部已输入内容。
-    // 符号键盘的回退键是独立 UIButton, 不走 KeyboardButton 的 itemSwipes,
-    // 所以这里单独加一个上滑手势。
-    let swipeUp = UISwipeGestureRecognizer(target: self, action: #selector(backspaceSwipeUpHandled(_:)))
-    swipeUp.direction = .up
-    button.addGestureRecognizer(swipeUp)
+    // 上滑/长按回退键弹「清空内容」气泡 (与主键盘同一套交互:
+    // 手指滑到气泡上松手才删, 滑出松手取消)。符号键盘的回退键
+    // 是独立 UIButton, 不走 KeyboardButton 触摸层, 这里用
+    // pan + longPress 手势跟踪手指; 不取消按钮自身的触摸事件,
+    // 松手 release 由 clearAllBubbleConsumedRelease 吞掉。
+    let pan = UIPanGestureRecognizer(target: self, action: #selector(backspacePanHandled(_:)))
+    pan.cancelsTouchesInView = false
+    button.addGestureRecognizer(pan)
+    let longPress = UILongPressGestureRecognizer(target: self, action: #selector(backspaceLongPressHandled(_:)))
+    longPress.minimumPressDuration = 0.35
+    longPress.cancelsTouchesInView = false
+    button.addGestureRecognizer(longPress)
     return button
   }()
 
@@ -142,7 +154,7 @@ class BottomRowView: NibLessView {
       button.setTitle(category.string, for: .normal)
       // 显式字体 (见 categoryFont 注释): 分类标签不再走 SymbolCell。
       button.titleLabel?.font = Self.categoryFont
-      button.setTitleColor(.label, for: .normal)
+      button.setTitleColor(QiziIcons.ink3, for: .normal)
       button.translatesAutoresizingMaskIntoConstraints = false
       button.tag = SymbolCategory.all.firstIndex(of: category) ?? 0
       button.addTarget(self, action: #selector(categoryTapped(_:)), for: .touchUpInside)
@@ -190,8 +202,8 @@ class BottomRowView: NibLessView {
   override func setupAppearance() {
     // 本栏背景透明, 由 ClassifySymbolicKeyboard 提供整块不透明底色。
     backgroundColor = .clear
-    lockStateButton.tintColor = style.foregroundColor
-    backspaceButton.tintColor = style.foregroundColor
+    lockStateButton.tintColor = QiziIcons.ink2
+    backspaceButton.tintColor = QiziIcons.ink2
   }
 
   func setStyle(_ style: NonStandardKeyboardStyle) {
@@ -204,8 +216,10 @@ class BottomRowView: NibLessView {
   private func updateCategorySelection() {
     for (index, button) in categoryButtons.enumerated() {
       let selected = SymbolCategory.all[index] == viewModel.currentCategory
-      button.backgroundColor = selected ? .systemFill : .clear
-      button.layer.cornerRadius = 8
+      button.backgroundColor = selected ? QiziIcons.capsuleBackground : .clear
+      button.setTitleColor(selected ? QiziIcons.ink : QiziIcons.ink3, for: .normal)
+      button.layer.cornerRadius = 15
+      button.layer.cornerCurve = .continuous
     }
   }
 
@@ -228,7 +242,7 @@ class BottomRowView: NibLessView {
 
 extension BottomRowView {
   @objc func returnKeyboardPressHandled(_ button: UIButton) {
-    // 绿色按钮不换底色, 按下时半透明反馈 (与原来按压变色等价的视觉反馈)。
+    // 按下时半透明反馈。
     button.alpha = 0.6
     actionHandler.handle(.press, on: .returnLastKeyboard)
   }
@@ -248,7 +262,7 @@ extension BottomRowView {
 
   @objc func lockStateReleaseHandled(_ button: UIButton) {
     let state = keyboardContext.classifySymbolKeyboardLockState
-    button.setImage(UIImage(systemName: state ? "lock.open" : "lock"), for: .normal)
+    button.setImage(QiziIcons.image(state ? "lock.open" : "lock", configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
     keyboardContext.classifySymbolKeyboardLockState = !state
   }
 
@@ -259,12 +273,69 @@ extension BottomRowView {
 
   @objc func backspaceReleaseHandled(_ button: UIButton) {
     button.backgroundColor = .clear
+    // 气泡接管过本次按压: 松手已由手势收尾 (删/取消), 不再发 release。
+    if clearAllBubbleConsumedRelease {
+      clearAllBubbleConsumedRelease = false
+      return
+    }
     actionHandler.handle(.release, on: .backspace)
   }
 
-  @objc func backspaceSwipeUpHandled(_ gesture: UISwipeGestureRecognizer) {
-    guard gesture.state == .ended else { return }
-    let swipe = KeySwipe(direction: .up, action: .backspace, processByRIME: false, display: false, label: .empty)
-    actionHandler.handle(.swipeUp(swipe), on: .backspace)
+  // MARK: - 清空内容气泡 (上滑/长按, 与主键盘 KeyboardButton 同款)
+
+  private func beginClearAllBubbleIfNeeded() {
+    guard !clearAllBubbleActive,
+          let handler = actionHandler as? StandardKeyboardActionHandler,
+          handler.beginClearAllBubble() != nil else { return }
+    clearAllBubbleActive = true
+    clearAllBubbleConsumedRelease = true
+  }
+
+  private func updateClearAllBubble(_ gesture: UIGestureRecognizer) {
+    guard clearAllBubbleActive, let window = backspaceButton.window else { return }
+    _ = (actionHandler as? StandardKeyboardActionHandler)?
+      .updateClearAllBubble(fingerInWindow: gesture.location(in: window))
+  }
+
+  private func endClearAllBubble(_ gesture: UIGestureRecognizer) {
+    guard clearAllBubbleActive else { return }
+    clearAllBubbleActive = false
+    backspaceButton.backgroundColor = .clear
+    guard let handler = actionHandler as? StandardKeyboardActionHandler,
+          let window = backspaceButton.window else { return }
+    let confirmed = gesture.state == .ended
+      && handler.updateClearAllBubble(fingerInWindow: gesture.location(in: window))
+    handler.endClearAllBubble(confirmed: confirmed)
+  }
+
+  @objc func backspacePanHandled(_ gesture: UIPanGestureRecognizer) {
+    switch gesture.state {
+    case .changed:
+      if !clearAllBubbleActive {
+        let translation = gesture.translation(in: backspaceButton)
+        if translation.y <= -28, abs(translation.x) <= abs(translation.y) * 0.5 {
+          beginClearAllBubbleIfNeeded()
+        }
+      }
+      updateClearAllBubble(gesture)
+    case .ended, .cancelled, .failed:
+      endClearAllBubble(gesture)
+    default:
+      break
+    }
+  }
+
+  @objc func backspaceLongPressHandled(_ gesture: UILongPressGestureRecognizer) {
+    switch gesture.state {
+    case .began:
+      beginClearAllBubbleIfNeeded()
+      updateClearAllBubble(gesture)
+    case .changed:
+      updateClearAllBubble(gesture)
+    case .ended, .cancelled, .failed:
+      endClearAllBubble(gesture)
+    default:
+      break
+    }
   }
 }

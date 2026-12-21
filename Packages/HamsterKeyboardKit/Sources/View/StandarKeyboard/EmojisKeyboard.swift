@@ -4,8 +4,10 @@
 //  表情面板 (仿微信输入法 emoji 界面):
 //  顶部: 分类标题
 //  中间: emoji 网格 (每行 9 个, 可滚动)
-//  底部: 分类切换栏 — 绿色返回箭头 (回键盘) | 分类图标 | ⌫ 删除
-//  点按插入 emoji 文本; ⌫ 删一个字符; 绿色箭头回到键盘。
+//  底部: 分类切换栏 — 墨色返回圆钮 (回键盘) | SF 细线分类图标 | ⌫ 删除
+//  点按插入 emoji 文本; ⌫ 删一个字符; 返回钮回到键盘。
+//  build-105: 绿色返回 + emoji 分类图标改为统一墨色板 +
+//  SF Symbols 细线 (小而美, 与工具栏同一图标语言)。
 //  先做“表情符号与人物”+ 最近使用, 其他分类图标先摆出来,
 //  点按后若暂无内容显示提示 (绝不点按无反应)。
 //  第 9 轮: 右上角“✨定制表情”“···”是占位 toast、无实际功能,
@@ -15,7 +17,7 @@
 //  底色取 appearance.backgroundStyle.backgroundColor (与键盘本体同一块
 //  系统底色, 不写死色值, 深色模式同样一致)。
 //  九宫格右列第三行的 😊 键经 .keyboardType(.emojis) 切到本面板;
-//  .emojis 不是主键盘 (不进 primaryKeyboardStack), 绿色箭头用
+//  .emojis 不是主键盘 (不进 primaryKeyboardStack), 返回钮用
 //  returnKeyboardType() 回到九宫格。
 
 import HamsterKit
@@ -33,17 +35,17 @@ private enum EmojiPanelCategory: CaseIterable {
   case symbols
   case flags
 
-  /// 底部栏图标 (第 10 轮: symbols 用 🔣 图标, 不再夹文字——
-  /// 第 9 轮的"符号"文字在一排图标里非常突兀, 用户点名要改)。
+  /// 底部栏图标: SF Symbols 细线名 (build-105: 原 emoji 图标
+  /// 彩色粗大、与统一美术冲突; 全部取 iOS 15 可用符号)。
   var icon: String {
     switch self {
-    case .frequent: return "🕐"
-    case .smileys: return "😊"
-    case .animals: return "🌸"
-    case .foods: return "🎂"
-    case .activities: return "⚽"
-    case .symbols: return "🔣"
-    case .flags: return "🏳"
+    case .frequent: return "clock"
+    case .smileys: return "face.smiling"
+    case .animals: return "leaf"
+    case .foods: return "fork.knife"
+    case .activities: return "sportscourt"
+    case .symbols: return "number"
+    case .flags: return "flag"
     }
   }
 
@@ -93,8 +95,8 @@ class EmojisKeyboard: NibLessView {
   private lazy var titleLabel: UILabel = {
     let label = UILabel()
     label.text = EmojiPanelCategory.smileys.title
-    label.font = .systemFont(ofSize: 16, weight: .semibold)
-    label.textColor = .label
+    label.font = .systemFont(ofSize: 15, weight: .medium)
+    label.textColor = QiziIcons.ink
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()
@@ -126,13 +128,15 @@ class EmojisKeyboard: NibLessView {
     return label
   }()
 
-  /// 绿色返回箭头: 回到键盘 (九宫格)。
+  /// 返回圆钮: 键帽底圆 + 墨色细线箭头 (与工具栏圆钮同款),
+  /// 回到键盘 (九宫格)。
   private lazy var backButton: UIButton = {
     let button = UIButton(type: .system)
-    button.setImage(UIImage(systemName: "chevron.left"), for: .normal)
-    button.tintColor = .white
-    button.backgroundColor = .systemGreen
-    button.layer.cornerRadius = 8
+    button.setImage(QiziIcons.image(QiziIcons.back, configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
+    button.tintColor = QiziIcons.ink
+    button.backgroundColor = QiziIcons.keyBackground
+    button.layer.cornerRadius = 18
+    button.layer.cornerCurve = .continuous
     button.translatesAutoresizingMaskIntoConstraints = false
     button.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
     return button
@@ -141,8 +145,8 @@ class EmojisKeyboard: NibLessView {
   /// ⌫ 删除: 删一个字符。
   private lazy var deleteButton: UIButton = {
     let button = UIButton(type: .system)
-    button.setImage(UIImage(systemName: "delete.left"), for: .normal)
-    button.tintColor = .label
+    button.setImage(QiziIcons.image(QiziIcons.delete, configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
+    button.tintColor = QiziIcons.ink2
     button.translatesAutoresizingMaskIntoConstraints = false
     button.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
     return button
@@ -196,11 +200,9 @@ class EmojisKeyboard: NibLessView {
     categoryBar.addArrangedSubview(backButton)
     for category in EmojiPanelCategory.allCases {
       let button = UIButton(type: .system)
-      button.setTitle(category.icon, for: .normal)
-      // 7 个分类全是 emoji 图标, 字号统一 20pt (第 10 轮: 删掉
-      // symbols 单独 12pt 的分支——图标化之后不再需要)。
-      button.titleLabel?.font = .systemFont(ofSize: 20)
-      button.setTitleColor(.label, for: .normal)
+      button.setImage(QiziIcons.image(category.icon, configuration: QiziIcons.bottomBarConfiguration()), for: .normal)
+      button.tintColor = QiziIcons.ink3
+      button.accessibilityLabel = category.title
       button.translatesAutoresizingMaskIntoConstraints = false
       button.tag = EmojiPanelCategory.allCases.firstIndex(of: category) ?? 0
       button.addTarget(self, action: #selector(categoryTapped(_:)), for: .touchUpInside)
@@ -274,8 +276,11 @@ class EmojisKeyboard: NibLessView {
   private func updateCategorySelection() {
     for (index, button) in categoryButtons.enumerated() {
       let selected = EmojiPanelCategory.allCases[index] == selectedCategory
-      button.backgroundColor = selected ? .systemFill : .clear
-      button.layer.cornerRadius = 8
+      // 选中: 浅灰胶囊 + 墨色图标; 未选: 透明 + 次墨色。
+      button.backgroundColor = selected ? QiziIcons.capsuleBackground : .clear
+      button.tintColor = selected ? QiziIcons.ink : QiziIcons.ink3
+      button.layer.cornerRadius = 15
+      button.layer.cornerCurve = .continuous
     }
   }
 

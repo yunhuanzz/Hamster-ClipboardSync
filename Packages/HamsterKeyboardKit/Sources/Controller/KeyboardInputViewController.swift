@@ -693,10 +693,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /// 避免删除批次自己的回声把快照清掉。
   private var isPerformingSwipeDelete = false
 
-  /// 「清空内容」确认气泡 (上滑回退键, build-100 反馈):
-  /// 全屏透明拦截层 (点别处取消) + 气泡按钮本身; 超时自动取消。
-  private var clearAllConfirmationOverlay: UIView?
-  private var clearAllConfirmationTimer: Timer?
+  /// 「清空内容」气泡 (上滑/长按回退键, build-105 反馈):
+  /// 手指未抬起时展示, 不拦截触摸 (手指由按键触摸层跟踪),
+  /// 滑到气泡上高亮、松手确认, 滑出松手取消。无超时/点按逻辑。
+  private var clearAllBubbleView: UIView?
+  private var clearAllBubbleIcon: UIImageView?
+  private var clearAllBubbleLabel: UILabel?
+  private var clearAllBubbleHighlighted = false
 
   /// 删除前取快照并发布 (有文本才换快照; 光标前已空时不碰旧快照,
   /// 新的删除什么都没删, 旧的撤回仍有效)。
@@ -757,60 +760,61 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
 
-  // MARK: - 上滑回退「清空内容」确认气泡 (build-100 反馈)
+  // MARK: - 上滑/长按回退「清空内容」气泡 (build-105 反馈)
 
-  /// 上滑回退键入口: 不再直接整段删除, 在回退键上方弹红色垃圾桶 +
-  /// 「清空内容」气泡; 点气泡才 deleteTextBeforeCursor(), 点别处或
-  /// 3.5 秒超时取消。光标前确知为空且无组字时不弹 (没什么可清)。
-  /// 气泡走统一美术: 键帽底色真胶囊 + 红色图标/文字, 弹簧
-  /// 0.22s 弹出; 「减弱动态效果」开启时只淡入不缩放。
-  open func requestDeleteTextBeforeCursorConfirmation() {
+  /// 手指未抬起时弹气泡: 红色 trash + 「清空内容」真胶囊,
+  /// 键帽底 + 小面积液态玻璃 (iOS 26, 无玻璃回落键帽底)。
+  /// 气泡不接收触摸——手指跟踪在按键层, 这里只管展示/高亮/收尾。
+  /// 光标前确知为空且无组字时不弹 (返回 nil, 按键层不认领手势)。
+  open func beginClearAllBubble() -> CGRect? {
     if let before = textDocumentProxy.documentContextBeforeInput,
        before.isEmpty, rimeContext.userInputKey.isEmpty {
-      return
+      return nil
     }
     dismissClearAllConfirmation(animated: false)
     let dark = keyboardContext.hasDarkColorScheme
 
-    // 拦截层: 盖住整个键盘, 点任意别处取消 (这次点按只作取消,
-    // 不透传给底下的键, 免得取消的同时误触输入)。
-    let overlay = UIView(frame: view.bounds)
-    overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    overlay.backgroundColor = .clear
-    overlay.accessibilityLabel = "取消清空"
-    overlay.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(clearAllConfirmationOverlayTapped)))
-    view.addSubview(overlay)
-    clearAllConfirmationOverlay = overlay
-
-    // 气泡: 红色 trash + 「清空内容」, 真胶囊 (半径=高/2)。
-    let bubble = UIButton(type: .custom)
+    let bubble = UIView()
+    bubble.isUserInteractionEnabled = false
     bubble.accessibilityLabel = "清空内容"
-    var config = UIButton.Configuration.plain()
-    config.image = UIImage(systemName: "trash")
-    config.title = "清空内容"
-    config.imagePadding = 6
-    config.baseForegroundColor = .systemRed
-    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-      var attrs = attrs
-      attrs.font = .systemFont(ofSize: 16)
-      return attrs
-    }
-    config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
-    bubble.configuration = config
     bubble.backgroundColor = QiziTheme.key(dark: dark)
     bubble.layer.cornerCurve = .continuous
     bubble.layer.shadowColor = UIColor.black.cgColor
     bubble.layer.shadowOpacity = dark ? 0.35 : 0.14
     bubble.layer.shadowRadius = 10
     bubble.layer.shadowOffset = CGSize(width: 0, height: 3)
-    bubble.addTarget(self, action: #selector(clearAllConfirmationBubbleTapped), for: .touchUpInside)
-    overlay.addSubview(bubble)
+
+    let bubbleSize = CGSize(width: 132, height: 44)
+    bubble.layer.cornerRadius = bubbleSize.height / 2
+
+    // 小面积液态玻璃垫在内容下 (与工具圆钮同一套 QiziGlass)。
+    if let glass = QiziGlass.makeEffectView(cornerRadius: bubbleSize.height / 2) {
+      glass.frame = CGRect(origin: .zero, size: bubbleSize)
+      glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      bubble.addSubview(glass)
+    }
+
+    let icon = UIImageView(image: UIImage(
+      systemName: "trash",
+      withConfiguration: UIImage.SymbolConfiguration(font: .systemFont(ofSize: 16, weight: .light))))
+    icon.tintColor = .systemRed
+    let label = UILabel()
+    label.text = "清空内容"
+    label.font = .systemFont(ofSize: 16)
+    label.textColor = .systemRed
+    let stack = UIStackView(arrangedSubviews: [icon, label])
+    stack.axis = .horizontal
+    stack.spacing = 6
+    stack.alignment = .center
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    bubble.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.centerXAnchor.constraint(equalTo: bubble.centerXAnchor),
+      stack.centerYAnchor.constraint(equalTo: bubble.centerYAnchor),
+    ])
 
     // 定位: 回退键正上方 6pt, 右缘与回退键对齐并钳制在键盘内;
     // 找不到回退键 (符号键盘底栏等) 时贴右上角工具栏下方。
-    bubble.sizeToFit()
-    let bubbleSize = CGSize(width: max(bubble.bounds.width, 132), height: max(bubble.bounds.height, 44))
-    bubble.layer.cornerRadius = bubbleSize.height / 2
     var origin = CGPoint(x: view.bounds.width - bubbleSize.width - 12, y: 6)
     if let backspace = findBackspaceButton(in: view) {
       let keyFrame = backspace.convert(backspace.bounds, to: view)
@@ -819,9 +823,14 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       origin.y = max(keyFrame.minY - bubbleSize.height - 6, 4)
     }
     bubble.frame = CGRect(origin: origin, size: bubbleSize)
+    view.addSubview(bubble)
+    clearAllBubbleView = bubble
+    clearAllBubbleIcon = icon
+    clearAllBubbleLabel = label
+    clearAllBubbleHighlighted = false
 
-    // 弹出动画: 弹簧 0.22s (200~250ms 区间), 锚点在气泡下缘
-    // (从回退键方向长出来); 减弱动态效果时只淡入。
+    // 弹出动画: 弹簧 0.22s, 锚点在气泡下缘 (从回退键方向
+    // 长出来); 减弱动态效果时只淡入。
     if UIAccessibility.isReduceMotionEnabled {
       bubble.alpha = 0
       UIView.animate(withDuration: 0.18) { bubble.alpha = 1 }
@@ -836,10 +845,38 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
         bubble.transform = .identity
       }
     }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    return view.convert(bubble.frame, to: nil)
+  }
 
-    clearAllConfirmationTimer?.invalidate()
-    clearAllConfirmationTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in
-      self?.dismissClearAllConfirmation(animated: true)
+  /// 手指位置 (窗口坐标) 更新高亮: 在气泡上 (含 8pt 容差)
+  /// 气泡变红底白字并微放大, 滑出恢复。返回是否在气泡上。
+  open func updateClearAllBubble(fingerInWindow point: CGPoint) -> Bool {
+    guard let bubble = clearAllBubbleView else { return false }
+    let frameInWindow = view.convert(bubble.frame, to: nil)
+    let highlighted = frameInWindow.insetBy(dx: -8, dy: -8).contains(point)
+    guard highlighted != clearAllBubbleHighlighted else { return highlighted }
+    clearAllBubbleHighlighted = highlighted
+    let dark = keyboardContext.hasDarkColorScheme
+    UIView.animate(withDuration: 0.15) {
+      bubble.backgroundColor = highlighted ? .systemRed : QiziTheme.key(dark: dark)
+      self.clearAllBubbleIcon?.tintColor = highlighted ? .white : .systemRed
+      self.clearAllBubbleLabel?.textColor = highlighted ? .white : .systemRed
+      bubble.transform = highlighted && !UIAccessibility.isReduceMotionEnabled
+        ? CGAffineTransform(scaleX: 1.05, y: 1.05)
+        : .identity
+    }
+    UISelectionFeedbackGenerator().selectionChanged()
+    return highlighted
+  }
+
+  /// 松手收尾: 在气泡上松手 (confirmed) 才整段删除,
+  /// 滑出气泡/键外松手只收气泡, 不删。
+  open func endClearAllBubble(confirmed: Bool) {
+    let wasShowing = clearAllBubbleView != nil
+    dismissClearAllConfirmation(animated: true)
+    if confirmed, wasShowing {
+      deleteTextBeforeCursor()
     }
   }
 
@@ -855,27 +892,22 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     return nil
   }
 
-  @objc private func clearAllConfirmationBubbleTapped() {
-    dismissClearAllConfirmation(animated: false)
-    deleteTextBeforeCursor()
-  }
-
-  @objc private func clearAllConfirmationOverlayTapped() {
-    dismissClearAllConfirmation(animated: true)
-  }
-
-  /// 收掉确认气泡 (点别处/超时/键盘收起/再次上滑时调用)。
+  /// 收掉气泡 (松手/键盘收起/再次触发时调用), 不删除。
   private func dismissClearAllConfirmation(animated: Bool) {
-    clearAllConfirmationTimer?.invalidate()
-    clearAllConfirmationTimer = nil
-    guard let overlay = clearAllConfirmationOverlay else { return }
-    clearAllConfirmationOverlay = nil
+    guard let bubble = clearAllBubbleView else { return }
+    clearAllBubbleView = nil
+    clearAllBubbleIcon = nil
+    clearAllBubbleLabel = nil
+    clearAllBubbleHighlighted = false
     guard animated, !UIAccessibility.isReduceMotionEnabled else {
-      overlay.removeFromSuperview()
+      bubble.removeFromSuperview()
       return
     }
-    UIView.animate(withDuration: 0.16, animations: { overlay.alpha = 0 }) { _ in
-      overlay.removeFromSuperview()
+    UIView.animate(withDuration: 0.16, animations: {
+      bubble.alpha = 0
+      bubble.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+    }) { _ in
+      bubble.removeFromSuperview()
     }
   }
 

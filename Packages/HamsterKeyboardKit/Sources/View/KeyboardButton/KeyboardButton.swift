@@ -116,6 +116,15 @@ public class KeyboardButton: UIControl {
   /// 否则视为移光标/上滑意图, 本次不触发语音。
   var spaceMaxDisplacement: CGFloat = 0
 
+  // MARK: - 回退键「清空内容」气泡状态 (仅回退键用, 见 KeyboardButton+Touch)
+
+  /// 本次按压已弹出清空气泡: 手指跟踪中, 松手位置决定删/取消,
+  /// 不再触发 release/重复删除。
+  var clearAllBubbleActive = false
+
+  /// 手指当前是否在气泡上 (高亮态, 松手即确认)。
+  var clearAllBubbleHighlighted = false
+
   let repeatDelay: TimeInterval = GestureButtonDefaults.repeatDelay
 
   var userInterfaceStyle: UIUserInterfaceStyle

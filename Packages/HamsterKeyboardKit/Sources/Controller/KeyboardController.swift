@@ -58,15 +58,25 @@ public protocol KeyboardController: AnyObject {
   func deleteTextBeforeCursor()
 
   /**
-   Ask before deleting all text before the cursor (swipe up on
-   backspace): show a confirmation bubble above the backspace key;
-   only tapping it performs deleteTextBeforeCursor(). Tapping
-   elsewhere or waiting cancels. No-op when there is nothing to delete.
+   Show the 「清空内容」 bubble above the backspace key while the
+   finger is still down (swipe up / long press on backspace).
+   Returns the bubble frame in window coordinates, or nil when
+   there is nothing to delete. The caller tracks the finger:
+   updateClearAllBubble highlights while the finger is over the
+   bubble, endClearAllBubble(confirmed:) deletes only when the
+   finger is released on the bubble; releasing elsewhere cancels.
 
-   上滑回退键先确认 (build-100 反馈): 在回退键上方弹「清空内容」
-   气泡, 点气泡才整段删除; 点别处/超时取消。无内容时不弹。
+   上滑/长按回退键 (build-105 反馈): 手指未抬起时立刻在回退键
+   上方弹「清空内容」气泡, 手指滑到气泡上高亮、松手才整段
+   删除; 滑出气泡/键外松手取消。无内容时不弹 (返回 nil)。
    */
-  func requestDeleteTextBeforeCursorConfirmation()
+  func beginClearAllBubble() -> CGRect?
+
+  /// 手指位置 (窗口坐标) 更新气泡高亮, 返回手指是否在气泡上。
+  func updateClearAllBubble(fingerInWindow point: CGPoint) -> Bool
+
+  /// 松手收尾: confirmed=true 整段删除, false 只收气泡。
+  func endClearAllBubble(confirmed: Bool)
 
   /**
    Restore the text deleted by the last swipe-up delete-all

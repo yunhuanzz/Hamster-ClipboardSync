@@ -95,109 +95,46 @@ public extension CAShapeLayer {
     return underPath
   }
 
-  /// 按键气泡路径
-  ///
-  /// @Parameter size 按键气泡尺寸
-  /// @Parameter cornerRadius 圆角半径, 用在 callout 的上部分
-  /// @Parameter buttonCornerRadius 圆角半径, 用在 callout 的下部分，与重叠的按键圆角保持一致
-  static func inputCalloutPath(popSize: CGSize, originButtonSize: CGSize, cornerRadius: CGFloat, buttonCornerRadius: CGFloat, leftTopPointContainsSuperview: Bool, rightTopPointContainsSuperview: Bool) -> UIBezierPath {
+  /// 按键气泡路径 (build-105: 固定气泡尺寸, 颈宽/颈中心独立于
+  /// 气泡宽——九键宽键面时气泡比键面窄, 旧公式 diffWidth 为负
+  /// 会画出反折路径)。上半部是圆角气泡头, 下半部收窄成颈,
+  /// 颈底与键面底边对齐、颈中心对准按键中心。
+  static func inputCalloutPath(popSize: CGSize, neckWidth: CGFloat, neckCenterX: CGFloat, cornerRadius: CGFloat, buttonCornerRadius: CGFloat) -> UIBezierPath {
     let path = UIBezierPath()
+    let w = popSize.width
+    let h = popSize.height
+    let headBottom = h / 2
+    let neckHalf = neckWidth / 2
+    // 颈中心钳制: 颈两侧至少留 8pt 给收窄曲线。
+    let cx = min(max(neckCenterX, neckHalf + 8), w - neckHalf - 8)
+    let neckLeft = cx - neckHalf
+    let neckRight = cx + neckHalf
+    let r = cornerRadius
+    let br = min(buttonCornerRadius, neckHalf)
 
-    let diffWidth = (popSize.width - originButtonSize.width) / 2
-
-    // 按键气泡沿 x 轴共4个点，已垂直平分线为中间点，左右两侧各两个点
-    let rightMinX: CGFloat = popSize.width - diffWidth
-    let rightMaxX: CGFloat = rightTopPointContainsSuperview ? popSize.width : rightMinX
-
-    let leftMinX: CGFloat = leftTopPointContainsSuperview ? 0 : diffWidth
-    let leftMaxX: CGFloat = diffWidth
-
-    let minY = popSize.height / 2
-    let maxY = popSize.height
-
-    // 从按键右下圆角启始点开始
-    var point = CGPoint(x: rightMinX, y: maxY - buttonCornerRadius)
-    path.move(to: point)
-
-    // 右下圆角(0度到90度，顺时针)
-    point = CGPoint(x: rightMinX - buttonCornerRadius, y: maxY - buttonCornerRadius)
-    path.addArc(
-      withCenter: point,
-      radius: buttonCornerRadius,
-      startAngle: 0,
-      endAngle: CGFloat.pi / 2,
-      clockwise: true)
-
-    // 底部横线
-    point = CGPoint(x: leftMaxX + buttonCornerRadius, y: maxY)
-    path.addLine(to: point)
-
-    // 左下圆角
-    point = CGPoint(x: leftMaxX + buttonCornerRadius, y: maxY - buttonCornerRadius)
-    path.addArc(
-      withCenter: point,
-      radius: buttonCornerRadius,
-      startAngle: CGFloat.pi / 2,
-      endAngle: CGFloat.pi,
-      clockwise: true)
-
-    if leftTopPointContainsSuperview {
-      // 左下竖线
-      point = CGPoint(x: leftMaxX, y: maxY - minY / 2)
-      path.addLine(to: point)
-
-      // 左侧呼出曲线
-      path.addCurve(
-        to: CGPoint(x: leftMinX, y: minY),
-        controlPoint1: CGPoint(
-          x: point.x,
-          y: minY + minY / 6),
-        controlPoint2: CGPoint(
-          x: leftMinX,
-          y: minY + minY / 3))
-    }
-
-    // 左上竖线
-    point = CGPoint(x: leftMinX, y: cornerRadius)
-    path.addLine(to: point)
-
-    // 左上圆角
-    path.addArc(
-      withCenter: CGPoint(x: leftMinX + cornerRadius, y: cornerRadius),
-      radius: cornerRadius,
-      startAngle: CGFloat.pi,
-      endAngle: CGFloat.pi / 2 * 3,
-      clockwise: true)
-
-    // 顶部横线
-    point = CGPoint(x: rightMaxX - cornerRadius, y: 0)
-    path.addLine(to: point)
-
-    // 右上圆角
-    point = CGPoint(x: rightMaxX - cornerRadius, y: 0 + cornerRadius)
-    path.addArc(
-      withCenter: point,
-      radius: cornerRadius,
-      startAngle: CGFloat.pi / 2 * 3,
-      endAngle: 0,
-      clockwise: true)
-
-    if rightTopPointContainsSuperview {
-      // 右上竖线
-      point = CGPoint(x: rightMaxX, y: minY)
-      path.addLine(to: point)
-
-      // 右侧曲线，与左侧曲线为对称
-      path.addCurve(
-        to: CGPoint(x: rightMinX, y: maxY - minY / 2),
-        controlPoint1: CGPoint(
-          x: point.x,
-          y: minY + minY / 3),
-        controlPoint2: CGPoint(
-          x: rightMinX,
-          y: minY + minY / 6))
-    }
-
+    // 颈底右下圆角起, 逆时针画一圈。
+    path.move(to: CGPoint(x: neckRight, y: h - br))
+    path.addArc(withCenter: CGPoint(x: neckRight - br, y: h - br), radius: br,
+                startAngle: 0, endAngle: CGFloat.pi / 2, clockwise: true)
+    path.addLine(to: CGPoint(x: neckLeft + br, y: h))
+    path.addArc(withCenter: CGPoint(x: neckLeft + br, y: h - br), radius: br,
+                startAngle: CGFloat.pi / 2, endAngle: CGFloat.pi, clockwise: true)
+    // 左侧收窄曲线: 颈左缘 -> 气泡头左缘。
+    path.addLine(to: CGPoint(x: neckLeft, y: headBottom + 14))
+    path.addCurve(to: CGPoint(x: 0, y: headBottom),
+                  controlPoint1: CGPoint(x: neckLeft, y: headBottom + 4),
+                  controlPoint2: CGPoint(x: 0, y: headBottom + 10))
+    path.addLine(to: CGPoint(x: 0, y: r))
+    path.addArc(withCenter: CGPoint(x: r, y: r), radius: r,
+                startAngle: CGFloat.pi, endAngle: CGFloat.pi * 3 / 2, clockwise: true)
+    path.addLine(to: CGPoint(x: w - r, y: 0))
+    path.addArc(withCenter: CGPoint(x: w - r, y: r), radius: r,
+                startAngle: CGFloat.pi * 3 / 2, endAngle: 0, clockwise: true)
+    path.addLine(to: CGPoint(x: w, y: headBottom))
+    // 右侧收窄曲线: 气泡头右缘 -> 颈右缘。
+    path.addCurve(to: CGPoint(x: neckRight, y: headBottom + 14),
+                  controlPoint1: CGPoint(x: w, y: headBottom + 10),
+                  controlPoint2: CGPoint(x: neckRight, y: headBottom + 4))
     path.close()
     return path
   }

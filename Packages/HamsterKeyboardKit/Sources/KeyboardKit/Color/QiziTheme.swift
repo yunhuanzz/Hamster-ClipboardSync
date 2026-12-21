@@ -85,6 +85,56 @@ public enum QiziTheme {
   }
 }
 
+/// 栖字图标语言 (build-105 反馈, 小而美): 全部工具/菜单/设置镜像
+/// 共用这一套 SF Symbols 名 + 细线配置, 不再各处写死名字导致
+/// 同一工具两个图标 (常用语 text.bubble vs quote.bubble、设置
+/// gearshape vs gear)。线条细 (light)、尺寸小, 墨色单色
+/// (apple_design sf-symbols.md: 同一层级图标同字重同尺寸;
+/// liquid-glass.md: 玻璃上符号单色)。设置页 ToolbarSettingsRootView
+/// 的工具表与这里一一对应, 改名同步改那边。
+public enum QiziIcons {
+  public static let clipboard = "clipboard"
+  public static let phrases = "text.bubble"
+  public static let switchLayout = "keyboard"
+  public static let customize = "slider.horizontal.3"
+  public static let syncNow = "arrow.triangle.2.circlepath"
+  public static let settings = "gearshape"
+  public static let managePhrases = "square.and.pencil"
+  public static let dismissKeyboard = "chevron.down"
+  public static let back = "chevron.left"
+  public static let delete = "delete.left"
+  public static let tempCopy = "doc.on.doc"
+  public static let tempImage = "photo"
+  public static let undoDelete = "arrow.uturn.backward"
+
+  /// 工具栏圆钮内图标: 15.5pt light (原 17pt regular 显粗大)。
+  public static func toolbarConfiguration() -> UIImage.SymbolConfiguration {
+    UIImage.SymbolConfiguration(font: .systemFont(ofSize: 15.5, weight: .light), scale: .default)
+  }
+
+  /// 菜单宫格/定制池图标: 同一细线, 按格子放大一档。
+  public static func tileConfiguration(size: CGFloat = 22) -> UIImage.SymbolConfiguration {
+    UIImage.SymbolConfiguration(font: .systemFont(ofSize: size, weight: .light), scale: .default)
+  }
+
+  /// 底栏 (符号/表情) 图标: 16pt light。
+  public static func bottomBarConfiguration() -> UIImage.SymbolConfiguration {
+    UIImage.SymbolConfiguration(font: .systemFont(ofSize: 16, weight: .light), scale: .default)
+  }
+
+  public static func image(_ name: String, configuration: UIImage.SymbolConfiguration) -> UIImage? {
+    UIImage(systemName: name, withConfiguration: configuration)
+  }
+
+  /// 墨色动态色 (跟随 trait 深浅, 与 QiziTheme.ink 同值):
+  /// 符号/表情底栏没有 keyboardContext 深浅时用。
+  public static let ink = UIColor { QiziTheme.ink(dark: $0.userInterfaceStyle == .dark) }
+  public static let ink2 = UIColor { QiziTheme.ink2(dark: $0.userInterfaceStyle == .dark) }
+  public static let ink3 = UIColor { QiziTheme.ink3(dark: $0.userInterfaceStyle == .dark) }
+  public static let keyBackground = UIColor { QiziTheme.key(dark: $0.userInterfaceStyle == .dark) }
+  public static let capsuleBackground = UIColor { QiziTheme.capsule(dark: $0.userInterfaceStyle == .dark) }
+}
+
 /// 栖字标记：抽象「字」——墨点 + 宝盖弧顶 + 一横 + 中竖钩。
 /// 与 App 图标同一几何（24 网格、等粗圆头），工具栏菜单钮用线条版。
 public enum QiziMark {
@@ -94,7 +144,8 @@ public enum QiziMark {
     let image = renderer.image { ctx in
       let cg = ctx.cgContext
       cg.setStrokeColor(color.cgColor)
-      cg.setLineWidth(1.9 * scale)
+      // 细线版 (build-105: 与工具栏 light 图标同一线宽语言)
+      cg.setLineWidth(1.55 * scale)
       cg.setLineCap(.round)
       cg.setLineJoin(.round)
       func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * scale, y: y * scale) }

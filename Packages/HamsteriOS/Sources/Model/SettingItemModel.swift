@@ -40,6 +40,10 @@ public struct SettingItemModel: Hashable, Identifiable {
   public var maxValue: Double
   public var stepValue: Double
   public var valueChangeHandled: ((Double) -> Void)?
+  // 离散档位 (type == .step 时用): 非空则滑块只停在这几档,
+  // 刻度下显示档位词, 右侧数值也显示档位词不显示数字。
+  // 为空时 cell 按 min/max/step 合成档位兜底。
+  public var sliderSteps: [QiziSliderStep]
 
   init(
     icon: UIImage? = nil,
@@ -66,7 +70,8 @@ public struct SettingItemModel: Hashable, Identifiable {
     minValue: Double = 0,
     maxValue: Double = 0,
     stepValue: Double = 1,
-    valueChangeHandled: ((Double) -> Void)? = nil
+    valueChangeHandled: ((Double) -> Void)? = nil,
+    sliderSteps: [QiziSliderStep] = []
   ) {
     self.icon = icon
     self.iconBackgroundColor = iconBackgroundColor
@@ -93,6 +98,7 @@ public struct SettingItemModel: Hashable, Identifiable {
     self.maxValue = maxValue
     self.stepValue = stepValue
     self.valueChangeHandled = valueChangeHandled
+    self.sliderSteps = sliderSteps
   }
 }
 

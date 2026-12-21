@@ -435,9 +435,15 @@ public class KeyboardContext: ObservableObject {
       .filter { seen.insert($0).inserted }
   }
 
-  /// 工具栏高度
+  /// 工具栏高度: 固定 48pt (build-105 反馈, 对 GistFlow 截图
+  /// 实测: 工具行 48 + 首行键 inset 4 = 首行键面顶 52pt;
+  /// 两边行距同为 58pt, 键盘偏高全在工具栏区——旧配置里存的
+  /// 大值 (候选栏高设置已删, App 侧 normalize 写 50, 但键盘
+  /// 扩展读到的是旧存量) 不再采信, 键盘侧直接钳制, 免得
+  /// 没打开过新版 App 的存量配置把键盘撑高一截)。
+  /// 候选态同高: 编码区 10 + 候选行 38, 候选字号 20~24 放得下。
   var heightOfToolbar: CGFloat {
-    CGFloat(hamsterConfiguration?.toolbar?.heightOfToolbar ?? 55)
+    48
   }
 
   /// 工具栏编码区高度

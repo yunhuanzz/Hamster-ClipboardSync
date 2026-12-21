@@ -808,6 +808,93 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
   /// 转发到 MainViewModel 的导航 subject。
   public var navigateToSettingsSubView: ((SettingsSubView) -> Void)?
 
+  // MARK: - 词库列表 / 已学对数缓存 (后台算, 主线程只读)
+
+  // build-105 打字与拼音滑动卡几秒的根因: 拼音词库行的
+  // textValue 与菜单构建每次 cell 配置都在主线程同步扫
+  // 两个 Rime 用户数据目录, 并把每个 *.dict.yaml 整文件
+  // 读入再按行切分 (LayoutDictionary.availableDictionaries
+  // -> dictionaryHeaderInfo 的 String(contentsOf:) +
+  // components(separatedBy:), 雾凇全套词库约 200 万行)。
+  // 一次配置触发 3 遍 (标题/无障碍值/菜单), 滚动复用
+  // 反复触发。修法: 后台扫一次缓存, 主线程只读缓存,
+  // 扫完发 reload 刷新行显示与菜单。
+  private var cachedDictionaryOptions: [LayoutDictionary.DictionaryOption]?
+  private var cachedEffectiveDictionaryID: String?
+  private var isWarmingDictionaryCache = false
+  private var cachedLearnedPairCount: Int?
+
+  /// 长按触发时长档位 (语音页与长按空格键页共用同一组)。
+  static let spaceLongPressDelaySteps: [QiziSliderStep] = [
+    .init(value: 250, label: "很快"),
+    .init(value: 300, label: "较快"),
+    .init(value: 350, label: "标准"),
+    .init(value: 450, label: "较慢"),
+    .init(value: 600, label: "很慢"),
+  ]
+
+  /// 拼音词库行右侧显示名: 读缓存; 缓存未就绪时只读
+  /// UserDefaults 里的绑定 id (便宜), 默认词库直接给名字
+  /// (与 LayoutDictionary.bundledMetadata 的 rime_ice 一致),
+  /// 自定义词库先显示 id, 后台扫描完 reload 后换成名字。
+  var dictionaryDisplayNameText: String {
+    if let id = cachedEffectiveDictionaryID, let options = cachedDictionaryOptions {
+      return options.first { $0.id == id }?.displayName ?? id
+    }
+    let stored = LayoutDictionary.binding(for: .rimeIce)
+    return stored == LayoutDictionary.defaultDictionaryId ? "雾凇拼音 (默认)" : stored
+  }
+
+  /// 后台扫词库目录填缓存, 完成发 reload。
+  func warmDictionaryCacheIfNeeded() {
+    scanDictionaryCache(force: false)
+  }
+
+  /// 回枢纽页时后台重扫 (导入了新词库文件要能出现在菜单里),
+  /// 结果没变不 reload, 免得打断滚动/动画。
+  func refreshDictionaryCache() {
+    scanDictionaryCache(force: true)
+  }
+
+  private func scanDictionaryCache(force: Bool) {
+    guard !isWarmingDictionaryCache, force || cachedDictionaryOptions == nil else { return }
+    isWarmingDictionaryCache = true
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let options = LayoutDictionary.availableDictionaries(pinyinCapableOnly: false)
+      let effectiveID = LayoutDictionary.effectiveBinding(for: .rimeIce)
+      DispatchQueue.main.async {
+        guard let self else { return }
+        isWarmingDictionaryCache = false
+        let changed = cachedDictionaryOptions != options
+          || cachedEffectiveDictionaryID != effectiveID
+        cachedDictionaryOptions = options
+        cachedEffectiveDictionaryID = effectiveID
+        if changed {
+          reloadSettingsListSubject.send(true)
+        }
+      }
+    }
+  }
+
+  /// 清空学习数据行右侧文案: 读缓存, 不在 cell 配置时
+  /// 同步读学习数据文件 (ContextFreqStore.pairCount 首次
+  /// 调用要载入文件再遍历计数)。
+  var learnedPairCountText: String {
+    "已学 \(cachedLearnedPairCount ?? 0) 对"
+  }
+
+  /// 后台刷新已学对数 (回枢纽页时调), 变了才 reload。
+  func refreshLearnedPairCount() {
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let count = ContextFreqStore.shared.pairCount
+      DispatchQueue.main.async {
+        guard let self, cachedLearnedPairCount != count else { return }
+        cachedLearnedPairCount = count
+        reloadSettingsListSubject.send(true)
+      }
+    }
+  }
+
   // MARK: - 设置项 (栖字 8 卡归组, 见 settings-audit)
 
   /// "打字与拼音"枢纽页 (首页卡片落地页): 表头是拼音键盘布局
@@ -815,7 +902,8 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
   /// 候选排序放最前, 一眼能找到) / 拼音 / 按键与显示 /
   /// 符号与数字 / 自动空格, 表尾是预览键盘按钮。每项只出现一次。
   var keyboardSettingsItems: [SettingSectionModel] {
-    [
+    warmDictionaryCacheIfNeeded()
+    return [
       .init(
         title: "智能输入",
         footer: "智能候选排序纯本地学习, 不上云、不进备份; 默认关, 关掉停学停排, 已学数据保留, 点「清空学习数据」彻底删掉。",
@@ -853,10 +941,11 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             text: "清空学习数据",
             secondaryText: "删掉智能候选排序学到的全部搭配",
             type: .settings,
-            navigationLinkLabel: { "已学 \(ContextFreqStore.shared.pairCount) 对" },
+            navigationLinkLabel: { [unowned self] in learnedPairCountText },
             buttonAction: { [unowned self] in
               ContextFreqStore.shared.clearAll()
-              self.reloadSettingsListSubject.send(true)
+              cachedLearnedPairCount = 0
+              reloadSettingsListSubject.send(true)
             }),
         ]),
       .init(
@@ -877,19 +966,26 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             text: "拼音词库",
             secondaryText: "9 键与 26 键共用",
             type: .pullDown,
-            textValue: { LayoutDictionary.displayName(for: LayoutDictionary.effectiveBinding(for: .rimeIce)) },
+            textValue: { [unowned self] in dictionaryDisplayNameText },
             pullDownMenuActionsBuilder: { [unowned self] in
+              // 只读后台扫好的缓存, 不在主线程扫目录/读词库文件。
+              guard let options = cachedDictionaryOptions else {
+                warmDictionaryCacheIfNeeded()
+                return [UIAction(title: "正在加载词库…", attributes: .disabled) { _ in }]
+              }
               // 两布局共用一个词库, 只列拼音词库 (9 键数字要先
               // 拼出拼音音节, 纯字母词库绑上去没候选)。
-              LayoutDictionary.availableDictionaries(pinyinCapableOnly: true)
+              return options
+                .filter { $0.isPinyinCapable }
                 .map { option in
                   UIAction(
                     title: option.displayName,
-                    state: LayoutDictionary.effectiveBinding(for: .rimeIce) == option.id ? .on : .off
-                  ) { _ in
+                    state: cachedEffectiveDictionaryID == option.id ? .on : .off
+                  ) { [unowned self] _ in
                     LayoutDictionary.setBinding(option.id, for: .rimeIce)
                     LayoutDictionary.setBinding(option.id, for: .t9)
-                    self.reloadSettingsListSubject.send(true)
+                    cachedEffectiveDictionaryID = option.id
+                    reloadSettingsListSubject.send(true)
                   }
                 }
             }),
@@ -1069,7 +1165,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     [
       .init(
         title: "移动光标",
-        footer: "按下空格就横向拖动即可移动光标; 按住不放则进入语音听写 (引擎与权限在首页「语音输入」里设置)。灵敏度数值越小, 滑动同样距离光标移动越多。",
+        footer: "按下空格就横向拖动即可移动光标; 按住不放则进入语音听写 (引擎与权限在首页「语音输入」里设置)。灵敏度档位越快, 滑动同样距离光标移动越多; 长按触发时长「标准」为默认。",
         items: [
           .init(
             text: "灵敏度",
@@ -1081,7 +1177,14 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             stepValue: 1,
             valueChangeHandled: { [unowned self] in
               spaceDragSensitivity = Int($0)
-            }),
+            },
+            sliderSteps: [
+              .init(value: 2, label: "很快"),
+              .init(value: 3, label: "较快"),
+              .init(value: 5, label: "标准"),
+              .init(value: 8, label: "较慢"),
+              .init(value: 12, label: "很慢"),
+            ]),
           .init(
             text: "长按触发时长",
             secondaryText: "按住空格多久后进入语音听写",
@@ -1092,7 +1195,8 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             stepValue: 10,
             valueChangeHandled: { [unowned self] in
               spaceLongPressDelayMs = Int($0)
-            }),
+            },
+            sliderSteps: Self.spaceLongPressDelaySteps),
         ]),
     ]
   }

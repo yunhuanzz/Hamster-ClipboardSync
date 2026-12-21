@@ -156,6 +156,10 @@ public extension KeyboardSettingsViewController {
     // 键盘内菜单可能切过布局, 回到本页时同步选择器选中态;
     // 子页改过的值 (模糊组数/符号列/词库) 也在这里刷新行显示。
     layoutPickerView.setSelected(isNineGrid: keyboardSettingsViewModel.isNineGridEffective)
-    (view as? SettingsListRootView)?.tableView.reloadData()
+    (view as? SettingsListRootView)?.reloadSections()
+    // 已学对数/词库列表后台刷新 (键盘里学的新搭配、导入的
+    // 新词库文件), 变了自动 reload, 不在主线程扫文件。
+    keyboardSettingsViewModel.refreshLearnedPairCount()
+    keyboardSettingsViewModel.refreshDictionaryCache()
   }
 }

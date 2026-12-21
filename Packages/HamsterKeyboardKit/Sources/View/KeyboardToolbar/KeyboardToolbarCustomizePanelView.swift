@@ -166,13 +166,14 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
       : UIColor(red: 0.03, green: 0.76, blue: 0.38, alpha: 1)
   }
 
-  /// ✓ 关闭圆钮: 微信定制面板左上角的绿色实心圆 + 白色 ✓。
+  /// ✓ 关闭圆钮: 墨色实心圆 + 反色 ✓ (build-105 统一墨色板,
+  /// 与发送键同色; 绿只留给池子「已在栏上」状态语义)。
   private lazy var checkmarkCircleButton: UIButton = {
     let button = UIButton(type: .system)
     button.setImage(UIImage(systemName: "checkmark"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 17, weight: .bold), scale: .default), forImageIn: .normal)
-    button.tintColor = .white
-    button.backgroundColor = .systemGreen
+    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 15, weight: .medium), scale: .default), forImageIn: .normal)
+    button.tintColor = UIColor { QiziTheme.sendKeyText(dark: $0.userInterfaceStyle == .dark) }
+    button.backgroundColor = UIColor { QiziTheme.sendKey(dark: $0.userInterfaceStyle == .dark) }
     button.layer.cornerRadius = Self.checkmarkDiameter / 2
     button.translatesAutoresizingMaskIntoConstraints = false
     button.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
@@ -623,9 +624,7 @@ private class PoolToolView: UIView {
       titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -6),
     ])
     titleLabel.text = tool.title
-    iconImageView.image = UIImage(
-      systemName: tool.systemImage,
-      withConfiguration: UIImage.SymbolConfiguration(font: .systemFont(ofSize: 20)))
+    iconImageView.image = QiziIcons.image(tool.systemImage, configuration: QiziIcons.tileConfiguration(size: 18))
     let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
     addGestureRecognizer(tap)
   }
