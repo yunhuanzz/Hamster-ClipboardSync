@@ -123,18 +123,18 @@ public class PreferencesViewModel {
   }
 
   public var enableHapticFeedback: Bool {
-    get { container.configuration.keyboard?.enableHapticFeedback ?? false }
+    get { container.configuration.keyboard?.enableHapticFeedback ?? true }
     set {
       container.configuration.keyboard?.enableHapticFeedback = newValue
       container.applicationConfiguration.keyboard?.enableHapticFeedback = newValue
     }
   }
 
-  /// 震动强度 0~4 (HapticIntensity), 默认 2。读时也钳制:
+  /// 震动强度 0~4 (HapticIntensity), 默认 1 (轻)。读时也钳制:
   /// 老配置/手改 plist 存了越界值时, 页面与滑块不拿它当下标。
   public var hapticFeedbackIntensity: Int {
     get {
-      let stored = container.configuration.keyboard?.hapticFeedbackIntensity ?? 2
+      let stored = container.configuration.keyboard?.hapticFeedbackIntensity ?? 1
       return min(max(stored, 0), HapticIntensity.allCases.count - 1)
     }
     set {

@@ -57,11 +57,11 @@ keyboard:
   # 显示按键气泡
   displayButtonBubbles: true
   # 启用按键声
-  enableKeySounds: true
+  enableKeySounds: false
   # 启用触控反馈
-  enableHapticFeedback: false
+  enableHapticFeedback: true
   # 反馈强度
-  hapticFeedbackIntensity: 3
+  hapticFeedbackIntensity: 1
   # 启用分号按键
   displaySemicolonButton: false
   # 启用符号按键
@@ -92,7 +92,7 @@ keyboard:
     - "-"
     - "*"
     - /
-  lockShiftState: true
+  lockShiftState: false
   enableEmbeddedInputMode: false
   widthOfOneHandedKeyboard: 80
   symbolsOfChineseNineGridKeyboard:

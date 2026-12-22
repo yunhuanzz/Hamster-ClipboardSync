@@ -169,7 +169,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
 
   public var lockShiftState: Bool {
     get {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.lockShiftState ?? true
+      HamsterAppDependencyContainer.shared.configuration.keyboard?.lockShiftState ?? false
     }
     set {
       HamsterAppDependencyContainer.shared.configuration.keyboard?.lockShiftState = newValue
@@ -860,7 +860,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
     return [
       .init(
         title: "智能输入",
-        footer: "智能候选排序与下文联想都纯本地学习, 不上云、不进备份; 智能候选排序默认关, 关掉停学停排, 已学数据保留, 点「清空学习数据」把两者一起彻底删掉。输入统计默认开, 只在本机记录选词名次等数据供查看与导出, 可随时关掉或在统计页清空。",
+        footer: "智能候选排序与下文联想都纯本地学习, 不上云、不进备份; 智能候选排序关掉停学停排, 已学数据保留, 点「清空学习数据」把两者一起彻底删掉。输入统计默认开, 只在本机记录选词名次等数据供查看与导出, 可随时关掉或在统计页清空。",
         items: [
           .init(
             icon: UIImage(systemName: "wand.and.stars"),
@@ -886,7 +886,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
           .init(
             icon: QiziIcons.image("emojiKey", size: 20),
             text: "Emoji 联想",
-            secondaryText: "首选含开心/谢谢等词时, 候选末尾追加 emoji (默认关)",
+            secondaryText: "首选含开心/谢谢等词时, 候选末尾追加 emoji",
             type: .toggle,
             toggleValue: { UserDefaults.hamster.emojiAssociationEnabled },
             toggleHandled: { UserDefaults.hamster.emojiAssociationEnabled = $0 }),
@@ -987,7 +987,7 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
           .init(
             icon: UIImage(systemName: "textformat.abc.dottedunderline"),
             text: "拼音容错",
-            secondaryText: "26 键与九键漏打/多打/打错一位也能出候选 (默认关, 试用中)",
+            secondaryText: "26 键与九键漏打/多打/打错一位也能出候选",
             type: .toggle,
             toggleValue: { UserDefaults.hamster.typoCorrectionEnabled },
             toggleHandled: { enabled in

@@ -1044,9 +1044,9 @@ class KeyboardToolbarView: NibLessView {
       QiziToolTile(
         id: "vibration", title: "震动反馈", icon: QiziIcons.vibration,
         subtitle: Self.vibrationStepLabel(
-          enabled: keyboard?.enableHapticFeedback ?? false,
-          intensity: keyboard?.hapticFeedbackIntensity ?? 2),
-        isOn: keyboard?.enableHapticFeedback ?? false),
+          enabled: keyboard?.enableHapticFeedback ?? true,
+          intensity: keyboard?.hapticFeedbackIntensity ?? 1),
+        isOn: keyboard?.enableHapticFeedback ?? true),
       QiziToolTile(
         id: "swipeUp", title: "上滑输入", icon: QiziIcons.swipeUp,
         subtitle: keyboardContext.enableSwipeUpQuickInput ? "开" : "关",
@@ -1176,8 +1176,8 @@ class KeyboardToolbarView: NibLessView {
       adjustment = QiziToolAdjustment(
         title: "震动反馈", stops: Self.vibrationSteps,
         selectedIndex: Self.vibrationStepIndex(
-          enabled: keyboard?.enableHapticFeedback ?? false,
-          intensity: keyboard?.hapticFeedbackIntensity ?? 2))
+          enabled: keyboard?.enableHapticFeedback ?? true,
+          intensity: keyboard?.hapticFeedbackIntensity ?? 1))
     default:
       return
     }
@@ -1245,7 +1245,7 @@ class KeyboardToolbarView: NibLessView {
           config.keyboard?.hapticFeedbackIntensity = min(4, stopIndex - 1)
         }
       } else {
-        let haptics = config.keyboard?.enableHapticFeedback ?? false
+        let haptics = config.keyboard?.enableHapticFeedback ?? true
         config.keyboard?.enableHapticFeedback = !haptics
       }
     case "swipeUp":

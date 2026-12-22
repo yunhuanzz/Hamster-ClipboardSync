@@ -567,7 +567,7 @@ public class KeyboardContext: ObservableObject {
 
   /// Shift 状态锁定
   var lockShiftState: Bool {
-    hamsterConfiguration?.keyboard?.lockShiftState ?? true
+    hamsterConfiguration?.keyboard?.lockShiftState ?? false
   }
 
   /// 成对符号全表 (烘进代码, 符号设置页已删): 成对上屏与

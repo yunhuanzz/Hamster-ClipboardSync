@@ -419,11 +419,16 @@ public extension UserDefaults {
 
   // MARK: - 智能输入 (栖字上下文学习, step7 rig 过门)
 
-  /// 智能候选排序 (默认关, 真机验收后定默认): 门控上下文学习
+  /// 智能候选排序 (默认开, 2026-12-22 用户定智能输入全开): 门控上下文学习
   /// (ContextFreqStore) + 全局有界重排总开关。关 = 停学停排,
   /// 已学数据保留; 纯本地, 不进同步/备份导出。
   public var smartCandidateRankingEnabled: Bool {
-    get { bool(forKey: Self.smartCandidateRankingEnabledKey) }
+    get {
+      if object(forKey: Self.smartCandidateRankingEnabledKey) != nil {
+        return bool(forKey: Self.smartCandidateRankingEnabledKey)
+      }
+      return true
+    }
     set { set(newValue, forKey: Self.smartCandidateRankingEnabledKey) }
   }
 
@@ -453,20 +458,30 @@ public extension UserDefaults {
     set { set(newValue, forKey: Self.smartCorrectionEnabledKey) }
   }
 
-  /// Emoji 联想 (默认关): 组字时首选含关键词 (开心/谢谢/猫…)
+  /// Emoji 联想 (默认开, 2026-12-22 智能输入全开): 组字时首选含关键词 (开心/谢谢/猫…)
   /// 则在候选末尾追加对应 emoji, 点选上屏「首选 + emoji」。
   /// 只追加不重排, 不影响候选顺序。
   public var emojiAssociationEnabled: Bool {
-    get { bool(forKey: Self.emojiAssociationEnabledKey) }
+    get {
+      if object(forKey: Self.emojiAssociationEnabledKey) != nil {
+        return bool(forKey: Self.emojiAssociationEnabledKey)
+      }
+      return true
+    }
     set { set(newValue, forKey: Self.emojiAssociationEnabledKey) }
   }
 
-  /// 拼音容错 (默认关, 真机 A/B 后定默认): 开 = 给 26 键与
+  /// 拼音容错 (默认开, 2026-12-22 用户定智能输入全开, 可关): 开 = 给 26 键与
   /// 九键方案打 translator/enable_correction 补丁 (见
   /// TypoCorrection), 漏/多/错一位也能出候选, 纠错候选
   /// 排在精确候选之后。关 = 删补丁块, 行为与现在一致。
   public var typoCorrectionEnabled: Bool {
-    get { bool(forKey: Self.typoCorrectionEnabledKey) }
+    get {
+      if object(forKey: Self.typoCorrectionEnabledKey) != nil {
+        return bool(forKey: Self.typoCorrectionEnabledKey)
+      }
+      return true
+    }
     set { set(newValue, forKey: Self.typoCorrectionEnabledKey) }
   }
 

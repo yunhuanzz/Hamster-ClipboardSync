@@ -330,8 +330,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   func buildKeyboardFeedbackSettings() -> KeyboardFeedbackSettings {
     let configMissing = keyboardContext.hamsterConfiguration == nil
     let enableAudio = keyboardContext.hamsterConfiguration?.keyboard?.enableKeySounds ?? false
-    let enableHaptic = keyboardContext.hamsterConfiguration?.keyboard?.enableHapticFeedback ?? false
-    let hapticFeedbackIntensity = keyboardContext.hamsterConfiguration?.keyboard?.hapticFeedbackIntensity ?? 2
+    let enableHaptic = keyboardContext.hamsterConfiguration?.keyboard?.enableHapticFeedback ?? true
+    let hapticFeedbackIntensity = keyboardContext.hamsterConfiguration?.keyboard?.hapticFeedbackIntensity ?? 1
     let hapticFeedback = HapticIntensity(rawValue: hapticFeedbackIntensity)?.hapticFeedback() ?? .mediumImpact
     Logger.statistics.info("keyboard feedback settings: configMissing \(configMissing), enableAudio \(enableAudio), enableHaptic \(enableHaptic), intensity \(hapticFeedbackIntensity)")
     return KeyboardFeedbackSettings(
