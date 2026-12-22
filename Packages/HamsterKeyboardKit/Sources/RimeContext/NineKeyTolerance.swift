@@ -321,11 +321,58 @@ extension RimeContext {
     // 强制末段按完整音节 (ban) 切, 整句候选随之回来。
     // 变体串含分隔符, coversRemaining 按去分隔符比对。
     if remaining.count > 16 {
+      // 长码全位置一位编辑 (微信式容错, 用户例
+      // 96932894432693663226 中间一位按错/漏按仍认):
+      // 分隔符救援 + 全位置删除 + 全位置邻键替换,
+      // 触点强的位置优先, 其余靠后位置优先 (最近按错
+      // 最常见), 总变体封顶 12, 影子查询封顶 12 次,
+      // 只在停顿 150ms 后跑, 按键路径零成本。
+      var variants: [String] = []
+      var seen: Set<String> = [remaining]
+      func addVariant(_ chars: [Character]) {
+        guard variants.count < 12 else { return }
+        let text = String(chars)
+        guard !seen.contains(text) else { return }
+        seen.insert(text)
+        variants.append(text)
+      }
       var rescue = Array(remaining)
       rescue.insert("'", at: rescue.count - 3)
+      addVariant(rescue)
+      let chars = Array(remaining)
+      let aligned = touches.count == chars.count
+        && zip(touches, chars).allSatisfy { $0.character == String($1) }
+      var positions = Array(chars.indices.reversed())
+      if aligned {
+        positions.sort {
+          max(abs(touches[$0].dx), abs(touches[$0].dy))
+            > max(abs(touches[$1].dx), abs(touches[$1].dy))
+        }
+      }
+      // 删除一位 (多按) 全位置。
+      for pos in positions {
+        var variant = chars
+        variant.remove(at: pos)
+        addVariant(variant)
+      }
+      // 邻键替换一位 (按错邻键) 全位置, 每位取触点方向
+      // 邻键或网格邻键首个。
+      for pos in positions {
+        guard variants.count < 12,
+              let grid = Self.nineGridPosition[chars[pos]] else { continue }
+        for (dr, dc) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+          guard let neighbor = Self.nineGridDigit(
+            row: grid.0 + dr, col: grid.1 + dc) else { continue }
+          var variant = chars
+          variant[pos] = neighbor
+          addVariant(variant)
+          break
+        }
+      }
       return toleranceShadowCandidates(
-        variants: [String(rescue)], exact: exact,
-        fullKeys: fullKeys, remaining: remaining, isNineKey: isNineKey)
+        variants: variants, exact: exact,
+        fullKeys: fullKeys, remaining: remaining, isNineKey: isNineKey,
+        maxShadowQueries: 12, budgetMs: 120)
     }
     let variants = isNineKey
       ? Self.nineKeyToleranceVariants(
@@ -341,20 +388,21 @@ extension RimeContext {
   @MainActor
   private func toleranceShadowCandidates(
     variants: [String], exact: [CandidateSuggestion],
-    fullKeys: String, remaining: String, isNineKey: Bool
+    fullKeys: String, remaining: String, isNineKey: Bool,
+    maxShadowQueries: Int = 3, budgetMs: Double = 8
   ) -> [CandidateSuggestion] {
     let committedPrefix = String(fullKeys.dropLast(remaining.count))
     let exactTexts = Set(exact.map { $0.text })
     var result: [CandidateSuggestion] = []
     var resultTexts: Set<String> = []
-    let deadline = Date().addingTimeInterval(0.008)
+    let deadline = Date().addingTimeInterval(budgetMs / 1000)
     var queriedEngine = false
     var shadowQueries = 0
     for variant in variants {
       if result.count >= 4 { break }
       // 热修复: 影子查询封顶 3 次 (缓存命中不计)。
       if toleranceCandidateCache[committedPrefix + variant] == nil,
-         shadowQueries >= 3 { break }
+         shadowQueries >= maxShadowQueries { break }
       let variantFull = committedPrefix + variant
       let cached = toleranceCandidateCache[variantFull]
       let shadow: [(text: String, subtitle: String?, engineIndex: Int)]
