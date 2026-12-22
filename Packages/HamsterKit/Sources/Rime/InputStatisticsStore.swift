@@ -33,6 +33,18 @@
 //    且这条事件是紧接着的下一次上屏时 shown=true;
 //    这次上屏正是点选联想时 hit=true。联想命中率 =
 //    hit 数 / shown 数。展示后一直没上屏的不计入分母。
+//  - category: 自动检测的异常类别, 目前只有
+//    "initial-only" (首音节只读声母): 候选注释拼音 >=2 音节,
+//    首音节只消耗声母 (1 字母/数字, zh/ch/sh 可 2 字母)、
+//    其余音节全拼恰好吃满实际消耗的输入码, 且首音节全拼
+//    对不齐同一串码 (对得齐是正常全拼读法, 不标)。其余
+//    音节要求全拼是为了区分整句简拼 (nh/64 那种用户主动
+//    缩写不标); 首音节简拼+其余全拼的主动混打也会被标,
+//    这是口径定义本身 (量的是「首音节简拼读法」出现率)。
+//    判定用实际消耗码 (分段选词用选词前后剩余输入差分,
+//    不是按注释拼音反推的段码——反推码恒为全拼, 永远
+//    检不出)。坏候选标记同口径标首选候选。旧数据无此
+//    字段解码为 nil。
 //  - layout: "9" 九宫格 / "26" 全键盘 (按当前方案 t9 与否)。
 //  - day: 上屏当天的本地日期 (yyyy-MM-dd), 导出按天分桶
 //    用它, 不受事后改时区影响。
@@ -100,6 +112,9 @@ public struct InputStatisticsEvent: Codable, Equatable, Identifiable {
   /// candidate 分段选词 / whole 整段上屏 / association 联想点选 /
   /// phrase 常用语补全 / emoji Emoji 联想 / direct 顶字直上屏。
   public var source: String
+  /// 自动检测类别: "initial-only" 首音节只读声母 (口径见
+  /// 文件头); 无异常为 nil。旧数据无此字段解码为 nil。
+  public var category: String?
 
   public init(
     id: String = UUID().uuidString,
@@ -114,7 +129,8 @@ public struct InputStatisticsEvent: Codable, Equatable, Identifiable {
     predictionShown: Bool = false,
     predictionHit: Bool = false,
     layout: String,
-    source: String
+    source: String,
+    category: String? = nil
   ) {
     self.id = id
     self.timestamp = timestamp
@@ -129,6 +145,7 @@ public struct InputStatisticsEvent: Codable, Equatable, Identifiable {
     self.predictionHit = predictionHit
     self.layout = layout
     self.source = source
+    self.category = category
   }
 }
 
@@ -158,6 +175,9 @@ public struct FlaggedCandidate: Codable, Equatable, Identifiable {
   public var outcome: String
   /// 定稿时刻; pending 为 nil。
   public var resolvedAt: Date?
+  /// 自动检测类别: 标记时首选候选是 "initial-only"
+  /// (首音节只读声母, 口径见文件头) 时记下; 否则 nil。
+  public var category: String?
 
   public init(
     id: String = UUID().uuidString,
@@ -170,7 +190,8 @@ public struct FlaggedCandidate: Codable, Equatable, Identifiable {
     chosenWord: String? = nil,
     chosenRank: Int? = nil,
     outcome: String = "pending",
-    resolvedAt: Date? = nil
+    resolvedAt: Date? = nil,
+    category: String? = nil
   ) {
     self.id = id
     self.timestamp = timestamp
@@ -183,6 +204,7 @@ public struct FlaggedCandidate: Codable, Equatable, Identifiable {
     self.chosenRank = chosenRank
     self.outcome = outcome
     self.resolvedAt = resolvedAt
+    self.category = category
   }
 }
 
@@ -210,6 +232,8 @@ public struct InputStatisticsSummary: Equatable {
   public var predictionHitCount: Int = 0
   /// 联想命中率; 无展示为 nil。
   public var predictionHitRate: Double?
+  /// 首音节只读声母 (category=initial-only) 的上屏次数。
+  public var initialOnlyCount: Int = 0
 }
 
 /// 高频低排名词一行: 同 (词, 码) 聚合, 只收平均名次 > 1 的。
@@ -280,6 +304,62 @@ public enum InputStatisticsStore {
     source == "candidate" || source == "whole" || source == "direct"
   }
 
+  /// 首音节只读声母的类别名 (事件/标记 category 值)。
+  public static let initialOnlyCategory = "initial-only"
+
+  /// 检测「首音节只读声母」: code 是候选实际消耗的输入码
+  /// (九键数字串 / 26 键字母串), pinyin 是候选注释的空格
+  /// 分隔拼音。口径见文件头: 首音节只消耗声母、其余音节
+  /// 全拼恰好吃满 code, 且首音节全拼对不齐同一串码。
+  /// code 长度 <4 不标 (太短分不清主动简拼与引擎偷读)。
+  public static func isInitialOnlyFirstSyllable(
+    code: String, pinyin: String?
+  ) -> Bool {
+    guard let pinyin else { return false }
+    let syllables = pinyin.lowercased()
+      .replacingOccurrences(of: "ü", with: "v")
+      .split(whereSeparator: { $0 == " " || $0 == "'" })
+      .map(String.init)
+    guard syllables.count >= 2,
+          syllables.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isLetter } }),
+          let first = syllables.first, first.count >= 2 else { return false }
+    let normalizedCode = String(
+      code.lowercased().filter { $0.isNumber || ($0.isASCII && $0.isLetter) })
+    guard normalizedCode.count >= 4 else { return false }
+    let isDigits = normalizedCode.allSatisfy { $0.isNumber }
+    guard isDigits || normalizedCode.allSatisfy({ $0.isASCII && $0.isLetter })
+    else { return false }
+    // 音节在当前码制下的全拼形式 (九键转数字串)。
+    func form(_ letters: String) -> String {
+      guard isDigits else { return letters }
+      let digitOf: [Character: Character] = [
+        "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3",
+        "g": "4", "h": "4", "i": "4", "j": "5", "k": "5", "l": "5",
+        "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
+        "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
+      ]
+      return String(letters.compactMap { digitOf[$0] })
+    }
+    let restFull = syllables.dropFirst().map(form).joined()
+    // 首音节全拼也对得齐 = 正常读法 (或两种读法都成立的
+    // 歧义切分), 不标, 宁可漏检不误报。
+    guard normalizedCode != form(first) + restFull else { return false }
+    var initials = [String(first.prefix(1))]
+    if first.hasPrefix("zh") || first.hasPrefix("ch") || first.hasPrefix("sh") {
+      initials.append(String(first.prefix(2)))
+    }
+    return initials.contains { initial in
+      initial.count < first.count
+        && normalizedCode == form(initial) + restFull
+    }
+  }
+
+  /// 同上, 直接给 category 值 (检出为 initialOnlyCategory)。
+  public static func category(code: String, pinyin: String?) -> String? {
+    isInitialOnlyFirstSyllable(code: code, pinyin: pinyin)
+      ? initialOnlyCategory : nil
+  }
+
   public static func summary(of events: [InputStatisticsEvent]) -> InputStatisticsSummary {
     var result = InputStatisticsSummary()
     result.totalCommits = events.count
@@ -298,6 +378,8 @@ public enum InputStatisticsStore {
     result.totalBackspaceCorrections = events.reduce(0) { $0 + $1.backspaceCorrections }
     result.backspaceRate =
       Double(events.filter { $0.backspaceCorrections > 0 }.count) / Double(events.count)
+    result.initialOnlyCount =
+      events.filter { $0.category == initialOnlyCategory }.count
     result.predictionShownCount = events.filter { $0.predictionShown }.count
     result.predictionHitCount = events.filter { $0.predictionHit }.count
     if result.predictionShownCount > 0 {
@@ -396,6 +478,7 @@ public enum InputStatisticsStore {
     var chosenRank: Int?
     var outcome: String
     var resolvedAt: String?
+    var category: String?
   }
 
   private struct ExportEvent: Codable {
@@ -412,13 +495,15 @@ public enum InputStatisticsStore {
     var predictionHit: Bool
     var layout: String
     var source: String
+    var category: String?
   }
 
   /// 导出 JSON: 带 schemaVersion 与名次口径说明, 时间 ISO8601,
   /// day 为上屏当天本地日期 (按天分桶), suppressedWords 为
   /// 当前抑制列表 (含 permanent 忘记条目), flaggedCandidates
   /// 为坏候选标记快照 (schemaVersion 2 起; chosenRank 口径
-  /// 见 FlaggedCandidate)。
+  /// 见 FlaggedCandidate); category (initial-only 首音节
+  /// 只读声母) schemaVersion 3 起, 事件与标记都有。
   public static func exportJSON(
     events: [InputStatisticsEvent],
     suppressedWords: [SuppressedWord] = currentSuppressedWords(),
@@ -427,7 +512,7 @@ public enum InputStatisticsStore {
   ) -> Data? {
     let iso = ISO8601DateFormatter()
     let file = ExportFile(
-      schemaVersion: 2,
+      schemaVersion: 3,
       exportedAt: iso.string(from: exportedAt),
       rankBasis: "1-based display rank; 1 = first candidate",
       eventCount: events.count,
@@ -437,7 +522,7 @@ public enum InputStatisticsStore {
           code: $0.code, pinyin: $0.pinyin, word: $0.word, rank: $0.rank,
           pageFlips: $0.pageFlips, backspaceCorrections: $0.backspaceCorrections,
           predictionShown: $0.predictionShown, predictionHit: $0.predictionHit,
-          layout: $0.layout, source: $0.source)
+          layout: $0.layout, source: $0.source, category: $0.category)
       },
       suppressedWords: suppressedWords,
       flaggedCount: flaggedCandidates.count,
@@ -447,7 +532,7 @@ public enum InputStatisticsStore {
           code: $0.code, candidates: $0.candidates, layout: $0.layout,
           previousWord: $0.previousWord, chosenWord: $0.chosenWord,
           chosenRank: $0.chosenRank, outcome: $0.outcome,
-          resolvedAt: $0.resolvedAt.map { iso.string(from: $0) })
+          resolvedAt: $0.resolvedAt.map { iso.string(from: $0) }, category: $0.category)
       })
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -464,7 +549,7 @@ public enum InputStatisticsStore {
   ) -> String {
     let iso = ISO8601DateFormatter()
     var lines = [
-      "id,timestamp,day,code,pinyin,word,rank,pageFlips,backspaceCorrections,predictionShown,predictionHit,layout,source",
+      "id,timestamp,day,code,pinyin,word,rank,pageFlips,backspaceCorrections,predictionShown,predictionHit,layout,source,category",
     ]
     for event in events {
       let fields = [
@@ -481,13 +566,14 @@ public enum InputStatisticsStore {
         event.predictionHit ? "true" : "false",
         event.layout,
         event.source,
+        event.category ?? "",
       ]
       lines.append(fields.map(csvEscaped).joined(separator: ","))
     }
     lines.append("")
     lines.append("flaggedCandidates")
     lines.append(
-      "id,timestamp,day,code,layout,previousWord,candidates,chosenWord,chosenRank,outcome,resolvedAt")
+      "id,timestamp,day,code,layout,previousWord,candidates,chosenWord,chosenRank,outcome,resolvedAt,category")
     for flagged in flaggedCandidates {
       let fields = [
         flagged.id,
@@ -501,6 +587,7 @@ public enum InputStatisticsStore {
         flagged.chosenRank.map(String.init) ?? "",
         flagged.outcome,
         flagged.resolvedAt.map { iso.string(from: $0) } ?? "",
+        flagged.category ?? "",
       ]
       lines.append(fields.map(csvEscaped).joined(separator: ","))
     }

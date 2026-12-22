@@ -94,7 +94,7 @@ class InputStatisticsViewController: NibLessViewController {
     } else {
       contentStack.addArrangedSubview(makeSection(
         title: "概览",
-        footer: "名次为显示名次 (1 = 首选); 首选命中率与平均名次只算候选选词/整段上屏, 联想与常用语不混入。翻页含展开候选网格与横滑加载下一批; 退格只算上屏后 30 秒内删掉刚上屏文字。联想命中率 = 点选联想次数 / 联想展示后有下一次上屏的次数。",
+        footer: "名次为显示名次 (1 = 首选); 首选命中率与平均名次只算候选选词/整段上屏, 联想与常用语不混入。翻页含展开候选网格与横滑加载下一批; 退格只算上屏后 30 秒内删掉刚上屏文字。联想命中率 = 点选联想次数 / 联想展示后有下一次上屏的次数。首音节只读声母 = 上屏候选的首音节只消耗声母、其余音节全拼吃满输入的次数 (自动检测, 导出里 category=initial-only)。",
         rows: [
           makeValueRow(title: "总上屏", value: "\(summary.totalCommits)"),
           makeValueRow(
@@ -114,6 +114,9 @@ class InputStatisticsViewController: NibLessViewController {
             title: "联想命中率",
             value: percentText(summary.predictionHitRate)
               + " (\(summary.predictionHitCount)/\(summary.predictionShownCount))"),
+          makeValueRow(
+            title: "首音节只读声母",
+            value: "\(summary.initialOnlyCount) 次"),
         ]))
 
       let topWords = InputStatisticsStore.topLowRankWords(in: events)
@@ -151,8 +154,12 @@ class InputStatisticsViewController: NibLessViewController {
   /// 上一段上屏词。完整前 10 名在导出里。
   private func makeFlaggedSection() -> UIView {
     let recent = Array(flaggedCandidates.suffix(50).reversed())
+    let initialOnlyFlagged = flaggedCandidates.filter {
+      $0.category == InputStatisticsStore.initialOnlyCategory
+    }.count
     var rows: [UIView] = [
       makeValueRow(title: "已标记", value: "\(flaggedCandidates.count) 组"),
+      makeValueRow(title: "其中首音节只读声母", value: "\(initialOnlyFlagged) 组"),
     ]
     rows += recent.map { flagged in
       makeValueRow(
@@ -179,6 +186,9 @@ class InputStatisticsViewController: NibLessViewController {
     var parts = [flagged.candidates.prefix(3).joined(separator: " / ")]
     if let previous = flagged.previousWord, !previous.isEmpty {
       parts.append("上文 \(previous)")
+    }
+    if flagged.category == InputStatisticsStore.initialOnlyCategory {
+      parts.append("首音节只读声母")
     }
     parts.append(flagged.layout == "9" ? "九键" : "26键")
     parts.append(flagged.day)

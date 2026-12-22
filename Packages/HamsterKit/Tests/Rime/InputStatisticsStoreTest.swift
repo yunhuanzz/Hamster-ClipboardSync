@@ -14,14 +14,14 @@ final class InputStatisticsStoreTest: XCTestCase {
   private func event(
     word: String, code: String, rank: Int?, source: String = "candidate",
     pageFlips: Int = 0, corrections: Int = 0,
-    shown: Bool = false, hit: Bool = false
+    shown: Bool = false, hit: Bool = false, category: String? = nil
   ) -> InputStatisticsEvent {
     InputStatisticsEvent(
       timestamp: Date(timeIntervalSince1970: 1_700_000_000),
       code: code, word: word, rank: rank, pageFlips: pageFlips,
       backspaceCorrections: corrections,
       predictionShown: shown, predictionHit: hit,
-      layout: "9", source: source)
+      layout: "9", source: source, category: category)
   }
 
   func testShouldRecordOnlyChinese() {
@@ -61,6 +61,45 @@ final class InputStatisticsStoreTest: XCTestCase {
     XCTAssertEqual(summary.totalCommits, 0)
     XCTAssertNil(summary.firstChoiceRate)
     XCTAssertNil(summary.predictionHitRate)
+  }
+
+  func testInitialOnlyFirstSyllableDetection() {
+    let detect = InputStatisticsStore.isInitialOnlyFirstSyllable
+    // 九键: 怎么了 zen me le 只消耗 9|63|53 (首音节只读 z)。
+    XCTAssertTrue(detect(code: "96353", pinyin: "zen me le"))
+    // 26 键: 你好 ni hao 只消耗 n|hao。
+    XCTAssertTrue(detect(code: "nhao", pinyin: "ni hao"))
+    // zh 声母 2 字母: 这是 zhe shi 只消耗 zh|shi。
+    XCTAssertTrue(detect(code: "zhshi", pinyin: "zhe shi"))
+    XCTAssertTrue(detect(code: "zshi", pinyin: "zhe shi"))
+    // 正常全拼不标。
+    XCTAssertFalse(detect(code: "nihao", pinyin: "ni hao"))
+    XCTAssertFalse(detect(code: "64426", pinyin: "ni hao"))
+    // 整句简拼 (用户主动缩写) 不标: 其余音节不是全拼。
+    XCTAssertFalse(detect(code: "nh", pinyin: "ni hao"))
+    XCTAssertFalse(detect(code: "64", pinyin: "ni hao"))
+    // 首音节全拼也对得齐的歧义切分不标 (ba|ang 与 b|aang
+    // 都对不齐 baang 以外; 这里 zhang an 全拼对齐)。
+    XCTAssertFalse(detect(code: "zhangan", pinyin: "zhang an"))
+    // 太短 / 单音节 / 无拼音 / 码与拼音对不齐不标。
+    XCTAssertFalse(detect(code: "nha", pinyin: "ni ha"))
+    XCTAssertFalse(detect(code: "nhao", pinyin: "ni"))
+    XCTAssertFalse(detect(code: "nhao", pinyin: nil))
+    XCTAssertFalse(detect(code: "nhaox", pinyin: "ni hao"))
+    XCTAssertEqual(
+      InputStatisticsStore.category(code: "96353", pinyin: "zen me le"),
+      "initial-only")
+    XCTAssertNil(InputStatisticsStore.category(code: "64426", pinyin: "ni hao"))
+  }
+
+  func testSummaryCountsInitialOnly() {
+    let events = [
+      event(word: "怎么了", code: "96353", rank: 1, category: "initial-only"),
+      event(word: "你好", code: "64426", rank: 1),
+      event(word: "你好", code: "nhao", rank: 2, category: "initial-only"),
+    ]
+    XCTAssertEqual(InputStatisticsStore.summary(of: events).initialOnlyCount, 2)
+    XCTAssertEqual(InputStatisticsStore.summary(of: []).initialOnlyCount, 0)
   }
 
   func testTopLowRankWords() {
@@ -122,12 +161,12 @@ final class InputStatisticsStoreTest: XCTestCase {
     // 第二节 flaggedCandidates 表头恒在 (无标记时只有表头)。
     XCTAssertTrue(lines.contains("flaggedCandidates"))
     XCTAssertTrue(lines.contains(
-      "id,timestamp,day,code,layout,previousWord,candidates,chosenWord,chosenRank,outcome,resolvedAt"))
+      "id,timestamp,day,code,layout,previousWord,candidates,chosenWord,chosenRank,outcome,resolvedAt,category"))
   }
 
   private func flagged(
     code: String = "64426", chosen: String? = nil, rank: Int? = nil,
-    outcome: String = "pending"
+    outcome: String = "pending", category: String? = nil
   ) -> FlaggedCandidate {
     FlaggedCandidate(
       timestamp: Date(timeIntervalSince1970: 1_700_000_000),
@@ -135,7 +174,8 @@ final class InputStatisticsStoreTest: XCTestCase {
       previousWord: "福建省", chosenWord: chosen, chosenRank: rank,
       outcome: outcome,
       resolvedAt: outcome == "pending"
-        ? nil : Date(timeIntervalSince1970: 1_700_000_060))
+        ? nil : Date(timeIntervalSince1970: 1_700_000_060),
+      category: category)
   }
 
   func testParseLinesFoldsFlagResolution() throws {
@@ -206,7 +246,7 @@ final class InputStatisticsStoreTest: XCTestCase {
   }
 
   func testExportFlaggedCandidatesJSONAndCSV() throws {
-    let item = flagged(chosen: "你号", rank: 2, outcome: "committed")
+    let item = flagged(chosen: "你号", rank: 2, outcome: "committed", category: "initial-only")
     let data = try XCTUnwrap(InputStatisticsStore.exportJSON(
       events: [], suppressedWords: [], flaggedCandidates: [item]))
     let object = try XCTUnwrap(
@@ -220,10 +260,12 @@ final class InputStatisticsStoreTest: XCTestCase {
     XCTAssertEqual(flaggedList.first?["outcome"] as? String, "committed")
     XCTAssertEqual(flaggedList.first?["previousWord"] as? String, "福建省")
     XCTAssertEqual(flaggedList.first?["layout"] as? String, "9")
+    XCTAssertEqual(flaggedList.first?["category"] as? String, "initial-only")
 
     let csv = InputStatisticsStore.exportCSV(events: [], flaggedCandidates: [item])
     XCTAssertTrue(csv.contains("你好|你号|拟好"))
     XCTAssertTrue(csv.contains(",你号,2,committed,"))
+    XCTAssertTrue(csv.contains("initial-only"))
   }
 
   func testExportJSONContainsRankBasisAndDay() throws {
@@ -236,7 +278,7 @@ final class InputStatisticsStoreTest: XCTestCase {
       ]))
     let object = try XCTUnwrap(
       JSONSerialization.jsonObject(with: data) as? [String: Any])
-    XCTAssertEqual(object["schemaVersion"] as? Int, 2)
+    XCTAssertEqual(object["schemaVersion"] as? Int, 3)
     XCTAssertEqual(object["eventCount"] as? Int, 1)
     let events = try XCTUnwrap(object["events"] as? [[String: Any]])
     XCTAssertEqual(events.first?["word"] as? String, "你好")

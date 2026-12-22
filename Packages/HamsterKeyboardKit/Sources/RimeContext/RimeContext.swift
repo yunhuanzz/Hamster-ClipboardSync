@@ -1526,9 +1526,24 @@ public extension RimeContext {
       LearnedWordJournal.record(word: segment.text, code: code, pinyin: pinyin)
     }
     // 输入统计: 每段选词一条事件, 名次是本段点选时的显示名次。
+    // consumedCode 是本段实际消耗的输入 (选词前后剩余差分),
+    // 供首音节只读声母检测——段码 code 按注释拼音反推恒为
+    // 全拼, 拿它检测永远检不出。差分不成立 (剩余不是后缀)
+    // 时传空串禁用检测, 不拿反推码冒充。
+    let consumedCode: String
+    if remainingAfter.isEmpty {
+      consumedCode = segment.remainingBefore
+    } else if segment.remainingBefore.hasSuffix(remainingAfter),
+              segment.remainingBefore.count > remainingAfter.count {
+      consumedCode = String(
+        segment.remainingBefore.dropLast(remainingAfter.count))
+    } else {
+      consumedCode = ""
+    }
     recordStatsEvent(
       word: segment.text, code: code, pinyin: pinyin,
-      rank: statsPendingSegmentRank, source: "candidate")
+      rank: statsPendingSegmentRank, source: "candidate",
+      consumedCode: consumedCode)
     statsPendingSegmentRank = nil
     if let prev = segment.previousText, prev != segment.text {
       AssociationStore.recordLearnedPair(previous: prev, next: segment.text)
@@ -1595,9 +1610,10 @@ public extension RimeContext {
     guard !cleaned.isEmpty else { return }
     let first = firstEngineSuggestion
     let pinyin = validatedSegmentPinyin(subtitle: first?.subtitle, text: cleaned)
+    let remainingBefore = sidebarRemainder().remainingKeys
     let code = segmentCode(
       pinyin: pinyin,
-      remainingBefore: sidebarRemainder().remainingKeys,
+      remainingBefore: remainingBefore,
       remainingAfter: "")
     if !code.isEmpty {
       LearnedWordJournal.record(word: cleaned, code: code, pinyin: pinyin)
@@ -1609,8 +1625,11 @@ public extension RimeContext {
     previousCommitAt = Date()
     recordedSegmentsThisComposition = []
     lastCommitSegments = code.isEmpty ? [] : [(code: code, text: cleaned)]
-    // 输入统计: 顶字上屏的是首选, 名次记 1。
-    recordStatsEvent(word: cleaned, code: code, pinyin: pinyin, rank: 1, source: "direct")
+    // 输入统计: 顶字上屏的是首选, 名次记 1。consumedCode
+    // 同分段选词: 实际剩余输入, 供首音节只读声母检测。
+    recordStatsEvent(
+      word: cleaned, code: code, pinyin: pinyin, rank: 1, source: "direct",
+      consumedCode: remainingBefore)
   }
 
   // MARK: - 输入统计记录 (本地 only, 口径见 InputStatisticsStore)
@@ -1621,7 +1640,7 @@ public extension RimeContext {
   @MainActor
   func recordStatsEvent(
     word: String, code: String, pinyin: String?, rank: Int?, source: String,
-    predictionHit: Bool = false
+    predictionHit: Bool = false, consumedCode: String? = nil
   ) {
     // 坏候选标记定稿: 从标记的组字选词上屏 (分段点选/
     // 整段/顶字) 补 chosen; 常用语/emoji/联想上屏说明
@@ -1648,6 +1667,13 @@ public extension RimeContext {
       }
     }
     guard InputStatisticsStore.shouldRecord(word: word) else { return }
+    // 首音节只读声母自动检测 (口径见 InputStatisticsStore):
+    // 只对引擎候选上屏判, 用实际消耗码 (分段/顶字传入的
+    // consumedCode; 整段上屏 code 本身就是全量输入)。
+    let category = (source == "candidate" || source == "whole"
+      || source == "direct")
+      ? InputStatisticsStore.category(code: consumedCode ?? code, pinyin: pinyin)
+      : nil
     let event = InputStatisticsEvent(
       code: LearnedWordJournal.normalizedCode(code),
       pinyin: pinyin,
@@ -1657,7 +1683,8 @@ public extension RimeContext {
       predictionShown: predictionShown,
       predictionHit: predictionHit,
       layout: currentSchema?.schemaId == "t9" ? "9" : "26",
-      source: source)
+      source: source,
+      category: category)
     InputStatisticsStore.record(event)
     if UserDefaults.hamster.inputStatisticsEnabled {
       statsLastCommit = (id: event.id, remainingText: event.word, at: event.timestamp)
@@ -1686,12 +1713,24 @@ public extension RimeContext {
     guard !engineCandidates.isEmpty, !code.isEmpty else { return false }
     resolvePendingFlaggedCandidate(chosenWord: nil, chosenRank: nil, cancelled: true)
     let committedPrefix = committedPrefixText()
+    // 首音节只读声母自动检测: 标首选候选 (用户标记多半
+    // 就是首选读错了声母)。判定码用候选实际对应的剩余
+    // 输入 (已选过段时 getInputKeys 仍是全量原文, 对不齐
+    // 候选注释); 前缀模式 code 本身就是前缀码。
+    let firstCandidate = engineCandidates[0]
+    let candidateCode = isShowingPrefixCandidates
+      ? code : sidebarRemainder().remainingKeys
+    let category = InputStatisticsStore.category(
+      code: candidateCode.isEmpty ? code : candidateCode,
+      pinyin: validatedSegmentPinyin(
+        subtitle: firstCandidate.subtitle, text: firstCandidate.text))
     let flagged = FlaggedCandidate(
       code: LearnedWordJournal.normalizedCode(code),
       candidates: engineCandidates.prefix(10).map { $0.text },
       layout: currentSchema?.schemaId == "t9" ? "9" : "26",
       previousWord: !committedPrefix.isEmpty
-        ? committedPrefix : freshPreviousCommitText())
+        ? committedPrefix : freshPreviousCommitText(),
+      category: category)
     pendingFlaggedCandidate = flagged
     InputStatisticsStore.recordFlaggedCandidate(flagged)
     return true
