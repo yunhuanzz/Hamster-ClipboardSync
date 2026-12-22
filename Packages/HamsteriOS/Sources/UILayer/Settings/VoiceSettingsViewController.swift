@@ -44,6 +44,8 @@ public class VoiceSettingsViewController: NibLessViewController {
   private let sensitivitySegmented = QiziSegmentedControl(titles: ["低", "标准", "高"])
   private let fastToggle = QiziToggle()
   private let transcriberStatusLabel = UILabel()
+  private let transcriberDownloadButton = UIButton(type: .system)
+  private var transcriberDownloading = false
   private let hotwordField = UITextField()
   private let hotwordsLabel = UILabel()
   private let delaySlider = QiziSteppedSlider()
@@ -65,6 +67,7 @@ public class VoiceSettingsViewController: NibLessViewController {
   override public func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     refreshPermissionStatus()
+    refreshTranscriberStatus()
   }
 
   override public func viewWillDisappear(_ animated: Bool) {
@@ -178,13 +181,13 @@ public class VoiceSettingsViewController: NibLessViewController {
     transcriberStatusLabel.font = .systemFont(ofSize: 13)
     transcriberStatusLabel.textColor = SettingsAppearance.ink3
     transcriberStatusLabel.numberOfLines = 0
-    let downloadButton = makeActionButton(title: "预下载") { [weak self] in
+    configureActionButton(transcriberDownloadButton, title: "预下载") { [weak self] in
       self?.downloadTranscriberModel()
     }
     let modelRow = makeRow(
       title: "Apple 离线模型",
-      subtitle: "预下载新版引擎（SpeechTranscriber · zh_CN），未下载自动回退经典引擎",
-      accessory: downloadButton)
+      subtitle: "新版引擎（SpeechTranscriber · zh_CN），未下载自动回退经典引擎",
+      accessory: transcriberDownloadButton)
     let modelStack = UIStackView(arrangedSubviews: [modelRow, transcriberStatusLabel])
     modelStack.axis = .vertical
     modelStack.spacing = 8
@@ -424,6 +427,7 @@ public class VoiceSettingsViewController: NibLessViewController {
   @objc private func engineChanged() {
     VoiceSettings.engine = engineSegmented.selectedIndex == 1 ? .doubao : .appleOnDevice
     refreshEngineNote()
+    refreshTranscriberStatus()
   }
 
   @objc private func sensitivityChanged() {
@@ -460,27 +464,77 @@ public class VoiceSettingsViewController: NibLessViewController {
     refreshHotwords()
   }
 
+  /// 模型状态以系统 AssetInventory 的实际安装记录为准,
+  /// 不只信本地标记: 每次进页面都核实一遍, 模型被系统回收
+  /// 时如实回到「预下载」, 键盘的启用标记同步纠正。
   private func refreshTranscriberStatus() {
-    if #available(iOS 26.0, *) {
-      transcriberStatusLabel.text = VoiceSettings.transcriberModelReady
-        ? "新版引擎模型已就绪，Apple 离线听写优先用它。"
-        : "尚未预下载，当前回退经典引擎。点预下载后启用新版引擎。"
-    } else {
+    guard #available(iOS 26.0, *) else {
+      setTranscriberButton(title: "不支持", enabled: false)
       transcriberStatusLabel.text = "此系统版本不支持新版引擎（需 iOS 26+），使用经典引擎。"
+      return
+    }
+    if transcriberDownloading {
+      setTranscriberButton(title: "下载中…", enabled: false)
+      transcriberStatusLabel.text = "正在下载新版离线模型…"
+      return
+    }
+    // 先按本地标记即时呈现, 再异步向系统核实纠正。
+    applyTranscriberReady(VoiceSettings.transcriberModelReady)
+    Task { @MainActor [weak self] in
+      guard let self, !self.transcriberDownloading else { return }
+      guard SpeechTranscriber.isAvailable,
+            let locale = await SpeechTranscriber.supportedLocale(
+              equivalentTo: Locale(identifier: "zh_CN")) else {
+        VoiceSettings.transcriberModelReady = false
+        self.setTranscriberButton(title: "不支持", enabled: false)
+        self.transcriberStatusLabel.text = "此设备/语言不支持新版引擎，继续用经典引擎。"
+        return
+      }
+      let installed = await SpeechTranscriber.installedLocales
+      let ready = installed.contains { $0.identifier == locale.identifier }
+      VoiceSettings.transcriberModelReady = ready
+      self.applyTranscriberReady(ready)
     }
   }
 
+  private func applyTranscriberReady(_ ready: Bool) {
+    if ready {
+      // 已下载且 Apple 离线为当前引擎 = 已启用; 当前选豆包时
+      // 如实说明切回即启用, 不冒充正在用。
+      if VoiceSettings.engine == .appleOnDevice {
+        setTranscriberButton(title: "✓ 已下载·已启用", enabled: false)
+        transcriberStatusLabel.text = "新版离线模型已下载并启用，Apple 离线听写正在用它。"
+      } else {
+        setTranscriberButton(title: "✓ 已下载", enabled: false)
+        transcriberStatusLabel.text = "新版离线模型已下载；当前引擎是豆包，切回 Apple 离线即启用。"
+      }
+    } else {
+      setTranscriberButton(title: "预下载", enabled: true)
+      transcriberStatusLabel.text = "尚未预下载，当前回退经典引擎。点预下载后启用新版引擎。"
+    }
+  }
+
+  private func setTranscriberButton(title: String, enabled: Bool) {
+    transcriberDownloadButton.setTitle(title, for: .normal)
+    transcriberDownloadButton.isEnabled = enabled
+    transcriberDownloadButton.alpha = enabled ? 1 : 0.75
+  }
+
   private func downloadTranscriberModel() {
-    guard #available(iOS 26.0, *) else {
+    guard #available(iOS 26.0, *), !transcriberDownloading else {
       refreshTranscriberStatus()
       return
     }
-    transcriberStatusLabel.text = "正在下载新版离线模型…"
+    transcriberDownloading = true
+    refreshTranscriberStatus()
     Task { @MainActor [weak self] in
       do {
         guard SpeechTranscriber.isAvailable,
               let locale = await SpeechTranscriber.supportedLocale(
                 equivalentTo: Locale(identifier: "zh_CN")) else {
+          self?.transcriberDownloading = false
+          VoiceSettings.transcriberModelReady = false
+          self?.setTranscriberButton(title: "不支持", enabled: false)
           self?.transcriberStatusLabel.text = "此设备/语言不支持新版引擎，继续用经典引擎。"
           return
         }
@@ -489,9 +543,20 @@ public class VoiceSettingsViewController: NibLessViewController {
           supporting: [transcriber]) {
           try await request.downloadAndInstall()
         }
-        VoiceSettings.transcriberModelReady = true
-        self?.refreshTranscriberStatus()
+        // 下载后向系统核实真的装上了才标已启用。
+        let installed = await SpeechTranscriber.installedLocales
+        let ready = installed.contains { $0.identifier == locale.identifier }
+        VoiceSettings.transcriberModelReady = ready
+        self?.transcriberDownloading = false
+        if ready {
+          self?.applyTranscriberReady(true)
+        } else {
+          self?.applyTranscriberReady(false)
+          self?.transcriberStatusLabel.text = "下载未完成，当前回退经典引擎，可稍后重试。"
+        }
       } catch {
+        self?.transcriberDownloading = false
+        self?.applyTranscriberReady(VoiceSettings.transcriberModelReady)
         self?.transcriberStatusLabel.text = "下载失败（需联网一次），当前回退经典引擎，可稍后重试。"
       }
     }
@@ -592,6 +657,13 @@ public class VoiceSettingsViewController: NibLessViewController {
 
   private func makeActionButton(title: String, action: @escaping () -> Void) -> UIButton {
     let button = UIButton(type: .system)
+    configureActionButton(button, title: title, action: action)
+    return button
+  }
+
+  private func configureActionButton(
+    _ button: UIButton, title: String, action: @escaping () -> Void
+  ) {
     button.setTitle(title, for: .normal)
     button.setTitleColor(SettingsAppearance.ink, for: .normal)
     button.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
@@ -600,7 +672,6 @@ public class VoiceSettingsViewController: NibLessViewController {
     button.layer.cornerCurve = .continuous
     button.contentEdgeInsets = UIEdgeInsets(top: 7, left: 16, bottom: 7, right: 16)
     button.addAction(UIAction { _ in action() }, for: .touchUpInside)
-    return button
   }
 
   private func configureField(_ field: UITextField, placeholder: String, secure: Bool) {
