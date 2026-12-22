@@ -260,7 +260,7 @@ extension RimeContext {
     toleranceGeneration += 1
     let generation = toleranceGeneration
     guard UserDefaults.hamster.typoCorrectionEnabled,
-          remaining.count >= 3, remaining.count <= 16,
+          remaining.count >= 3, remaining.count <= 32,
           remaining.allSatisfy({ ($0 >= "2" && $0 <= "9") || ($0 >= "a" && $0 <= "z") })
     else { return }
     let work = DispatchWorkItem { [weak self] in
@@ -280,6 +280,7 @@ extension RimeContext {
         let fresh = tolerance.filter { !existing.contains($0.text) }
         guard !fresh.isEmpty else { return }
         self.suggestions = self.suggestions + fresh
+        TypingDiagnostics.noteToleranceShown(count: fresh.count)
       }
     }
     toleranceWorkItem = work
@@ -299,7 +300,7 @@ extension RimeContext {
     toleranceSelections = [:]
     let isNineKey = remaining.allSatisfy { $0 >= "2" && $0 <= "9" }
     guard UserDefaults.hamster.typoCorrectionEnabled,
-          remaining.count >= 3, remaining.count <= 16,
+          remaining.count >= 3, remaining.count <= 32,
           isNineKey || remaining.allSatisfy({ $0 >= "a" && $0 <= "z" }),
           fullKeys.hasSuffix(remaining)
     else { return [] }
@@ -314,13 +315,34 @@ extension RimeContext {
     // 拍板的「不卡最重要」一致。
     guard exactWeak else { return [] }
     let touches = TouchBiasStore.recent(remaining.count)
+    // 长组字末音节被拆 (wo'ye'bu'zhi'dao'zen'me'ba'n,
+    // 想打办却切成 ba'n 给把你): 一位编辑变体对长串太贵
+    // 且救不了切分, 改影子查询时在末三码前插分隔符,
+    // 强制末段按完整音节 (ban) 切, 整句候选随之回来。
+    // 变体串含分隔符, coversRemaining 按去分隔符比对。
+    if remaining.count > 16 {
+      var rescue = Array(remaining)
+      rescue.insert("'", at: rescue.count - 3)
+      return toleranceShadowCandidates(
+        variants: [String(rescue)], exact: exact,
+        fullKeys: fullKeys, remaining: remaining, isNineKey: isNineKey)
+    }
     let variants = isNineKey
       ? Self.nineKeyToleranceVariants(
           remaining: remaining, touches: touches, exactWeak: exactWeak)
       : Self.letterToleranceVariants(
           remaining: remaining, touches: touches, exactWeak: exactWeak)
     guard !variants.isEmpty else { return [] }
+    return toleranceShadowCandidates(
+      variants: variants, exact: exact, fullKeys: fullKeys,
+      remaining: remaining, isNineKey: isNineKey)
+  }
 
+  @MainActor
+  private func toleranceShadowCandidates(
+    variants: [String], exact: [CandidateSuggestion],
+    fullKeys: String, remaining: String, isNineKey: Bool
+  ) -> [CandidateSuggestion] {
     let committedPrefix = String(fullKeys.dropLast(remaining.count))
     let exactTexts = Set(exact.map { $0.text })
     var result: [CandidateSuggestion] = []
@@ -360,7 +382,7 @@ extension RimeContext {
               !exactTexts.contains(item.text),
               !resultTexts.contains(item.text),
               // 变体候选也要全覆盖变体码, 否则又是假完整垃圾。
-              Self.coversRemaining(subtitle: item.subtitle, remaining: variant, isNineKey: isNineKey)
+              Self.coversRemaining(subtitle: item.subtitle, remaining: variant.filter { $0 != "'" }, isNineKey: isNineKey)
         else { continue }
         resultTexts.insert(item.text)
         let suggestion = CandidateSuggestion(

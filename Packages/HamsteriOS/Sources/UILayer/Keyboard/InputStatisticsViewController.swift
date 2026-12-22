@@ -117,6 +117,12 @@ class InputStatisticsViewController: NibLessViewController {
           makeValueRow(
             title: "首音节只读声母",
             value: "\(summary.initialOnlyCount) 次"),
+          makeValueRow(
+            title: "容错候选",
+            value: {
+              let diag = TypingDiagnostics.loadSummary()
+              return "展示 \(diag?.toleranceShown ?? 0) 次 · 选中 \(diag?.toleranceHit ?? 0) 次"
+            }()),
         ]))
 
       let topWords = InputStatisticsStore.topLowRankWords(in: events)

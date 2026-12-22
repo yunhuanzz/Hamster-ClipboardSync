@@ -1451,6 +1451,7 @@ public extension RimeContext {
         syncContext()
         return
       }
+      TypingDiagnostics.noteToleranceHit()
       let segment: (text: String, subtitle: String?, remainingBefore: String, previousText: String?) =
         (text: suggestion.text, subtitle: suggestion.subtitle,
          remainingBefore: replay.variantRemaining,

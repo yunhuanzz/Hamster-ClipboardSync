@@ -138,6 +138,9 @@ public struct TypingDiagnosticsSummary: Codable, Equatable {
   /// 按组字长度分桶 (1-8/9-14/15-24/25+ 码) 的
   /// syncContext 与候选抓取耗时, 看长句延迟涨在哪段。
   public var byInputLength: [TypingLengthBucketSummary]?
+  /// 容错候选展示次数 / 被点选次数 (验证容错是否真生效)。
+  public var toleranceShown: Int?
+  public var toleranceHit: Int?
   /// 键盘可见期间帧数 / >25ms / >50ms / 最差帧 / 名义帧间隔。
   public var frameCount: Int
   public var frameHitchesOver25Ms: Int
@@ -184,6 +187,8 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
   /// 长度桶: [1-8, 9-14, 15-24, 25+] 码。
   var syncByLength = Array(repeating: TypingLatencyHistogram(), count: 4)
   var fetchByLength = Array(repeating: TypingLatencyHistogram(), count: 4)
+  var toleranceShown: Int = 0
+  var toleranceHit: Int = 0
   var frameCount: Int = 0
   var frameHitchesOver25Ms: Int = 0
   var frameHitchesOver50Ms: Int = 0
@@ -222,6 +227,8 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
           bucket: $0.0, syncContextMs: $0.1.0.summary,
           candidateFetchMs: $0.1.1.summary)
       },
+      toleranceShown: toleranceShown,
+      toleranceHit: toleranceHit,
       frameCount: frameCount,
       frameHitchesOver25Ms: frameHitchesOver25Ms,
       frameHitchesOver50Ms: frameHitchesOver50Ms,
@@ -482,6 +489,15 @@ public enum TypingDiagnostics {
         $0.fetchByLength[lengthBucket(inputLength)].record(ms: ms)
       }
     }
+  }
+
+  public static func noteToleranceShown(count: Int) {
+    guard count > 0 else { return }
+    mutate { $0.toleranceShown += count }
+  }
+
+  public static func noteToleranceHit() {
+    mutate { $0.toleranceHit += 1 }
   }
 
   public static func noteAlignHighlight(ms: Double) {
