@@ -2317,7 +2317,13 @@ public extension RimeContext {
     // 补全挂最前。显示与引擎下标靠 CandidateSuggestion.index
     // 映射, 点选/忘词/置顶都已按 index 走, 重排不串位。
     let prefix = (previousCommitText ?? "") + committedPrefixText()
-    let reranked = applyContextRerank(candidates, prefix: prefix)
+    // 假完整候选跳过 (2026-12-22 用户拍板): 九键末音节只对首字母
+    // 键、尾巴没吃完的候选 (zuo'bu'wan -> 坐不住), 有全覆盖候选
+    // 时从显示名单摘掉。引擎侧同规则补丁已进 LibrimeKit main,
+    // 待下次打 tag 后本层自动冗余无害。rig 813: 失败 30->30,
+    // broke 0, top5 假槽 213->45。
+    let deFake = filterFakeCompleteCandidates(candidates, remainingInput: sidebarRemainder().remainingKeys)
+    let reranked = applyContextRerank(deFake, prefix: prefix)
     // 输入码复用上面边栏快照刚读的 sidebarFullKeys (中间没动
     // 引擎, 值相同), 每键少一次 getInputKeys。
     let pinned = applyPinnedCandidates(reranked, code: sidebarFullKeys, moveHighlight: true)
@@ -2342,6 +2348,75 @@ public extension RimeContext {
         return
       }
     }
+  }
+
+  /// 假完整候选过滤 (九键): 候选注释音节 >=2, 最优匹配路径里
+  /// 末音节只用了首字母键且消耗 < 剩余输入全长, 且名单里存在
+  /// 全覆盖候选 (音节全拼/简拼混合吃满剩余输入) 时摘掉。
+  /// 置顶/提升词豁免 (学习词不跳)。26 键输入非纯数字直接放行。
+  @MainActor
+  private func filterFakeCompleteCandidates(_ candidates: [CandidateSuggestion], remainingInput: String) -> [CandidateSuggestion] {
+    let input = Array(remainingInput)
+    guard input.count >= 4, input.allSatisfy({ $0 >= "2" && $0 <= "9" }),
+          candidates.count > 1 else { return candidates }
+    // 音节 -> 九键数字串; 注释无拼音/含非字母时返回 nil (不判)。
+    func syllableDigits(_ subtitle: String?) -> [String]? {
+      guard let subtitle, !subtitle.isEmpty else { return nil }
+      let parts = subtitle.lowercased()
+        .split(whereSeparator: { $0 == " " || $0 == "'" })
+        .map { $0.filter { $0 >= "a" && $0 <= "z" } }
+      guard parts.count >= 2, parts.allSatisfy({ !$0.isEmpty }) else { return nil }
+      let keyOf: [Character: Character] = [
+        "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3",
+        "g": "4", "h": "4", "i": "4", "j": "5", "k": "5", "l": "5",
+        "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
+        "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
+      ]
+      return parts.map { String($0.compactMap { keyOf[$0] }) }
+    }
+    // DP: 每音节取全拼数字或首字母数字, 顺序匹配输入前缀,
+    // 返回 (最大消耗, 该路径末音节是否简拼, 是否全覆盖)。
+    func coverage(_ syllables: [String]) -> (consumed: Int, lastShortened: Bool, full: Bool) {
+      var states: [Int: Bool] = [0: false] // 消耗 -> 末音节简拼?
+      for (i, syl) in syllables.enumerated() {
+        var next: [Int: Bool] = [:]
+        let options: [(String, Bool)] = syl.count > 1
+          ? [(syl, false), (String(syl.prefix(1)), true)]
+          : [(syl, false)]
+        for (pos, _) in states {
+          for (digits, shortened) in options {
+            let end = pos + digits.count
+            guard end <= input.count,
+                  Array(digits) == Array(input[pos..<end]) else { continue }
+            let isLast = i == syllables.count - 1
+            if next[end] == nil || (isLast && next[end] == true && !shortened) {
+              next[end] = isLast ? shortened : false
+            }
+          }
+        }
+        if next.isEmpty { return (0, false, false) }
+        states = next
+      }
+      // 末简拼最佳消耗 vs 末全拼最佳消耗: 假完整是前者不输后者
+      // (正在查 两条路都吃 9 位); 诚实部分 (左部 全拼吃 5 >
+      // 简拼吃 4) 不误伤。
+      let bestShortened = states.filter { $0.value }.keys.max() ?? 0
+      let bestFullLast = states.filter { !$0.value }.keys.max() ?? 0
+      let best = states.keys.max() ?? 0
+      return (bestShortened, bestShortened > 0 && bestShortened >= bestFullLast, best == input.count)
+    }
+    let coverages = candidates.map { syllableDigits($0.subtitle).map(coverage) }
+    guard coverages.contains(where: { $0?.full == true }) else { return candidates }
+    let exempt = Set(PersonalDictionaryStore.loadOverlays()
+      .filter { $0.level == .pinned || $0.level == .boosted }
+      .map { $0.word })
+    let filtered = zip(candidates, coverages).filter { candidate, cov in
+      guard let cov, !cov.full, cov.lastShortened, cov.consumed > 0,
+            cov.consumed < input.count else { return true }
+      return exempt.contains(candidate.text)
+    }.map { $0.0 }
+    // 全摘光不成立 (全覆盖候选必留), 兜底防注释异常。
+    return filtered.isEmpty ? candidates : filtered
   }
 
   /// 全局有界上下文重排 (step7 规格): 只动前 10 名、只动
