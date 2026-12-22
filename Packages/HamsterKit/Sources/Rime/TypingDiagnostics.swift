@@ -135,6 +135,9 @@ public struct TypingDiagnosticsSummary: Codable, Equatable {
   public var candidateFetchMs: TypingLatencySummary?
   /// 高亮对齐 (Home/Down 键移动引擎高亮)。
   public var alignHighlightMs: TypingLatencySummary?
+  /// 按组字长度分桶 (1-8/9-14/15-24/25+ 码) 的
+  /// syncContext 与候选抓取耗时, 看长句延迟涨在哪段。
+  public var byInputLength: [TypingLengthBucketSummary]?
   /// 键盘可见期间帧数 / >25ms / >50ms / 最差帧 / 名义帧间隔。
   public var frameCount: Int
   public var frameHitchesOver25Ms: Int
@@ -157,6 +160,13 @@ public struct TypingDiagnosticsSummary: Codable, Equatable {
   public var notes: [String]
 }
 
+/// 一个组字长度桶的延迟摘要。
+public struct TypingLengthBucketSummary: Codable, Equatable {
+  public var bucket: String
+  public var syncContextMs: TypingLatencySummary
+  public var candidateFetchMs: TypingLatencySummary
+}
+
 /// 持久化聚合 (typing-diagnostics.json 本体)。
 struct TypingDiagnosticsAggregate: Codable, Equatable {
   var clearEpoch: Int = 0
@@ -171,6 +181,9 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
   var pinnedLayer = TypingLatencyHistogram()
   var candidateFetch = TypingLatencyHistogram()
   var alignHighlight = TypingLatencyHistogram()
+  /// 长度桶: [1-8, 9-14, 15-24, 25+] 码。
+  var syncByLength = Array(repeating: TypingLatencyHistogram(), count: 4)
+  var fetchByLength = Array(repeating: TypingLatencyHistogram(), count: 4)
   var frameCount: Int = 0
   var frameHitchesOver25Ms: Int = 0
   var frameHitchesOver50Ms: Int = 0
@@ -202,6 +215,13 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
       pinnedLayerMs: pinnedLayer.summary,
       candidateFetchMs: candidateFetch.summary,
       alignHighlightMs: alignHighlight.summary,
+      byInputLength: zip(
+        ["1-8", "9-14", "15-24", "25+"], zip(syncByLength, fetchByLength)
+      ).map {
+        TypingLengthBucketSummary(
+          bucket: $0.0, syncContextMs: $0.1.0.summary,
+          candidateFetchMs: $0.1.1.summary)
+      },
       frameCount: frameCount,
       frameHitchesOver25Ms: frameHitchesOver25Ms,
       frameHitchesOver50Ms: frameHitchesOver50Ms,
@@ -429,8 +449,22 @@ public enum TypingDiagnostics {
     mutate { $0.engineInput.record(ms: ms) }
   }
 
-  public static func noteSyncContext(ms: Double) {
-    mutate { $0.syncContext.record(ms: ms) }
+  public static func noteSyncContext(ms: Double, inputLength: Int = 0) {
+    mutate {
+      $0.syncContext.record(ms: ms)
+      if inputLength > 0 {
+        $0.syncByLength[lengthBucket(inputLength)].record(ms: ms)
+      }
+    }
+  }
+
+  static func lengthBucket(_ inputLength: Int) -> Int {
+    switch inputLength {
+    case ...8: return 0
+    case 9...14: return 1
+    case 15...24: return 2
+    default: return 3
+    }
   }
 
   public static func noteRerankPipeline(ms: Double) {
@@ -441,8 +475,13 @@ public enum TypingDiagnostics {
     mutate { $0.pinnedLayer.record(ms: ms) }
   }
 
-  public static func noteCandidateFetch(ms: Double) {
-    mutate { $0.candidateFetch.record(ms: ms) }
+  public static func noteCandidateFetch(ms: Double, inputLength: Int = 0) {
+    mutate {
+      $0.candidateFetch.record(ms: ms)
+      if inputLength > 0 {
+        $0.fetchByLength[lengthBucket(inputLength)].record(ms: ms)
+      }
+    }
   }
 
   public static func noteAlignHighlight(ms: Double) {

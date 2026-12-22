@@ -2333,9 +2333,11 @@ public extension RimeContext {
     // 候选更新延迟 (suggestions 已赋值才返回, defer
     // 覆盖全部 return 路径, 含上屏/联想)。
     let diagnosticsStart = ProcessInfo.processInfo.systemUptime
+    let diagnosticsInputLength = Rime.shared.getInputKeys().count
     defer {
       TypingDiagnostics.noteSyncContext(
-        ms: (ProcessInfo.processInfo.systemUptime - diagnosticsStart) * 1000)
+        ms: (ProcessInfo.processInfo.systemUptime - diagnosticsStart) * 1000,
+        inputLength: diagnosticsInputLength)
       TypingDiagnostics.noteCandidateUpdate()
     }
     self.pageIndex = 0
@@ -2356,11 +2358,41 @@ public extension RimeContext {
       // 长组字整句候选生成贵 (build-142 实测 fetch avg249ms
       // max8.9s), 首屏只要够一排+翻页续抓。短组字 20 不变,
       // >8 码 12, >14 码 8; 满 6 个后超 16ms 停 (翻页补)。
+      // 长句不跟手 (2026-12-22 用户实测延迟随组字长度
+      // 成比例): 整句候选每个的生成成本随长度涨, 首屏
+      // 只需一排 (约 5 个), 多抓的全是给翻页预付的账。
+      // 分档: <=8 码 20, 9-14 码 10, 15-24 码 6, >24 码 5;
+      // 长组字截止 8ms 且满 3-4 个就可停, 翻页/展开时
+      // 再续抓 (loadMoreCandidates), 打字路径不预付。
       let inputLength = Rime.shared.getInputKeys().count
-      let fetchCount = inputLength > 14 ? 8 : (inputLength > 8 ? 12 : maximumNumberOfCandidateWords)
-      candidates = TypingDiagnostics.measure(TypingDiagnostics.noteCandidateFetch) {
-        self.candidateListLimit(index: candidateIndex, highlightIndex: highlightIndex, count: fetchCount, deadlineMs: 16, minCount: 6)
+      let fetchCount: Int
+      let fetchDeadlineMs: Double
+      let fetchMinCount: Int
+      switch inputLength {
+      case ...8:
+        fetchCount = maximumNumberOfCandidateWords
+        fetchDeadlineMs = 16
+        fetchMinCount = 6
+      case 9...14:
+        fetchCount = 10
+        fetchDeadlineMs = 12
+        fetchMinCount = 5
+      case 15...24:
+        fetchCount = 6
+        fetchDeadlineMs = 8
+        fetchMinCount = 4
+      default:
+        fetchCount = 5
+        fetchDeadlineMs = 8
+        fetchMinCount = 3
       }
+      let fetchStart = ProcessInfo.processInfo.systemUptime
+      candidates = self.candidateListLimit(
+        index: candidateIndex, highlightIndex: highlightIndex,
+        count: fetchCount, deadlineMs: fetchDeadlineMs, minCount: fetchMinCount)
+      TypingDiagnostics.noteCandidateFetch(
+        ms: (ProcessInfo.processInfo.systemUptime - fetchStart) * 1000,
+        inputLength: inputLength)
     }
 
     // Logger.statistics.debug("syncContext: userInputText = \(userInputText), commitText = \(commitText)")
