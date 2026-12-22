@@ -2345,7 +2345,7 @@ public extension RimeContext {
     // 待下次打 tag 后本层自动冗余无害。rig 813: 失败 30->30,
     // broke 0, top5 假槽 213->45。
     let deFake = filterFakeCompleteCandidates(candidates, remainingInput: sidebarRemainder().remainingKeys)
-    let reranked = applyContextRerank(deFake, prefix: prefix)
+    let reranked = applyContextRerank(applyTouchBiasRerank(deFake, input: sidebarFullKeys), prefix: prefix)
     // 输入码复用上面边栏快照刚读的 sidebarFullKeys (中间没动
     // 引擎, 值相同), 每键少一次 getInputKeys。
     let pinned = applyPinnedCandidates(reranked, code: sidebarFullKeys, moveHighlight: true)
@@ -2439,6 +2439,59 @@ public extension RimeContext {
     }.map { $0.0 }
     // 全摘光不成立 (全覆盖候选必留), 兜底防注释异常。
     return filtered.isEmpty ? candidates : filtered
+  }
+
+  /// 触点感知容错重排 (拼音容错开时): 纠错候选 (注释拼音与
+  /// 输入等长、恰差一位、且差位是邻键替换) 按该位触点偏移
+  /// 方向加权——触点偏右且纠正字母在右邻键, 说明手指够向
+  /// 右边, 该候选更可信。只在纠错候选之间稳定重排, 不越过
+  /// 精确候选 (注释拼音 == 输入或为其前缀)。触点序列与输入
+  /// 对不齐 (退格/选词后) 时整体跳过, 不猜。
+  @MainActor
+  private func applyTouchBiasRerank(_ candidates: [CandidateSuggestion], input: String) -> [CandidateSuggestion] {
+    guard UserDefaults.hamster.typoCorrectionEnabled,
+          candidates.count > 1 else { return candidates }
+    let inputChars = Array(input.lowercased())
+    guard inputChars.count >= 2,
+          inputChars.allSatisfy({ $0 >= "a" && $0 <= "z" }) else { return candidates }
+    let touches = TouchBiasStore.recent(inputChars.count)
+    guard touches.count == inputChars.count,
+          zip(touches, inputChars).allSatisfy({ $0.character == String($1) }) else { return candidates }
+    // QWERTY 行列坐标 (行, 列), 邻键判定 + 方向。
+    let rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
+    var position: [Character: (Int, Int)] = [:]
+    for (r, row) in rows.enumerated() {
+      for (c, ch) in row.enumerated() { position[ch] = (r, c) }
+    }
+    func score(_ candidate: CandidateSuggestion) -> Double? {
+      guard let subtitle = candidate.subtitle else { return nil }
+      let letters = Array(subtitle.lowercased().filter { $0 >= "a" && $0 <= "z" })
+      guard letters.count == inputChars.count else { return nil }
+      let diffs = zip(letters, inputChars).enumerated().filter { $0.element.0 != $0.element.1 }
+      guard diffs.count == 1, let diff = diffs.first,
+            let from = position[diff.element.1],
+            let to = position[diff.element.0] else { return nil }
+      let dRow = to.0 - from.0, dCol = to.1 - from.1
+      guard abs(dRow) <= 1, abs(dCol) <= 1, dRow != 0 || dCol != 0 else { return nil }
+      let touch = touches[diff.offset]
+      // 偏移方向与邻键方向一致程度: 同向为正。
+      return Double(dCol) * touch.dx + Double(dRow) * touch.dy
+    }
+    let scores = candidates.map(score)
+    guard scores.contains(where: { ($0 ?? 0) > 0.12 }) else { return candidates }
+    // 稳定重排: 精确候选 (score nil 且注释匹配输入) 保持原位序
+    // 在前段; 纠错候选按 score 降序; 其余保持原序殿后。
+    let indexed = Array(candidates.enumerated())
+    let corrected = indexed.filter { scores[$0.offset] != nil }
+      .sorted { (scores[$0.offset] ?? 0) > (scores[$1.offset] ?? 0) }
+    let others = indexed.filter { scores[$0.offset] == nil }
+    // 纠错候选不越过第一个精确候选之前的位置: 拼回时把纠错组
+    // 放在 others 的原首个纠错位置处。
+    guard let firstCorrected = indexed.firstIndex(where: { scores[$0.offset] != nil }) else { return candidates }
+    var result = others.map { $0.element }
+    result.insert(contentsOf: corrected.map { $0.element },
+                  at: min(firstCorrected, result.count))
+    return result
   }
 
   /// 全局有界上下文重排 (step7 规格): 只动前 10 名、只动

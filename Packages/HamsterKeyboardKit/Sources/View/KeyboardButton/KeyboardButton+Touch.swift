@@ -25,6 +25,23 @@ public extension KeyboardButton {
     }
     touchBeginTimestamp = touch.timestamp
     dragStartLocation = touch.location(in: self)
+    // 触点感知采集 (拼音容错开关开时): 字母/数字键记下触点
+    // 在键面内的归一化偏移, 供容错候选按邻键方向加权。
+    if bounds.width > 0, bounds.height > 0, let point = dragStartLocation {
+      let character: String?
+      switch item.action {
+      case .character(let value), .characterOfDark(let value):
+        character = value
+      default:
+        character = nil
+      }
+      if let character, character.count == 1 {
+        TouchBiasStore.record(
+          character: character.lowercased(),
+          dx: Double(point.x / bounds.width) - 0.5,
+          dy: Double(point.y / bounds.height) - 0.5)
+      }
+    }
     // 空格语音/移光标判定状态每按一次重置。
     spaceCursorDragClaimed = false
     spaceVoiceClaimed = false
