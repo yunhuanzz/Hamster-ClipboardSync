@@ -344,6 +344,15 @@ public class RimeContext {
   @MainActor
   private var pendingFlaggedCandidate: FlaggedCandidate?
 
+  /// 全拼优先降权的学过词豁免缓存 (记忆词日志 + 个人词库
+  /// 覆盖层词面): 每键读日志文件/队列同步会拖慢打字,
+  /// 60 秒或上屏后刷新一次 (上屏置 stale, 下次组字首键
+  /// 刷新, 手动选过的简拼词下次不再被降)。
+  @MainActor
+  private var learnedExemptCache: (at: Date, words: Set<String>)?
+  @MainActor
+  private var learnedExemptStale = true
+
   /// 内部 reset+重敲期间为 true: reset() 不把待定稿
   /// 标记记 cancelled (组字马上原样/换音节恢复)。
   @MainActor
@@ -1666,6 +1675,9 @@ public extension RimeContext {
         predictionShown = true
       }
     }
+    if source == "candidate" || source == "whole" || source == "direct" {
+      learnedExemptStale = true
+    }
     guard InputStatisticsStore.shouldRecord(word: word) else { return }
     // 首音节只读声母自动检测 (口径见 InputStatisticsStore):
     // 只对引擎候选上屏判, 用实际消耗码 (分段/顶字传入的
@@ -2365,7 +2377,7 @@ public extension RimeContext {
       if let prefixCandidates = self.prefixCandidatesForUnsegmentableT9Input(preedit: userInputText) {
         // 前缀候选也走置顶显示重排 (只重排显示; 引擎里是完整输入、菜单为
         // 空, 高亮无处可移, 不动引擎)。
-        self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: applyPinnedCandidates(prefixCandidates, code: prefixCandidateInput, moveHighlight: false)))
+        self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: applyPinnedCandidates(demoteNonFullPinyinAndEmoji(prefixCandidates, remainingInput: prefixCandidateInput), code: prefixCandidateInput, moveHighlight: false)))
         return
       }
     }
@@ -2383,8 +2395,11 @@ public extension RimeContext {
     // 时从显示名单摘掉。引擎侧同规则补丁已进 LibrimeKit main,
     // 待下次打 tag 后本层自动冗余无害。rig 813: 失败 30->30,
     // broke 0, top5 假槽 213->45。
-    let deFake = filterFakeCompleteCandidates(candidates, remainingInput: sidebarRemainder().remainingKeys)
-    let reranked = applyContextRerank(applyTouchBiasRerank(deFake, input: sidebarFullKeys), prefix: prefix)
+    let remainingKeys = sidebarRemainder().remainingKeys
+    let deFake = filterFakeCompleteCandidates(candidates, remainingInput: remainingKeys)
+    let reranked = demoteNonFullPinyinAndEmoji(
+      applyContextRerank(applyTouchBiasRerank(deFake, input: sidebarFullKeys), prefix: prefix),
+      remainingInput: remainingKeys)
     // 输入码复用上面边栏快照刚读的 sidebarFullKeys (中间没动
     // 引擎, 值相同), 每键少一次 getInputKeys。
     let pinned = applyPinnedCandidates(reranked, code: sidebarFullKeys, moveHighlight: true)
@@ -2478,6 +2493,185 @@ public extension RimeContext {
     }.map { $0.0 }
     // 全摘光不成立 (全覆盖候选必留), 兜底防注释异常。
     return filtered.isEmpty ? candidates : filtered
+  }
+
+  /// 全拼优先 + emoji 沉底 (显示层稳定分区, 不摘候选):
+  /// 用户拍板口径——切分优先全拼, 只有末音节可只读声母,
+  /// 整串输入都是声母时例外 (59=可以/746=什么/943=知道)。
+  /// 候选注释拼音与剩余输入对齐判定: 存在合规对齐 (全拼,
+  /// 或仅末音节简拼, 或全音节简拼恰好吃满输入) 或对不齐
+  /// (注释非拼音/英文/自定义短语, 不判) 的不降; 只有
+  /// 非末音节简拼对齐的降到合规候选之后 (相对序不变,
+  /// 仍可翻页手动选, 选过进记忆词日志后豁免)。名单里
+  /// 没有合规候选时不降 (简拼混打 zhongg 类的末音节简拼
+  /// 本就合规; 首/中音节混打被降是已接受代价, 手动选 +
+  /// 学习覆盖)。纯 emoji/符号候选 (引擎词典条目, 如
+  /// 33 的 🙂🙃 压在嗯嗯/得前面) 沉到最后; Emoji 联想
+  /// 追加项 (index=-2) 不走这里, 置顶词由后面的置顶步
+  /// 捞回。rig 813 + 简拼用例验证见提交说明。
+  @MainActor
+  private func demoteNonFullPinyinAndEmoji(
+    _ candidates: [CandidateSuggestion], remainingInput: String
+  ) -> [CandidateSuggestion] {
+    guard candidates.count > 1 else { return candidates }
+    let input = Array(remainingInput.lowercased().filter { $0 != "'" })
+    let isDigits = !input.isEmpty && input.allSatisfy { $0 >= "2" && $0 <= "9" }
+    let isLetters = !input.isEmpty && input.allSatisfy { $0 >= "a" && $0 <= "z" }
+    // 0 合规/不判/豁免, 1 非全拼读法, 2 emoji/符号。
+    var tiers: [Int] = []
+    tiers.reserveCapacity(candidates.count)
+    var hasCompliant = false
+    var exempt: Set<String>?
+    for candidate in candidates {
+      if Self.isEmojiOrSymbolCandidate(candidate.text) {
+        tiers.append(2)
+        continue
+      }
+      let verdict = (isDigits || isLetters)
+        ? Self.fullPinyinVerdict(
+            subtitle: candidate.subtitle, text: candidate.text,
+            input: input, isDigits: isDigits)
+        : 0
+      if verdict == 0 {
+        hasCompliant = true
+        tiers.append(0)
+      } else if verdict == 1 {
+        if exempt == nil { exempt = learnedExemptWords() }
+        tiers.append(exempt?.contains(candidate.text) == true ? 0 : 1)
+      } else {
+        tiers.append(0)
+      }
+    }
+    // 无合规候选时非全拼不降 (整串简拼/混打的唯一读法
+    // 不能被沉到 emoji 之外无处可找); emoji 恒沉底。
+    if !hasCompliant {
+      tiers = tiers.map { $0 == 1 ? 0 : $0 }
+    }
+    guard tiers.contains(where: { $0 > 0 }) else { return candidates }
+    let indexed = Array(candidates.enumerated())
+    return indexed
+      .sorted { tiers[$0.offset] != tiers[$1.offset]
+        ? tiers[$0.offset] < tiers[$1.offset]
+        : $0.offset < $1.offset }
+      .map { $0.element }
+  }
+
+  /// 学过词豁免名单 (记忆词日志词面 + 个人词库覆盖层,
+  /// 含手动/提升/置顶): 缓存 60 秒, 上屏后失效。
+  @MainActor
+  private func learnedExemptWords() -> Set<String> {
+    if !learnedExemptStale, let cache = learnedExemptCache,
+       Date().timeIntervalSince(cache.at) < 60 {
+      return cache.words
+    }
+    var words = Set(LearnedWordJournal.load().map { $0.word })
+    words.formUnion(PersonalDictionaryStore.loadOverlays().map { $0.word })
+    learnedExemptCache = (at: Date(), words: words)
+    learnedExemptStale = false
+    return words
+  }
+
+  /// 纯 emoji/符号候选: 无汉字无 ASCII 字母数字, 且含
+  /// >= U+2000 的符号/emoji 标量 (🙂/🍬/∀/🉐)。中文词
+  /// 带 emoji 的混合候选不算, 不误伤。
+  private static func isEmojiOrSymbolCandidate(_ text: String) -> Bool {
+    var hasSymbol = false
+    for scalar in text.unicodeScalars {
+      if (0x4E00...0x9FFF).contains(scalar.value)
+        || (0x3400...0x4DBF).contains(scalar.value)
+        || (scalar.isASCII && Character(scalar).isLetter)
+        || (scalar.isASCII && Character(scalar).isNumber) {
+        return false
+      }
+      if scalar.value >= 0x2000 { hasSymbol = true }
+    }
+    return hasSymbol
+  }
+
+  /// 全拼判定: 0 合规, 1 非全拼读法 (只有非末音节简拼
+  /// 对齐), 2 不判 (注释不是与词字数一致的拼音/对不齐)。
+  /// 对齐允许候选只吃输入前缀 (分段候选) 或输入先吃完
+  /// (补全候选, 剩余音节未打); 全音节简拼恰好吃满输入
+  /// 算合规 (整串声母例外)。
+  private static func fullPinyinVerdict(
+    subtitle: String?, text: String, input: [Character], isDigits: Bool
+  ) -> Int {
+    guard let subtitle else { return 2 }
+    let syllables = subtitle.lowercased()
+      .replacingOccurrences(of: "［", with: " ")
+      .replacingOccurrences(of: "］", with: " ")
+      .split(whereSeparator: { $0 == " " || $0 == "'" })
+      .map(String.init)
+    guard syllables.count >= 2, syllables.count == text.count,
+          syllables.allSatisfy({ $0.allSatisfy { $0 >= "a" && $0 <= "z" } })
+    else { return 2 }
+    let keyOf: [Character: Character] = [
+      "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3",
+      "g": "4", "h": "4", "i": "4", "j": "5", "k": "5", "l": "5",
+      "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
+      "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
+    ]
+    func form(_ letters: String) -> [Character] {
+      isDigits ? letters.compactMap { keyOf[$0] } : Array(letters)
+    }
+    // DP 状态编码: pos<<2 | nonFinalInitial<<1 | allInitial。
+    var states: Set<Int> = [0b01]
+    var compliant = false
+    var violating = false
+    for (index, syllable) in syllables.enumerated() {
+      let isLast = index == syllables.count - 1
+      let full = form(syllable)
+      var initials: [[Character]] = []
+      if syllable.count >= 2 {
+        initials.append(form(String(syllable.prefix(1))))
+        if syllable.hasPrefix("zh") || syllable.hasPrefix("ch")
+          || syllable.hasPrefix("sh") {
+          initials.append(form(String(syllable.prefix(2))))
+        }
+        initials = initials.filter { $0.count < full.count }
+      }
+      var next: Set<Int> = []
+      for state in states {
+        let pos = state >> 2
+        let nonFinalInitial = (state >> 1) & 1 == 1
+        let allInitial = state & 1 == 1
+        if pos == input.count {
+          // 补全候选: 输入已吃完, 剩余音节未打。
+          if nonFinalInitial { violating = true } else { compliant = true }
+          continue
+        }
+        if pos + full.count <= input.count,
+           Array(input[pos..<(pos + full.count)]) == full {
+          next.insert(((pos + full.count) << 2)
+            | (nonFinalInitial ? 0b10 : 0))
+        }
+        for initial in initials
+        where pos + initial.count <= input.count
+          && Array(input[pos..<(pos + initial.count)]) == initial {
+          next.insert(((pos + initial.count) << 2)
+            | ((nonFinalInitial || !isLast) ? 0b10 : 0)
+            | (allInitial ? 0b01 : 0))
+        }
+      }
+      states = next
+      if states.isEmpty { break }
+    }
+    if states.isEmpty == false {
+      for state in states {
+        let pos = state >> 2
+        let nonFinalInitial = (state >> 1) & 1 == 1
+        let allInitial = state & 1 == 1
+        if pos == input.count && allInitial {
+          compliant = true
+        } else if nonFinalInitial {
+          violating = true
+        } else {
+          compliant = true
+        }
+      }
+    }
+    if compliant { return 0 }
+    return violating ? 1 : 2
   }
 
   /// 触点感知容错重排 (拼音容错开时): 纠错候选 (注释拼音与
@@ -2721,9 +2915,14 @@ public extension RimeContext {
     let suppressed = suppressedEntries(matchCodes: matchCodes)
     let removedTexts = Set(
       suppressed.filter { $0.mode == .permanent || $0.mode == .hidden }.map { $0.text })
-    let candidates = removedTexts.isEmpty
+    let visibleCandidates = removedTexts.isEmpty
       ? rawCandidates
       : rawCandidates.filter { !removedTexts.contains($0.text) }
+    // 翻页批次内同口径沉底 (emoji/非全拼读法不压批次内
+    // 常用词; 跨页相对位置不变)。
+    let candidates = demoteNonFullPinyinAndEmoji(
+      visibleCandidates,
+      remainingInput: remainingKeys.isEmpty ? matchCodes[0] : remainingKeys)
     if !candidates.isEmpty {
       // 首屏被摘光、翻页才有可见候选时, 把引擎高亮对齐到
       // 追加批次首位再解除空格拦截; 对齐失败就保持拦截
