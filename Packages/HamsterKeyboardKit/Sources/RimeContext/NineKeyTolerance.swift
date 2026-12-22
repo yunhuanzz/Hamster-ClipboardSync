@@ -263,6 +263,21 @@ extension RimeContext {
           remaining.count >= 3, remaining.count <= 32,
           remaining.allSatisfy({ ($0 >= "2" && $0 <= "9") || ($0 >= "a" && $0 <= "z") })
     else { return }
+    // 无停顿要求 (用户否决 150ms): 精确候选已即时上屏,
+    // 容错增量计算——下一 runloop 立刻开始, 每轮只查
+    // 2 个变体, 单轮超 8ms 就让出一帧再继续; 下一键
+    // generation 变化直接取消剩余轮次。掉帧绝对优先:
+    // 容错永远让位于帧预算, 冲突就丢容错。
+    toleranceStep(
+      exact: exact, fullKeys: fullKeys, remaining: remaining,
+      generation: generation, variantOffset: 0)
+  }
+
+  @MainActor
+  private func toleranceStep(
+    exact: [CandidateSuggestion], fullKeys: String, remaining: String,
+    generation: Int, variantOffset: Int
+  ) {
     let work = DispatchWorkItem { [weak self] in
       guard let self else { return }
       Task { @MainActor in
@@ -270,21 +285,33 @@ extension RimeContext {
               Rime.shared.getInputKeys() == fullKeys,
               !self.suggestions.isEmpty
         else { return }
-        let tolerance = self.nineKeyToleranceCandidates(
-          exact: exact, fullKeys: fullKeys, remaining: remaining)
-        guard !tolerance.isEmpty,
-              self.toleranceGeneration == generation,
+        let stepStart = ProcessInfo.processInfo.systemUptime
+        let (tolerance, totalVariants) = self.nineKeyToleranceCandidates(
+          exact: exact, fullKeys: fullKeys, remaining: remaining,
+          variantOffset: variantOffset, variantLimit: 2)
+        guard self.toleranceGeneration == generation,
               Rime.shared.getInputKeys() == fullKeys
         else { return }
         let existing = Set(self.suggestions.map { $0.text })
         let fresh = tolerance.filter { !existing.contains($0.text) }
-        guard !fresh.isEmpty else { return }
-        self.suggestions = self.suggestions + fresh
-        TypingDiagnostics.noteToleranceShown(count: fresh.count)
+        if !fresh.isEmpty {
+          self.suggestions = self.suggestions + fresh
+          TypingDiagnostics.noteToleranceShown(count: fresh.count)
+        }
+        let nextOffset = variantOffset + 2
+        guard nextOffset < totalVariants else { return }
+        let stepMs = (ProcessInfo.processInfo.systemUptime - stepStart) * 1000
+        // 帧预算让行: 本轮超 8ms, 下一轮延后一帧。
+        let delay = stepMs > 8 ? 0.016 : 0.0
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+          self?.toleranceStep(
+            exact: exact, fullKeys: fullKeys, remaining: remaining,
+            generation: generation, variantOffset: nextOffset)
+        }
       }
     }
     toleranceWorkItem = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    DispatchQueue.main.async(execute: work)
   }
 
   /// 九键容错候选: 触发判定 + 变体影子查询 (8ms 预算 + 缓存)。
@@ -295,15 +322,17 @@ extension RimeContext {
   func nineKeyToleranceCandidates(
     exact: [CandidateSuggestion],
     fullKeys: String,
-    remaining: String
-  ) -> [CandidateSuggestion] {
-    toleranceSelections = [:]
+    remaining: String,
+    variantOffset: Int = 0,
+    variantLimit: Int = Int.max
+  ) -> (candidates: [CandidateSuggestion], totalVariants: Int) {
+    if variantOffset == 0 { toleranceSelections = [:] }
     let isNineKey = remaining.allSatisfy { $0 >= "2" && $0 <= "9" }
     guard UserDefaults.hamster.typoCorrectionEnabled,
           remaining.count >= 3, remaining.count <= 32,
           isNineKey || remaining.allSatisfy({ $0 >= "a" && $0 <= "z" }),
           fullKeys.hasSuffix(remaining)
-    else { return [] }
+    else { return ([], 0) }
     // 精确弱: 候选太少, 或前 10 无全覆盖 (注释拼音数字串
     // 恰好吃满剩余码)——打错一位时精确候选多是假完整/部分。
     let hasFullCover = exact.prefix(10).contains {
@@ -313,7 +342,7 @@ extension RimeContext {
     // 热修复: 精确不弱直接不跑 (强触点只决定变体顺序,
     // 不再单独触发)——正常打字零容错成本, 边界与用户
     // 拍板的「不卡最重要」一致。
-    guard exactWeak else { return [] }
+    guard exactWeak else { return ([], 0) }
     let touches = TouchBiasStore.recent(remaining.count)
     // 长组字末音节被拆 (wo'ye'bu'zhi'dao'zen'me'ba'n,
     // 想打办却切成 ba'n 给把你): 一位编辑变体对长串太贵
@@ -369,20 +398,23 @@ extension RimeContext {
           break
         }
       }
-      return toleranceShadowCandidates(
-        variants: variants, exact: exact,
+      let slice = Array(variants.dropFirst(variantOffset).prefix(variantLimit))
+      return (toleranceShadowCandidates(
+        variants: slice, exact: exact,
         fullKeys: fullKeys, remaining: remaining, isNineKey: isNineKey,
-        maxShadowQueries: 12, budgetMs: 120)
+        maxShadowQueries: 2, budgetMs: 8), variants.count)
     }
     let variants = isNineKey
       ? Self.nineKeyToleranceVariants(
           remaining: remaining, touches: touches, exactWeak: exactWeak)
       : Self.letterToleranceVariants(
           remaining: remaining, touches: touches, exactWeak: exactWeak)
-    guard !variants.isEmpty else { return [] }
-    return toleranceShadowCandidates(
-      variants: variants, exact: exact, fullKeys: fullKeys,
-      remaining: remaining, isNineKey: isNineKey)
+    guard !variants.isEmpty else { return ([], 0) }
+    let slice = Array(variants.dropFirst(variantOffset).prefix(variantLimit))
+    return (toleranceShadowCandidates(
+      variants: slice, exact: exact, fullKeys: fullKeys,
+      remaining: remaining, isNineKey: isNineKey,
+      maxShadowQueries: 2, budgetMs: 8), variants.count)
   }
 
   @MainActor
@@ -457,7 +489,6 @@ extension RimeContext {
       }
       self.rimeContext = Rime.shared.context()
     }
-    if result.isEmpty { toleranceSelections = [:] }
     return result
   }
 }
