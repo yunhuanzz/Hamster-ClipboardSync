@@ -67,7 +67,7 @@ public final class ContextFreqStore {
   private var loaded = false
   private var loadedEpoch = -1
   /// 最近一次学习事件记下的对子 (闸③退格撤销只认这一次)。
-  private var lastLearnedPairs: [(String, String)] = []
+  private var lastLearnedPairs: [(String, String, Double)] = []
 
   /// App Group 容器根目录下的文件 (见文件头: 避开镜像同步目录)。
   static var fileURL: URL? {
@@ -106,16 +106,17 @@ public final class ContextFreqStore {
     lock.lock()
     defer { lock.unlock() }
     ensureLoadedLocked()
-    guard rank > 1 else {
-      lastLearnedPairs = []
-      return 0
-    }
+    // 闸①修订 (2026-12-22): rank==1 原先完全不学, 日常打字
+    // 几乎全是首选上屏, 上下文库恒空, 联想/重排无感。改
+    // 首选低权重 0.3 学习 (搭配信号照记, 自我强化被权重压住),
+    // 纠错选词 (rank>1) 全权重 1。
+    let weight = rank > 1 ? 1.0 : 0.3
     var keys = Self.pairs(in: commitText)
     if let previousText, previousText.count >= 2, commitText.count >= 2 {
       keys.insert((String(previousText.suffix(2)), String(commitText.prefix(2))), at: 0)
     }
     let now = Date().timeIntervalSince1970
-    var recorded: [(String, String)] = []
+    var recorded: [(String, String, Double)] = []
     for (prev, next) in keys {
       // 闸④: 非 manual 新续接超过每上下文上限就跳过这一对。
       if entries[prev]?[next] == nil, !manual {
@@ -123,11 +124,11 @@ public final class ContextFreqStore {
         if continuations >= Self.maxContinuationsPerContext { continue }
       }
       var entry = entries[prev]?[next] ?? Entry(count: 0, manual: manual, lastUsed: now)
-      entry.count += 1
+      entry.count += weight
       entry.manual = entry.manual || manual
       entry.lastUsed = now
       entries[prev, default: [:]][next] = entry
-      recorded.append((prev, next))
+      recorded.append((prev, next, weight))
     }
     lastLearnedPairs = recorded
     if !recorded.isEmpty {
@@ -161,9 +162,9 @@ public final class ContextFreqStore {
     ensureLoadedLocked()
     guard !lastLearnedPairs.isEmpty else { return }
     let now = Date().timeIntervalSince1970
-    for (prev, next) in lastLearnedPairs {
+    for (prev, next, weight) in lastLearnedPairs {
       guard var entry = entries[prev]?[next] else { continue }
-      entry.count -= 1
+      entry.count -= weight
       entry.lastUsed = now
       entries[prev]?[next] = entry
     }
@@ -214,11 +215,16 @@ public final class ContextFreqStore {
     defer { lock.unlock() }
     ensureLoadedLocked()
     guard committedText.count >= 2 else { return [] }
-    let context = String(committedText.suffix(2))
-    guard let continuations = entries[context] else { return [] }
-    return continuations
-      .filter { $0.value.count > 0 }
-      .sorted { $0.value.count > $1.value.count }
+    // 尾2字精确上下文优先, 再退尾1字泛化 (学到的对子键是
+    // 尾2字, 尾1字只命中 3 字词的后1字续接等少量键)。
+    var merged: [String: Double] = [:]
+    for context in [String(committedText.suffix(2)), String(committedText.suffix(1))] {
+      for (next, entry) in entries[context] ?? [:] where entry.count > 0 {
+        merged[next] = max(merged[next] ?? 0, entry.count)
+      }
+    }
+    return merged
+      .sorted { $0.value > $1.value }
       .prefix(limit)
       .map { $0.key }
   }
