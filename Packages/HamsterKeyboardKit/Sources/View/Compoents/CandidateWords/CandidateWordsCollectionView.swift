@@ -189,6 +189,8 @@ public class CandidateWordsCollectionView: UICollectionView {
         self.alwaysBounceVertical = true
         self.contentOffset = .zero
       }
+      // 展开即后台补满候选 (长组字首屏只抓几个保帧)。
+      rimeContext.loadMoreCandidatesForExpandedView()
     }
   }
 }
@@ -223,7 +225,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
 //    }
 //  }
   public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-    if indexPath.item + 1 >= rimeContext.suggestions.count {
+    if indexPath.item + 8 >= rimeContext.suggestions.count {
       rimeContext.nextPage()
     }
   }

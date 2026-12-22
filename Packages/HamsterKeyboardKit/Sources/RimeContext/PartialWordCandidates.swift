@@ -326,6 +326,118 @@ extension RimeContext {
     }, main: {})
   }
 
+
+  /// 展开候选短词填充 (2026-12-22 za'liu'le'zhe'me'duo
+  /// 展开只有整句+尾部单字): 不受弱触发门槛限制, 对
+  /// 剩余输入前 1/2/3 音节分别影子查询, 取字数与音节数
+  /// 一致的单字/两字/三字词 (咋/咋留/咋留了) 填进展开
+  /// 列表。点选走既有 partial 回放 (选段+尾巴重敲)。
+  func captureExpandedShortWordShadow(
+    preedit: String, fullKeys: String, remainingKeys: String
+  ) -> PartialWordShadow? {
+    let (segments, _) = Self.remainingPreeditSegments(preedit)
+    guard segments.count >= 3, remainingKeys.count >= 6 else { return nil }
+    let committedKeys = String(fullKeys.dropLast(remainingKeys.count))
+    var byLength: [Int: [CandidateSuggestion]] = [:]
+    var selections: [UUID: PartialWordSelection] = [:]
+    var seenTexts = Set<String>()
+    for syllableCount in [2, 3, 1] where segments.count > syllableCount {
+      guard let prefixLength = Self.partialWordPrefixLength(
+        segments: segments, remainingKeys: remainingKeys,
+        syllableCount: syllableCount) else { continue }
+      let prefixKeys = String(remainingKeys.prefix(prefixLength))
+      let tailKeys = String(remainingKeys.dropFirst(prefixLength))
+      let prefixFullInput = committedKeys + prefixKeys
+      guard Rime.shared.replaceInputKeys(
+        prefixFullInput, startPos: 0, count: fullKeys.count)
+      else { continue }
+      let raw = candidateListLimit(
+        index: 0, highlightIndex: -1, count: 16,
+        deadlineMs: 16, minCount: 4, trackFetchEnd: false)
+      let current = Rime.shared.getInputKeys()
+      if current != fullKeys,
+         !Rime.shared.replaceInputKeys(
+           fullKeys, startPos: 0, count: current.count) {
+        Logger.statistics.error("expanded short words: failed to restore input \"\(fullKeys)\"")
+        return nil
+      }
+      var collected: [CandidateSuggestion] = []
+      for candidate in raw where collected.count < 5 {
+        guard candidate.text.count == syllableCount,
+              !seenTexts.contains(candidate.text) else { continue }
+        if let subtitle = candidate.subtitle, !subtitle.isEmpty {
+          let subtitleSyllables = subtitle
+            .split(whereSeparator: { $0 == " " || $0 == "'" }).count
+          guard subtitleSyllables == syllableCount else { continue }
+        }
+        seenTexts.insert(candidate.text)
+        let suggestion = CandidateSuggestion(
+          index: -4, label: "", text: candidate.text,
+          title: candidate.text, isAutocomplete: false,
+          subtitle: candidate.subtitle)
+        selections[suggestion.id] = PartialWordSelection(
+          prefixFullInput: prefixFullInput,
+          engineIndex: candidate.index, tailKeys: tailKeys)
+        collected.append(suggestion)
+      }
+      byLength[syllableCount] = collected
+    }
+    // 两字词最常用打头, 三字随后, 单字补尾。
+    let result = (byLength[2] ?? []) + (byLength[3] ?? [])
+      + (byLength[1] ?? [])
+    guard !result.isEmpty else { return nil }
+    return PartialWordShadow(
+      candidates: result, selections: selections,
+      prefixKeys: String(remainingKeys.prefix(
+        Self.partialWordPrefixLength(
+          segments: segments, remainingKeys: remainingKeys) ?? 0)),
+      keepWholeFirst: false)
+  }
+
+  /// 展开时调度短词填充: 后台影子查询, 回来混排进
+  /// 当前候选表 (短词前三打头, 其余在整句候选之后、
+  /// 后台续抓批次之前)。
+  @MainActor
+  func scheduleExpandedShortWords(
+    fullKeys: String, remainingKeys: String, preedit: String
+  ) {
+    partialWordGeneration += 1
+    enginePipeline.setPartialGeneration(partialWordGeneration)
+    let generation = partialWordGeneration
+    enqueueEngineOperation(background: { [weak self] in
+      guard let self,
+            self.enginePipeline.currentPartialGeneration == generation,
+            self.enginePipeline.pendingKeyCount == 0,
+            Rime.shared.getInputKeys() == fullKeys,
+            let shadow = self.captureExpandedShortWordShadow(
+              preedit: preedit, fullKeys: fullKeys,
+              remainingKeys: remainingKeys)
+      else { return }
+      self.dispatchMainAndWait { [weak self] in
+        guard let self,
+              self.partialWordGeneration == generation,
+              self.enginePipeline.appliedInputKeys == fullKeys,
+              self.externalSuggestionsKind == .none,
+              !self.suggestions.isEmpty
+        else { return }
+        var base = self.suggestions
+        var phraseHead: [CandidateSuggestion] = []
+        if let first = base.first, first.index == -1 {
+          phraseHead = [first]
+          base = Array(base.dropFirst())
+        }
+        let merged = self.applyPartialWordShadow(
+          shadow, into: base, fullKeys: fullKeys)
+        // 展开列表短词要看得见: 前 8 个短词打头, 整句
+        // 候选随后, 其余短词再跟上。
+        let shorts = merged.filter { $0.index == -4 }
+        let rest = merged.filter { $0.index != -4 }
+        self.suggestions = phraseHead + Array(shorts.prefix(8))
+          + rest + Array(shorts.dropFirst(8))
+      }
+    }, main: {})
+  }
+
   /// 尾巴按键按序入队后台重敲, 排空后记分段学习:
   /// 点选短词/前缀词后剩余输入不能在主线程逐键重敲
   /// (整句重翻译堵帧), 入队与用户后续按键保序。

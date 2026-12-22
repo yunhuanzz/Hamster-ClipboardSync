@@ -432,6 +432,12 @@ public class RimeContext {
   /// 这里续抓, 不能按页码*20 跳过中间候选。
   var fetchedCandidateEndIndex: Int = 0
 
+  /// 展开候选后台续抓状态: 长组字首屏只抓 5~6 个保帧,
+  /// 展开/滚到底时在引擎队列批量续抓, 主线程只过滤追加。
+  var candidateFetchToken: Int = 0
+  var candidateFetchInFlightToken: Int? = nil
+  var candidateFetchExhausted: Bool = false
+
   /// switcher hotkeys
   /// 默认值为 F4，但 RIME 重新部署时会根据当前配置加载此值
   public lazy var hotKeys = UserDefaults.hamster.hotKeys {
@@ -474,6 +480,9 @@ public extension RimeContext {
     // 发生在末段点选的提交分支里。
     let inFlightSegmentSelection = pendingSegmentSelection != nil
     self.pageIndex = 0
+    self.candidateFetchToken += 1
+    self.candidateFetchInFlightToken = nil
+    self.candidateFetchExhausted = false
     self.userInputKey = ""
     self.selectCandidatePinyin = nil
     // 组字没了, 边栏快照也随之失效 (下次列表生成时重捕); 不清会留一
@@ -2677,6 +2686,9 @@ public extension RimeContext {
   internal func syncContext(snapshot providedSnapshot: EngineSnapshot? = nil) {
     let diagnosticsStart = ProcessInfo.processInfo.systemUptime
     self.pageIndex = 0
+    self.candidateFetchToken += 1
+    self.candidateFetchInFlightToken = nil
+    self.candidateFetchExhausted = false
     let snapshot = providedSnapshot ?? captureEngineSnapshot()
     let diagnosticsInputLength = snapshot.inputKeys.count
     defer {
@@ -3600,62 +3612,122 @@ public extension RimeContext {
     }
   }
 
-  /// 分页：下一页 (有积压排队, 续抓位置以排空后为准)
+  /// 分页：下一页。抓取在后台引擎队列批量进行 (长组字
+  /// 首屏封顶 5~6 个保帧, 展开后不能只有这么点), 主线程
+  /// 只做抑制过滤与追加; 一批被过滤得太少且引擎还有候选
+  /// 时自动续抓下一批, 滚动分页不中断。
   @MainActor
   func nextPage() {
-    performOrderedMainOperation { [weak self] in
-      self?.nextPageNow()
+    loadMoreCandidates(targetAdditional: 20, autoRoundsLeft: 2)
+  }
+
+  /// 展开候选网格时主动补满: 后台续抓到约 48 个可见
+  /// 候选, 并补分段短词 (整句候选弱时短词打头填充)。
+  @MainActor
+  func loadMoreCandidatesForExpandedView() {
+    guard externalSuggestionsKind == .none,
+          !isShowingPrefixCandidates else { return }
+    let fullKeys = enginePipeline.appliedInputKeys
+    if !fullKeys.isEmpty {
+      scheduleExpandedShortWords(
+        fullKeys: fullKeys,
+        remainingKeys: sidebarRemainder(fullKeys: fullKeys).remainingKeys,
+        preedit: rimeContext?.composition.preedit ?? "")
+    }
+    let missing = 48 - suggestions.count
+    if missing > 0 {
+      loadMoreCandidates(targetAdditional: missing, autoRoundsLeft: 3)
     }
   }
 
   @MainActor
-  private func nextPageNow() {
-    // 外部建议 (第 15 轮) 不在引擎菜单里, 没有“下一页”可翻。
-    guard externalSuggestionsKind == .none else { return }
-    self.pageIndex += 1
+  private func loadMoreCandidates(targetAdditional: Int, autoRoundsLeft: Int) {
+    guard externalSuggestionsKind == .none,
+          !isShowingPrefixCandidates,
+          !candidateFetchExhausted,
+          candidateFetchInFlightToken == nil else { return }
+    let fullKeys = enginePipeline.appliedInputKeys
+    guard !fullKeys.isEmpty else { return }
+    candidateFetchToken += 1
+    let token = candidateFetchToken
+    candidateFetchInFlightToken = token
     var highlightIndex = 0
     if let menu = rimeContext?.menu {
       highlightIndex = Int(menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
     }
-    let rawCandidates = self.candidateListLimit(index: fetchedCandidateEndIndex, highlightIndex: highlightIndex, count: maximumNumberOfCandidateWords, deadlineMs: 60, minCount: 6)
-    // 翻页追加不走 applyPinnedCandidates, 以前 hidden/demoted
-    // 在第二页会原样冒出来; permanent 更不能。追加批次里
-    // permanent/hidden 直接摘 (唯一候选保留规则只对首屏
-    // 评估, 翻页时首屏已有候选或已被摘光), demoted 不在
-    // 批次内沉底 (跨页沉底无意义, 保持引擎序)。
-    var matchCodes = [Rime.shared.getInputKeys()]
-    let remainingKeys = sidebarRemainder().remainingKeys
-    if !remainingKeys.isEmpty, remainingKeys != matchCodes[0] {
-      matchCodes.append(remainingKeys)
+    final class FetchBox {
+      var raw: [CandidateSuggestion] = []
+      var exhausted = false
+      var valid = false
     }
-    let suppressed = suppressedEntries(matchCodes: matchCodes)
-    let removedTexts = Set(
-      suppressed.filter { $0.mode == .permanent || $0.mode == .hidden }.map { $0.text })
-    let visibleCandidates = removedTexts.isEmpty
-      ? rawCandidates
-      : rawCandidates.filter { !removedTexts.contains($0.text) }
-    // 翻页批次内同口径沉底 (emoji/非全拼读法不压批次内
-    // 常用词; 跨页相对位置不变)。
-    let candidates = applyRareCharDemotion(
-      demoteNonFullPinyinAndEmoji(
-        visibleCandidates,
-        remainingInput: remainingKeys.isEmpty ? matchCodes[0] : remainingKeys,
-        preedit: rimeContext?.composition.preedit))
-    if !candidates.isEmpty {
-      // 首屏被摘光、翻页才有可见候选时, 把引擎高亮对齐到
-      // 追加批次首位再解除空格拦截; 对齐失败就保持拦截
-      // (空格宁可无反应, 不能 commit 被忘词), 点选仍可用。
-      if allDisplayCandidatesSuppressed, let first = candidates.first,
-         moveEngineHighlightTo(first.index) == first.index {
-        allDisplayCandidatesSuppressed = false
-        enginePipeline.setAllCandidatesSuppressed(false)
+    let box = FetchBox()
+    enqueueEngineOperation(background: { [weak self] in
+      guard let self, Rime.shared.getInputKeys() == fullKeys else { return }
+      box.valid = true
+      // 每批 20 个、80ms 截止 (后台不堵帧); 抓到目标量
+      // + 过滤余量为止, 最多 4 批防引擎候选无限生成。
+      let want = targetAdditional + 20
+      var batches = 0
+      while box.raw.count < want, batches < 4 {
+        batches += 1
+        let batch = self.candidateListLimit(
+          index: self.fetchedCandidateEndIndex,
+          highlightIndex: highlightIndex, count: 20,
+          deadlineMs: 80, minCount: 6)
+        if batch.isEmpty {
+          box.exhausted = true
+          break
+        }
+        box.raw.append(contentsOf: batch)
+        if batch.count < 6 { break }
       }
-      self.suggestions.append(contentsOf: candidates)
-      // 输入统计: 横滑到底加载下一批候选算一次翻页。
-      noteCandidatePageFlip()
-    } else {
-      self.pageIndex -= 1
-    }
+    }, main: { [weak self] in
+      guard let self, self.candidateFetchInFlightToken == token else { return }
+      self.candidateFetchInFlightToken = nil
+      guard box.valid, token == self.candidateFetchToken,
+            self.enginePipeline.appliedInputKeys == fullKeys,
+            self.externalSuggestionsKind == .none else { return }
+      if box.exhausted { self.candidateFetchExhausted = true }
+      var matchCodes = [fullKeys]
+      let remainingKeys = self.sidebarRemainder(fullKeys: fullKeys).remainingKeys
+      if !remainingKeys.isEmpty, remainingKeys != fullKeys {
+        matchCodes.append(remainingKeys)
+      }
+      let suppressed = self.suppressedEntries(matchCodes: matchCodes)
+      let removedTexts = Set(
+        suppressed.filter { $0.mode == .permanent || $0.mode == .hidden }.map { $0.text })
+      let existingIndexes = Set(self.suggestions.map { $0.index })
+      let existingTexts = Set(self.suggestions.map { $0.text })
+      let visibleCandidates = box.raw.filter {
+        !removedTexts.contains($0.text)
+          && !existingIndexes.contains($0.index)
+          && !existingTexts.contains($0.text)
+      }
+      let candidates = self.applyRareCharDemotion(
+        self.demoteNonFullPinyinAndEmoji(
+          visibleCandidates,
+          remainingInput: remainingKeys.isEmpty ? fullKeys : remainingKeys,
+          preedit: self.rimeContext?.composition.preedit))
+      if !candidates.isEmpty {
+        if self.allDisplayCandidatesSuppressed, let first = candidates.first,
+           self.moveEngineHighlightTo(first.index) == first.index {
+          self.allDisplayCandidatesSuppressed = false
+          self.enginePipeline.setAllCandidatesSuppressed(false)
+        }
+        self.pageIndex += 1
+        self.suggestions.append(contentsOf: candidates)
+        self.noteCandidatePageFlip()
+      }
+      // 过滤后没补够且引擎还有: 自动续抓, 不等用户滚到底
+      // 再触发 (展开列表一次补满)。
+      if candidates.count < targetAdditional,
+         !self.candidateFetchExhausted, autoRoundsLeft > 0,
+         !box.raw.isEmpty {
+        self.loadMoreCandidates(
+          targetAdditional: targetAdditional - candidates.count,
+          autoRoundsLeft: autoRoundsLeft - 1)
+      }
+    })
   }
 
   /// 获取候选列表
