@@ -50,12 +50,27 @@ final class VoiceDictationController {
       onStarted: {},
       onAudio: { [weak self] data, rms in
         guard let self, self.state == .listening else { return }
-        self.engine?.appendPCM(data)
+        self.engine?.appendPCM(Self.applyingSensitivityGain(data))
         self.overlay?.updateLevel(rms)
       },
       onEnded: { [weak self] reason in
         self?.handleCaptureEnded(reason: reason)
       })
+  }
+
+  /// 收音灵敏度增益: Int16 PCM 按档位缩放并钳位。
+  private static func applyingSensitivityGain(_ data: Data) -> Data {
+    let gain = VoiceSettings.sensitivity.gain
+    guard gain != 1.0, data.count >= 2 else { return data }
+    var result = data
+    result.withUnsafeMutableBytes { raw in
+      let samples = raw.bindMemory(to: Int16.self)
+      for i in 0..<samples.count {
+        let scaled = Double(samples[i]) * gain
+        samples[i] = Int16(max(-32768.0, min(32767.0, scaled)))
+      }
+    }
+    return result
   }
 
   // MARK: - 生命周期 (KeyboardInputViewController 调用)
@@ -124,7 +139,14 @@ final class VoiceDictationController {
     let engine: VoiceTranscriptionEngine
     switch engineKind {
     case .appleOnDevice:
-      engine = AppleSpeechEngine()
+      // 新引擎 SpeechTranscriber (iOS 26+ 且模型已在设置页
+      // 预下载) 优先; 未下载/不支持回退经典引擎, 不在键盘
+      // 里触发下载打断听写。
+      if #available(iOS 26.0, *), VoiceSettings.transcriberModelReady {
+        engine = SpeechTranscriberEngine()
+      } else {
+        engine = AppleSpeechEngine()
+      }
     case .doubao:
       let credentials = VoiceSettings.loadDoubaoCredentials()
       guard credentials.isUsable else {

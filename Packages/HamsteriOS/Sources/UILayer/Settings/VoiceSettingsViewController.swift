@@ -41,6 +41,11 @@ public class VoiceSettingsViewController: NibLessViewController {
   private let resourceButton = UIButton(type: .system)
   private let credentialNoteLabel = UILabel()
   private let testResultLabel = UILabel()
+  private let sensitivitySegmented = QiziSegmentedControl(titles: ["低", "标准", "高"])
+  private let fastToggle = QiziToggle()
+  private let transcriberStatusLabel = UILabel()
+  private let hotwordField = UITextField()
+  private let hotwordsLabel = UILabel()
   private let delaySlider = QiziSteppedSlider()
   private let delayValueLabel = UILabel()
 
@@ -92,6 +97,8 @@ public class VoiceSettingsViewController: NibLessViewController {
     contentStack.addArrangedSubview(makeIntroCard())
     contentStack.addArrangedSubview(makeSectionTitle("听写"))
     contentStack.addArrangedSubview(makeEngineCard())
+    contentStack.addArrangedSubview(makeSectionTitle("收音与热词"))
+    contentStack.addArrangedSubview(makeCaptureCard())
     contentStack.addArrangedSubview(makeSectionTitle("权限"))
     contentStack.addArrangedSubview(makePermissionCard())
     contentStack.addArrangedSubview(makeSectionTitle("豆包"))
@@ -143,6 +150,72 @@ public class VoiceSettingsViewController: NibLessViewController {
     engineStack.spacing = 10
 
     let stack = UIStackView(arrangedSubviews: [enableRow, makeHairline(), engineStack])
+    stack.axis = .vertical
+    stack.spacing = 16
+    embed(stack, in: card, padding: 20)
+    return card
+  }
+
+  private func makeCaptureCard() -> UIView {
+    let card = makeCard()
+    sensitivitySegmented.addTarget(self, action: #selector(sensitivityChanged), for: .valueChanged)
+    sensitivitySegmented.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    let sensitivityTitle = makeLabel("收音灵敏度", size: 16, color: SettingsAppearance.ink)
+    let sensitivityNote = makeLabel(
+      "低抗噪、标准原样、高增益远场拾音，下一次录音生效。", size: 13, color: SettingsAppearance.ink3)
+    sensitivityNote.numberOfLines = 0
+    let sensitivityStack = UIStackView(
+      arrangedSubviews: [sensitivityTitle, sensitivitySegmented, sensitivityNote])
+    sensitivityStack.axis = .vertical
+    sensitivityStack.spacing = 10
+
+    fastToggle.addTarget(self, action: #selector(fastToggled), for: .valueChanged)
+    let fastRow = makeRow(
+      title: "极速实时出字",
+      subtitle: "新版离线引擎优先首字延迟，关则偏识别稳定（iOS 26+）",
+      accessory: fastToggle)
+
+    transcriberStatusLabel.font = .systemFont(ofSize: 13)
+    transcriberStatusLabel.textColor = SettingsAppearance.ink3
+    transcriberStatusLabel.numberOfLines = 0
+    let downloadButton = makeActionButton(title: "预下载") { [weak self] in
+      self?.downloadTranscriberModel()
+    }
+    let modelRow = makeRow(
+      title: "Apple 离线模型",
+      subtitle: "预下载新版引擎（SpeechTranscriber · zh_CN），未下载自动回退经典引擎",
+      accessory: downloadButton)
+    let modelStack = UIStackView(arrangedSubviews: [modelRow, transcriberStatusLabel])
+    modelStack.axis = .vertical
+    modelStack.spacing = 8
+
+    configureField(hotwordField, placeholder: "输入热词后点添加，如人名/术语", secure: false)
+    let addButton = makeActionButton(title: "添加") { [weak self] in
+      self?.addHotword()
+    }
+    let hotwordInputRow = UIStackView(arrangedSubviews: [hotwordField, addButton])
+    hotwordInputRow.axis = .horizontal
+    hotwordInputRow.spacing = 10
+    hotwordsLabel.font = .systemFont(ofSize: 13)
+    hotwordsLabel.textColor = SettingsAppearance.ink3
+    hotwordsLabel.numberOfLines = 0
+    let hotwordTitle = makeLabel("语音识别热词", size: 16, color: SettingsAppearance.ink)
+    let hotwordNote = makeLabel(
+      "热词优先喂给 Apple 离线识别，与常用语/记忆词合并；长按下方列表清空。豆包暂不支持热词。",
+      size: 13, color: SettingsAppearance.ink3)
+    hotwordNote.numberOfLines = 0
+    hotwordsLabel.isUserInteractionEnabled = true
+    hotwordsLabel.addGestureRecognizer(
+      UILongPressGestureRecognizer(target: self, action: #selector(clearHotwords)))
+    let hotwordStack = UIStackView(
+      arrangedSubviews: [hotwordTitle, hotwordNote, hotwordInputRow, hotwordsLabel])
+    hotwordStack.axis = .vertical
+    hotwordStack.spacing = 10
+
+    let stack = UIStackView(arrangedSubviews: [
+      sensitivityStack, makeHairline(), fastRow, makeHairline(),
+      modelStack, makeHairline(), hotwordStack,
+    ])
     stack.axis = .vertical
     stack.spacing = 16
     embed(stack, in: card, padding: 20)
@@ -271,6 +344,12 @@ public class VoiceSettingsViewController: NibLessViewController {
     refreshResourceButton()
     refreshCredentialNote()
 
+    sensitivitySegmented.setSelectedIndex(
+      VoiceSensitivity.allCases.firstIndex(of: VoiceSettings.sensitivity) ?? 1,
+      animated: false)
+    fastToggle.setOn(VoiceSettings.fastRealtime, animated: false)
+    refreshTranscriberStatus()
+    refreshHotwords()
     delaySlider.selectNearestValue(
       Double(keyboardSettingsViewModel.spaceLongPressDelayMs))
     delayValueLabel.text = delaySlider.selectedStep?.label
@@ -345,6 +424,77 @@ public class VoiceSettingsViewController: NibLessViewController {
   @objc private func engineChanged() {
     VoiceSettings.engine = engineSegmented.selectedIndex == 1 ? .doubao : .appleOnDevice
     refreshEngineNote()
+  }
+
+  @objc private func sensitivityChanged() {
+    let index = sensitivitySegmented.selectedIndex
+    if VoiceSensitivity.allCases.indices.contains(index) {
+      VoiceSettings.sensitivity = VoiceSensitivity.allCases[index]
+    }
+  }
+
+  @objc private func fastToggled() {
+    VoiceSettings.fastRealtime = fastToggle.isOn
+  }
+
+  private func refreshHotwords() {
+    let words = VoiceSettings.hotwords
+    hotwordsLabel.text = words.isEmpty
+      ? "暂无热词（常用语与记忆词仍会自动参与识别）"
+      : words.joined(separator: " · ")
+  }
+
+  private func addHotword() {
+    let word = hotwordField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard word.count >= 2, word.count <= 20 else { return }
+    var words = VoiceSettings.hotwords
+    guard !words.contains(word) else { return }
+    words.append(word)
+    VoiceSettings.hotwords = Array(words.suffix(50))
+    hotwordField.text = ""
+    refreshHotwords()
+  }
+
+  @objc private func clearHotwords() {
+    VoiceSettings.hotwords = []
+    refreshHotwords()
+  }
+
+  private func refreshTranscriberStatus() {
+    if #available(iOS 26.0, *) {
+      transcriberStatusLabel.text = VoiceSettings.transcriberModelReady
+        ? "新版引擎模型已就绪，Apple 离线听写优先用它。"
+        : "尚未预下载，当前回退经典引擎。点预下载后启用新版引擎。"
+    } else {
+      transcriberStatusLabel.text = "此系统版本不支持新版引擎（需 iOS 26+），使用经典引擎。"
+    }
+  }
+
+  private func downloadTranscriberModel() {
+    guard #available(iOS 26.0, *) else {
+      refreshTranscriberStatus()
+      return
+    }
+    transcriberStatusLabel.text = "正在下载新版离线模型…"
+    Task { @MainActor [weak self] in
+      do {
+        guard SpeechTranscriber.isAvailable,
+              let locale = await SpeechTranscriber.supportedLocale(
+                equivalentTo: Locale(identifier: "zh_CN")) else {
+          self?.transcriberStatusLabel.text = "此设备/语言不支持新版引擎，继续用经典引擎。"
+          return
+        }
+        let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        if let request = try await AssetInventory.assetInstallationRequest(
+          supporting: [transcriber]) {
+          try await request.downloadAndInstall()
+        }
+        VoiceSettings.transcriberModelReady = true
+        self?.refreshTranscriberStatus()
+      } catch {
+        self?.transcriberStatusLabel.text = "下载失败（需联网一次），当前回退经典引擎，可稍后重试。"
+      }
+    }
   }
 
   @objc private func delayChanged() {

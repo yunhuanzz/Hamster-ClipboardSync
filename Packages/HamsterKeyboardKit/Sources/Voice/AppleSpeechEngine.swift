@@ -97,6 +97,7 @@ final class AppleSpeechEngine: VoiceTranscriptionEngine {
       seen.insert(trimmed)
       result.append(trimmed)
     }
+    for word in VoiceSettings.hotwords { add(word) }
     for phrase in UserDefaults.hamster.commonPhrases { add(phrase) }
     for entry in LearnedWordJournal.load().sorted(by: { $0.count > $1.count }) {
       add(entry.word)

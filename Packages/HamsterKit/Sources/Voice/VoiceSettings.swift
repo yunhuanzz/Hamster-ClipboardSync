@@ -32,6 +32,26 @@ public enum VoiceEngineKind: String, CaseIterable {
   }
 }
 
+/// 收音灵敏度: 对喂给引擎的 PCM 做真实增益 (低=-6dB 抗噪,
+/// 标准=原样, 高=+6dB 远场拾音)。下一次录音生效。
+public enum VoiceSensitivity: String, CaseIterable {
+  case low, standard, high
+  public var displayName: String {
+    switch self {
+    case .low: return "低"
+    case .standard: return "标准"
+    case .high: return "高"
+    }
+  }
+  public var gain: Double {
+    switch self {
+    case .low: return 0.5
+    case .standard: return 1.0
+    case .high: return 2.0
+    }
+  }
+}
+
 /// 豆包资源 ID (模型版本)。默认 2.0 小时版。
 public enum DoubaoResource: String, CaseIterable {
   case seedASRDuration = "volc.seedasr.sauc.duration"
@@ -89,6 +109,10 @@ public enum VoiceSettings {
     static let engine = "qizi.voice.engine"
     static let doubaoResource = "qizi.voice.doubao.resource"
     static let credentialStorageMode = "qizi.voice.credentialStorageMode"
+    static let sensitivity = "qizi.voice.sensitivity"
+    static let hotwords = "qizi.voice.hotwords"
+    static let fastRealtime = "qizi.voice.fastRealtime"
+    static let transcriberModelReady = "qizi.voice.transcriberModelReady"
     // Keychain 回退时凭据在 App Group defaults 里的键 (仅回退路径使用)。
     static let fallbackCredentials = "qizi.voice.doubao.credentials.fallback"
   }
@@ -123,6 +147,41 @@ public enum VoiceSettings {
       return resource
     }
     set { defaults.set(newValue.rawValue, forKey: Key.doubaoResource) }
+  }
+
+  public static var sensitivity: VoiceSensitivity {
+    get {
+      guard let raw = defaults.string(forKey: Key.sensitivity),
+            let value = VoiceSensitivity(rawValue: raw)
+      else { return .standard }
+      return value
+    }
+    set { defaults.set(newValue.rawValue, forKey: Key.sensitivity) }
+  }
+
+  /// 语音热词 (专名/术语): 优先喂 Apple contextualStrings,
+  /// 与常用语/记忆词合并封顶。豆包路径暂无热词接口。
+  public static var hotwords: [String] {
+    get { defaults.array(forKey: Key.hotwords) as? [String] ?? [] }
+    set { defaults.set(newValue, forKey: Key.hotwords) }
+  }
+
+  /// 极速实时出字: 开=SpeechTranscriber progressive preset
+  /// (volatile 实时), 关=transcription preset (偏稳定)。
+  /// 经典引擎无此区别, 只影响新引擎。
+  public static var fastRealtime: Bool {
+    get {
+      guard defaults.object(forKey: Key.fastRealtime) != nil else { return true }
+      return defaults.bool(forKey: Key.fastRealtime)
+    }
+    set { defaults.set(newValue, forKey: Key.fastRealtime) }
+  }
+
+  /// SpeechTranscriber zh_CN 模型已预下载 (设置页下载成功后
+  /// 置位; 键盘据此决定用新引擎还是回退经典引擎)。
+  public static var transcriberModelReady: Bool {
+    get { defaults.bool(forKey: Key.transcriberModelReady) }
+    set { defaults.set(newValue, forKey: Key.transcriberModelReady) }
   }
 
   /// 上次保存凭据实际落点; 没存过为 .none。
