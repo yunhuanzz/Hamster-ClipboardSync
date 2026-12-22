@@ -86,6 +86,13 @@ public extension KeyboardInputViewController {
   }
 
   func switchEnglishChinese() {
+    // 有引擎积压时排到按键之后再读 userInputKey 顶字。
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.switchEnglishChineseNow()
+    }
+  }
+
+  private func switchEnglishChineseNow() {
     //    中文模式下, 在已经有候选字的情况下, 切换英文模式.
     //
     //    情况1. 清空中文输入, 开始英文输入
@@ -186,7 +193,8 @@ public extension KeyboardInputViewController {
       return
     }
     let modifier = keyList.compactMap { RimeContext.modifierMapping[$0] }.reduce(0) { $0 | $1 }
-    let handled = rimeContext.tryHandleInputCode(inputKeyCode, modifier: modifier)
+    let handled = rimeContext.tryHandleInputCode(
+      inputKeyCode, modifier: modifier, fallbackToSpecificCode: false)
     Logger.statistics.info("send keys: \(keys) to rime handled \(handled)")
   }
 }

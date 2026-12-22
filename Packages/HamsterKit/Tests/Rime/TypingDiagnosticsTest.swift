@@ -43,6 +43,10 @@ final class TypingDiagnosticsTest: XCTestCase {
     aggregate.dwell.record(ms: 60)
     aggregate.releaseToCandidate.record(ms: 20)
     aggregate.engineInput.record(ms: 12)
+    aggregate.engineByLength[3].record(ms: 90)
+    aggregate.engineByLength[0].record(ms: 3)
+    aggregate.asyncEngineOps = 7
+    aggregate.asyncQueueWait.record(ms: 25)
     aggregate.frameCount = 120
     aggregate.frameHitchesOver25Ms = 3
     aggregate.frameHitchesOver50Ms = 1
@@ -74,6 +78,15 @@ final class TypingDiagnosticsTest: XCTestCase {
     let engine = try XCTUnwrap(diagnostics["engineInputMs"] as? [String: Any])
     XCTAssertEqual(engine["count"] as? Int, 1)
     XCTAssertEqual(engine["maxMs"] as? Double, 12)
+    // engineInput 按组字长度分桶 + 异步流水线计数。
+    let buckets = try XCTUnwrap(
+      diagnostics["byInputLength"] as? [[String: Any]])
+    XCTAssertEqual(buckets.count, 4)
+    XCTAssertEqual(buckets[3]["bucket"] as? String, "25+")
+    let longEngine = try XCTUnwrap(
+      buckets[3]["engineInputMs"] as? [String: Any])
+    XCTAssertEqual(longEngine["maxMs"] as? Double, 90)
+    XCTAssertEqual(diagnostics["asyncEngineOps"] as? Int, 7)
   }
 
   func testAggregateCodableRoundTrip() throws {
@@ -84,5 +97,26 @@ final class TypingDiagnosticsTest: XCTestCase {
     let decoded = try JSONDecoder().decode(
       TypingDiagnosticsAggregate.self, from: data)
     XCTAssertEqual(decoded, aggregate)
+  }
+}
+
+extension TypingDiagnosticsTest {
+  func testAggregateDecodesOldFormatWithoutNewFields() throws {
+    // 旧版聚合 JSON 没有 engineByLength/async 字段,
+    // 解码按默认值补齐, 不整份丢弃。
+    var aggregate = TypingDiagnosticsAggregate(clearEpoch: 3)
+    aggregate.engineInput.record(ms: 18)
+    let data = try JSONEncoder().encode(aggregate)
+    var object = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: data) as? [String: Any])
+    object.removeValue(forKey: "engineByLength")
+    object.removeValue(forKey: "asyncEngineOps")
+    object.removeValue(forKey: "asyncQueueWait")
+    let oldData = try JSONSerialization.data(withJSONObject: object)
+    let decoded = try JSONDecoder().decode(
+      TypingDiagnosticsAggregate.self, from: oldData)
+    XCTAssertEqual(decoded.engineInput.count, 1)
+    XCTAssertEqual(decoded.asyncEngineOps, 0)
+    XCTAssertEqual(decoded.summary.byInputLength?.count, 4)
   }
 }

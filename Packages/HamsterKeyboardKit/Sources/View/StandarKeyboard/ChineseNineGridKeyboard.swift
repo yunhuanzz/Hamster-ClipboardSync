@@ -396,8 +396,16 @@ public extension ChineseNineGridKeyboard {
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
     collectionView.deselectItem(at: indexPath, animated: false)
+    // 有引擎积压时边栏点选排到按键之后, 坐标/顶字
+    // 以排空后的组字为准; 符号身份在点按当刻捕获。
+    let symbol = symbolsListView.diffalbeDataSource.snapshot(for: indexPath.section).items[indexPath.item]
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.sidebarDidSelect(symbol: symbol)
+    }
+  }
 
-    guard let _ = collectionView.cellForItem(at: indexPath) else { return }
+  private func sidebarDidSelect(symbol: String) {
+
 
     // 点选后左栏同帧刷新到下一音节/默认符号, 不等 userInputKey
     // 经 Combine receive(on: .main) 的异步跳 (那会晚一轮 runloop
@@ -406,7 +414,6 @@ public extension ChineseNineGridKeyboard {
     defer { refreshSidebarSymbols(userInputKey: rimeContext.userInputKey) }
 
     // 符号处理
-    let symbol = symbolsListView.diffalbeDataSource.snapshot(for: indexPath.section).items[indexPath.item]
     // 当 symbol 非字母数字，顶码上屏 (只顶引擎候选的首选; 常用语补全项只能点选, 不顶)
     if !symbol.isMatch(regex: "\\w.*") {
       if let first = rimeContext.firstEngineSuggestion {

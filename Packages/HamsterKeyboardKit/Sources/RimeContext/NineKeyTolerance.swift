@@ -244,12 +244,11 @@ extension RimeContext {
     return letters == remaining
   }
 
-  /// 防抖调度 (热修复 2026-12-22): build-140 把影子查询
-  /// 同步放在 syncContext 里, 8ms 预算只在变体之间查,
-  /// 单次影子翻译本身就能堵主线程几十到几百毫秒, 每键
-  /// 最多 6 次 = 还是卡。改停顿 150ms 后才算: 连续打字
-  /// 时任务被下一键取消, 按键路径零容错成本; 停下来看
-  /// 候选时容错候选追加到尾部。输入已变则丢弃结果。
+  /// 容错调度 (引擎流水线版): 精确候选已即时上屏,
+  /// 影子查询进串行后台引擎队列增量算 (每轮 2 变体),
+  /// 主线程只追加结果——单次影子翻译再贵也不掉帧。
+  /// 下一键使 generation 过期, 或队列后面已有按键
+  /// 积压时, 剩余轮次直接丢弃: 容错永远让位于按键。
   @MainActor
   func scheduleNineKeyTolerance(
     exact: [CandidateSuggestion],
@@ -257,82 +256,93 @@ extension RimeContext {
     remaining: String
   ) {
     toleranceWorkItem?.cancel()
+    toleranceWorkItem = nil
     toleranceGeneration += 1
+    enginePipeline.setToleranceGeneration(toleranceGeneration)
     let generation = toleranceGeneration
     guard UserDefaults.hamster.typoCorrectionEnabled,
           remaining.count >= 3, remaining.count <= 32,
           remaining.allSatisfy({ ($0 >= "2" && $0 <= "9") || ($0 >= "a" && $0 <= "z") })
     else { return }
-    // 无停顿要求 (用户否决 150ms): 精确候选已即时上屏,
-    // 容错增量计算——下一 runloop 立刻开始, 每轮只查
-    // 2 个变体, 单轮超 8ms 就让出一帧再继续; 下一键
-    // generation 变化直接取消剩余轮次。掉帧绝对优先:
-    // 容错永远让位于帧预算, 冲突就丢容错。
-    toleranceStep(
-      exact: exact, fullKeys: fullKeys, remaining: remaining,
-      generation: generation, variantOffset: 0)
-  }
-
-  @MainActor
-  private func toleranceStep(
-    exact: [CandidateSuggestion], fullKeys: String, remaining: String,
-    generation: Int, variantOffset: Int
-  ) {
-    let work = DispatchWorkItem { [weak self] in
-      guard let self else { return }
-      Task { @MainActor in
-        guard self.toleranceGeneration == generation,
-              Rime.shared.getInputKeys() == fullKeys,
-              !self.suggestions.isEmpty
-        else { return }
-        let stepStart = ProcessInfo.processInfo.systemUptime
-        let (tolerance, totalVariants) = self.nineKeyToleranceCandidates(
-          exact: exact, fullKeys: fullKeys, remaining: remaining,
-          variantOffset: variantOffset, variantLimit: 2)
-        guard self.toleranceGeneration == generation,
-              Rime.shared.getInputKeys() == fullKeys
-        else { return }
-        let existing = Set(self.suggestions.map { $0.text })
-        let fresh = tolerance.filter { !existing.contains($0.text) }
-        if !fresh.isEmpty {
-          self.suggestions = self.suggestions + fresh
-          TypingDiagnostics.noteToleranceShown(count: fresh.count)
-        }
-        let nextOffset = variantOffset + 2
-        guard nextOffset < totalVariants else { return }
-        let stepMs = (ProcessInfo.processInfo.systemUptime - stepStart) * 1000
-        // 帧预算让行: 本轮超 8ms, 下一轮延后一帧。
-        let delay = stepMs > 8 ? 0.016 : 0.0
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-          self?.toleranceStep(
-            exact: exact, fullKeys: fullKeys, remaining: remaining,
-            generation: generation, variantOffset: nextOffset)
-        }
-      }
+    // 精确不弱不入队: 容错 op 的 pending 本身会把
+    // 下一键拖进异步队列, 强精确时零成本零干扰。
+    let isNineKey = remaining.allSatisfy { $0 >= "2" && $0 <= "9" }
+    let hasFullCover = exact.prefix(10).contains {
+      Self.coversRemaining(
+        subtitle: $0.subtitle, remaining: remaining, isNineKey: isNineKey)
     }
-    toleranceWorkItem = work
-    DispatchQueue.main.async(execute: work)
+    guard exact.count < 5 || !hasFullCover else { return }
+    toleranceSelections = [:]
+    var cache = toleranceCandidateCache
+    enqueueEngineOperation(background: { [weak self] in
+      guard let self else { return }
+      var variantOffset = 0
+      while true {
+        // 过期或有按键排在后面: 丢弃剩余容错轮次,
+        // 不让影子查询拖住下一键的候选。
+        guard self.enginePipeline.currentToleranceGeneration == generation,
+              self.enginePipeline.pendingKeyCount == 0,
+              self.enginePipeline.pendingOperationCount <= 1
+        else { return }
+        let result = self.computeToleranceCandidates(
+          exact: exact, fullKeys: fullKeys, remaining: remaining,
+          variantOffset: variantOffset, variantLimit: 2, cache: cache)
+        cache.merge(result.cacheUpdates) { _, new in new }
+        let fresh = result.candidates
+        let selections = result.selections
+        let updates = result.cacheUpdates
+        if !fresh.isEmpty || !updates.isEmpty {
+          self.dispatchMainAndWait { [weak self] in
+            guard let self else { return }
+            // 缓存与输入无关, 过期也合并; 候选追加只在
+            // 代数仍当前且显示的仍是这段组字时做。
+            for (key, value) in updates {
+              if self.toleranceCandidateCache.count >= 256 {
+                self.toleranceCandidateCache.removeAll()
+              }
+              self.toleranceCandidateCache[key] = value
+            }
+            guard self.toleranceGeneration == generation,
+                  self.enginePipeline.appliedInputKeys == fullKeys,
+                  !self.suggestions.isEmpty
+            else { return }
+            let existing = Set(self.suggestions.map { $0.text })
+            let toAppend = fresh.filter { !existing.contains($0.text) }
+            guard !toAppend.isEmpty else { return }
+            for candidate in toAppend {
+              if let selection = selections[candidate.id] {
+                self.toleranceSelections[candidate.id] = selection
+              }
+            }
+            self.suggestions = self.suggestions + toAppend
+            TypingDiagnostics.noteToleranceShown(count: toAppend.count)
+          }
+        }
+        variantOffset += 2
+        guard variantOffset < result.totalVariants else { return }
+      }
+    }, main: {})
   }
 
-  /// 九键容错候选: 触发判定 + 变体影子查询 (8ms 预算 + 缓存)。
-  /// exact 为当前精确候选 (显示序), 返回追加用的容错候选
-  /// (index=-3, 已登记回放信息); 不触发/无结果返回 []。
-  /// 只由 scheduleNineKeyTolerance 在停顿后调用。
-  @MainActor
-  func nineKeyToleranceCandidates(
+  /// 容错候选计算 (后台引擎队列段, 不碰 MainActor
+  /// 状态): 触发判定 + 变体影子查询 (8ms 预算 + 缓存
+  /// 快照传入, 新增缓存与回放登记随结果回主线程合并)。
+  func computeToleranceCandidates(
     exact: [CandidateSuggestion],
     fullKeys: String,
     remaining: String,
     variantOffset: Int = 0,
-    variantLimit: Int = Int.max
-  ) -> (candidates: [CandidateSuggestion], totalVariants: Int) {
-    if variantOffset == 0 { toleranceSelections = [:] }
+    variantLimit: Int = Int.max,
+    cache: [String: [(text: String, subtitle: String?, engineIndex: Int)]]
+  ) -> (candidates: [CandidateSuggestion], totalVariants: Int,
+        selections: [UUID: ToleranceSelection],
+        cacheUpdates: [String: [(text: String, subtitle: String?, engineIndex: Int)]]) {
     let isNineKey = remaining.allSatisfy { $0 >= "2" && $0 <= "9" }
     guard UserDefaults.hamster.typoCorrectionEnabled,
           remaining.count >= 3, remaining.count <= 32,
           isNineKey || remaining.allSatisfy({ $0 >= "a" && $0 <= "z" }),
           fullKeys.hasSuffix(remaining)
-    else { return ([], 0) }
+    else { return ([], 0, [:], [:]) }
     // 精确弱: 候选太少, 或前 10 无全覆盖 (注释拼音数字串
     // 恰好吃满剩余码)——打错一位时精确候选多是假完整/部分。
     let hasFullCover = exact.prefix(10).contains {
@@ -342,7 +352,7 @@ extension RimeContext {
     // 热修复: 精确不弱直接不跑 (强触点只决定变体顺序,
     // 不再单独触发)——正常打字零容错成本, 边界与用户
     // 拍板的「不卡最重要」一致。
-    guard exactWeak else { return ([], 0) }
+    guard exactWeak else { return ([], 0, [:], [:]) }
     let touches = TouchBiasStore.recent(remaining.count)
     // 长组字末音节被拆 (wo'ye'bu'zhi'dao'zen'me'ba'n,
     // 想打办却切成 ba'n 给把你): 一位编辑变体对长串太贵
@@ -399,30 +409,38 @@ extension RimeContext {
         }
       }
       let slice = Array(variants.dropFirst(variantOffset).prefix(variantLimit))
-      return (toleranceShadowCandidates(
+      let shadow = toleranceShadowCandidates(
         variants: slice, exact: exact,
         fullKeys: fullKeys, remaining: remaining, isNineKey: isNineKey,
-        maxShadowQueries: 2, budgetMs: 8), variants.count)
+        maxShadowQueries: 2, budgetMs: 8, cache: cache)
+      return (shadow.candidates, variants.count,
+              shadow.selections, shadow.cacheUpdates)
     }
     let variants = isNineKey
       ? Self.nineKeyToleranceVariants(
           remaining: remaining, touches: touches, exactWeak: exactWeak)
       : Self.letterToleranceVariants(
           remaining: remaining, touches: touches, exactWeak: exactWeak)
-    guard !variants.isEmpty else { return ([], 0) }
+    guard !variants.isEmpty else { return ([], 0, [:], [:]) }
     let slice = Array(variants.dropFirst(variantOffset).prefix(variantLimit))
-    return (toleranceShadowCandidates(
+    let shadow = toleranceShadowCandidates(
       variants: slice, exact: exact, fullKeys: fullKeys,
       remaining: remaining, isNineKey: isNineKey,
-      maxShadowQueries: 2, budgetMs: 8), variants.count)
+      maxShadowQueries: 2, budgetMs: 8, cache: cache)
+    return (shadow.candidates, variants.count,
+            shadow.selections, shadow.cacheUpdates)
   }
 
-  @MainActor
   private func toleranceShadowCandidates(
     variants: [String], exact: [CandidateSuggestion],
     fullKeys: String, remaining: String, isNineKey: Bool,
-    maxShadowQueries: Int = 3, budgetMs: Double = 8
-  ) -> [CandidateSuggestion] {
+    maxShadowQueries: Int = 3, budgetMs: Double = 8,
+    cache: [String: [(text: String, subtitle: String?, engineIndex: Int)]]
+  ) -> (candidates: [CandidateSuggestion],
+        selections: [UUID: ToleranceSelection],
+        cacheUpdates: [String: [(text: String, subtitle: String?, engineIndex: Int)]]) {
+    var selections: [UUID: ToleranceSelection] = [:]
+    var cacheUpdates: [String: [(text: String, subtitle: String?, engineIndex: Int)]] = [:]
     let committedPrefix = String(fullKeys.dropLast(remaining.count))
     let exactTexts = Set(exact.map { $0.text })
     var result: [CandidateSuggestion] = []
@@ -433,10 +451,11 @@ extension RimeContext {
     for variant in variants {
       if result.count >= 4 { break }
       // 热修复: 影子查询封顶 3 次 (缓存命中不计)。
-      if toleranceCandidateCache[committedPrefix + variant] == nil,
+      if cache[committedPrefix + variant] == nil,
+         cacheUpdates[committedPrefix + variant] == nil,
          shadowQueries >= maxShadowQueries { break }
       let variantFull = committedPrefix + variant
-      let cached = toleranceCandidateCache[variantFull]
+      let cached = cacheUpdates[variantFull] ?? cache[variantFull]
       let shadow: [(text: String, subtitle: String?, engineIndex: Int)]
       if let cached {
         shadow = cached
@@ -452,10 +471,7 @@ extension RimeContext {
         shadow = raw.prefix(3).map {
           (text: $0.text, subtitle: $0.subtitle, engineIndex: $0.index)
         }
-        if toleranceCandidateCache.count >= 256 {
-          toleranceCandidateCache.removeAll()
-        }
-        toleranceCandidateCache[variantFull] = shadow
+        cacheUpdates[variantFull] = shadow
       }
       for item in shadow {
         guard result.count < 4,
@@ -472,7 +488,7 @@ extension RimeContext {
           title: item.text,
           isAutocomplete: false,
           subtitle: item.subtitle)
-        toleranceSelections[suggestion.id] = ToleranceSelection(
+        selections[suggestion.id] = ToleranceSelection(
           variantFullInput: variantFull,
           engineIndex: item.engineIndex,
           variantRemaining: variant)
@@ -487,8 +503,9 @@ extension RimeContext {
          !Rime.shared.replaceInputKeys(fullKeys, startPos: 0, count: current.count) {
         Logger.statistics.error("nine-key tolerance: failed to restore input \"\(fullKeys)\" after shadow query.")
       }
-      self.rimeContext = Rime.shared.context()
+      // 输入已恢复完整串, 主线程缓存的 context 本就是
+      // 完整串的, 无需刷新 (后台段不写 MainActor 状态)。
     }
-    return result
+    return (result, selections, cacheUpdates)
   }
 }

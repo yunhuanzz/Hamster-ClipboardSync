@@ -136,8 +136,15 @@ public struct TypingDiagnosticsSummary: Codable, Equatable {
   /// 高亮对齐 (Home/Down 键移动引擎高亮)。
   public var alignHighlightMs: TypingLatencySummary?
   /// 按组字长度分桶 (1-8/9-14/15-24/25+ 码) 的
-  /// syncContext 与候选抓取耗时, 看长句延迟涨在哪段。
+  /// engineInput / syncContext 与候选抓取耗时,
+  /// 看长句延迟涨在哪段 (2026-12-22 导出只有总
+  /// engineInput avg18.15/p95 75, 分不出长度贡献)。
   public var byInputLength: [TypingLengthBucketSummary]?
+  /// 异步引擎流水线 (长组字后台队列) 操作数与
+  /// 入队->后台开始执行的排队等待, 验证长句键
+  /// 是否真离开主线程、积压有多深。
+  public var asyncEngineOps: Int?
+  public var asyncQueueWaitMs: TypingLatencySummary?
   /// 容错候选展示次数 / 被点选次数 (验证容错是否真生效)。
   public var toleranceShown: Int?
   public var toleranceHit: Int?
@@ -166,6 +173,8 @@ public struct TypingDiagnosticsSummary: Codable, Equatable {
 /// 一个组字长度桶的延迟摘要。
 public struct TypingLengthBucketSummary: Codable, Equatable {
   public var bucket: String
+  /// librime inputKey 本体 (旧导出无此字段, 可选)。
+  public var engineInputMs: TypingLatencySummary?
   public var syncContextMs: TypingLatencySummary
   public var candidateFetchMs: TypingLatencySummary
 }
@@ -185,8 +194,11 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
   var candidateFetch = TypingLatencyHistogram()
   var alignHighlight = TypingLatencyHistogram()
   /// 长度桶: [1-8, 9-14, 15-24, 25+] 码。
+  var engineByLength = Array(repeating: TypingLatencyHistogram(), count: 4)
   var syncByLength = Array(repeating: TypingLatencyHistogram(), count: 4)
   var fetchByLength = Array(repeating: TypingLatencyHistogram(), count: 4)
+  var asyncEngineOps: Int = 0
+  var asyncQueueWait = TypingLatencyHistogram()
   var toleranceShown: Int = 0
   var toleranceHit: Int = 0
   var frameCount: Int = 0
@@ -220,13 +232,18 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
       pinnedLayerMs: pinnedLayer.summary,
       candidateFetchMs: candidateFetch.summary,
       alignHighlightMs: alignHighlight.summary,
-      byInputLength: zip(
-        ["1-8", "9-14", "15-24", "25+"], zip(syncByLength, fetchByLength)
-      ).map {
+      byInputLength: (0..<4).map { index in
         TypingLengthBucketSummary(
-          bucket: $0.0, syncContextMs: $0.1.0.summary,
-          candidateFetchMs: $0.1.1.summary)
+          bucket: ["1-8", "9-14", "15-24", "25+"][index],
+          engineInputMs: (index < engineByLength.count
+            ? engineByLength[index] : TypingLatencyHistogram()).summary,
+          syncContextMs: (index < syncByLength.count
+            ? syncByLength[index] : TypingLatencyHistogram()).summary,
+          candidateFetchMs: (index < fetchByLength.count
+            ? fetchByLength[index] : TypingLatencyHistogram()).summary)
       },
+      asyncEngineOps: asyncEngineOps,
+      asyncQueueWaitMs: asyncQueueWait.summary,
       toleranceShown: toleranceShown,
       toleranceHit: toleranceHit,
       frameCount: frameCount,
@@ -251,7 +268,91 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
         "character keys input on release, not press: dwellMs is finger dwell, releaseToCandidateMs is processing only",
         "p95 is histogram bucket upper bound (approx); avg and max are exact",
         "frame hitches counted only while keyboard visible; nominalFrameMs ~8.33 = 120Hz, ~16.67 = 60Hz",
+        "byInputLength buckets by composition code length after the key (1-8/9-14/15-24/25+); engineInputMs is librime inputKey alone",
+        "asyncEngineOps/asyncQueueWaitMs: long-composition keys run on the serial background engine queue; queue wait is enqueue to background start, main thread only applies the snapshot",
       ])
+  }
+}
+
+
+/// 旧版 typing-diagnostics.json 缺新字段时按默认值
+/// 解码, 不整份丢弃历史聚合 (诊断字段只增不改名)。
+extension TypingDiagnosticsAggregate {
+  enum CodingKeys: String, CodingKey {
+    case clearEpoch
+    case since
+    case updatedAt
+    case touchToCandidate
+    case dwell
+    case releaseToCandidate
+    case engineInput
+    case syncContext
+    case rerankPipeline
+    case pinnedLayer
+    case candidateFetch
+    case alignHighlight
+    case engineByLength
+    case syncByLength
+    case fetchByLength
+    case asyncEngineOps
+    case asyncQueueWait
+    case toleranceShown
+    case toleranceHit
+    case frameCount
+    case frameHitchesOver25Ms
+    case frameHitchesOver50Ms
+    case worstFrameMs
+    case nominalFrameSumMs
+    case nominalFrameCount
+    case visibleMs
+    case touchDowns
+    case pressesDroppedSameButton
+    case pressesDroppedAlreadyPressed
+    case touchesEndedOrphaned
+    case touchesCancelledAsRelease
+    case rolloverReleases
+    case coalescedMovedSamples
+    case keysWithoutCandidateUpdate
+    case candidateUpdates
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    clearEpoch = try container.decodeIfPresent(Int.self, forKey: .clearEpoch) ?? 0
+    since = try container.decodeIfPresent(Date.self, forKey: .since) ?? Date()
+    updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    touchToCandidate = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .touchToCandidate) ?? TypingLatencyHistogram()
+    dwell = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .dwell) ?? TypingLatencyHistogram()
+    releaseToCandidate = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .releaseToCandidate) ?? TypingLatencyHistogram()
+    engineInput = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .engineInput) ?? TypingLatencyHistogram()
+    syncContext = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .syncContext) ?? TypingLatencyHistogram()
+    rerankPipeline = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .rerankPipeline) ?? TypingLatencyHistogram()
+    pinnedLayer = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .pinnedLayer) ?? TypingLatencyHistogram()
+    candidateFetch = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .candidateFetch) ?? TypingLatencyHistogram()
+    alignHighlight = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .alignHighlight) ?? TypingLatencyHistogram()
+    engineByLength = try container.decodeIfPresent([TypingLatencyHistogram].self, forKey: .engineByLength) ?? Array(repeating: TypingLatencyHistogram(), count: 4)
+    syncByLength = try container.decodeIfPresent([TypingLatencyHistogram].self, forKey: .syncByLength) ?? Array(repeating: TypingLatencyHistogram(), count: 4)
+    fetchByLength = try container.decodeIfPresent([TypingLatencyHistogram].self, forKey: .fetchByLength) ?? Array(repeating: TypingLatencyHistogram(), count: 4)
+    asyncEngineOps = try container.decodeIfPresent(Int.self, forKey: .asyncEngineOps) ?? 0
+    asyncQueueWait = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .asyncQueueWait) ?? TypingLatencyHistogram()
+    toleranceShown = try container.decodeIfPresent(Int.self, forKey: .toleranceShown) ?? 0
+    toleranceHit = try container.decodeIfPresent(Int.self, forKey: .toleranceHit) ?? 0
+    frameCount = try container.decodeIfPresent(Int.self, forKey: .frameCount) ?? 0
+    frameHitchesOver25Ms = try container.decodeIfPresent(Int.self, forKey: .frameHitchesOver25Ms) ?? 0
+    frameHitchesOver50Ms = try container.decodeIfPresent(Int.self, forKey: .frameHitchesOver50Ms) ?? 0
+    worstFrameMs = try container.decodeIfPresent(Double.self, forKey: .worstFrameMs) ?? 0
+    nominalFrameSumMs = try container.decodeIfPresent(Double.self, forKey: .nominalFrameSumMs) ?? 0
+    nominalFrameCount = try container.decodeIfPresent(Int.self, forKey: .nominalFrameCount) ?? 0
+    visibleMs = try container.decodeIfPresent(Double.self, forKey: .visibleMs) ?? 0
+    touchDowns = try container.decodeIfPresent(Int.self, forKey: .touchDowns) ?? 0
+    pressesDroppedSameButton = try container.decodeIfPresent(Int.self, forKey: .pressesDroppedSameButton) ?? 0
+    pressesDroppedAlreadyPressed = try container.decodeIfPresent(Int.self, forKey: .pressesDroppedAlreadyPressed) ?? 0
+    touchesEndedOrphaned = try container.decodeIfPresent(Int.self, forKey: .touchesEndedOrphaned) ?? 0
+    touchesCancelledAsRelease = try container.decodeIfPresent(Int.self, forKey: .touchesCancelledAsRelease) ?? 0
+    rolloverReleases = try container.decodeIfPresent(Int.self, forKey: .rolloverReleases) ?? 0
+    coalescedMovedSamples = try container.decodeIfPresent(Int.self, forKey: .coalescedMovedSamples) ?? 0
+    keysWithoutCandidateUpdate = try container.decodeIfPresent(Int.self, forKey: .keysWithoutCandidateUpdate) ?? 0
+    candidateUpdates = try container.decodeIfPresent(Int.self, forKey: .candidateUpdates) ?? 0
   }
 }
 
@@ -452,8 +553,21 @@ public enum TypingDiagnostics {
 
   // MARK: - 分段耗时 (主线程, 调用方量好毫秒数)
 
-  public static func noteEngineInput(ms: Double) {
-    mutate { $0.engineInput.record(ms: ms) }
+  public static func noteEngineInput(ms: Double, inputLength: Int = 0) {
+    mutate {
+      $0.engineInput.record(ms: ms)
+      if inputLength > 0 {
+        $0.engineByLength[lengthBucket(inputLength)].record(ms: ms)
+      }
+    }
+  }
+
+  /// 异步引擎操作入队->后台开始 (排队等待)。
+  public static func noteAsyncEngineOp(queueWaitMs: Double) {
+    mutate {
+      $0.asyncEngineOps += 1
+      $0.asyncQueueWait.record(ms: queueWaitMs)
+    }
   }
 
   public static func noteSyncContext(ms: Double, inputLength: Int = 0) {

@@ -437,6 +437,13 @@ class EmojisKeyboard: NibLessView {
   /// 点按插入 emoji: 先把未上屏的拼音候选顶上去, 再走标准
   /// 释放动作插 emoji 文本; 最近使用随之刷新 (不打断当前段)。
   private func insertEmoji(_ emoji: Emoji) {
+    // 有引擎积压时排到按键之后再顶字+插 emoji, 保序。
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.insertEmojiNow(emoji)
+    }
+  }
+
+  private func insertEmojiNow(_ emoji: Emoji) {
     if !rimeContext.userInputKey.isEmpty {
       if let first = rimeContext.firstEngineSuggestion {
         keyboardContext.textDocumentProxy.insertText(first.text)

@@ -116,6 +116,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /// 无组字时走 insertPastedText 的整段直插 (不经 RIME 按键漏斗)。
   open func commitVoiceText(_ text: String) {
     guard !text.isEmpty else { return }
+    // 有引擎积压时排到按键之后再顶字/插入, 保序。
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.commitVoiceTextNow(text)
+    }
+  }
+
+  private func commitVoiceTextNow(_ text: String) {
     invalidateUndoDeleteSnapshot()
     if !rimeContext.userInputKey.isEmpty {
       if keyboardContext.enableEmbeddedInputMode {
@@ -622,7 +629,10 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     }
     // 有中文组字进行时候选栏归 syncContext 管, 这里不碰
     // (如 26 键组字中切到 123 页又敲数字, 拼音候选不能丢)。
-    guard rimeContext.userInputKey.isEmpty else { return }
+    // 有引擎积压时 userInputKey 是旧值, 同样不碰,
+    // 排空后的 syncContext 会重算补全。
+    guard rimeContext.userInputKey.isEmpty,
+          !rimeContext.hasPendingEngineWork else { return }
     let type = keyboardContext.keyboardType
     if type.isNumber {
       let typed = PhraseAutocomplete.trailingDigits(in: textDocumentProxy.documentContextBeforeInput ?? "")
@@ -640,6 +650,15 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func deleteBackward() {
+    // 有引擎积压时整个退格决策排到按键之后: 删组字
+    // 还是删文档以排空后的真实状态判定 (如空格刚
+    // 提交完的退格应删文档字, 不是对空组字退格)。
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.deleteBackwardNow()
+    }
+  }
+
+  private func deleteBackwardNow() {
     // 再删任何内容, 撤回快照作废 (上滑整段删除的临时撤回图标随之消失)。
     // 与 round 14 的 undoLastCommit 互不干扰: 那是 RIME 学习层,
     // 这里只清文档层快照。
@@ -782,6 +801,12 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /// 每批最多 100 字, 用 main.async 串行, 避免一次删除过长阻塞键盘。
   /// 光标在文末时等同于清空全部; 光标在文首时不删除任何文字。
   open func deleteTextBeforeCursor() {
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.deleteTextBeforeCursorNow()
+    }
+  }
+
+  private func deleteTextBeforeCursorNow() {
     takeUndoDeleteSnapshot()
     rimeContext.reset()
     deleteTextBeforeCursorBatch(remainingAttempts: 100, generation: undoDeleteGeneration)
@@ -798,7 +823,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /// 光标前确知为空且无组字时不弹 (返回 nil, 按键层不认领手势)。
   open func beginClearAllBubble() -> CGRect? {
     if let before = textDocumentProxy.documentContextBeforeInput,
-       before.isEmpty, rimeContext.userInputKey.isEmpty {
+       before.isEmpty, rimeContext.userInputKey.isEmpty,
+       !rimeContext.hasPendingEngineWork {
       return nil
     }
     dismissClearAllConfirmation(animated: false)
@@ -973,32 +999,37 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func insertSymbol(_ symbol: Symbol) {
+    // 有引擎积压时排到按键之后再顶字, 顶的是排空后
+    // 的首选; 顶字+符号同步插入 (原 1ms asyncAfter
+    // 会让后续按键/提交越过符号插入, 顺序不可控)。
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.insertSymbolNow(symbol)
+    }
+  }
+
+  private func insertSymbolNow(_ symbol: Symbol) {
     // 检测是否需要顶字上屏
     if !rimeContext.userInputKey.isEmpty {
       // 内嵌模式需要先清空
       if keyboardContext.enableEmbeddedInputMode {
         self.textDocumentProxy.setMarkedText("", selectedRange: NSMakeRange(0, 0))
       }
-      // fix: 内嵌模式问题
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.001) { [weak self] in
-        guard let self = self else { return }
-        // 顶码上屏 (只顶引擎候选的首选; 常用语补全项只能点选, 不顶)。
-        // 顶字绕过引擎 commit: 先记记忆词/联想链再 reset
-        // (build-109, 以前标点顶字打的词永远不进记忆词),
-        // 上屏后给下文联想 (标点后预测下一段, ✕ 可关)。
-        let toppedText = self.keyboardContext.swipePaging
-          ? self.rimeContext.firstEngineSuggestion?.text
-          : self.rimeContext.rimeContext?.commitTextPreview
-        if let toppedText {
-          self.rimeContext.recordDirectCommit(text: toppedText)
-          self.textDocumentProxy.insertText(toppedText)
-        }
-        self.rimeContext.reset()
-        self.insertTextPatch(symbol.char)
-        if let toppedText {
-          self.rimeContext.showAssociationSuggestions(
-            afterCommit: LearnedWordJournal.cleanedWord(toppedText))
-        }
+      // 顶码上屏 (只顶引擎候选的首选; 常用语补全项只能点选, 不顶)。
+      // 顶字绕过引擎 commit: 先记记忆词/联想链再 reset
+      // (build-109, 以前标点顶字打的词永远不进记忆词),
+      // 上屏后给下文联想 (标点后预测下一段, ✕ 可关)。
+      let toppedText = self.keyboardContext.swipePaging
+        ? self.rimeContext.firstEngineSuggestion?.text
+        : self.rimeContext.rimeContext?.commitTextPreview
+      if let toppedText {
+        self.rimeContext.recordDirectCommit(text: toppedText)
+        self.textDocumentProxy.insertText(toppedText)
+      }
+      self.rimeContext.reset()
+      self.insertTextPatch(symbol.char)
+      if let toppedText {
+        self.rimeContext.showAssociationSuggestions(
+          afterCommit: LearnedWordJournal.cleanedWord(toppedText))
       }
       return
     }
@@ -1056,6 +1087,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /// 用户粘贴的文本。
   open func insertPastedText(_ text: String) {
     guard !text.isEmpty else { return }
+    // 有引擎积压时排到按键之后, 粘贴不越过未上屏提交。
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.insertPastedTextNow(text)
+    }
+  }
+
+  private func insertPastedTextNow(_ text: String) {
     // 粘贴 (剪贴板/常用语/分段面板) 是删除之后的新输入, 撤回快照作废。
     // 恢复操作本身也走这里: 那时快照已在 restoreDeletedTextBeforeCursor
     // 里清掉, 这里是空操作。
@@ -1449,6 +1487,14 @@ private extension KeyboardInputViewController {
 
   /// Combine 观测 RIME 引擎中的用户输入及上屏文字
   func setupCombineRIMEInput() {
+    // 异步按键未被引擎处理: 在流水线主线程段按序
+    // 回退直输 (与同步路径 handled=false 等价)。
+    rimeContext.onUnhandledInputText = { [weak self] text in
+      self?.insertTextPatch(text)
+    }
+    rimeContext.onUnhandledInputCode = { [weak self] code in
+      self?.tryHandleSpecificCode(code)
+    }
     rimeContext.userInputKeyPublished
       .receive(on: DispatchQueue.main)
       .sink { [weak self] inputText in
@@ -1467,24 +1513,22 @@ private extension KeyboardInputViewController {
 
           self.textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
 
-          // 写入 userInputKey
-          DispatchQueue.main.asyncAfter(deadline: .now() + 0.001) {
-            self.insertTextPatch(commitText)
-          }
+          // 提交同步插入 (原 1ms asyncAfter 在流水线下
+          // 会被后续有序操作越过, 插入顺序不可控;
+          // 粘贴/常用语/边栏落盘本就是同步清 marked+插入)。
+          self.insertTextPatch(commitText)
         }
 
         // 非嵌入模式在 CandidateWordsView.swift 中处理，直接输入 Label 中
         guard self.keyboardContext.enableEmbeddedInputMode else { return }
 
-        // 写入 userInputKey
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.001) {
-          if self.keyboardContext.keyboardType.isChineseNineGrid {
-            let t9UserInputKey = self.rimeContext.t9UserInputKey
-            self.textDocumentProxy.setMarkedText(t9UserInputKey, selectedRange: NSMakeRange(t9UserInputKey.utf8.count, 0))
-            return
-          }
-          self.textDocumentProxy.setMarkedText(inputText, selectedRange: NSMakeRange(inputText.utf8.count, 0))
+        // 写入 userInputKey (同步, 与提交插入同序)
+        if self.keyboardContext.keyboardType.isChineseNineGrid {
+          let t9UserInputKey = self.rimeContext.t9UserInputKey
+          self.textDocumentProxy.setMarkedText(t9UserInputKey, selectedRange: NSMakeRange(t9UserInputKey.utf8.count, 0))
+          return
         }
+        self.textDocumentProxy.setMarkedText(inputText, selectedRange: NSMakeRange(inputText.utf8.count, 0))
       }
       .store(in: &cancellables)
 
