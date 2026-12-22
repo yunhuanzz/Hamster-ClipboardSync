@@ -248,7 +248,7 @@ extension RimeContext {
           variantFull, startPos: 0, count: fullKeys.count) else { break }
         queriedEngine = true
         shadowQueries += 1
-        let raw = candidateListLimit(index: 0, highlightIndex: -1, count: 6)
+        let raw = candidateListLimit(index: 0, highlightIndex: -1, count: 6, deadlineMs: 8, minCount: 3, trackFetchEnd: false)
         shadow = raw.prefix(3).map {
           (text: $0.text, subtitle: $0.subtitle, engineIndex: $0.index)
         }

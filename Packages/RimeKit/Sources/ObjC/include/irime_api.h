@@ -63,6 +63,16 @@ typedef uintptr_t RimeSessionId;
 - (NSArray<IRimeCandidate *> *)getCandidateWithIndex:(int)index
                                             andCount:(int)limit
                                           andSession:(RimeSessionId)session;
+// 带截止时间的候选抓取 (栖字 2026-12-22): iterator 每前进一个
+// 候选都强制引擎生成它, 纠错残留/长组字时单个候选可达秒级。
+// 收集满 minCount 后每步查表, 超 deadlineMs 立即停并返回已收集
+// 的 (翻页续抓补齐)。deadlineMs<=0 = 不限时。注意: 第一个
+// Next 本身的生成成本无法中断, 靠调用方按组字长度封顶 count。
+- (NSArray<IRimeCandidate *> *)getCandidateWithIndex:(int)index
+                                            andCount:(int)limit
+                                         deadlineMs:(double)deadlineMs
+                                           minCount:(int)minCount
+                                          andSession:(RimeSessionId)session;
 - (BOOL)selectCandidate:(RimeSessionId)session andIndex:(int)index;
 - (BOOL)deleteCandidate:(RimeSessionId)session andIndex:(int)index;
 

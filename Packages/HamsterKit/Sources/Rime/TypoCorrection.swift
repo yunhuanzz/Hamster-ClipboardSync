@@ -32,10 +32,30 @@ public enum TypoCorrection {
     UserDefaults.hamster.typoCorrectionEnabled
   }
 
+  /// 待重编标记: 设置里拨开关时文件当场就改了, 键盘下次启动
+  /// apply() 比对内容无改动, 旧逻辑据此不带 fullCheck——编译
+  /// 产物里的 enable_correction 残留一直生效, 关了还卡一阵
+  /// (2026-12-22 用户实测: 开容错后关掉仍卡, 过会儿自愈,
+  /// 自愈是某次部署/切输入法顺带重编了)。所以拨开关改了文件
+  /// 就落这个标记, 键盘启动消费它强制 fullCheck 重编 (维护
+  /// 线程 join 完才继续启动, 打字前方案必已干净)。
+  static let pendingRecompileKey = "qizi.typoCorrection.pendingRecompile"
+
   /// 按当前开关写补丁 (给设置 UI 用, 不抛错: 写失败也无妨,
   /// 下次部署会按开关重打)。
   public static func applySelected() {
-    try? apply(enabled: isEnabled)
+    if (try? apply(enabled: isEnabled)) == true {
+      UserDefaults.hamster.set(true, forKey: pendingRecompileKey)
+    }
+  }
+
+  /// 键盘启动时消费待重编标记 (读后清)。
+  public static func consumePendingRecompile() -> Bool {
+    let pending = UserDefaults.hamster.bool(forKey: pendingRecompileKey)
+    if pending {
+      UserDefaults.hamster.set(false, forKey: pendingRecompileKey)
+    }
+    return pending
   }
 
   /// 只打 26 键。九键纠错 2026-12-22 真机实测组合爆炸:

@@ -1,6 +1,7 @@
 #import "irime_api.h"
 #import "../C/rime_api.h"
 #import "../C/rime_levers_api.h"
+#import <mach/mach_time.h>
 
 static id<IRimeNotificationDelegate> notificationDelegate = nil;
 
@@ -516,6 +517,18 @@ static RimeLeversApi *get_levers() {
 - (NSArray<IRimeCandidate *> *)getCandidateWithIndex:(int)index
                                             andCount:(int)count
                                           andSession:(RimeSessionId)session {
+  return [self getCandidateWithIndex:index
+                            andCount:count
+                         deadlineMs:0
+                           minCount:0
+                          andSession:session];
+}
+
+- (NSArray<IRimeCandidate *> *)getCandidateWithIndex:(int)index
+                                            andCount:(int)count
+                                         deadlineMs:(double)deadlineMs
+                                           minCount:(int)minCount
+                                          andSession:(RimeSessionId)session {
   @autoreleasepool {
     RimeCandidateListIterator iterator = {0};
     if (!RimeCandidateListFromIndex(session, &iterator, index)) {
@@ -527,6 +540,10 @@ static RimeLeversApi *get_levers() {
 
     NSMutableArray<IRimeCandidate *> *candidates = [NSMutableArray array];
     int maxIndex = index + count;
+    // 截止时间 (mach 绝对时间换算 ns): 满 minCount 后每步查表。
+    uint64_t startTicks = mach_absolute_time();
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
     while (RimeCandidateListNext(&iterator)) {
       if (iterator.index >= maxIndex) {
         break;
@@ -538,6 +555,13 @@ static RimeLeversApi *get_levers() {
                                 ? @(iterator.candidate.comment)
                                 : @""];
       [candidates addObject:candidate];
+
+      if (deadlineMs > 0 && (int)candidates.count >= minCount) {
+        uint64_t elapsedNs = (mach_absolute_time() - startTicks) * timebase.numer / timebase.denom;
+        if ((double)elapsedNs / 1e6 >= deadlineMs) {
+          break;
+        }
+      }
     }
     RimeCandidateListEnd(&iterator);
     return [NSArray arrayWithArray:candidates];

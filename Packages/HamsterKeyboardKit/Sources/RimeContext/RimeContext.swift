@@ -396,6 +396,11 @@ public class RimeContext {
     pageIndex * maximumNumberOfCandidateWords
   }
 
+  /// 已从引擎抓到的候选末尾下标 (不含): 抓取带截止时间/
+  /// 按组字长度封顶后, 首屏可能只抓到 6~12 个, 翻页必须从
+  /// 这里续抓, 不能按页码*20 跳过中间候选。
+  var fetchedCandidateEndIndex: Int = 0
+
   /// switcher hotkeys
   /// 默认值为 F4，但 RIME 重新部署时会根据当前配置加载此值
   public lazy var hotKeys = UserDefaults.hamster.hotKeys {
@@ -567,12 +572,15 @@ public extension RimeContext {
     // 另加一次性标记强制本版重编一次, 清掉旧编译方案里
     // 可能残留的九键 enable_correction (139/140 若重编
     // 没跑完就被杀, 纠错一直在编译产物里卡)。
-    let forceKey = "qizi.forceFullCheck.20261222b"
+    let forceKey = "qizi.forceFullCheck.20261222c"
     let forceFullCheck = !UserDefaults.hamster.bool(forKey: forceKey)
     if forceFullCheck {
       UserDefaults.hamster.set(true, forKey: forceKey)
     }
-    let needFullCheck = patchChanged || forceFullCheck
+    // 设置里拨容错开关改的文件, 这里 apply 比对无改动,
+    // 靠待重编标记触发 fullCheck (见 TypoCorrection)。
+    let pendingRecompile = TypoCorrection.consumePendingRecompile()
+    let needFullCheck = patchChanged || pendingRecompile || forceFullCheck
 
     // 启动
     Rime.shared.start(Rime.createTraits(
@@ -2344,8 +2352,14 @@ public extension RimeContext {
       // 强制引擎生成 N 个候选 (翻译惰性, 成本不在
       // engineInput 里)——2026-12-22 实测 syncContext
       // avg759ms 而 engineInput avg42ms, 差额主要在此。
+      // 抓取封顶随组字长度收紧 + iterator 截止时间:
+      // 长组字整句候选生成贵 (build-142 实测 fetch avg249ms
+      // max8.9s), 首屏只要够一排+翻页续抓。短组字 20 不变,
+      // >8 码 12, >14 码 8; 满 6 个后超 16ms 停 (翻页补)。
+      let inputLength = Rime.shared.getInputKeys().count
+      let fetchCount = inputLength > 14 ? 8 : (inputLength > 8 ? 12 : maximumNumberOfCandidateWords)
       candidates = TypingDiagnostics.measure(TypingDiagnostics.noteCandidateFetch) {
-        self.candidateListLimit(index: candidateIndex, highlightIndex: highlightIndex, count: maximumNumberOfCandidateWords)
+        self.candidateListLimit(index: candidateIndex, highlightIndex: highlightIndex, count: fetchCount, deadlineMs: 16, minCount: 6)
       }
     }
 
@@ -3156,7 +3170,7 @@ public extension RimeContext {
     if let menu = rimeContext?.menu {
       highlightIndex = Int(menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
     }
-    let rawCandidates = self.candidateListLimit(index: candidateIndex, highlightIndex: highlightIndex, count: maximumNumberOfCandidateWords)
+    let rawCandidates = self.candidateListLimit(index: fetchedCandidateEndIndex, highlightIndex: highlightIndex, count: maximumNumberOfCandidateWords, deadlineMs: 60, minCount: 6)
     // 翻页追加不走 applyPinnedCandidates, 以前 hidden/demoted
     // 在第二页会原样冒出来; permanent 更不能。追加批次里
     // permanent/hidden 直接摘 (唯一候选保留规则只对首屏
@@ -3195,14 +3209,15 @@ public extension RimeContext {
   }
 
   /// 获取候选列表
-  func candidateListLimit(index: Int, highlightIndex: Int, count: Int) -> [CandidateSuggestion] {
-    // TODO: 最大候选文字数量
-    let candidates = Rime.shared.candidateListWithIndex(index: index, andCount: count)
+  func candidateListLimit(index: Int, highlightIndex: Int, count: Int, deadlineMs: Double = 0, minCount: Int = 0, trackFetchEnd: Bool = true) -> [CandidateSuggestion] {
+    let candidates = Rime.shared.candidateListWithIndex(index: index, andCount: count, deadlineMs: deadlineMs, minCount: minCount)
+    // 影子查询 (前缀/容错变体) 不动翻页续抓位置。
+    if trackFetchEnd, index >= fetchedCandidateEndIndex || index == 0 {
+      fetchedCandidateEndIndex = index + candidates.count
+    }
     var result: [CandidateSuggestion] = []
-    // 候选文字首个索引
-    let candidateIndex = self.candidateIndex
-    for (index, candidate) in candidates.enumerated() {
-      let index = candidateIndex + index
+    for (offset, candidate) in candidates.enumerated() {
+      let index = index + offset
       let suggestion = CandidateSuggestion(
         index: index,
         label: "\(index + 1)",
@@ -4074,7 +4089,7 @@ public extension RimeContext {
     if let menu = shadowContext.menu {
       shadowHighlightIndex = Int(menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
     }
-    let shadowCandidates = candidateListLimit(index: 0, highlightIndex: shadowHighlightIndex, count: maximumNumberOfCandidateWords)
+    let shadowCandidates = candidateListLimit(index: 0, highlightIndex: shadowHighlightIndex, count: 12, deadlineMs: 16, minCount: 6, trackFetchEnd: false)
     // 再把完整串敲回去 (同样不 sync)。恢复失败时记日志并返回 nil,
     // 显示会在下次 syncContext 时按引擎实际输入自我纠正。
     guard Rime.shared.replaceInputKeys(preedit, startPos: 0, count: prefix.count) else {

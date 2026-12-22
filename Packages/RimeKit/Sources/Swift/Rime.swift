@@ -242,9 +242,9 @@ public class Rime {
   // 第二页: index = 10, count = 10
   // 第二页: index = 20, count = 10
   // 以此类推
-  public func candidateListWithIndex(index: Int, andCount count: Int) -> [CandidateWord] {
+  public func candidateListWithIndex(index: Int, andCount count: Int, deadlineMs: Double = 0, minCount: Int = 0) -> [CandidateWord] {
     let candidates = rimeAPI.getCandidateWith(
-      Int32(index), andCount: Int32(count), andSession: session
+      Int32(index), andCount: Int32(count), deadlineMs: deadlineMs, minCount: Int32(minCount), andSession: session
     )
     if candidates != nil {
       return candidates!.map {
