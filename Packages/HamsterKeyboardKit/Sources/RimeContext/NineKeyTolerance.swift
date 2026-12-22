@@ -150,9 +150,52 @@ extension RimeContext {
     return variants
   }
 
+  /// 防抖调度 (热修复 2026-12-22): build-140 把影子查询
+  /// 同步放在 syncContext 里, 8ms 预算只在变体之间查,
+  /// 单次影子翻译本身就能堵主线程几十到几百毫秒, 每键
+  /// 最多 6 次 = 还是卡。改停顿 150ms 后才算: 连续打字
+  /// 时任务被下一键取消, 按键路径零容错成本; 停下来看
+  /// 候选时容错候选追加到尾部。输入已变则丢弃结果。
+  @MainActor
+  func scheduleNineKeyTolerance(
+    exact: [CandidateSuggestion],
+    fullKeys: String,
+    remaining: String
+  ) {
+    toleranceWorkItem?.cancel()
+    toleranceGeneration += 1
+    let generation = toleranceGeneration
+    guard UserDefaults.hamster.typoCorrectionEnabled,
+          remaining.count >= 3, remaining.count <= 12,
+          remaining.allSatisfy({ $0 >= "2" && $0 <= "9" })
+    else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      Task { @MainActor in
+        guard self.toleranceGeneration == generation,
+              Rime.shared.getInputKeys() == fullKeys,
+              !self.suggestions.isEmpty
+        else { return }
+        let tolerance = self.nineKeyToleranceCandidates(
+          exact: exact, fullKeys: fullKeys, remaining: remaining)
+        guard !tolerance.isEmpty,
+              self.toleranceGeneration == generation,
+              Rime.shared.getInputKeys() == fullKeys
+        else { return }
+        let existing = Set(self.suggestions.map { $0.text })
+        let fresh = tolerance.filter { !existing.contains($0.text) }
+        guard !fresh.isEmpty else { return }
+        self.suggestions = self.suggestions + fresh
+      }
+    }
+    toleranceWorkItem = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+  }
+
   /// 九键容错候选: 触发判定 + 变体影子查询 (8ms 预算 + 缓存)。
   /// exact 为当前精确候选 (显示序), 返回追加用的容错候选
   /// (index=-3, 已登记回放信息); 不触发/无结果返回 []。
+  /// 只由 scheduleNineKeyTolerance 在停顿后调用。
   @MainActor
   func nineKeyToleranceCandidates(
     exact: [CandidateSuggestion],
@@ -171,6 +214,10 @@ extension RimeContext {
       Self.subtitleDigits($0.subtitle) == remaining
     }
     let exactWeak = exact.count < 5 || !hasFullCover
+    // 热修复: 精确不弱直接不跑 (强触点只决定变体顺序,
+    // 不再单独触发)——正常打字零容错成本, 边界与用户
+    // 拍板的「不卡最重要」一致。
+    guard exactWeak else { return [] }
     let touches = TouchBiasStore.recent(remaining.count)
     let variants = Self.nineKeyToleranceVariants(
       remaining: remaining, touches: touches, exactWeak: exactWeak)
@@ -182,8 +229,12 @@ extension RimeContext {
     var resultTexts: Set<String> = []
     let deadline = Date().addingTimeInterval(0.008)
     var queriedEngine = false
+    var shadowQueries = 0
     for variant in variants {
       if result.count >= 4 { break }
+      // 热修复: 影子查询封顶 3 次 (缓存命中不计)。
+      if toleranceCandidateCache[committedPrefix + variant] == nil,
+         shadowQueries >= 3 { break }
       let variantFull = committedPrefix + variant
       let cached = toleranceCandidateCache[variantFull]
       let shadow: [(text: String, subtitle: String?, engineIndex: Int)]
@@ -196,6 +247,7 @@ extension RimeContext {
         guard Rime.shared.replaceInputKeys(
           variantFull, startPos: 0, count: fullKeys.count) else { break }
         queriedEngine = true
+        shadowQueries += 1
         let raw = candidateListLimit(index: 0, highlightIndex: -1, count: 6)
         shadow = raw.prefix(3).map {
           (text: $0.text, subtitle: $0.subtitle, engineIndex: $0.index)

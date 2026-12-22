@@ -22,7 +22,7 @@ public class RimeContext {
   ]
 
   /// 最大候选词数量
-  public private(set) lazy var maximumNumberOfCandidateWords: Int = 40
+  public private(set) lazy var maximumNumberOfCandidateWords: Int = 20
 
   /// 是否使用 IRimeContext 中分页信息
   public private(set) lazy var useContextPaging = false
@@ -265,6 +265,13 @@ public class RimeContext {
   @MainActor
   var toleranceCandidateCache: [String: [(text: String, subtitle: String?, engineIndex: Int)]] = [:]
 
+  /// 九键容错防抖任务: 停顿后才算, 按键路径零影子查询
+  /// (热修复 2026-12-22, 见 NineKeyTolerance.schedule)。
+  @MainActor
+  var toleranceWorkItem: DispatchWorkItem?
+  @MainActor
+  var toleranceGeneration = 0
+
   /// 最近一次提交 (第 14 轮第 5 项 a): (提交时的原始输入码, 提交的文字)。
   /// 仅在“刚提交、还没输别的”期间有效; 退格删掉这段文字时用来撤销学习。
   @MainActor
@@ -400,7 +407,10 @@ public class RimeContext {
   public init() {}
 
   func setMaximumNumberOfCandidateWords(_ count: Int) {
-    self.maximumNumberOfCandidateWords = count
+    // 热修复 (2026-12-22): 已存配置默认 100 会把候选抓取
+    // 上限覆盖回 100, 每键全名单多层扫描; 封顶 40,
+    // 配置里存多少都不再放大按键路径成本。
+    self.maximumNumberOfCandidateWords = min(max(count, 10), 20)
   }
 
   func setUseContextPaging(_ state: Bool) {
@@ -437,6 +447,8 @@ public extension RimeContext {
     self.prefixCandidateTail = ""
     self.prefixCandidateFullInput = ""
     self.toleranceSelections = [:]
+    self.toleranceWorkItem?.cancel()
+    self.toleranceGeneration += 1
     // 组字没了, 本次组字的选中名次随之失效 (上屏分支在 reset
     // 之前已消费它学习, 见 syncContext)。
     self.pendingSelectionRank = nil
@@ -548,13 +560,25 @@ public extension RimeContext {
     // enable_correction 关开关也不生效, 九键纠错组合爆炸
     // 卡到 watchdog 杀进程。fullCheck 只在 custom.yaml
     // 时间戳变化时重编, 无变化零成本。
-    try? TypoCorrection.apply(enabled: TypoCorrection.isEnabled)
+    let patchChanged = (try? TypoCorrection.apply(enabled: TypoCorrection.isEnabled)) ?? false
+    // 热修复 (2026-12-22 二): 每唤起都带 maintenance+
+    // fullCheck, 若随包源文件时间戳恒新于编译产物, 每次
+    // 唤起都重编方案抢 CPU。改只在补丁真改动时 fullCheck;
+    // 另加一次性标记强制本版重编一次, 清掉旧编译方案里
+    // 可能残留的九键 enable_correction (139/140 若重编
+    // 没跑完就被杀, 纠错一直在编译产物里卡)。
+    let forceKey = "qizi.forceFullCheck.20261222b"
+    let forceFullCheck = !UserDefaults.hamster.bool(forKey: forceKey)
+    if forceFullCheck {
+      UserDefaults.hamster.set(true, forKey: forceKey)
+    }
+    let needFullCheck = patchChanged || forceFullCheck
 
     // 启动
     Rime.shared.start(Rime.createTraits(
       sharedSupportDir: FileManager.appGroupSharedSupportDirectoryURL.path,
       userDataDir: hasFullAccess ? FileManager.appGroupUserDataDirectoryURL.path : FileManager.sandboxUserDataDirectory.path
-    ), maintenance: true, fullCheck: true)
+    ), maintenance: needFullCheck, fullCheck: needFullCheck)
 
     // 布局决定方案: 启动先绑定再设初始方案, 九宫格开箱就是
     // 中文九键, 不依赖用户去输入方案页勾选 (build-100 根因)。
@@ -2316,7 +2340,13 @@ public extension RimeContext {
       if let menu = rimeContext?.menu {
         highlightIndex = Int(menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
       }
-      candidates = self.candidateListLimit(index: candidateIndex, highlightIndex: highlightIndex, count: maximumNumberOfCandidateWords)
+      // 诊断分段: 候选抓取走 librime iterator, 迭代 N 个
+      // 强制引擎生成 N 个候选 (翻译惰性, 成本不在
+      // engineInput 里)——2026-12-22 实测 syncContext
+      // avg759ms 而 engineInput avg42ms, 差额主要在此。
+      candidates = TypingDiagnostics.measure(TypingDiagnostics.noteCandidateFetch) {
+        self.candidateListLimit(index: candidateIndex, highlightIndex: highlightIndex, count: maximumNumberOfCandidateWords)
+      }
     }
 
     // Logger.statistics.debug("syncContext: userInputText = \(userInputText), commitText = \(commitText)")
@@ -2459,10 +2489,10 @@ public extension RimeContext {
         let pinnedPrefix = applyPinnedCandidates(demoteNonFullPinyinAndEmoji(prefixCandidates, remainingInput: prefixCandidateInput), code: prefixCandidateInput, moveHighlight: false)
         // 精确候选为空正是打错一位的典型现场: 九键容错变体
         // 候选追加在前缀候选之后 (见 NineKeyTolerance)。
-        let tolerance = nineKeyToleranceCandidates(
+        scheduleNineKeyTolerance(
           exact: pinnedPrefix, fullKeys: sidebarFullKeys,
           remaining: sidebarRemainder().remainingKeys)
-        self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: pinnedPrefix + tolerance))
+        self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: pinnedPrefix))
         return
       }
     }
@@ -2501,16 +2531,18 @@ public extension RimeContext {
         reranked, code: sidebarFullKeys, moveHighlight: true,
         remainingKeys: remainingKeys)
     }
-    // 九键自研容错 (见 NineKeyTolerance): 精确弱/强触点时
-    // 一位编辑变体影子查询, 候选追加在精确之后不越位。
-    let tolerance = nineKeyToleranceCandidates(
+    // 九键自研容错 (见 NineKeyTolerance): 停顿 150ms 后
+    // 防抖计算并追加尾部, 按键路径零影子查询 (热修复)。
+    scheduleNineKeyTolerance(
       exact: pinned, fullKeys: sidebarFullKeys, remaining: remainingKeys)
-    let withEmoji = appendingEmojiAssociation(to: pinned + tolerance)
+    let withEmoji = appendingEmojiAssociation(to: pinned)
     self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: withEmoji))
     // 重排/置顶后显示首位可能不是引擎 #1: 把引擎高亮对齐到
     // 显示首位, 空格上屏的才是用户看到的首选 (只改高亮,
     // 不提交不学习; 已对齐时无操作)。
-    alignEngineHighlightToDisplayFirst()
+    TypingDiagnostics.measure(TypingDiagnostics.noteAlignHighlight) {
+      alignEngineHighlightToDisplayFirst()
+    }
   }
 
   /// 记高亮候选的显示名次 (空格/回车上屏用)。高亮标志是

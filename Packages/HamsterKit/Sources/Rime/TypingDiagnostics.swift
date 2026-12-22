@@ -131,6 +131,10 @@ public struct TypingDiagnosticsSummary: Codable, Equatable {
   public var rerankPipelineMs: TypingLatencySummary
   /// 置顶/抑制/个人词库覆盖层。
   public var pinnedLayerMs: TypingLatencySummary
+  /// 候选抓取 (librime candidate iterator, 强制生成 N 个候选)。
+  public var candidateFetchMs: TypingLatencySummary?
+  /// 高亮对齐 (Home/Down 键移动引擎高亮)。
+  public var alignHighlightMs: TypingLatencySummary?
   /// 键盘可见期间帧数 / >25ms / >50ms / 最差帧 / 名义帧间隔。
   public var frameCount: Int
   public var frameHitchesOver25Ms: Int
@@ -165,6 +169,8 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
   var syncContext = TypingLatencyHistogram()
   var rerankPipeline = TypingLatencyHistogram()
   var pinnedLayer = TypingLatencyHistogram()
+  var candidateFetch = TypingLatencyHistogram()
+  var alignHighlight = TypingLatencyHistogram()
   var frameCount: Int = 0
   var frameHitchesOver25Ms: Int = 0
   var frameHitchesOver50Ms: Int = 0
@@ -194,6 +200,8 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
       syncContextMs: syncContext.summary,
       rerankPipelineMs: rerankPipeline.summary,
       pinnedLayerMs: pinnedLayer.summary,
+      candidateFetchMs: candidateFetch.summary,
+      alignHighlightMs: alignHighlight.summary,
       frameCount: frameCount,
       frameHitchesOver25Ms: frameHitchesOver25Ms,
       frameHitchesOver50Ms: frameHitchesOver50Ms,
@@ -431,6 +439,14 @@ public enum TypingDiagnostics {
 
   public static func notePinnedLayer(ms: Double) {
     mutate { $0.pinnedLayer.record(ms: ms) }
+  }
+
+  public static func noteCandidateFetch(ms: Double) {
+    mutate { $0.candidateFetch.record(ms: ms) }
+  }
+
+  public static func noteAlignHighlight(ms: Double) {
+    mutate { $0.alignHighlight.record(ms: ms) }
   }
 
   /// 量一段主线程耗时并记入对应分段, 返回原结果。

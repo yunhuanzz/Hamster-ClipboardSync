@@ -61,30 +61,37 @@ public enum TypoCorrection {
   }
 
   /// 两份用户数据目录都写 (沙盒 + App Group), 与 FuzzyPinyin 一致。
-  public static func apply(enabled: Bool) throws {
+  /// 返回是否有文件真被改动 (调用方据此决定要不要带
+  /// maintenance fullCheck 重编; 没改动零成本启动)。
+  @discardableResult
+  public static func apply(enabled: Bool) throws -> Bool {
+    var changed = false
     for dir in [FileManager.sandboxUserDataDirectory, FileManager.appGroupUserDataDirectoryURL] {
       try FileManager.createDirectory(override: false, dst: dir)
       for fileName in schemaFileNames {
-        try apply(to: dir.appendingPathComponent(fileName), enabled: enabled)
+        changed = try apply(to: dir.appendingPathComponent(fileName), enabled: enabled) || changed
       }
       for fileName in stripOnlyFileNames {
-        try apply(to: dir.appendingPathComponent(fileName), enabled: false)
+        changed = try apply(to: dir.appendingPathComponent(fileName), enabled: false) || changed
       }
     }
+    return changed
   }
 
-  static func apply(to fileURL: URL, enabled: Bool) throws {
+  @discardableResult
+  static func apply(to fileURL: URL, enabled: Bool) throws -> Bool {
     let original = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
     var content = removingBlock(from: original)
     if enabled {
       content = insertingBlock(into: content)
     }
-    guard content != original else { return }
+    guard content != original else { return false }
     if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       try? FileManager.default.removeItem(at: fileURL)
-      return
+      return true
     }
     try content.write(to: fileURL, atomically: true, encoding: .utf8)
+    return true
   }
 
   static func removingBlock(from content: String) -> String {
