@@ -2880,7 +2880,10 @@ public extension RimeContext {
     // 同理传入置顶层, 不在里面再读一次 sidebarRemainder。
     // 会话近期加权 (遗忘 ⊂ 遗忘掉后半段): 在置顶层
     // 之前, 用户显式置顶仍优先; 高亮随后对齐首位。
-    let recencyBoosted = applySessionRecencyBoost(reranked)
+    // 生僻字/豆腐块降权在近期加权之后 (近期词里的
+    // 生僻字不借加权上位), 置顶层之前 (置顶豁免)。
+    let recencyBoosted = applyRareCharDemotion(
+      applySessionRecencyBoost(reranked))
     let pinned = TypingDiagnostics.measure(TypingDiagnostics.notePinnedLayer) {
       applyPinnedCandidates(
         recencyBoosted, code: sidebarFullKeys, moveHighlight: true,
@@ -3146,7 +3149,7 @@ public extension RimeContext {
   /// 学过词豁免名单 (记忆词日志词面 + 个人词库覆盖层,
   /// 含手动/提升/置顶): 缓存 60 秒, 上屏后失效。
   @MainActor
-  private func learnedExemptWords() -> Set<String> {
+  func learnedExemptWords() -> Set<String> {
     if !learnedExemptStale, let cache = learnedExemptCache,
        Date().timeIntervalSince(cache.at) < 60 {
       return cache.words
@@ -3633,10 +3636,11 @@ public extension RimeContext {
       : rawCandidates.filter { !removedTexts.contains($0.text) }
     // 翻页批次内同口径沉底 (emoji/非全拼读法不压批次内
     // 常用词; 跨页相对位置不变)。
-    let candidates = demoteNonFullPinyinAndEmoji(
-      visibleCandidates,
-      remainingInput: remainingKeys.isEmpty ? matchCodes[0] : remainingKeys,
-      preedit: rimeContext?.composition.preedit)
+    let candidates = applyRareCharDemotion(
+      demoteNonFullPinyinAndEmoji(
+        visibleCandidates,
+        remainingInput: remainingKeys.isEmpty ? matchCodes[0] : remainingKeys,
+        preedit: rimeContext?.composition.preedit))
     if !candidates.isEmpty {
       // 首屏被摘光、翻页才有可见候选时, 把引擎高亮对齐到
       // 追加批次首位再解除空格拦截; 对齐失败就保持拦截
