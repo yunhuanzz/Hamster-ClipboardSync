@@ -189,7 +189,7 @@ public class CandidateWordsCollectionView: UICollectionView {
         self.alwaysBounceVertical = true
         self.contentOffset = .zero
       }
-      // 展开即后台补满候选 (长组字首屏只抓几个保帧)。
+      // 展开即后台补满候选 (长组字首屏只抓几个保帧, CI重触发)。
       rimeContext.loadMoreCandidatesForExpandedView()
     }
   }
