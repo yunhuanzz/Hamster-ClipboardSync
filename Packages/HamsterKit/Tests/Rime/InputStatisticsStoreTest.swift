@@ -278,7 +278,7 @@ final class InputStatisticsStoreTest: XCTestCase {
       ]))
     let object = try XCTUnwrap(
       JSONSerialization.jsonObject(with: data) as? [String: Any])
-    XCTAssertEqual(object["schemaVersion"] as? Int, 3)
+    XCTAssertEqual(object["schemaVersion"] as? Int, 4)
     XCTAssertEqual(object["eventCount"] as? Int, 1)
     let events = try XCTUnwrap(object["events"] as? [[String: Any]])
     XCTAssertEqual(events.first?["word"] as? String, "你好")

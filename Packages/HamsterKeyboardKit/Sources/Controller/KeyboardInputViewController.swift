@@ -63,6 +63,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   override open func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    // 打字诊断帧监控 (键盘可见期间计 >25/>50ms 帧间隔,
+    // 统计关时不启, 见 TypingDiagnostics)。
+    TypingDiagnostics.startFrameMonitor()
     setupRIME()
     // 震动/声音设置刷新 (第 14 轮第 2 项): 若启动瞬间 plist 没读到,
     // 设置会被缓存为 .noFeedback 且永不重试; 每次弹出时重算一次,
@@ -96,6 +99,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   override open func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    // 打字诊断: 停帧监控并刷盘聚合。
+    TypingDiagnostics.stopFrameMonitor()
     // 键盘收起: 正在听写则丢弃并立刻停麦, 不留后台录音。
     VoiceDictationController.shared.detach()
     // 键盘收起: 清空确认气泡一并收掉, 不留到下次弹出。

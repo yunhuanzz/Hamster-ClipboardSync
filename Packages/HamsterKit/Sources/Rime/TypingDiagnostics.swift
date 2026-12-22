@@ -1,0 +1,582 @@
+//
+//  TypingDiagnostics.swift
+//  HamsterKit
+//
+//  栖字打字卡顿诊断 (本地 only, 随输入统计导出):
+//  用户感觉「卡卡的」分不清是掉帧还是触摸丢失, 这里把
+//  三件事分开量, 聚合后进统计导出 JSON 的
+//  typingDiagnostics 字段, 不记任何输入内容:
+//
+//  - 按键延迟: 触摸按下 (UITouch.timestamp) -> 候选更新
+//    (RimeContext.syncContext 返回、suggestions 已赋值,
+//    候选栏 reload/渲染在下一轮 runloop, 由帧统计覆盖)。
+//    字符键是松手才输入 (standardPressAction 只有退格),
+//    所以同时拆 dwellMs (按下->松手处理开始, 手指停留)
+//    与 releaseToCandidateMs (松手->候选更新, 纯处理),
+//    总延迟高但处理低 = 松手触发的体感, 不是算力问题。
+//    分段另记 engineInputMs (librime inputKey 本体,
+//    enable_correction 纠错展开的成本在这里)、
+//    syncContextMs (取候选+全部显示层重排)、
+//    rerankPipelineMs (假完整/触点/上下文/全拼沉底四层)、
+//    pinnedLayerMs (置顶/抑制/覆盖层)。
+//  - 帧卡顿: 键盘可见期间 CADisplayLink 帧间隔,
+//    >25ms / >50ms 计数 + 最差一帧 + 名义帧间隔
+//    (targetTimestamp 差, 判断当前是 60/120Hz)。
+//    不强制 preferredFrameRateRange, 免得诊断本身改变
+//    刷新率与功耗。
+//  - 触摸丢失: 同键第二指按下被丢弃、已按下状态重复
+//    press、ended/cancelled 无映射 (孤儿)、cancelled 被
+//    当 release 处理、双指 rollover 提前释放旧键、
+//    touchesMoved 合并采样数 (coalescedTouches 额外
+//    样本, 主线程跟不上时系统合并 moved 的证据)、
+//    按下后无候选更新 (被下一次按下顶替/超时)。
+//
+//  聚合口径: 延迟用直方图桶 (上界 ms 见 bucketBoundsMs)
+//  跨键盘进程会话累积, avg 由总和算, p95 取累计达 95%
+//  的桶上界 (近似, 落在最后一桶时报 max), max 精确。
+//  存储: App Group 根目录 typing-diagnostics.json,
+//  键盘侧内存聚合, 至多每 5 秒在后台队列原子写一次
+//  (键盘收起时补刷), 主线程每键只做几次数组自增。
+//  开关与输入统计共用 (inputStatisticsEnabled, 关=停记
+//  且不启帧监控); 清空统计时代次 (clearEpoch) 变化,
+//  键盘侧下一次按下时重置聚合, 不把旧数据写回。
+//
+
+import Foundation
+import UIKit
+
+/// 一组延迟样本的直方图聚合 (可持久化、可跨会话合并)。
+public struct TypingLatencyHistogram: Codable, Equatable {
+  /// 桶上界 (ms), 最后一桶为 >500。
+  public static let bucketBoundsMs: [Double] =
+    [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 25, 33, 50, 75, 100, 150, 250, 500]
+
+  public var count: Int = 0
+  public var sumMs: Double = 0
+  public var maxMs: Double = 0
+  /// 与 bucketBoundsMs 等长 + 1 (最后一格溢出桶)。
+  public var buckets: [Int] =
+    Array(repeating: 0, count: TypingLatencyHistogram.bucketBoundsMs.count + 1)
+
+  public init() {}
+
+  public mutating func record(ms: Double) {
+    guard ms.isFinite, ms >= 0 else { return }
+    count += 1
+    sumMs += ms
+    maxMs = max(maxMs, ms)
+    let index = Self.bucketBoundsMs.firstIndex { ms <= $0 } ?? Self.bucketBoundsMs.count
+    if index < buckets.count { buckets[index] += 1 }
+  }
+
+  public var averageMs: Double? {
+    count > 0 ? sumMs / Double(count) : nil
+  }
+
+  /// p95 近似: 累计样本达 95% 的桶上界; 落溢出桶报 max。
+  public var p95Ms: Double? {
+    guard count > 0 else { return nil }
+    let target = Int((Double(count) * 0.95).rounded(.up))
+    var cumulative = 0
+    for (index, bucketCount) in buckets.enumerated() {
+      cumulative += bucketCount
+      if cumulative >= target {
+        return index < Self.bucketBoundsMs.count
+          ? Self.bucketBoundsMs[index] : maxMs
+      }
+    }
+    return maxMs
+  }
+
+  public var summary: TypingLatencySummary {
+    TypingLatencySummary(
+      count: count,
+      avgMs: averageMs.map { ($0 * 100).rounded() / 100 },
+      p95Ms: p95Ms,
+      maxMs: count > 0 ? (maxMs * 100).rounded() / 100 : nil)
+  }
+}
+
+/// 导出用的一组延迟摘要 (avg/p95/max, 单位 ms)。
+public struct TypingLatencySummary: Codable, Equatable {
+  public var count: Int
+  public var avgMs: Double?
+  public var p95Ms: Double?
+  public var maxMs: Double?
+
+  public init(count: Int, avgMs: Double?, p95Ms: Double?, maxMs: Double?) {
+    self.count = count
+    self.avgMs = avgMs
+    self.p95Ms = p95Ms
+    self.maxMs = maxMs
+  }
+}
+
+/// 导出用的打字诊断聚合 (typingDiagnostics 字段)。
+public struct TypingDiagnosticsSummary: Codable, Equatable {
+  /// 聚合起始/最近更新 (ISO8601)。
+  public var since: String
+  public var updatedAt: String
+  /// 按下 -> 候选更新总延迟。
+  public var touchToCandidateMs: TypingLatencySummary
+  /// 按下 -> 松手处理开始 (手指停留; 字符键松手才输入)。
+  public var dwellMs: TypingLatencySummary
+  /// 松手处理开始 -> 候选更新 (纯处理)。
+  public var releaseToCandidateMs: TypingLatencySummary
+  /// librime inputKey/inputKeyCode 本体。
+  public var engineInputMs: TypingLatencySummary
+  /// syncContext 全程 (取候选 + 显示层重排 + 对齐高亮)。
+  public var syncContextMs: TypingLatencySummary
+  /// 假完整/触点/上下文/全拼沉底四层重排。
+  public var rerankPipelineMs: TypingLatencySummary
+  /// 置顶/抑制/个人词库覆盖层。
+  public var pinnedLayerMs: TypingLatencySummary
+  /// 键盘可见期间帧数 / >25ms / >50ms / 最差帧 / 名义帧间隔。
+  public var frameCount: Int
+  public var frameHitchesOver25Ms: Int
+  public var frameHitchesOver50Ms: Int
+  public var worstFrameMs: Double?
+  public var nominalFrameMs: Double?
+  /// 键盘可见累计时长 (帧间隔求和, 秒)。
+  public var keyboardVisibleSeconds: Double
+  /// 触摸计数 (口径见文件头)。
+  public var touchDowns: Int
+  public var pressesDroppedSameButton: Int
+  public var pressesDroppedAlreadyPressed: Int
+  public var touchesEndedOrphaned: Int
+  public var touchesCancelledAsRelease: Int
+  public var rolloverReleases: Int
+  public var coalescedMovedSamples: Int
+  public var keysWithoutCandidateUpdate: Int
+  public var candidateUpdates: Int
+  /// 口径说明, 随导出一起走, 免得事后猜。
+  public var notes: [String]
+}
+
+/// 持久化聚合 (typing-diagnostics.json 本体)。
+struct TypingDiagnosticsAggregate: Codable, Equatable {
+  var clearEpoch: Int = 0
+  var since: Date = Date()
+  var updatedAt: Date = Date()
+  var touchToCandidate = TypingLatencyHistogram()
+  var dwell = TypingLatencyHistogram()
+  var releaseToCandidate = TypingLatencyHistogram()
+  var engineInput = TypingLatencyHistogram()
+  var syncContext = TypingLatencyHistogram()
+  var rerankPipeline = TypingLatencyHistogram()
+  var pinnedLayer = TypingLatencyHistogram()
+  var frameCount: Int = 0
+  var frameHitchesOver25Ms: Int = 0
+  var frameHitchesOver50Ms: Int = 0
+  var worstFrameMs: Double = 0
+  var nominalFrameSumMs: Double = 0
+  var nominalFrameCount: Int = 0
+  var visibleMs: Double = 0
+  var touchDowns: Int = 0
+  var pressesDroppedSameButton: Int = 0
+  var pressesDroppedAlreadyPressed: Int = 0
+  var touchesEndedOrphaned: Int = 0
+  var touchesCancelledAsRelease: Int = 0
+  var rolloverReleases: Int = 0
+  var coalescedMovedSamples: Int = 0
+  var keysWithoutCandidateUpdate: Int = 0
+  var candidateUpdates: Int = 0
+
+  var summary: TypingDiagnosticsSummary {
+    let iso = ISO8601DateFormatter()
+    return TypingDiagnosticsSummary(
+      since: iso.string(from: since),
+      updatedAt: iso.string(from: updatedAt),
+      touchToCandidateMs: touchToCandidate.summary,
+      dwellMs: dwell.summary,
+      releaseToCandidateMs: releaseToCandidate.summary,
+      engineInputMs: engineInput.summary,
+      syncContextMs: syncContext.summary,
+      rerankPipelineMs: rerankPipeline.summary,
+      pinnedLayerMs: pinnedLayer.summary,
+      frameCount: frameCount,
+      frameHitchesOver25Ms: frameHitchesOver25Ms,
+      frameHitchesOver50Ms: frameHitchesOver50Ms,
+      worstFrameMs: frameCount > 0 ? (worstFrameMs * 100).rounded() / 100 : nil,
+      nominalFrameMs: nominalFrameCount > 0
+        ? ((nominalFrameSumMs / Double(nominalFrameCount)) * 100).rounded() / 100
+        : nil,
+      keyboardVisibleSeconds: (visibleMs / 10).rounded() / 100,
+      touchDowns: touchDowns,
+      pressesDroppedSameButton: pressesDroppedSameButton,
+      pressesDroppedAlreadyPressed: pressesDroppedAlreadyPressed,
+      touchesEndedOrphaned: touchesEndedOrphaned,
+      touchesCancelledAsRelease: touchesCancelledAsRelease,
+      rolloverReleases: rolloverReleases,
+      coalescedMovedSamples: coalescedMovedSamples,
+      keysWithoutCandidateUpdate: keysWithoutCandidateUpdate,
+      candidateUpdates: candidateUpdates,
+      notes: [
+        "touchToCandidate = UITouch.timestamp to suggestions assigned in syncContext (candidate bar reload/render is next runloop, covered by frame hitches)",
+        "character keys input on release, not press: dwellMs is finger dwell, releaseToCandidateMs is processing only",
+        "p95 is histogram bucket upper bound (approx); avg and max are exact",
+        "frame hitches counted only while keyboard visible; nominalFrameMs ~8.33 = 120Hz, ~16.67 = 60Hz",
+      ])
+  }
+}
+
+public enum TypingDiagnostics {
+  private static let lock = NSLock()
+  private static var aggregate: TypingDiagnosticsAggregate?
+  private static var enabled = true
+  private static var dirty = false
+  private static var lastFlushUptime: TimeInterval = 0
+  private static let flushInterval: TimeInterval = 5
+  private static let writeQueue =
+    DispatchQueue(label: "qizi.typing-diagnostics", qos: .utility)
+
+  /// 待配对候选更新的按下时刻 (systemUptime 时钟域,
+  /// 与 UITouch.timestamp 同源)。
+  private static var pendingTouchDownUptime: TimeInterval?
+  private static var pendingReleaseUptime: TimeInterval?
+  /// 按下后超过这个时长还没候选更新, 视为无更新
+  /// (移光标/长按语音/切键盘等本就不更新候选的键
+  /// 也会进这个计数, 看比例不看绝对值)。
+  private static let pendingTimeout: TimeInterval = 2
+
+  public static var fileURL: URL? {
+    FileManager.default
+      .containerURL(forSecurityApplicationGroupIdentifier: HamsterConstants.appGroupName)?
+      .appendingPathComponent("typing-diagnostics.json")
+  }
+
+  // MARK: - 状态装载 / 落盘
+
+  /// 首次记录时装载已有聚合; 清空代次变了就重置。
+  /// 调用方须持 lock。
+  private static func loadIfNeededLocked() {
+    let epoch = UserDefaults.hamster.inputStatisticsClearEpoch
+    if var loaded = aggregate {
+      if loaded.clearEpoch != epoch {
+        loaded = TypingDiagnosticsAggregate(clearEpoch: epoch)
+        aggregate = loaded
+        dirty = true
+      }
+      return
+    }
+    if let url = fileURL,
+       let data = try? Data(contentsOf: url),
+       let decoded = try? JSONDecoder().decode(
+         TypingDiagnosticsAggregate.self, from: data),
+       decoded.clearEpoch == epoch {
+      aggregate = decoded
+    } else {
+      aggregate = TypingDiagnosticsAggregate(clearEpoch: epoch)
+    }
+  }
+
+  /// 修改聚合的统一入口: 持锁、装载、标记脏、节流刷盘。
+  private static func mutate(_ change: (inout TypingDiagnosticsAggregate) -> Void) {
+    lock.lock()
+    guard enabled else {
+      lock.unlock()
+      return
+    }
+    loadIfNeededLocked()
+    guard var current = aggregate else {
+      lock.unlock()
+      return
+    }
+    change(&current)
+    aggregate = current
+    dirty = true
+    let now = ProcessInfo.processInfo.systemUptime
+    let shouldFlush = now - lastFlushUptime >= flushInterval
+    if shouldFlush {
+      lastFlushUptime = now
+      dirty = false
+    }
+    lock.unlock()
+    if shouldFlush { writeSnapshot(current) }
+  }
+
+  private static func writeSnapshot(_ snapshot: TypingDiagnosticsAggregate) {
+    var snapshot = snapshot
+    snapshot.updatedAt = Date()
+    writeQueue.async {
+      guard let url = fileURL,
+            let data = try? JSONEncoder().encode(snapshot) else { return }
+      try? data.write(to: url, options: .atomic)
+    }
+  }
+
+  /// 立刻刷盘 (键盘收起时调, 后台队列写)。
+  public static func flush() {
+    lock.lock()
+    loadIfNeededLocked()
+    let snapshot = aggregate
+    let wasDirty = dirty
+    dirty = false
+    lastFlushUptime = ProcessInfo.processInfo.systemUptime
+    lock.unlock()
+    if wasDirty, let snapshot { writeSnapshot(snapshot) }
+  }
+
+  /// 清空统计时删聚合文件 (键盘侧靠代次重置内存聚合)。
+  public static func clearPersisted() {
+    writeQueue.async {
+      if let url = fileURL {
+        try? FileManager.default.removeItem(at: url)
+      }
+    }
+  }
+
+  /// 导出用摘要: 本进程记过就用内存聚合, 否则读文件
+  /// (主 App 导出走这条); 无数据返回 nil。
+  public static func loadSummary() -> TypingDiagnosticsSummary? {
+    lock.lock()
+    let inMemory = aggregate
+    lock.unlock()
+    if let inMemory { return inMemory.summary }
+    guard let url = fileURL,
+          let data = try? Data(contentsOf: url),
+          let decoded = try? JSONDecoder().decode(
+            TypingDiagnosticsAggregate.self, from: data),
+          decoded.clearEpoch
+            == UserDefaults.hamster.inputStatisticsClearEpoch
+    else { return nil }
+    return decoded.summary
+  }
+
+  /// 刷新开关缓存 (每次按下/键盘弹出时读一次
+  /// UserDefaults, 帧回调与分段记录只看缓存布尔)。
+  public static func refreshEnabled() {
+    lock.lock()
+    enabled = UserDefaults.hamster.inputStatisticsEnabled
+    lock.unlock()
+  }
+
+  private static var isEnabled: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return enabled
+  }
+
+  // MARK: - 按键延迟
+
+  /// 按键按下 (tryHandlePress 入口, press 动作之前)。
+  public static func noteTouchDown(at timestamp: TimeInterval) {
+    refreshEnabled()
+    lock.lock()
+    let wasEnabled = enabled
+    let superseded = pendingTouchDownUptime != nil
+    if wasEnabled {
+      pendingTouchDownUptime = timestamp
+      pendingReleaseUptime = nil
+    }
+    lock.unlock()
+    guard wasEnabled else { return }
+    mutate {
+      $0.touchDowns += 1
+      if superseded { $0.keysWithoutCandidateUpdate += 1 }
+    }
+  }
+
+  /// 松手处理开始 (tryHandleRelease 入口)。
+  public static func noteReleaseStart() {
+    lock.lock()
+    if pendingTouchDownUptime != nil, pendingReleaseUptime == nil {
+      pendingReleaseUptime = ProcessInfo.processInfo.systemUptime
+    }
+    lock.unlock()
+  }
+
+  /// 候选更新完成 (syncContext 返回前): 与待配对的
+  /// 按下时刻配对记总延迟/停留/处理三段。
+  public static func noteCandidateUpdate() {
+    let now = ProcessInfo.processInfo.systemUptime
+    lock.lock()
+    let down = pendingTouchDownUptime
+    let release = pendingReleaseUptime
+    pendingTouchDownUptime = nil
+    pendingReleaseUptime = nil
+    lock.unlock()
+    guard let down else { return }
+    let totalMs = (now - down) * 1000
+    guard totalMs >= 0, totalMs <= pendingTimeout * 1000 else {
+      mutate { $0.keysWithoutCandidateUpdate += 1 }
+      return
+    }
+    mutate {
+      $0.candidateUpdates += 1
+      $0.touchToCandidate.record(ms: totalMs)
+      if let release {
+        $0.dwell.record(ms: max(0, (release - down) * 1000))
+        $0.releaseToCandidate.record(ms: max(0, (now - release) * 1000))
+      } else {
+        // 退格等 press 即输入的键: 无停留段, 处理即总延迟。
+        $0.releaseToCandidate.record(ms: totalMs)
+      }
+    }
+  }
+
+  // MARK: - 分段耗时 (主线程, 调用方量好毫秒数)
+
+  public static func noteEngineInput(ms: Double) {
+    mutate { $0.engineInput.record(ms: ms) }
+  }
+
+  public static func noteSyncContext(ms: Double) {
+    mutate { $0.syncContext.record(ms: ms) }
+  }
+
+  public static func noteRerankPipeline(ms: Double) {
+    mutate { $0.rerankPipeline.record(ms: ms) }
+  }
+
+  public static func notePinnedLayer(ms: Double) {
+    mutate { $0.pinnedLayer.record(ms: ms) }
+  }
+
+  /// 量一段主线程耗时并记入对应分段, 返回原结果。
+  public static func measure<T>(
+    _ record: (Double) -> Void, _ body: () -> T
+  ) -> T {
+    guard isEnabled else { return body() }
+    let start = ProcessInfo.processInfo.systemUptime
+    let result = body()
+    record((ProcessInfo.processInfo.systemUptime - start) * 1000)
+    return result
+  }
+
+  // MARK: - 触摸丢失计数
+
+  public static func notePressDroppedSameButton() {
+    mutate { $0.pressesDroppedSameButton += 1 }
+  }
+
+  public static func notePressDroppedAlreadyPressed() {
+    mutate { $0.pressesDroppedAlreadyPressed += 1 }
+  }
+
+  public static func noteTouchEndedOrphaned() {
+    mutate { $0.touchesEndedOrphaned += 1 }
+  }
+
+  public static func noteTouchCancelledAsRelease() {
+    mutate { $0.touchesCancelledAsRelease += 1 }
+  }
+
+  public static func noteRolloverRelease() {
+    mutate { $0.rolloverReleases += 1 }
+  }
+
+  /// touchesMoved 里系统合并的额外采样数
+  /// (coalescedTouches 含当前样本, 额外 = 总数 - 1)。
+  public static func noteCoalescedMovedSamples(_ extra: Int) {
+    guard extra > 0 else { return }
+    mutate { $0.coalescedMovedSamples += extra }
+  }
+
+  // MARK: - 帧卡顿 (CADisplayLink, 键盘可见期间)
+
+  private static var displayLink: CADisplayLink?
+  private static var frameTarget: FrameTarget?
+  private static var lastFrameTimestamp: TimeInterval = 0
+  /// 帧计数先攒在裸变量里 (120Hz 回调只做自增, 不拷贝
+  /// 聚合结构体), 满 60 帧或停监控时并入聚合。
+  private static var pendingFrameCount = 0
+  private static var pendingHitches25 = 0
+  private static var pendingHitches50 = 0
+  private static var pendingWorstFrameMs: Double = 0
+  private static var pendingNominalSumMs: Double = 0
+  private static var pendingNominalCount = 0
+  private static var pendingVisibleMs: Double = 0
+
+  private static func mergePendingFrames() {
+    lock.lock()
+    let frames = pendingFrameCount
+    let h25 = pendingHitches25
+    let h50 = pendingHitches50
+    let worst = pendingWorstFrameMs
+    let nominalSum = pendingNominalSumMs
+    let nominalCount = pendingNominalCount
+    let visible = pendingVisibleMs
+    pendingFrameCount = 0
+    pendingHitches25 = 0
+    pendingHitches50 = 0
+    pendingWorstFrameMs = 0
+    pendingNominalSumMs = 0
+    pendingNominalCount = 0
+    pendingVisibleMs = 0
+    lock.unlock()
+    guard frames > 0 else { return }
+    mutate {
+      $0.frameCount += frames
+      $0.frameHitchesOver25Ms += h25
+      $0.frameHitchesOver50Ms += h50
+      $0.worstFrameMs = max($0.worstFrameMs, worst)
+      $0.nominalFrameSumMs += nominalSum
+      $0.nominalFrameCount += nominalCount
+      $0.visibleMs += visible
+    }
+  }
+
+  private final class FrameTarget: NSObject {
+    @objc func tick(_ link: CADisplayLink) {
+      TypingDiagnostics.handleFrame(link)
+    }
+  }
+
+  /// 键盘弹出时启 (viewWillAppear), 收起时停并刷盘。
+  /// 统计关时不启, 诊断不改变任何刷新行为。
+  public static func startFrameMonitor() {
+    refreshEnabled()
+    lock.lock()
+    let wasEnabled = enabled
+    let alreadyRunning = displayLink != nil
+    lock.unlock()
+    guard wasEnabled, !alreadyRunning else { return }
+    let target = FrameTarget()
+    let link = CADisplayLink(target: target, selector: #selector(FrameTarget.tick(_:)))
+    lastFrameTimestamp = 0
+    link.add(to: .main, forMode: .common)
+    lock.lock()
+    frameTarget = target
+    displayLink = link
+    lock.unlock()
+  }
+
+  public static func stopFrameMonitor() {
+    lock.lock()
+    let link = displayLink
+    displayLink = nil
+    frameTarget = nil
+    lastFrameTimestamp = 0
+    lock.unlock()
+    link?.invalidate()
+    mergePendingFrames()
+    flush()
+  }
+
+  private static func handleFrame(_ link: CADisplayLink) {
+    let timestamp = link.timestamp
+    let nominalMs = (link.targetTimestamp - timestamp) * 1000
+    lock.lock()
+    let previous = lastFrameTimestamp
+    lastFrameTimestamp = timestamp
+    lock.unlock()
+    // 首帧/切后台回来的一帧间隔无意义, 不计。
+    guard previous > 0 else { return }
+    let intervalMs = (timestamp - previous) * 1000
+    guard intervalMs > 0, intervalMs < 1000 else { return }
+    lock.lock()
+    pendingFrameCount += 1
+    pendingVisibleMs += intervalMs
+    if intervalMs > 25 { pendingHitches25 += 1 }
+    if intervalMs > 50 { pendingHitches50 += 1 }
+    pendingWorstFrameMs = max(pendingWorstFrameMs, intervalMs)
+    if nominalMs > 0, nominalMs < 100 {
+      pendingNominalSumMs += nominalMs
+      pendingNominalCount += 1
+    }
+    let shouldMerge = pendingFrameCount >= 60
+    lock.unlock()
+    if shouldMerge { mergePendingFrames() }
+  }
+}

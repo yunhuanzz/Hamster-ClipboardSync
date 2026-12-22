@@ -16,7 +16,13 @@ public extension KeyboardButton {
   }
 
   func tryHandlePress(_ touch: UITouch, event: UIEvent?) {
-    guard !isPressed else { return }
+    // 打字诊断: 按下时刻先记 (退格 press 即输入, 候选
+    // 更新在 pressAction 内同步发生, 记晚了配不上对)。
+    TypingDiagnostics.noteTouchDown(at: touch.timestamp)
+    guard !isPressed else {
+      TypingDiagnostics.notePressDroppedAlreadyPressed()
+      return
+    }
     isPressed = true
     updateButtonStyle(isPressed: true)
     pressAction()
@@ -54,6 +60,9 @@ public extension KeyboardButton {
   }
 
   func tryHandleRelease(_ touch: UITouch, event: UIEvent?) {
+    // 打字诊断: 松手处理开始 (字符键松手才输入, 停留/
+    // 处理两段以此为界)。
+    TypingDiagnostics.noteReleaseStart()
     guard isPressed else { return }
     isPressed = false
     updateButtonStyle(isPressed: false)

@@ -2018,8 +2018,11 @@ public extension RimeContext {
     if text == " " || text == "\n" || text == "\r" {
       recordHighlightedSelectionRank()
     }
-    // 由rime处理全部符号
-    let handled = Rime.shared.inputKey(text)
+    // 由rime处理全部符号 (诊断分段: 引擎本体耗时,
+    // enable_correction 纠错展开的成本在这里)
+    let handled = TypingDiagnostics.measure(TypingDiagnostics.noteEngineInput) {
+      Rime.shared.inputKey(text)
+    }
 
     // 处理失败则返回 inputText
     guard handled else { return false }
@@ -2214,8 +2217,10 @@ public extension RimeContext {
     if code == XK_space || code == XK_Return {
       recordHighlightedSelectionRank()
     }
-    // 由rime处理全部符号
-    let handled = Rime.shared.inputKeyCode(code, modifier: modifier)
+    // 由rime处理全部符号 (诊断分段同 tryHandleInputText)
+    let handled = TypingDiagnostics.measure(TypingDiagnostics.noteEngineInput) {
+      Rime.shared.inputKeyCode(code, modifier: modifier)
+    }
     // 处理失败则返回 inputText
     guard handled else { return false }
 
@@ -2227,6 +2232,15 @@ public extension RimeContext {
   /// 同步context: 主要是获取当前引擎提供的候选文字, 同时更新rime published属性 userInputKey
   @MainActor
   func syncContext() {
+    // 打字诊断: 本次同步耗时 + 与按键按下时刻配对的
+    // 候选更新延迟 (suggestions 已赋值才返回, defer
+    // 覆盖全部 return 路径, 含上屏/联想)。
+    let diagnosticsStart = ProcessInfo.processInfo.systemUptime
+    defer {
+      TypingDiagnostics.noteSyncContext(
+        ms: (ProcessInfo.processInfo.systemUptime - diagnosticsStart) * 1000)
+      TypingDiagnostics.noteCandidateUpdate()
+    }
     self.pageIndex = 0
     self.rimeContext = Rime.shared.context()
     let userInputText = rimeContext?.composition?.preedit ?? ""
@@ -2396,13 +2410,26 @@ public extension RimeContext {
     // 待下次打 tag 后本层自动冗余无害。rig 813: 失败 30->30,
     // broke 0, top5 假槽 213->45。
     let remainingKeys = sidebarRemainder().remainingKeys
-    let deFake = filterFakeCompleteCandidates(candidates, remainingInput: remainingKeys)
-    let reranked = demoteNonFullPinyinAndEmoji(
-      applyContextRerank(applyTouchBiasRerank(deFake, input: sidebarFullKeys), prefix: prefix),
-      remainingInput: remainingKeys)
+    // 诊断分段: 四层显示重排 (假完整/触点/上下文/全拼
+    // 沉底) 与置顶层分别计时, 候选上限 100 时每层都
+    // 全名单扫一遍, 是 syncContext 的主要自有成本。
+    let reranked = TypingDiagnostics.measure(TypingDiagnostics.noteRerankPipeline) {
+      demoteNonFullPinyinAndEmoji(
+        applyContextRerank(
+          applyTouchBiasRerank(
+            filterFakeCompleteCandidates(candidates, remainingInput: remainingKeys),
+            input: sidebarFullKeys),
+          prefix: prefix),
+        remainingInput: remainingKeys)
+    }
     // 输入码复用上面边栏快照刚读的 sidebarFullKeys (中间没动
-    // 引擎, 值相同), 每键少一次 getInputKeys。
-    let pinned = applyPinnedCandidates(reranked, code: sidebarFullKeys, moveHighlight: true)
+    // 引擎, 值相同), 每键少一次 getInputKeys; remainingKeys
+    // 同理传入置顶层, 不在里面再读一次 sidebarRemainder。
+    let pinned = TypingDiagnostics.measure(TypingDiagnostics.notePinnedLayer) {
+      applyPinnedCandidates(
+        reranked, code: sidebarFullKeys, moveHighlight: true,
+        remainingKeys: remainingKeys)
+    }
     let withEmoji = appendingEmojiAssociation(to: pinned)
     self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: withEmoji))
     // 重排/置顶后显示首位可能不是引擎 #1: 把引擎高亮对齐到
@@ -2436,53 +2463,100 @@ public extension RimeContext {
     guard input.count >= 4, input.allSatisfy({ $0 >= "2" && $0 <= "9" }),
           candidates.count > 1 else { return candidates }
     // 音节 -> 九键数字串; 注释无拼音/含非字母时返回 nil (不判)。
-    func syllableDigits(_ subtitle: String?) -> [String]? {
+    // 不跟手优化: 旧实现每候选新建 26 项字母->数字字典 +
+    // lowercased/split/filter 三轮字符串分配, 候选上限 100
+    // 时每键上百次。现单趟标量扫描直接出数字串, 字典用
+    // 类级静态表。语义与旧实现一致: 大写转小写, 空格/\'
+    // 分隔音节, 其余字符丢弃, 滤空的音节段使整条不判。
+    func syllableDigits(_ subtitle: String?) -> [[Character]]? {
       guard let subtitle, !subtitle.isEmpty else { return nil }
-      let parts = subtitle.lowercased()
-        .split(whereSeparator: { $0 == " " || $0 == "'" })
-        .map { $0.filter { $0 >= "a" && $0 <= "z" } }
-      guard parts.count >= 2, parts.allSatisfy({ !$0.isEmpty }) else { return nil }
-      let keyOf: [Character: Character] = [
-        "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3",
-        "g": "4", "h": "4", "i": "4", "j": "5", "k": "5", "l": "5",
-        "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
-        "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
-      ]
-      return parts.map { String($0.compactMap { keyOf[$0] }) }
+      var syllables: [[Character]] = []
+      var current: [Character] = []
+      var segmentHasNonLetter = false
+      func endSegment() -> Bool {
+        if current.isEmpty {
+          // 段里只有非字母字符 (如 ［) 滤空 -> 不判;
+          // 纯分隔符产生的空段与旧 split 一样跳过。
+          return !segmentHasNonLetter
+        }
+        syllables.append(current)
+        current = []
+        segmentHasNonLetter = false
+        return true
+      }
+      for scalar in subtitle.unicodeScalars {
+        switch scalar.value {
+        case 0x20, 0x27: // 空格 / '
+          guard endSegment() else { return nil }
+        case 0x41...0x5A, 0x61...0x7A: // A-Z a-z
+          let lower = Character(UnicodeScalar(
+            scalar.value >= 0x61 ? scalar.value : scalar.value + 32)!)
+          guard let digit = Self.pinyinInitialDigitMap[lower] else { return nil }
+          current.append(digit)
+        default:
+          segmentHasNonLetter = true
+        }
+      }
+      guard endSegment(), syllables.count >= 2 else { return nil }
+      return syllables
     }
     // DP: 每音节取全拼数字或首字母数字, 顺序匹配输入前缀,
     // 返回 (最大消耗, 该路径末音节是否简拼, 是否全覆盖)。
-    func coverage(_ syllables: [String]) -> (consumed: Int, lastShortened: Bool, full: Bool) {
-      var states: [Int: Bool] = [0: false] // 消耗 -> 末音节简拼?
+    // 状态用定长数组 (消耗 0...input.count) 代替字典。
+    func coverage(_ syllables: [[Character]]) -> (consumed: Int, lastShortened: Bool, full: Bool) {
+      // states[pos]: -1 不可达, 0 末音节全拼, 1 末音节简拼
+      // (非末音节恒记 0, 与旧实现一致)。
+      var states = [Int8](repeating: -1, count: input.count + 1)
+      states[0] = 0
       for (i, syl) in syllables.enumerated() {
-        var next: [Int: Bool] = [:]
-        let options: [(String, Bool)] = syl.count > 1
-          ? [(syl, false), (String(syl.prefix(1)), true)]
-          : [(syl, false)]
-        for (pos, _) in states {
-          for (digits, shortened) in options {
-            let end = pos + digits.count
-            guard end <= input.count,
-                  Array(digits) == Array(input[pos..<end]) else { continue }
-            let isLast = i == syllables.count - 1
-            if next[end] == nil || (isLast && next[end] == true && !shortened) {
-              next[end] = isLast ? shortened : false
+        var next = [Int8](repeating: -1, count: input.count + 1)
+        let isLast = i == syllables.count - 1
+        for pos in 0...input.count where states[pos] >= 0 {
+          // 全拼选项
+          let fullEnd = pos + syl.count
+          if fullEnd <= input.count,
+             zip(syl, input[pos..<fullEnd]).allSatisfy({ $0 == $1 }) {
+            // 同消耗全拼优先于简拼 (旧实现同口径)。
+            next[fullEnd] = 0
+          }
+          // 首字母简拼选项 (音节长 >1 时)
+          if syl.count > 1 {
+            let shortEnd = pos + 1
+            if shortEnd <= input.count, input[pos] == syl[0],
+               next[shortEnd] < 0 {
+              next[shortEnd] = isLast ? 1 : 0
             }
           }
         }
-        if next.isEmpty { return (0, false, false) }
+        if next.allSatisfy({ $0 < 0 }) { return (0, false, false) }
         states = next
       }
       // 末简拼最佳消耗 vs 末全拼最佳消耗: 假完整是前者不输后者
       // (正在查 两条路都吃 9 位); 诚实部分 (左部 全拼吃 5 >
       // 简拼吃 4) 不误伤。
-      let bestShortened = states.filter { $0.value }.keys.max() ?? 0
-      let bestFullLast = states.filter { !$0.value }.keys.max() ?? 0
-      let best = states.keys.max() ?? 0
+      var bestShortened = 0
+      var bestFullLast = 0
+      var best = 0
+      for pos in 0...input.count where states[pos] >= 0 {
+        best = max(best, pos)
+        if states[pos] == 1 {
+          bestShortened = max(bestShortened, pos)
+        } else {
+          bestFullLast = max(bestFullLast, pos)
+        }
+      }
       return (bestShortened, bestShortened > 0 && bestShortened >= bestFullLast, best == input.count)
     }
     let coverages = candidates.map { syllableDigits($0.subtitle).map(coverage) }
     guard coverages.contains(where: { $0?.full == true }) else { return candidates }
+    // 置顶/提升豁免名单只在真有假完整候选时才读
+    // (旧实现每键都读一遍覆盖层 UserDefaults+解码缓存校验)。
+    let hasFake = coverages.contains {
+      guard let cov = $0 else { return false }
+      return !cov.full && cov.lastShortened && cov.consumed > 0
+        && cov.consumed < input.count
+    }
+    guard hasFake else { return candidates }
     let exempt = Set(PersonalDictionaryStore.loadOverlays()
       .filter { $0.level == .pinned || $0.level == .boosted }
       .map { $0.word })
@@ -2548,12 +2622,20 @@ public extension RimeContext {
       tiers = tiers.map { $0 == 1 ? 0 : $0 }
     }
     guard tiers.contains(where: { $0 > 0 }) else { return candidates }
-    let indexed = Array(candidates.enumerated())
-    return indexed
-      .sorted { tiers[$0.offset] != tiers[$1.offset]
-        ? tiers[$0.offset] < tiers[$1.offset]
-        : $0.offset < $1.offset }
-      .map { $0.element }
+    // 稳定三分区代替 enumerated 排序 (不跟手: 100 候选
+    // 每键 O(n log n) 带闭包比较 -> O(n) 单趟, 相对序不变)。
+    var compliant: [CandidateSuggestion] = []
+    var demoted: [CandidateSuggestion] = []
+    var emoji: [CandidateSuggestion] = []
+    compliant.reserveCapacity(candidates.count)
+    for (candidate, tier) in zip(candidates, tiers) {
+      switch tier {
+      case 1: demoted.append(candidate)
+      case 2: emoji.append(candidate)
+      default: compliant.append(candidate)
+      }
+    }
+    return compliant + demoted + emoji
   }
 
   /// 学过词豁免名单 (记忆词日志词面 + 个人词库覆盖层,
@@ -2597,41 +2679,68 @@ public extension RimeContext {
     subtitle: String?, text: String, input: [Character], isDigits: Bool
   ) -> Int {
     guard let subtitle else { return 2 }
-    let syllables = subtitle.lowercased()
-      .replacingOccurrences(of: "［", with: " ")
-      .replacingOccurrences(of: "］", with: " ")
-      .split(whereSeparator: { $0 == " " || $0 == "'" })
-      .map(String.init)
-    guard syllables.count >= 2, syllables.count == text.count,
-          syllables.allSatisfy({ $0.allSatisfy { $0 >= "a" && $0 <= "z" } })
-    else { return 2 }
-    let keyOf: [Character: Character] = [
-      "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3",
-      "g": "4", "h": "4", "i": "4", "j": "5", "k": "5", "l": "5",
-      "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
-      "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
-    ]
-    func form(_ letters: String) -> [Character] {
-      isDigits ? letters.compactMap { keyOf[$0] } : Array(letters)
+    // 单趟标量扫描切音节并直接转当前码制形式 (不跟手:
+    // 旧实现每候选 lowercased + 两次 replacingOccurrences
+    // + split + 新建 26 项字典, 100 候选每键全跑)。
+    // 语义与旧实现一致: ［］/空格/\' 是分隔符, 大写转
+    // 小写, 其余非 a-z 字符使整条不判 (2)。
+    var syllables: [[Character]] = []
+    var syllableHeads: [String?] = []
+    var current: [Character] = []
+    var currentHead: [Character] = []
+    for scalar in subtitle.unicodeScalars {
+      switch scalar.value {
+      case 0x20, 0x27, 0xFF3B, 0xFF3D: // 空格 ' ［ ］
+        if !current.isEmpty {
+          syllables.append(current)
+          syllableHeads.append(
+            currentHead.count == 2 ? String(currentHead) : nil)
+          current = []
+          currentHead = []
+        }
+      case 0x41...0x5A, 0x61...0x7A: // A-Z a-z
+        let lower = Character(UnicodeScalar(
+          scalar.value >= 0x61 ? scalar.value : scalar.value + 32)!)
+        if currentHead.count < 2 { currentHead.append(lower) }
+        if isDigits {
+          guard let digit = pinyinInitialDigitMap[lower] else { return 2 }
+          current.append(digit)
+        } else {
+          current.append(lower)
+        }
+      default:
+        return 2
+      }
     }
-    // DP 状态编码: pos<<2 | nonFinalInitial<<1 | allInitial。
-    var states: Set<Int> = [0b01]
+    if !current.isEmpty {
+      syllables.append(current)
+      syllableHeads.append(currentHead.count == 2 ? String(currentHead) : nil)
+    }
+    // syllableHeads 记每音节前两字母: zh/ch/sh 双字母
+    // 声母简拼选项靠它判定 (数字形式丢了字母信息)。
+    guard syllables.count >= 2, syllables.count == text.count else { return 2 }
+    // DP 状态编码: pos<<2 | nonFinalInitial<<1 | allInitial,
+    // 定长布尔数组代替 Set (pos 上限 input.count)。
+    var states = [Bool](repeating: false, count: (input.count + 1) * 4)
+    states[0b01] = true
     var compliant = false
     var violating = false
-    for (index, syllable) in syllables.enumerated() {
+    for (index, full) in syllables.enumerated() {
       let isLast = index == syllables.count - 1
-      let full = form(syllable)
+      // 简拼选项: 首字母一位; zh/ch/sh 双字母 (九键两位
+      // 数字 / 26 键两位字母), 且须短于全拼。
       var initials: [[Character]] = []
-      if syllable.count >= 2 {
-        initials.append(form(String(syllable.prefix(1))))
-        if syllable.hasPrefix("zh") || syllable.hasPrefix("ch")
-          || syllable.hasPrefix("sh") {
-          initials.append(form(String(syllable.prefix(2))))
+      if full.count >= 2 {
+        initials.append(Array(full.prefix(1)))
+        if let head = syllableHeads[index], head == "zh" || head == "ch"
+          || head == "sh" {
+          initials.append(Array(full.prefix(2)))
         }
         initials = initials.filter { $0.count < full.count }
       }
-      var next: Set<Int> = []
-      for state in states {
+      var next = [Bool](repeating: false, count: (input.count + 1) * 4)
+      var anyNext = false
+      for state in states.indices where states[state] {
         let pos = state >> 2
         let nonFinalInitial = (state >> 1) & 1 == 1
         let allInitial = state & 1 == 1
@@ -2641,23 +2750,28 @@ public extension RimeContext {
           continue
         }
         if pos + full.count <= input.count,
-           Array(input[pos..<(pos + full.count)]) == full {
-          next.insert(((pos + full.count) << 2)
-            | (nonFinalInitial ? 0b10 : 0))
+           zip(full, input[pos..<(pos + full.count)]).allSatisfy({ $0 == $1 }) {
+          next[((pos + full.count) << 2) | (nonFinalInitial ? 0b10 : 0)] = true
+          anyNext = true
         }
         for initial in initials
         where pos + initial.count <= input.count
-          && Array(input[pos..<(pos + initial.count)]) == initial {
-          next.insert(((pos + initial.count) << 2)
+          && zip(initial, input[pos..<(pos + initial.count)])
+            .allSatisfy({ $0 == $1 }) {
+          next[((pos + initial.count) << 2)
             | ((nonFinalInitial || !isLast) ? 0b10 : 0)
-            | (allInitial ? 0b01 : 0))
+            | (allInitial ? 0b01 : 0)] = true
+          anyNext = true
         }
       }
+      // 合规一旦成立结论恒为 0 (旧实现继续算完也返回 0),
+      // 提前返回省掉剩余音节 DP。
+      if compliant { return 0 }
       states = next
-      if states.isEmpty { break }
+      if !anyNext { break }
     }
-    if states.isEmpty == false {
-      for state in states {
+    if states.contains(true) {
+      for state in states.indices where states[state] {
         let pos = state >> 2
         let nonFinalInitial = (state >> 1) & 1 == 1
         let allInitial = state & 1 == 1
@@ -2674,6 +2788,16 @@ public extension RimeContext {
     return violating ? 1 : 2
   }
 
+  /// QWERTY 行列坐标 (行, 列), 触点重排邻键判定用。
+  /// 静态表: 旧实现每键重建 26 项字典。
+  private static let qwertyPosition: [Character: (Int, Int)] = {
+    var position: [Character: (Int, Int)] = [:]
+    for (r, row) in ["qwertyuiop", "asdfghjkl", "zxcvbnm"].enumerated() {
+      for (c, ch) in row.enumerated() { position[ch] = (r, c) }
+    }
+    return position
+  }()
+
   /// 触点感知容错重排 (拼音容错开时): 纠错候选 (注释拼音与
   /// 输入等长、恰差一位、且差位是邻键替换) 按该位触点偏移
   /// 方向加权——触点偏右且纠正字母在右邻键, 说明手指够向
@@ -2684,29 +2808,53 @@ public extension RimeContext {
   private func applyTouchBiasRerank(_ candidates: [CandidateSuggestion], input: String) -> [CandidateSuggestion] {
     guard UserDefaults.hamster.typoCorrectionEnabled,
           candidates.count > 1 else { return candidates }
+    // 输入码先验纯字母再分配数组 (九键数字码在此直接
+    // 返回, 不做 lowercased/Array 分配; 大写与旧实现
+    // 一样转小写后参与判定)。
+    guard input.count >= 2,
+          input.unicodeScalars.allSatisfy({
+            (0x61...0x7A).contains($0.value) || (0x41...0x5A).contains($0.value)
+          })
+    else { return candidates }
     let inputChars = Array(input.lowercased())
-    guard inputChars.count >= 2,
-          inputChars.allSatisfy({ $0 >= "a" && $0 <= "z" }) else { return candidates }
     let touches = TouchBiasStore.recent(inputChars.count)
     guard touches.count == inputChars.count,
           zip(touches, inputChars).allSatisfy({ $0.character == String($1) }) else { return candidates }
-    // QWERTY 行列坐标 (行, 列), 邻键判定 + 方向。
-    let rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
-    var position: [Character: (Int, Int)] = [:]
-    for (r, row) in rows.enumerated() {
-      for (c, ch) in row.enumerated() { position[ch] = (r, c) }
-    }
+    let position = Self.qwertyPosition
     func score(_ candidate: CandidateSuggestion) -> Double? {
       guard let subtitle = candidate.subtitle else { return nil }
-      let letters = Array(subtitle.lowercased().filter { $0 >= "a" && $0 <= "z" })
-      guard letters.count == inputChars.count else { return nil }
-      let diffs = zip(letters, inputChars).enumerated().filter { $0.element.0 != $0.element.1 }
-      guard diffs.count == 1, let diff = diffs.first,
-            let from = position[diff.element.1],
-            let to = position[diff.element.0] else { return nil }
+      // 单趟标量扫描找唯一差异位 (旧实现每候选
+      // lowercased+filter 分配字母数组再 enumerated/filter
+      // 分配差异数组, 100 候选每键全跑)。语义一致:
+      // 只取 a-z 字母 (大写转小写), 字母数须与输入等长,
+      // 恰差一位且差位是邻键替换。
+      var letterIndex = 0
+      var diffOffset = -1
+      var diffFrom: Character = " "
+      var diffTo: Character = " "
+      for scalar in subtitle.unicodeScalars {
+        let value: UInt32
+        switch scalar.value {
+        case 0x61...0x7A: value = scalar.value
+        case 0x41...0x5A: value = scalar.value + 32
+        default: continue
+        }
+        guard letterIndex < inputChars.count else { return nil }
+        let letter = Character(UnicodeScalar(value)!)
+        if letter != inputChars[letterIndex] {
+          guard diffOffset < 0 else { return nil }
+          diffOffset = letterIndex
+          diffFrom = inputChars[letterIndex]
+          diffTo = letter
+        }
+        letterIndex += 1
+      }
+      guard letterIndex == inputChars.count, diffOffset >= 0,
+            let from = position[diffFrom],
+            let to = position[diffTo] else { return nil }
       let dRow = to.0 - from.0, dCol = to.1 - from.1
       guard abs(dRow) <= 1, abs(dCol) <= 1, dRow != 0 || dCol != 0 else { return nil }
-      let touch = touches[diff.offset]
+      let touch = touches[diffOffset]
       // 偏移方向与邻键方向一致程度: 同向为正。
       return Double(dCol) * touch.dx + Double(dRow) * touch.dy
     }
@@ -3304,12 +3452,17 @@ public extension RimeContext {
   }
 
   @MainActor
-  private func applyPinnedCandidates(_ candidates: [CandidateSuggestion], code: String, moveHighlight: Bool) -> [CandidateSuggestion] {
+  private func applyPinnedCandidates(
+    _ candidates: [CandidateSuggestion], code: String, moveHighlight: Bool,
+    remainingKeys: String? = nil
+  ) -> [CandidateSuggestion] {
     allDisplayCandidatesSuppressed = false
     guard !code.isEmpty, !candidates.isEmpty else { return candidates }
     var matchCodes = [code]
     if !isShowingPrefixCandidates {
-      let remaining = sidebarRemainder().remainingKeys
+      // 调用方已算过剩余输入时直接复用 (不跟手: 旧实现
+      // 每键在这里再读一次 getInputKeys + 后缀校验)。
+      let remaining = remainingKeys ?? sidebarRemainder().remainingKeys
       if !remaining.isEmpty, remaining != code {
         matchCodes.append(remaining)
       }

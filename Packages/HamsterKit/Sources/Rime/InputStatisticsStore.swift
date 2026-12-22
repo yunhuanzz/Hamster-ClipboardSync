@@ -464,6 +464,9 @@ public enum InputStatisticsStore {
     var suppressedWords: [SuppressedWord]
     var flaggedCount: Int
     var flaggedCandidates: [ExportFlaggedCandidate]
+    /// 打字卡顿诊断聚合 (schemaVersion 4 起, 见
+    /// TypingDiagnostics): 按键延迟分段/帧卡顿/触摸丢失。
+    var typingDiagnostics: TypingDiagnosticsSummary?
   }
 
   private struct ExportFlaggedCandidate: Codable {
@@ -503,16 +506,20 @@ public enum InputStatisticsStore {
   /// 当前抑制列表 (含 permanent 忘记条目), flaggedCandidates
   /// 为坏候选标记快照 (schemaVersion 2 起; chosenRank 口径
   /// 见 FlaggedCandidate); category (initial-only 首音节
-  /// 只读声母) schemaVersion 3 起, 事件与标记都有。
+  /// 只读声母) schemaVersion 3 起, 事件与标记都有;
+  /// typingDiagnostics (打字卡顿诊断聚合, 见
+  /// TypingDiagnostics) schemaVersion 4 起, 缺省自动读
+  /// 键盘侧聚合文件, 无数据为 null。
   public static func exportJSON(
     events: [InputStatisticsEvent],
     suppressedWords: [SuppressedWord] = currentSuppressedWords(),
     flaggedCandidates: [FlaggedCandidate] = [],
+    typingDiagnostics: TypingDiagnosticsSummary? = TypingDiagnostics.loadSummary(),
     exportedAt: Date = Date()
   ) -> Data? {
     let iso = ISO8601DateFormatter()
     let file = ExportFile(
-      schemaVersion: 3,
+      schemaVersion: 4,
       exportedAt: iso.string(from: exportedAt),
       rankBasis: "1-based display rank; 1 = first candidate",
       eventCount: events.count,
@@ -533,7 +540,8 @@ public enum InputStatisticsStore {
           previousWord: $0.previousWord, chosenWord: $0.chosenWord,
           chosenRank: $0.chosenRank, outcome: $0.outcome,
           resolvedAt: $0.resolvedAt.map { iso.string(from: $0) }, category: $0.category)
-      })
+      },
+      typingDiagnostics: typingDiagnostics)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     return try? encoder.encode(file)
@@ -854,8 +862,10 @@ public enum InputStatisticsStore {
   }
 
   /// 清空全部统计: 代次 +1 (键盘进程丢弃未刷旧事件) + 删文件。
+  /// 打字诊断聚合一并清 (删文件 + 代次重置键盘侧内存聚合)。
   public static func clearAll() {
     UserDefaults.hamster.inputStatisticsClearEpoch += 1
+    TypingDiagnostics.clearPersisted()
     queue.async {
       pendingLines.removeAll()
       pendingFlushWorkItem?.cancel()
