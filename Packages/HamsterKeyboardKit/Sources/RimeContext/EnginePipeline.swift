@@ -58,6 +58,7 @@ final class EnginePipelineState {
   private var externalSuggestionsAreNone = true
   private var toleranceGeneration = 0
   private var partialGeneration = 0
+  private var startupClaimed = false
 
   /// 已应用组字达到此码长后按键走后台队列。
   static let asyncCompositionLengthThreshold = 4
@@ -129,6 +130,19 @@ final class EnginePipelineState {
 
   func setExternalSuggestionsAreNone(_ value: Bool) {
     lock.lock(); externalSuggestionsAreNone = value; lock.unlock()
+  }
+
+  /// 引擎启动去重: viewWillAppear 每次打开都会调 setupRIME,
+  /// 只允许一轮启动进流水线, 其余直接返回。
+  func claimStartup() -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    guard !startupClaimed else { return false }
+    startupClaimed = true
+    return true
+  }
+
+  func releaseStartup() {
+    lock.lock(); startupClaimed = false; lock.unlock()
   }
 
   func setPartialGeneration(_ value: Int) {

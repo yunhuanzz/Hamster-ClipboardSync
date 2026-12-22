@@ -1427,54 +1427,26 @@ private extension KeyboardInputViewController {
    RIME 引擎设置
    */
   func setupRIME() {
-    // 异步 RIME 引擎启动
-    Task.detached { [unowned self] in
-//      if await rimeContext.isRunning {
-//        Logger.statistics.debug("shutdown rime engine")
-//        // 这里关闭引擎是为了使 RIME 内存中的自造词落盘。
-//        await shutdownRIME()
-//      }
-
-      // 检测是否需要覆盖 RIME 目录
-      // let overrideRimeDirectory = UserDefaults.hamster.overrideRimeDirectory
-
-      // 检测对 appGroup 路径下是否有写入权限，如果没有写入权限，则需要将 appGroup 下文件复制到键盘的 Sandbox 路径下
-//      if await !self.hasFullAccess {
-//        do {
-//          try FileManager.syncAppGroupUserDataDirectoryToSandbox(override: overrideRimeDirectory)
-//
-//          // 注意：如果没有开启键盘完全访问权限，则无权对 UserDefaults.hamster 写入
-//          UserDefaults.hamster.overrideRimeDirectory = false
-//        } catch {
-//          Logger.statistics.error("FileManager.syncAppGroupUserDataDirectoryToSandbox(override: \(overrideRimeDirectory)) error: \(error.localizedDescription)")
-//        }
-//      }
-
-      guard await !rimeContext.isRunning else { return }
-
-      if let maximumNumberOfCandidateWords = await keyboardContext.hamsterConfiguration?.rime?.maximumNumberOfCandidateWords {
-        await rimeContext.setMaximumNumberOfCandidateWords(maximumNumberOfCandidateWords)
-      }
-
-      if let swipePaging = await keyboardContext.hamsterConfiguration?.toolbar?.swipePaging {
-        await rimeContext.setUseContextPaging(swipePaging == false)
-      }
-
-      // 英文标点 (栖字标点样式 english): 必须在引擎启动前写入,
-      // start() 里切初始方案后会打到 ascii_punct 选项;
-      // 之后每次切方案由 RimeContext 重打 (见 RimeContext.asciiPunct)。
-      await rimeContext.setAsciiPunct(keyboardContext.isEnglishPunctuationStyle)
-
-      // 布局决定方案 (栖字): 九宫格 -> 中文九键, 26 键 -> 雾凇拼音,
-      // 启动即绑定, 不依赖输入方案页勾选。自定义/英文布局不参与。
-      let initialType = await keyboardContext.keyboardType
-      let initialIsNineGrid: Bool? = (initialType.isChineseNineGrid || initialType.isChinesePrimaryKeyboard)
-        ? initialType.isChineseNineGrid : nil
-      await rimeContext.start(hasFullAccess: true, isNineGrid: initialIsNineGrid)
-
-      let simplifiedModeKey = await keyboardContext.hamsterConfiguration?.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? ""
-      await rimeContext.syncTraditionalSimplifiedChineseMode(simplifiedModeKey: simplifiedModeKey)
+    // 启动进引擎流水线串行 (2026-12-23 闪退修复): 旧路径
+    // Task.detached 与主线程翻译并发碰同一 session 致
+    // SIGSEGV。配置在主线程同步读完, 启动本身排队执行,
+    // 启动期间按键自动排队, 不堵打开键盘的帧。
+    guard !rimeContext.isRunning else { return }
+    if let maximumNumberOfCandidateWords = keyboardContext.hamsterConfiguration?.rime?.maximumNumberOfCandidateWords {
+      rimeContext.setMaximumNumberOfCandidateWords(maximumNumberOfCandidateWords)
     }
+    if let swipePaging = keyboardContext.hamsterConfiguration?.toolbar?.swipePaging {
+      rimeContext.setUseContextPaging(swipePaging == false)
+    }
+    // 英文标点必须在引擎启动前写入, 切初始方案后重打。
+    rimeContext.setAsciiPunct(keyboardContext.isEnglishPunctuationStyle)
+    let initialType = keyboardContext.keyboardType
+    let initialIsNineGrid: Bool? = (initialType.isChineseNineGrid || initialType.isChinesePrimaryKeyboard)
+      ? initialType.isChineseNineGrid : nil
+    let simplifiedModeKey = keyboardContext.hamsterConfiguration?.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? ""
+    rimeContext.startOrdered(
+      hasFullAccess: true, isNineGrid: initialIsNineGrid,
+      simplifiedModeKey: simplifiedModeKey)
   }
 
   func shutdownRIME() {

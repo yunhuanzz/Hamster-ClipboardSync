@@ -626,7 +626,42 @@ public extension RimeContext {
   /// 注意：仅用于键盘扩展调用
   /// isNineGrid: 当前中文主布局是不是九宫格 (nil = 自定义/英文
   /// 等不参与绑定的布局, 按已存 currentSchema 启动)。
-  func start(hasFullAccess: Bool, isNineGrid: Bool? = nil) async {
+  /// 引擎启动必须进流水线串行 (2026-12-23 闪退修复):
+  /// 旧路径 Task.detached 在 cooperative 线程跑 start ->
+  /// setupRimeInputSchema -> setOption, 与主线程正在翻译的
+  /// 按键并发碰同一 librime session, ClearNonConfirmedComposition
+  /// SIGSEGV (主线程 TranslateSegments)。现在启动是流水线
+  /// 第一个有序操作: 已排队的按键先跑完, 启动期间新按键
+  /// 因 hasPendingWork 自动排队, 引擎永远单线程独占。
+  @MainActor
+  func startOrdered(
+    hasFullAccess: Bool, isNineGrid: Bool? = nil,
+    simplifiedModeKey: String
+  ) {
+    guard !isRunning, enginePipeline.claimStartup() else { return }
+    final class ResultBox { var asciiMode = false }
+    let box = ResultBox()
+    enqueueEngineOperation(background: { [weak self] in
+      guard let self else { return }
+      self.startNow(hasFullAccess: hasFullAccess, isNineGrid: isNineGrid)
+      // startNow 里 applyLayoutSchema/setupRimeInputSchema/
+      // applyAsciiPunctOption 因本操作在队而各自排队; 收尾
+      // 操作排在它们之后, 那时 session 已建好。
+      self.enqueueEngineOperation(background: { [weak self] in
+        guard let self, self.isRunning else { return }
+        self.syncTraditionalSimplifiedChineseMode(
+          simplifiedModeKey: simplifiedModeKey)
+        box.asciiMode = Rime.shared.isAsciiMode()
+      }, main: { [weak self] in
+        guard let self else { return }
+        self.setAsciiMode(box.asciiMode)
+        if self.isRunning { self.processPendingForgetCandidates() }
+        self.enginePipeline.releaseStartup()
+      })
+    }, main: {})
+  }
+
+  private func startNow(hasFullAccess: Bool, isNineGrid: Bool? = nil) {
     Rime.shared.setNotificationDelegate(self)
 
     // 热修复 (2026-12-22): 键盘启动前先按开关重打容错补丁
@@ -671,13 +706,7 @@ public extension RimeContext {
     // 这里兜底 (方案列表为空时它提前返回, 没打上)。
     applyAsciiPunctOption()
 
-    // 中英状态同步
-    await setAsciiMode(Rime.shared.isAsciiMode())
-
-    // 栖字个人词库: 处理主 App 删除记忆词时排的 forget 队列。
-    // 必须在键盘进程里做 (主 App 不能动 App Group 的 userdb),
-    // 引擎刚启动、无组字时处理最安全。队列为空时零开销。
-    await MainActor.run { processPendingForgetCandidates() }
+    // 中英状态同步与 forget 队列在 startOrdered 收尾操作里做。
   }
 
   /// RIME 关闭

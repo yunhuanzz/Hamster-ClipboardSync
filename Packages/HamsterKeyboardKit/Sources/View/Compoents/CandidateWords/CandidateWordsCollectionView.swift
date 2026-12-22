@@ -137,6 +137,17 @@ public class CandidateWordsCollectionView: UICollectionView {
   private func applyReload() {
     refreshCachedToolbarFlags()
     let suggestions = rimeContext.suggestions
+    // 展开态选完词触发下文联想时必须收起 (2026-12-23):
+    // 联想只有一两条, 还留在展开网格里就是整屏空白。
+    // 组字已结束 (userInputKey 空) 或当前是外部建议
+    // (联想/纠错) 时, 展开无意义, 先收起再渲染。
+    if candidatesViewState != .collapse,
+       rimeContext.externalSuggestionsKind != .none
+        || rimeContext.userInputKey.isEmpty {
+      candidatesViewState = .collapse
+      keyboardContext.candidatesViewState = .collapse
+      changeLayout(.collapse)
+    }
     reloadData()
     if currentUserInputKey != rimeContext.userInputKey {
       currentUserInputKey = rimeContext.userInputKey
@@ -189,7 +200,7 @@ public class CandidateWordsCollectionView: UICollectionView {
         self.alwaysBounceVertical = true
         self.contentOffset = .zero
       }
-      // 展开即后台补满候选 (长组字首屏只抓几个保帧, CI重触发)。
+      // 展开即后台补满候选 (长组字首屏只抓几个保帧)。
       rimeContext.loadMoreCandidatesForExpandedView()
     }
   }
