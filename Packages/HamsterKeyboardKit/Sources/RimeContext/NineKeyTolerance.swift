@@ -150,6 +150,100 @@ extension RimeContext {
     return variants
   }
 
+  /// QWERTY 坐标 (行, 列), 26 键邻键判定用。
+  private static let qwertyPosition: [Character: (Int, Int)] = {
+    var map: [Character: (Int, Int)] = [:]
+    for (row, letters) in ["qwertyuiop", "asdfghjkl", "zxcvbnm"].enumerated() {
+      for (col, ch) in letters.enumerated() { map[ch] = (row, col) }
+    }
+    return map
+  }()
+
+  private static func qwertyLetter(row: Int, col: Int) -> Character? {
+    qwertyPosition.first { $0.value.0 == row && $0.value.1 == col }?.key
+  }
+
+  /// 26 键一位编辑变体 (自研有界, 与九键同预算同触发):
+  /// 强触点位邻键替换优先, 其次末两位换位 (打反)、删重复/
+  /// 删末位 (多打)、末位邻键替换兜底。最多 6 个。
+  static func letterToleranceVariants(
+    remaining: String,
+    touches: [TouchBiasStore.Touch],
+    exactWeak: Bool
+  ) -> [String] {
+    let chars = Array(remaining)
+    guard chars.count >= 4 else { return [] }
+    var variants: [String] = []
+    var seen: Set<String> = [remaining]
+    func add(_ variant: [Character]) {
+      guard variants.count < 6 else { return }
+      let text = String(variant)
+      guard !seen.contains(text), text.count >= 3 else { return }
+      seen.insert(text)
+      variants.append(text)
+    }
+    let aligned = touches.count == chars.count
+      && zip(touches, chars).allSatisfy { $0.character == String($1) }
+    if aligned {
+      let strong = touches.enumerated()
+        .map { (offset: $0.offset, touch: $0.element,
+                strength: max(abs($0.element.dx), abs($0.element.dy))) }
+        .filter { $0.strength > 0.30 }
+        .sorted { $0.strength > $1.strength }
+      for item in strong {
+        guard let pos = qwertyPosition[chars[item.offset]] else { continue }
+        let colStep = item.touch.dx > 0.18 ? 1 : (item.touch.dx < -0.18 ? -1 : 0)
+        let rowStep = item.touch.dy > 0.18 ? 1 : (item.touch.dy < -0.18 ? -1 : 0)
+        let steps = abs(item.touch.dx) >= abs(item.touch.dy)
+          ? [(0, colStep), (rowStep, colStep)]
+          : [(rowStep, 0), (rowStep, colStep)]
+        for (dr, dc) in steps where dr != 0 || dc != 0 {
+          guard let neighbor = qwertyLetter(row: pos.0 + dr, col: pos.1 + dc)
+          else { continue }
+          var variant = chars
+          variant[item.offset] = neighbor
+          add(variant)
+        }
+      }
+    }
+    guard exactWeak else { return variants }
+    // 末两位换位 (顺序打反)。
+    if chars.count >= 4, chars[chars.count - 1] != chars[chars.count - 2] {
+      var variant = chars
+      variant.swapAt(chars.count - 1, chars.count - 2)
+      add(variant)
+    }
+    // 多打: 删相邻重复位 / 删末位。
+    for i in stride(from: chars.count - 1, through: 1, by: -1)
+    where chars[i] == chars[i - 1] {
+      var variant = chars
+      variant.remove(at: i)
+      add(variant)
+      break
+    }
+    add(Array(chars.dropLast()))
+    // 末位邻键替换兜底。
+    if let pos = qwertyPosition[chars[chars.count - 1]] {
+      for (dr, dc) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+        guard let neighbor = qwertyLetter(row: pos.0 + dr, col: pos.1 + dc)
+        else { continue }
+        var variant = chars
+        variant[chars.count - 1] = neighbor
+        add(variant)
+      }
+    }
+    return variants
+  }
+
+  /// 候选是否全覆盖剩余码: 九键比注释拼音数字串, 26 键
+  /// 比注释拼音字母串 (去空格)。
+  private static func coversRemaining(subtitle: String?, remaining: String, isNineKey: Bool) -> Bool {
+    if isNineKey { return subtitleDigits(subtitle) == remaining }
+    guard let subtitle else { return false }
+    let letters = subtitle.lowercased().filter { $0.isLetter }
+    return letters == remaining
+  }
+
   /// 防抖调度 (热修复 2026-12-22): build-140 把影子查询
   /// 同步放在 syncContext 里, 8ms 预算只在变体之间查,
   /// 单次影子翻译本身就能堵主线程几十到几百毫秒, 每键
@@ -166,8 +260,8 @@ extension RimeContext {
     toleranceGeneration += 1
     let generation = toleranceGeneration
     guard UserDefaults.hamster.typoCorrectionEnabled,
-          remaining.count >= 3, remaining.count <= 12,
-          remaining.allSatisfy({ $0 >= "2" && $0 <= "9" })
+          remaining.count >= 3, remaining.count <= 16,
+          remaining.allSatisfy({ ($0 >= "2" && $0 <= "9") || ($0 >= "a" && $0 <= "z") })
     else { return }
     let work = DispatchWorkItem { [weak self] in
       guard let self else { return }
@@ -203,15 +297,16 @@ extension RimeContext {
     remaining: String
   ) -> [CandidateSuggestion] {
     toleranceSelections = [:]
+    let isNineKey = remaining.allSatisfy { $0 >= "2" && $0 <= "9" }
     guard UserDefaults.hamster.typoCorrectionEnabled,
-          remaining.count >= 3, remaining.count <= 12,
-          remaining.allSatisfy({ $0 >= "2" && $0 <= "9" }),
+          remaining.count >= 3, remaining.count <= 16,
+          isNineKey || remaining.allSatisfy({ $0 >= "a" && $0 <= "z" }),
           fullKeys.hasSuffix(remaining)
     else { return [] }
     // 精确弱: 候选太少, 或前 10 无全覆盖 (注释拼音数字串
     // 恰好吃满剩余码)——打错一位时精确候选多是假完整/部分。
     let hasFullCover = exact.prefix(10).contains {
-      Self.subtitleDigits($0.subtitle) == remaining
+      Self.coversRemaining(subtitle: $0.subtitle, remaining: remaining, isNineKey: isNineKey)
     }
     let exactWeak = exact.count < 5 || !hasFullCover
     // 热修复: 精确不弱直接不跑 (强触点只决定变体顺序,
@@ -219,8 +314,11 @@ extension RimeContext {
     // 拍板的「不卡最重要」一致。
     guard exactWeak else { return [] }
     let touches = TouchBiasStore.recent(remaining.count)
-    let variants = Self.nineKeyToleranceVariants(
-      remaining: remaining, touches: touches, exactWeak: exactWeak)
+    let variants = isNineKey
+      ? Self.nineKeyToleranceVariants(
+          remaining: remaining, touches: touches, exactWeak: exactWeak)
+      : Self.letterToleranceVariants(
+          remaining: remaining, touches: touches, exactWeak: exactWeak)
     guard !variants.isEmpty else { return [] }
 
     let committedPrefix = String(fullKeys.dropLast(remaining.count))
@@ -262,7 +360,7 @@ extension RimeContext {
               !exactTexts.contains(item.text),
               !resultTexts.contains(item.text),
               // 变体候选也要全覆盖变体码, 否则又是假完整垃圾。
-              Self.subtitleDigits(item.subtitle) == variant
+              Self.coversRemaining(subtitle: item.subtitle, remaining: variant, isNineKey: isNineKey)
         else { continue }
         resultTexts.insert(item.text)
         let suggestion = CandidateSuggestion(

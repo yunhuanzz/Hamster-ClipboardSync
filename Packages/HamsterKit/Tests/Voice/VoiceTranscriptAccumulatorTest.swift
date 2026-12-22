@@ -94,4 +94,14 @@ final class VoiceTranscriptAccumulatorTest: XCTestCase {
     XCTAssertTrue(accumulator.isEmpty)
     XCTAssertEqual(accumulator.displayText, "")
   }
+
+  /// 重启任务重报上一句 (partial 只剩已定稿尾部): 不重复。
+  func testRestartReReportDeduped() {
+    var accumulator = VoiceTranscriptAccumulator()
+    accumulator.finalizeSegment("今天天气不错，我们出去走走")
+    accumulator.updatePartial("我们出去走走")
+    XCTAssertEqual(accumulator.displayText, "今天天气不错，我们出去走走")
+    accumulator.updatePartial("明天再去爬山")
+    XCTAssertEqual(accumulator.displayText, "今天天气不错，我们出去走走，明天再去爬山")
+  }
 }

@@ -47,6 +47,9 @@ final class AppleSpeechEngine: VoiceTranscriptionEngine {
   private var isEngineDead = false
   /// 重启间隙到达的 PCM 先缓存, 新任务建好后补喂, 免得停顿
   /// 后开口的头几个字落在间隙里。上限约 2 秒, 超出丢最旧。
+  /// 个人词表上下文 (常用语+记忆词): start 时算一次, 每个
+  /// 识别任务都带上, 同音词优先往用户自己的词上靠。
+  private var contextualStrings: [String] = []
   private var pendingPCM: [Data] = []
   private var pendingPCMBytes = 0
   private let pendingPCMLimit = 16_000 * 2 * 2
@@ -71,12 +74,34 @@ final class AppleSpeechEngine: VoiceTranscriptionEngine {
       return
     }
     self.recognizer = recognizer
+    contextualStrings = Self.personalContextualStrings()
     audioFormat = AVAudioFormat(
       commonFormat: .pcmFormatInt16,
       sampleRate: WebAudioCapture.sampleRate,
       channels: 1,
       interleaved: true)
     startTask()
+  }
+
+  /// 个人词表: 常用语优先, 其次按次数降序的记忆词 (2~8 字),
+  /// 去重封顶 100 条 (Apple 建议上限)。只在本地喂给离线
+  /// 识别器, 不出设备。局限: contextualStrings 是软提示,
+  /// 不是硬词典, 生僻专名仍可能识别错; 豆包路径无此接口。
+  private static func personalContextualStrings() -> [String] {
+    var result: [String] = []
+    var seen: Set<String> = []
+    func add(_ word: String) {
+      let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard trimmed.count >= 2, trimmed.count <= 20,
+            !seen.contains(trimmed), result.count < 100 else { return }
+      seen.insert(trimmed)
+      result.append(trimmed)
+    }
+    for phrase in UserDefaults.hamster.commonPhrases { add(phrase) }
+    for entry in LearnedWordJournal.load().sorted(by: { $0.count > $1.count }) {
+      add(entry.word)
+    }
+    return result
   }
 
   func appendPCM(_ data: Data) {
@@ -138,6 +163,9 @@ final class AppleSpeechEngine: VoiceTranscriptionEngine {
     let request = SFSpeechAudioBufferRecognitionRequest()
     request.shouldReportPartialResults = true
     request.requiresOnDeviceRecognition = true
+    if !contextualStrings.isEmpty {
+      request.contextualStrings = contextualStrings
+    }
     // 听写场景: 加标点 (iOS 16+ 才有此属性, 旧系统忽略)。
     if #available(iOS 16.0, *) {
       request.addsPunctuation = true

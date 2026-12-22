@@ -58,13 +58,15 @@ public enum TypoCorrection {
     return pending
   }
 
-  /// 只打 26 键。九键纠错 2026-12-22 真机实测组合爆炸:
-  /// 打到第 3 个拼音 syncContext 平均 588ms、最长 16s, 卡到
-  /// 不可用 (一位数字差 = 整键字母集, 纠错展开随音节数指数涨)。
-  /// 九键容错改走显示层自研有界方案 (NineKeyTolerance: 一位编辑变体影子查询, 8ms 预算+缓存, 触点方向邻键优先), 不再开 librime corrector。同一开关控制两边。
-  static let schemaFileNames = ["rime_ice.custom.yaml"]
-  /// 旧版写过纠错块的九键文件, apply 时一律剥掉 (热修复迁移)。
-  static let stripOnlyFileNames = ["t9.custom.yaml"]
+  /// librime corrector 彻底弃用 (2026-12-22 用户拍板):
+  /// 九键组合爆炸 (syncContext avg588ms/max16s), 26 键开着
+  /// 也有残留/重编滞后 (关开关还卡一阵)。容错全走自研有界
+  /// 方案 (九键+26 键一位编辑变体影子查询, 停顿防抖+预算
+  /// 封顶, 触点方向邻键优先), 引擎永不展开纠错。apply
+  /// 不论开关一律剥掉两份 custom.yaml 里的旧纠错块, 开关
+  /// 只控制自研容错是否触发。
+  static let schemaFileNames: [String] = []
+  static let stripOnlyFileNames = ["t9.custom.yaml", "rime_ice.custom.yaml"]
 
   static let beginMarker = "# BEGIN hamster-typo-correction (拼音容错开关管理, 请勿手动改这段)"
   static let endMarker = "# END hamster-typo-correction"

@@ -146,6 +146,13 @@ public struct VoiceTranscriptAccumulator {
     // (整段相同是用户真的重复说, 保留)。
     let previousCore = coreCharacters(of: previous)
     let nextCore = coreCharacters(of: next)
+    // 整段 next 恰是 previous 的尾巴 (重启任务把上一段结尾
+    // 整句重报): 直接丢弃, 不再拼一遍。next 与 previous
+    // 全等时不走这条 (可能是用户真重复说, 保留)。
+    if nextCore.count >= 3, previousCore.count > nextCore.count,
+       Array(previousCore.suffix(nextCore.count)) == nextCore {
+      return previous
+    }
     let maxOverlap = min(previousCore.count, nextCore.count - 1)
     if maxOverlap >= 2 {
       var overlap = maxOverlap
@@ -217,8 +224,14 @@ public struct VoiceTranscriptAccumulator {
     guard !committedSegments.isEmpty else { return text }
     let committedCore = Self.coreCharacters(of: Self.joinSegments(committedSegments))
     let textCore = Self.coreCharacters(of: text)
-    guard !committedCore.isEmpty,
-          textCore.count >= committedCore.count,
+    guard !committedCore.isEmpty else { return text }
+    // 重报已定稿尾部 (重启任务把上一句又识别一遍, partial
+    // 只剩那一句): 是已定稿后缀就整段丢弃, 免得重复上屏。
+    if textCore.count >= 3, textCore.count < committedCore.count,
+       Array(committedCore.suffix(textCore.count)) == textCore {
+      return ""
+    }
+    guard textCore.count >= committedCore.count,
           textCore.starts(with: committedCore)
     else { return text }
     if textCore.count == committedCore.count { return "" }
