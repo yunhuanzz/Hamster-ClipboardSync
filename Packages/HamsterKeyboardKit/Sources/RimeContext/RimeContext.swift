@@ -533,11 +533,19 @@ public extension RimeContext {
   func start(hasFullAccess: Bool, isNineGrid: Bool? = nil) async {
     Rime.shared.setNotificationDelegate(self)
 
+    // 热修复 (2026-12-22): 键盘启动前先按开关重打容错补丁
+    // (含剥掉旧版九键纠错块), 并带 maintenance+fullCheck
+    // 启动——旧路径不部署不 fullCheck, 已编译方案里的
+    // enable_correction 关开关也不生效, 九键纠错组合爆炸
+    // 卡到 watchdog 杀进程。fullCheck 只在 custom.yaml
+    // 时间戳变化时重编, 无变化零成本。
+    try? TypoCorrection.apply(enabled: TypoCorrection.isEnabled)
+
     // 启动
     Rime.shared.start(Rime.createTraits(
       sharedSupportDir: FileManager.appGroupSharedSupportDirectoryURL.path,
       userDataDir: hasFullAccess ? FileManager.appGroupUserDataDirectoryURL.path : FileManager.sandboxUserDataDirectory.path
-    ))
+    ), maintenance: true, fullCheck: true)
 
     // 布局决定方案: 启动先绑定再设初始方案, 九宫格开箱就是
     // 中文九键, 不依赖用户去输入方案页勾选 (build-100 根因)。
