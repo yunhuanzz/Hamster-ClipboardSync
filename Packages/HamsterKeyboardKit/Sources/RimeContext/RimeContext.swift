@@ -257,6 +257,14 @@ public class RimeContext {
   @MainActor
   private var prefixCandidateFullInput = ""
 
+  /// 九键容错候选 (index=-3) 点选回放登记, 见 NineKeyTolerance。
+  @MainActor
+  var toleranceSelections: [UUID: ToleranceSelection] = [:]
+
+  /// 九键容错影子查询缓存 (变体全码 -> 前 3 候选), 进程内。
+  @MainActor
+  var toleranceCandidateCache: [String: [(text: String, subtitle: String?, engineIndex: Int)]] = [:]
+
   /// 最近一次提交 (第 14 轮第 5 项 a): (提交时的原始输入码, 提交的文字)。
   /// 仅在“刚提交、还没输别的”期间有效; 退格删掉这段文字时用来撤销学习。
   @MainActor
@@ -428,6 +436,7 @@ public extension RimeContext {
     self.prefixCandidateInput = ""
     self.prefixCandidateTail = ""
     self.prefixCandidateFullInput = ""
+    self.toleranceSelections = [:]
     // 组字没了, 本次组字的选中名次随之失效 (上屏分支在 reset
     // 之前已消费它学习, 见 syncContext)。
     self.pendingSelectionRank = nil
@@ -1397,6 +1406,54 @@ public extension RimeContext {
       reset()
       previousCommitText = word + emoji
       onApplyAssociationText?(word + emoji)
+      return
+    }
+    // 九键容错候选 (index == -3, 不在当前引擎菜单里): 把引擎
+    // 输入换成变体码, 再按变体菜单下标选词 (前缀候选同款
+    // 回放); 学习/统计记在正确码上。回放登记丢失 (陈旧显示)
+    // 时只同步恢复, 不乱选。
+    if index >= 0, index < suggestions.count,
+       suggestions[index].index == -3 {
+      let suggestion = suggestions[index]
+      guard let replay = toleranceSelections[suggestion.id] else {
+        syncContext()
+        return
+      }
+      let segment: (text: String, subtitle: String?, remainingBefore: String, previousText: String?) =
+        (text: suggestion.text, subtitle: suggestion.subtitle,
+         remainingBefore: replay.variantRemaining,
+         previousText: freshPreviousCommitText())
+      pendingSegmentSelection = segment
+      isShowingPrefixCandidates = false
+      prefixCandidateInput = ""
+      prefixCandidateTail = ""
+      prefixCandidateFullInput = ""
+      toleranceSelections = [:]
+      let currentFull = Rime.shared.getInputKeys()
+      guard Rime.shared.replaceInputKeys(
+        replay.variantFullInput, startPos: 0, count: currentFull.count)
+      else {
+        pendingSegmentSelection = nil
+        syncContext()
+        return
+      }
+      syncContext()
+      pendingCommitCode = Rime.shared.getInputKeys()
+      lastCommit = nil
+      selectCandidatePinyin = nil
+      pendingSegmentSelection = segment
+      // 变体菜单可能与影子查询时不同序 (userdb 变化): 按文字
+      // 在当前显示里核对下标, 对不上就不选, 防选错词。
+      let engineIndex = suggestions.first {
+        $0.index >= 0 && $0.text == suggestion.text
+      }?.index ?? replay.engineIndex
+      let selected = Rime.shared.selectCandidate(index: engineIndex)
+      syncContext()
+      commitFinishedCompositionIfNeeded()
+      if selected {
+        recordSegmentSelection(segment)
+      }
+      pendingSegmentSelection = nil
       return
     }
     // 记选中名次 (上下文学习闸①): 显示序里引擎候选的序位
@@ -2399,7 +2456,13 @@ public extension RimeContext {
       if let prefixCandidates = self.prefixCandidatesForUnsegmentableT9Input(preedit: userInputText) {
         // 前缀候选也走置顶显示重排 (只重排显示; 引擎里是完整输入、菜单为
         // 空, 高亮无处可移, 不动引擎)。
-        self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: applyPinnedCandidates(demoteNonFullPinyinAndEmoji(prefixCandidates, remainingInput: prefixCandidateInput), code: prefixCandidateInput, moveHighlight: false)))
+        let pinnedPrefix = applyPinnedCandidates(demoteNonFullPinyinAndEmoji(prefixCandidates, remainingInput: prefixCandidateInput), code: prefixCandidateInput, moveHighlight: false)
+        // 精确候选为空正是打错一位的典型现场: 九键容错变体
+        // 候选追加在前缀候选之后 (见 NineKeyTolerance)。
+        let tolerance = nineKeyToleranceCandidates(
+          exact: pinnedPrefix, fullKeys: sidebarFullKeys,
+          remaining: sidebarRemainder().remainingKeys)
+        self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: pinnedPrefix + tolerance))
         return
       }
     }
@@ -2438,7 +2501,11 @@ public extension RimeContext {
         reranked, code: sidebarFullKeys, moveHighlight: true,
         remainingKeys: remainingKeys)
     }
-    let withEmoji = appendingEmojiAssociation(to: pinned)
+    // 九键自研容错 (见 NineKeyTolerance): 精确弱/强触点时
+    // 一位编辑变体影子查询, 候选追加在精确之后不越位。
+    let tolerance = nineKeyToleranceCandidates(
+      exact: pinned, fullKeys: sidebarFullKeys, remaining: remainingKeys)
+    let withEmoji = appendingEmojiAssociation(to: pinned + tolerance)
     self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: withEmoji))
     // 重排/置顶后显示首位可能不是引擎 #1: 把引擎高亮对齐到
     // 显示首位, 空格上屏的才是用户看到的首选 (只改高亮,
@@ -3193,7 +3260,8 @@ public extension RimeContext {
   func forgetCandidateAt(index: Int, permanent: Bool = true) -> Bool {
     // 外部建议 (第 15 轮) 没有引擎菜单/userdb 学习可忘。
     guard externalSuggestionsKind == .none else { return false }
-    guard index >= 0, index < suggestions.count else { return false }
+    guard index >= 0, index < suggestions.count,
+          suggestions[index].index >= 0 else { return false }
     let text = suggestions[index].text
     let code = effectiveCandidateCode
     let fullInput = isShowingPrefixCandidates ? prefixCandidateFullInput : Rime.shared.getInputKeys()
@@ -3271,7 +3339,8 @@ public extension RimeContext {
   func pinCandidateAt(index: Int) -> Bool {
     // 外部建议 (第 15 轮) 不进置顶 (置顶只对同一输入码的引擎候选有意义)。
     guard externalSuggestionsKind == .none else { return false }
-    guard index >= 0, index < suggestions.count else { return false }
+    guard index >= 0, index < suggestions.count,
+          suggestions[index].index >= 0 else { return false }
     let text = suggestions[index].text
     // 置顶与降权/删除/忘记互斥: 键盘里重新置顶 = 撤销抑制
     // (含 permanent; unsuppress 按命中范围清, 部分码/异
@@ -3288,7 +3357,8 @@ public extension RimeContext {
   @MainActor
   func unpinCandidateAt(index: Int) -> Bool {
     guard externalSuggestionsKind == .none else { return false }
-    guard index >= 0, index < suggestions.count else { return false }
+    guard index >= 0, index < suggestions.count,
+          suggestions[index].index >= 0 else { return false }
     let text = suggestions[index].text
     UserDefaults.hamster.unpinCandidate(code: effectiveCandidateCode, text: text)
     syncContext()
@@ -3299,7 +3369,8 @@ public extension RimeContext {
   @MainActor
   func isCandidatePinnedAt(index: Int) -> Bool {
     guard externalSuggestionsKind == .none else { return false }
-    guard index >= 0, index < suggestions.count else { return false }
+    guard index >= 0, index < suggestions.count,
+          suggestions[index].index >= 0 else { return false }
     return UserDefaults.hamster.isCandidatePinned(code: effectiveCandidateCode, text: suggestions[index].text)
   }
 

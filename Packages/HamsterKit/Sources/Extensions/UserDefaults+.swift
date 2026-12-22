@@ -471,9 +471,9 @@ public extension UserDefaults {
     set { set(newValue, forKey: Self.emojiAssociationEnabledKey) }
   }
 
-  /// 拼音容错 (默认开, 2026-12-22 用户定智能输入全开, 可关): 开 = 给 26 键与
-  /// 九键方案打 translator/enable_correction 补丁 (见
-  /// TypoCorrection), 漏/多/错一位也能出候选, 纠错候选
+  /// 拼音容错 (默认开, 2026-12-22 用户定智能输入全开, 可关): 开 = 26 键打 translator/enable_correction 补丁 (见
+  /// TypoCorrection) + 九键自研有界容错 (NineKeyTolerance),
+  /// 漏/多/错一位也能出候选, 纠错候选
   /// 排在精确候选之后。关 = 删补丁块, 行为与现在一致。
   public var typoCorrectionEnabled: Bool {
     get {

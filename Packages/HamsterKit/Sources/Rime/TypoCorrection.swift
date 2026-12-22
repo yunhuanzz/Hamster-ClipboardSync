@@ -41,7 +41,7 @@ public enum TypoCorrection {
   /// 只打 26 键。九键纠错 2026-12-22 真机实测组合爆炸:
   /// 打到第 3 个拼音 syncContext 平均 588ms、最长 16s, 卡到
   /// 不可用 (一位数字差 = 整键字母集, 纠错展开随音节数指数涨)。
-  /// 九键容错改走后续音节层自研方案, 不再开 librime corrector。
+  /// 九键容错改走显示层自研有界方案 (NineKeyTolerance: 一位编辑变体影子查询, 8ms 预算+缓存, 触点方向邻键优先), 不再开 librime corrector。同一开关控制两边。
   static let schemaFileNames = ["rime_ice.custom.yaml"]
   /// 旧版写过纠错块的九键文件, apply 时一律剥掉 (热修复迁移)。
   static let stripOnlyFileNames = ["t9.custom.yaml"]

@@ -1,0 +1,243 @@
+//
+//  NineKeyTolerance.swift
+//  HamsterKeyboardKit
+//
+//  九键自研有界容错 (2026-12-22): librime corrector 在九键上
+//  组合爆炸 (syncContext avg 588ms/max 16s, watchdog 杀进程),
+//  已剥掉只留 26 键; 用户主用九键, 不能没有容错。改走显示层
+//  有界方案, 不碰引擎纠错:
+//  - 触发: 精确候选弱 (无全覆盖候选/候选太少) 或某键触点
+//    明显偏向邻键 (手指够向隔壁, 可能按错一位)。
+//  - 变体: 最多 6 个一位编辑变体——触点方向邻键替换优先,
+//    其次删重复位/删末位 (多按), 弱精确时末位邻键替换与
+//    触点方向插入 (漏按)。每个变体影子查引擎取前 3。
+//  - 预算: 总耗时 8ms 截止, 变体之间查表停; 单次影子查询
+//    与正常按键翻译同量级 (无 corrector 展开)。结果缓存
+//    (变体全码 -> 候选), 同串重复组字零查询。
+//  - 展示: 追加在精确候选之后 (index=-3), 不越精确候选,
+//    与精确同词去重, 最多 4 条。点选时把引擎输入换成变体
+//    码再按变体菜单下标选 (与前缀候选同款回放), 学习记在
+//    正确码上。
+//  局限: 只改一位; 精确候选强且触点不偏时不触发 (正常打字
+//  零成本零污染); 缓存不感知 userdb 变化, 进程内有效。
+//
+
+import Foundation
+import HamsterKit
+import OSLog
+import RimeKit
+
+extension RimeContext {
+  /// 容错候选点选回放信息 (index=-3 候选的 id -> 变体全码/
+  /// 变体菜单下标/变体剩余码)。每次 sync 重建, reset 清空。
+  struct ToleranceSelection {
+    let variantFullInput: String
+    let engineIndex: Int
+    let variantRemaining: String
+  }
+
+  /// 九键网格坐标 (行, 列): 2/3 在顶行, 1 是符号键不参与。
+  private static let nineGridPosition: [Character: (Int, Int)] = [
+    "2": (0, 0), "3": (0, 1),
+    "4": (1, 0), "5": (1, 1), "6": (1, 2),
+    "7": (2, 0), "8": (2, 1), "9": (2, 2),
+  ]
+
+  private static func nineGridDigit(row: Int, col: Int) -> Character? {
+    nineGridPosition.first { $0.value.0 == row && $0.value.1 == col }?.key
+  }
+
+  /// 注释拼音 -> 九键数字串 (字母逐个映射, 非字母丢弃)。
+  private static func subtitleDigits(_ subtitle: String?) -> String? {
+    guard let subtitle, !subtitle.isEmpty else { return nil }
+    let map: [Character: Character] = [
+      "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3",
+      "g": "4", "h": "4", "i": "4", "j": "5", "k": "5", "l": "5",
+      "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
+      "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
+    ]
+    var digits = ""
+    for ch in subtitle.lowercased() where ch.isLetter {
+      guard let digit = map[ch] else { return nil }
+      digits.append(digit)
+    }
+    return digits.isEmpty ? nil : digits
+  }
+
+  /// 生成有界一位编辑变体 (剩余码), 按可信度排序, 最多 6 个。
+  /// touches 与 remaining 等长对齐时才用触点方向, 否则只走
+  /// 弱精确的通用变体。
+  static func nineKeyToleranceVariants(
+    remaining: String,
+    touches: [TouchBiasStore.Touch],
+    exactWeak: Bool
+  ) -> [String] {
+    let chars = Array(remaining)
+    guard chars.count >= 3 else { return [] }
+    var variants: [String] = []
+    var seen: Set<String> = [remaining]
+    func add(_ variant: [Character]) {
+      guard variants.count < 6 else { return }
+      let text = String(variant)
+      guard !seen.contains(text), text.count >= 2 else { return }
+      seen.insert(text)
+      variants.append(text)
+    }
+    let aligned = touches.count == chars.count
+      && zip(touches, chars).allSatisfy { $0.character == String($1) }
+    // 1) 强触点位邻键替换: 偏移主轴方向的邻键最可信,
+    //    双轴都强时斜邻键次之。按偏移强度降序。
+    if aligned {
+      let strong = touches.enumerated()
+        .map { (offset: $0.offset, touch: $0.element,
+                strength: max(abs($0.element.dx), abs($0.element.dy))) }
+        .filter { $0.strength > 0.30 }
+        .sorted { $0.strength > $1.strength }
+      for item in strong {
+        guard let pos = nineGridPosition[chars[item.offset]] else { continue }
+        let dx = item.touch.dx, dy = item.touch.dy
+        let colStep = dx > 0.18 ? 1 : (dx < -0.18 ? -1 : 0)
+        let rowStep = dy > 0.18 ? 1 : (dy < -0.18 ? -1 : 0)
+        // 主轴邻键先, 斜邻键后。
+        let steps = abs(dx) >= abs(dy)
+          ? [(0, colStep), (rowStep, colStep)]
+          : [(rowStep, 0), (rowStep, colStep)]
+        for (dr, dc) in steps where dr != 0 || dc != 0 {
+          guard let neighbor = nineGridDigit(row: pos.0 + dr, col: pos.1 + dc)
+          else { continue }
+          var variant = chars
+          variant[item.offset] = neighbor
+          add(variant)
+        }
+      }
+      // 漏按: 强触点位后插入触点方向邻键 (手指落在两键之间,
+      // 一次按下可能吞了邻键)。只取最强一位, 防变体膨胀。
+      if exactWeak, let item = strong.first,
+         let pos = nineGridPosition[chars[item.offset]] {
+        let colStep = item.touch.dx > 0.18 ? 1 : (item.touch.dx < -0.18 ? -1 : 0)
+        let rowStep = item.touch.dy > 0.18 ? 1 : (item.touch.dy < -0.18 ? -1 : 0)
+        if let neighbor = nineGridDigit(row: pos.0 + rowStep, col: pos.1 + colStep),
+           rowStep != 0 || colStep != 0 {
+          var variant = chars
+          variant.insert(neighbor, at: item.offset + 1)
+          add(variant)
+        }
+      }
+    }
+    guard exactWeak else { return variants }
+    // 2) 多按: 删相邻重复位 (连打误触), 从尾部找最近一处。
+    if chars.count >= 4 {
+      for i in stride(from: chars.count - 1, through: 1, by: -1)
+      where chars[i] == chars[i - 1] {
+        var variant = chars
+        variant.remove(at: i)
+        add(variant)
+        break
+      }
+      // 删末位 (尾巴多按一下)。
+      add(Array(chars.dropLast()))
+    }
+    // 3) 末位邻键替换 (最近一次按错最常见, 无触点信号时兜底)。
+    if let pos = nineGridPosition[chars[chars.count - 1]] {
+      for (dr, dc) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+        guard let neighbor = nineGridDigit(row: pos.0 + dr, col: pos.1 + dc)
+        else { continue }
+        var variant = chars
+        variant[chars.count - 1] = neighbor
+        add(variant)
+      }
+    }
+    return variants
+  }
+
+  /// 九键容错候选: 触发判定 + 变体影子查询 (8ms 预算 + 缓存)。
+  /// exact 为当前精确候选 (显示序), 返回追加用的容错候选
+  /// (index=-3, 已登记回放信息); 不触发/无结果返回 []。
+  @MainActor
+  func nineKeyToleranceCandidates(
+    exact: [CandidateSuggestion],
+    fullKeys: String,
+    remaining: String
+  ) -> [CandidateSuggestion] {
+    toleranceSelections = [:]
+    guard UserDefaults.hamster.typoCorrectionEnabled,
+          remaining.count >= 3, remaining.count <= 12,
+          remaining.allSatisfy({ $0 >= "2" && $0 <= "9" }),
+          fullKeys.hasSuffix(remaining)
+    else { return [] }
+    // 精确弱: 候选太少, 或前 10 无全覆盖 (注释拼音数字串
+    // 恰好吃满剩余码)——打错一位时精确候选多是假完整/部分。
+    let hasFullCover = exact.prefix(10).contains {
+      Self.subtitleDigits($0.subtitle) == remaining
+    }
+    let exactWeak = exact.count < 5 || !hasFullCover
+    let touches = TouchBiasStore.recent(remaining.count)
+    let variants = Self.nineKeyToleranceVariants(
+      remaining: remaining, touches: touches, exactWeak: exactWeak)
+    guard !variants.isEmpty else { return [] }
+
+    let committedPrefix = String(fullKeys.dropLast(remaining.count))
+    let exactTexts = Set(exact.map { $0.text })
+    var result: [CandidateSuggestion] = []
+    var resultTexts: Set<String> = []
+    let deadline = Date().addingTimeInterval(0.008)
+    var queriedEngine = false
+    for variant in variants {
+      if result.count >= 4 { break }
+      let variantFull = committedPrefix + variant
+      let cached = toleranceCandidateCache[variantFull]
+      let shadow: [(text: String, subtitle: String?, engineIndex: Int)]
+      if let cached {
+        shadow = cached
+      } else {
+        // 预算: 变体之间查表, 超 8ms 不再开新影子查询
+        // (已查到的照常展示, 按键路径不被拖住)。
+        guard Date() < deadline else { break }
+        guard Rime.shared.replaceInputKeys(
+          variantFull, startPos: 0, count: fullKeys.count) else { break }
+        queriedEngine = true
+        let raw = candidateListLimit(index: 0, highlightIndex: -1, count: 6)
+        shadow = raw.prefix(3).map {
+          (text: $0.text, subtitle: $0.subtitle, engineIndex: $0.index)
+        }
+        if toleranceCandidateCache.count >= 256 {
+          toleranceCandidateCache.removeAll()
+        }
+        toleranceCandidateCache[variantFull] = shadow
+      }
+      for item in shadow {
+        guard result.count < 4,
+              !exactTexts.contains(item.text),
+              !resultTexts.contains(item.text),
+              // 变体候选也要全覆盖变体码, 否则又是假完整垃圾。
+              Self.subtitleDigits(item.subtitle) == variant
+        else { continue }
+        resultTexts.insert(item.text)
+        let suggestion = CandidateSuggestion(
+          index: -3,
+          label: "",
+          text: item.text,
+          title: item.text,
+          isAutocomplete: false,
+          subtitle: item.subtitle)
+        toleranceSelections[suggestion.id] = ToleranceSelection(
+          variantFullInput: variantFull,
+          engineIndex: item.engineIndex,
+          variantRemaining: variant)
+        result.append(suggestion)
+      }
+    }
+    if queriedEngine {
+      // 恢复精确输入 (不 sync, 显示不变); 恢复失败记日志,
+      // 下次 syncContext 按引擎实际输入自我纠正。
+      let current = Rime.shared.getInputKeys()
+      if current != fullKeys,
+         !Rime.shared.replaceInputKeys(fullKeys, startPos: 0, count: current.count) {
+        Logger.statistics.error("nine-key tolerance: failed to restore input \"\(fullKeys)\" after shadow query.")
+      }
+      self.rimeContext = Rime.shared.context()
+    }
+    if result.isEmpty { toleranceSelections = [:] }
+    return result
+  }
+}
