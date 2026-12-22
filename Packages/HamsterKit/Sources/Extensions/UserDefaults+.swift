@@ -461,6 +461,15 @@ public extension UserDefaults {
     set { set(newValue, forKey: Self.emojiAssociationEnabledKey) }
   }
 
+  /// 拼音容错 (默认关, 真机 A/B 后定默认): 开 = 给 26 键与
+  /// 九键方案打 translator/enable_correction 补丁 (见
+  /// TypoCorrection), 漏/多/错一位也能出候选, 纠错候选
+  /// 排在精确候选之后。关 = 删补丁块, 行为与现在一致。
+  public var typoCorrectionEnabled: Bool {
+    get { bool(forKey: Self.typoCorrectionEnabledKey) }
+    set { set(newValue, forKey: Self.typoCorrectionEnabledKey) }
+  }
+
   /// 上下文学习数据清空代次: 主 App 点「清空学习数据」时 +1,
   /// 键盘进程的 ContextFreqStore 发现代次变化就丢弃内存副本,
   /// 防止旧副本把已清数据重新写回文件。
@@ -1613,6 +1622,7 @@ extension UserDefaults {
   private static let associationSuggestionsEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.associationSuggestionsEnabled"
   private static let smartCorrectionEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.smartCorrectionEnabled"
   private static let emojiAssociationEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.emojiAssociationEnabled"
+  private static let typoCorrectionEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.typoCorrectionEnabled"
   private static let contextFreqClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.contextFreqClearEpoch"
   private static let inputStatisticsEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsEnabled"
   private static let inputStatisticsClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsClearEpoch"

@@ -984,6 +984,16 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             navigationAction: { [unowned self] in
               self.subViewSubject.send(.fuzzyPinyin)
             }),
+          .init(
+            icon: UIImage(systemName: "textformat.abc.dottedunderline"),
+            text: "拼音容错",
+            secondaryText: "26 键与九键漏打/多打/打错一位也能出候选 (默认关, 试用中)",
+            type: .toggle,
+            toggleValue: { UserDefaults.hamster.typoCorrectionEnabled },
+            toggleHandled: { enabled in
+              UserDefaults.hamster.typoCorrectionEnabled = enabled
+              TypoCorrection.applySelected()
+            }),
         ]),
       .init(
         title: "按键与显示",

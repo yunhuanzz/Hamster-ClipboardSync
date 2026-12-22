@@ -804,6 +804,14 @@ public extension RimeContext {
       Logger.statistics.error("RIME deploy fuzzy pinyin patch error \(error.localizedDescription)")
     }
 
+    // 拼音容错 (默认关开关, 理由同模糊音): 按开关重打
+    // enable_correction 补丁 (26 键 + 九键), 最后一个写入者。
+    do {
+      try TypoCorrection.apply(enabled: TypoCorrection.isEnabled)
+    } catch {
+      Logger.statistics.error("RIME deploy typo correction patch error \(error.localizedDescription)")
+    }
+
     if !isRunning {
       Rime.shared.start(Rime.createTraits(
         sharedSupportDir: FileManager.sandboxSharedSupportDirectory.path,
@@ -1086,6 +1094,13 @@ public extension RimeContext {
       Logger.statistics.error("RIME sync fuzzy pinyin patch error \(error.localizedDescription)")
     }
 
+    // 拼音容错 (理由同 deployment): 按开关重打补丁。
+    do {
+      try TypoCorrection.apply(enabled: TypoCorrection.isEnabled)
+    } catch {
+      Logger.statistics.error("RIME sync typo correction patch error \(error.localizedDescription)")
+    }
+
     if !isRunning {
       Rime.shared.start(Rime.createTraits(
         sharedSupportDir: FileManager.sandboxSharedSupportDirectory.path,
@@ -1237,6 +1252,13 @@ public extension RimeContext {
       try FuzzyPinyin.apply(groups: FuzzyPinyin.selectedGroups)
     } catch {
       Logger.statistics.error("RIME reset fuzzy pinyin patch error \(error.localizedDescription)")
+    }
+
+    // 拼音容错 (理由同 deployment): 按开关重打补丁。
+    do {
+      try TypoCorrection.apply(enabled: TypoCorrection.isEnabled)
+    } catch {
+      Logger.statistics.error("RIME reset typo correction patch error \(error.localizedDescription)")
     }
 
     // 部署后将方案copy至AppGroup下供keyboard使用
