@@ -235,7 +235,7 @@ open class HamsterAppDependencyContainer {
 
     var rime = configuration.rime ?? RimeConfiguration()
     force(&rime.overrideDictFiles, false)
-    force(&rime.maximumNumberOfCandidateWords, 100)
+    force(&rime.maximumNumberOfCandidateWords, 40) // 每键抓 100 候选逼引擎全量生成, 纠错开时爆炸; 40 + 翻页续抓
 
     var toolbar = configuration.toolbar ?? KeyboardToolbarConfiguration()
     force(&toolbar.enableToolbar, true)

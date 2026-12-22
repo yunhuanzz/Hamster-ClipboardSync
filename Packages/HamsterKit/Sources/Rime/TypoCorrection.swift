@@ -38,8 +38,13 @@ public enum TypoCorrection {
     try? apply(enabled: isEnabled)
   }
 
-  /// 26 键 + 九键两份方案文件都打。
-  static let schemaFileNames = ["rime_ice.custom.yaml", "t9.custom.yaml"]
+  /// 只打 26 键。九键纠错 2026-12-22 真机实测组合爆炸:
+  /// 打到第 3 个拼音 syncContext 平均 588ms、最长 16s, 卡到
+  /// 不可用 (一位数字差 = 整键字母集, 纠错展开随音节数指数涨)。
+  /// 九键容错改走后续音节层自研方案, 不再开 librime corrector。
+  static let schemaFileNames = ["rime_ice.custom.yaml"]
+  /// 旧版写过纠错块的九键文件, apply 时一律剥掉 (热修复迁移)。
+  static let stripOnlyFileNames = ["t9.custom.yaml"]
 
   static let beginMarker = "# BEGIN hamster-typo-correction (拼音容错开关管理, 请勿手动改这段)"
   static let endMarker = "# END hamster-typo-correction"
@@ -61,6 +66,9 @@ public enum TypoCorrection {
       try FileManager.createDirectory(override: false, dst: dir)
       for fileName in schemaFileNames {
         try apply(to: dir.appendingPathComponent(fileName), enabled: enabled)
+      }
+      for fileName in stripOnlyFileNames {
+        try apply(to: dir.appendingPathComponent(fileName), enabled: false)
       }
     }
   }

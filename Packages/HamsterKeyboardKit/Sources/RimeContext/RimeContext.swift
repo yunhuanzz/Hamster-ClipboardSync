@@ -22,7 +22,7 @@ public class RimeContext {
   ]
 
   /// 最大候选词数量
-  public private(set) lazy var maximumNumberOfCandidateWords: Int = 100
+  public private(set) lazy var maximumNumberOfCandidateWords: Int = 40
 
   /// 是否使用 IRimeContext 中分页信息
   public private(set) lazy var useContextPaging = false
