@@ -297,7 +297,21 @@ public class RimeContext {
   /// 上一段提交的文字 (第 15 轮联想词): 用来记“上一段 -> 这段”的学习联想
   /// 对子, 以及点选联想后继续链。空提交 / 撤销学习时清掉, 联想链随之断开。
   @MainActor
-  public var previousCommitText: String?
+  public var previousCommitText: String? {
+    didSet {
+      // 会话近期加权统一记录点 (见 SessionRecency):
+      // 整段/分段/联想/常用语提交都落到这里。
+      if let previousCommitText {
+        recordSessionRecency(previousCommitText)
+      }
+    }
+  }
+
+  /// 会话近期提交表与提交计数 (见 SessionRecency)。
+  @MainActor
+  var sessionRecentCommits: [SessionRecentCommit] = []
+  @MainActor
+  var sessionCommitCounter = 0
 
   /// 本次引擎操作开始前的原始输入码 (提交归属用): tryHandleInputText /
   /// tryHandleInputCode / selectCandidate 在调引擎前快照, syncContext 在
@@ -2350,7 +2364,8 @@ public extension RimeContext {
     if text == " ", externalSuggestionsKind == .none,
        !hasPendingEngineWork,
        let partialIndex = suggestions.prefix(2)
-         .firstIndex(where: { $0.index == -4 }) {
+         .firstIndex(where: { $0.index == -4 }),
+       partialIndex == 0 || suggestions.first?.index == -1 {
       selectCandidate(index: partialIndex)
       return true
     }
@@ -2610,7 +2625,8 @@ public extension RimeContext {
     if code == 0x20, externalSuggestionsKind == .none,
        !hasPendingEngineWork,
        let partialIndex = suggestions.prefix(2)
-         .firstIndex(where: { $0.index == -4 }) {
+         .firstIndex(where: { $0.index == -4 }),
+       partialIndex == 0 || suggestions.first?.index == -1 {
       selectCandidate(index: partialIndex)
       return true
     }
@@ -2862,9 +2878,12 @@ public extension RimeContext {
     // 输入码复用上面边栏快照刚读的 sidebarFullKeys (中间没动
     // 引擎, 值相同), 每键少一次 getInputKeys; remainingKeys
     // 同理传入置顶层, 不在里面再读一次 sidebarRemainder。
+    // 会话近期加权 (遗忘 ⊂ 遗忘掉后半段): 在置顶层
+    // 之前, 用户显式置顶仍优先; 高亮随后对齐首位。
+    let recencyBoosted = applySessionRecencyBoost(reranked)
     let pinned = TypingDiagnostics.measure(TypingDiagnostics.notePinnedLayer) {
       applyPinnedCandidates(
-        reranked, code: sidebarFullKeys, moveHighlight: true,
+        recencyBoosted, code: sidebarFullKeys, moveHighlight: true,
         remainingKeys: remainingKeys)
     }
     // 九键自研容错 (见 NineKeyTolerance): 影子查询进

@@ -38,6 +38,9 @@ extension RimeContext {
     let candidates: [CandidateSuggestion]
     let selections: [UUID: PartialWordSelection]
     let prefixKeys: String
+    /// 弱触发 (剩余 3 音节、无分段提交): 整词首选保留
+    /// 首位, 短词紧随其后混排, 不把正常三字词顶掉。
+    let keepWholeFirst: Bool
   }
 
   /// preedit 剩余段的音节切分: 取尾部连续输入码段
@@ -76,12 +79,28 @@ extension RimeContext {
     }
     let (segments, hasCommittedPrefix) =
       remainingPreeditSegments(preedit)
-    guard segments.count >= 4 else { return false }
-    if hasCommittedPrefix { return true }
-    // 整句候选弱: 抓到的候选里没有 2-3 字短词。
-    return !candidates.prefix(6).contains {
-      $0.index >= 0 && $0.text.count >= 2 && $0.text.count <= 3
+    if hasCommittedPrefix { return segments.count >= 4 }
+    if segments.count >= 4 {
+      // 整句候选弱 (统计回归: 我现在是十大长裤辣不辣
+      // 11 字垃圾居首、我现在排第 6; 一个圣母... 一个
+      // 排 106): 首选是长整句, 或前三没有 2-3 字短词。
+      if let first = candidates.first, first.text.count >= 6 {
+        return true
+      }
+      return !candidates.prefix(3).contains {
+        $0.index >= 0 && $0.text.count >= 2 && $0.text.count <= 3
+      }
     }
+    if segments.count == 3 {
+      // 剩余 3 音节整词垃圾盖住分段短词 (统计回归:
+      // 时别了... 识别排 17、手动炫... 手动排 7、
+      // 先理解... 先排 29): 前六没有 2 字以内候选时
+      // 给短词混排 (整词首选保留首位)。
+      return !candidates.prefix(6).contains {
+        $0.index >= 0 && $0.text.count <= 2
+      }
+    }
+    return false
   }
 
   /// 前两个音节对应的剩余输入码长度 (影子查询前缀):
@@ -89,12 +108,13 @@ extension RimeContext {
   /// 三码; 26 键同理), 输入中的分隔符不计音节长但
   /// 占位。返回 nil 表示切不出合法前缀。
   static func partialWordPrefixLength(
-    segments: [String], remainingKeys: String
+    segments: [String], remainingKeys: String,
+    syllableCount: Int = 2
   ) -> Int? {
-    guard segments.count >= 4 else { return nil }
-    let syllableCodeLength = segments.prefix(2)
+    guard segments.count >= 3 else { return nil }
+    let syllableCodeLength = segments.prefix(syllableCount)
       .reduce(0) { $0 + $1.count }
-    guard syllableCodeLength >= 3 else { return nil }
+    guard syllableCodeLength >= (syllableCount == 1 ? 2 : 3) else { return nil }
     var consumed = 0
     var length = 0
     for ch in remainingKeys {
@@ -167,10 +187,52 @@ extension RimeContext {
         engineIndex: candidate.index, tailKeys: tailKeys)
       result.append(suggestion)
     }
+    // 剩余 3 音节时再查首音节单字 (先理解... 里用户
+    // 要的是单字「先」排 29): 取前 2 个单字候选,
+    // 混排顺序 2 字前二 + 单字首选 + 其余。
+    let (_, hasCommittedPrefix) = Self.remainingPreeditSegments(preedit)
+    let keepWholeFirst = segments.count == 3 && !hasCommittedPrefix
+    if keepWholeFirst,
+       let singleLength = Self.partialWordPrefixLength(
+         segments: segments, remainingKeys: remainingKeys,
+         syllableCount: 1) {
+      let singlePrefix = String(remainingKeys.prefix(singleLength))
+      let singleTail = String(remainingKeys.dropFirst(singleLength))
+      let singleFull = committedKeys + singlePrefix
+      if Rime.shared.replaceInputKeys(
+        singleFull, startPos: 0, count: fullKeys.count) {
+        let rawSingle = candidateListLimit(
+          index: 0, highlightIndex: -1, count: 8,
+          deadlineMs: 8, minCount: 2, trackFetchEnd: false)
+        let current = Rime.shared.getInputKeys()
+        if current != fullKeys {
+          _ = Rime.shared.replaceInputKeys(
+            fullKeys, startPos: 0, count: current.count)
+        }
+        var singles: [CandidateSuggestion] = []
+        for candidate in rawSingle where singles.count < 2 {
+          guard candidate.text.count == 1,
+                !seenTexts.contains(candidate.text) else { continue }
+          seenTexts.insert(candidate.text)
+          let suggestion = CandidateSuggestion(
+            index: -4, label: "", text: candidate.text,
+            title: candidate.text, isAutocomplete: false,
+            subtitle: candidate.subtitle)
+          selections[suggestion.id] = PartialWordSelection(
+            prefixFullInput: singleFull,
+            engineIndex: candidate.index, tailKeys: singleTail)
+          singles.append(suggestion)
+        }
+        if !singles.isEmpty {
+          result = Array(result.prefix(2)) + [singles[0]]
+            + Array(result.dropFirst(2)) + Array(singles.dropFirst())
+        }
+      }
+    }
     guard !result.isEmpty else { return nil }
     return PartialWordShadow(
       candidates: result, selections: selections,
-      prefixKeys: prefixKeys)
+      prefixKeys: prefixKeys, keepWholeFirst: keepWholeFirst)
   }
 
   /// 短词混排 (纯函数, 可单测): 前 3 个短词打头,
@@ -178,13 +240,18 @@ extension RimeContext {
   /// 展开列表同样短词在前。
   static func mergePartialWords(
     _ partial: [CandidateSuggestion],
-    into exact: [CandidateSuggestion]
+    into exact: [CandidateSuggestion],
+    keepWholeFirst: Bool = false
   ) -> [CandidateSuggestion] {
     // 与短词重名的整句表项去掉, 短词版 (点选只选
     // 这一段) 占前位, 同名两项并存会选错段。
     let partialTexts = Set(partial.map { $0.text })
     let rest = exact.filter { !partialTexts.contains($0.text) }
     guard !partial.isEmpty else { return exact }
+    if keepWholeFirst, let whole = rest.first {
+      return [whole] + Array(partial.prefix(3))
+        + Array(rest.dropFirst()) + Array(partial.dropFirst(3))
+    }
     return Array(partial.prefix(3)) + rest
       + Array(partial.dropFirst(3))
   }
@@ -197,17 +264,20 @@ extension RimeContext {
     into exact: [CandidateSuggestion],
     fullKeys: String
   ) -> [CandidateSuggestion] {
-    let visible = shadow.candidates.filter {
+    let filtered = shadow.candidates.filter {
       !isPermanentlySuppressed(text: $0.text, code: shadow.prefixKeys)
         && !isPermanentlySuppressed(text: $0.text, code: fullKeys)
     }
-    guard !visible.isEmpty else { return exact }
+    guard !filtered.isEmpty else { return exact }
+    // 短词组内先按会话近期加权 (刚打过的短词打头)。
+    let visible = applySessionRecencyBoost(filtered)
     for candidate in visible {
       if let selection = shadow.selections[candidate.id] {
         partialWordSelections[candidate.id] = selection
       }
     }
-    return Self.mergePartialWords(visible, into: exact)
+    return Self.mergePartialWords(
+      visible, into: exact, keepWholeFirst: shadow.keepWholeFirst)
   }
 
   /// 同步路径 (选词后 syncContext 在主线程) 的短词

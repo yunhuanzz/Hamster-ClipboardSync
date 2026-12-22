@@ -56,6 +56,26 @@ final class PartialWordCandidatesTest: XCTestCase {
       remainingKeys: "54684268426749363639264",
       candidates: [candidate("今天", index: 0),
                    candidate("今天天气怎么样", index: 1)]))
+    // 统计回归: 11 字整句垃圾居首、我现在排第 6,
+    // 首选长整句即弱, 给短词。
+    XCTAssertTrue(RimeContext.shouldShowPartialWords(
+      preedit: "wo xian zai shi shi da zhang ku la bu la",
+      remainingKeys: "969426924744744322426458522852",
+      candidates: [candidate("我现在是十大长裤辣不辣", index: 0),
+                   candidate("我现在", index: 5)]))
+    // 统计回归: 剩余 3 音节时别了... 识别被盖住。
+    XCTAssertTrue(RimeContext.shouldShowPartialWords(
+      preedit: "shi bie le",
+      remainingKeys: "74424353",
+      candidates: [candidate("时别了", index: 0),
+                   candidate("时撤了", index: 1),
+                   candidate("识别", index: 16)]))
+    // 剩余 3 音节但已有 2 字候选在前六: 不影子查。
+    XCTAssertFalse(RimeContext.shouldShowPartialWords(
+      preedit: "tu shu guan",
+      remainingKeys: "8887464826",
+      candidates: [candidate("图书馆", index: 0),
+                   candidate("图书", index: 1)]))
   }
 
   func testPrefixLengthFirstTwoSyllables() {
@@ -98,5 +118,13 @@ final class PartialWordCandidatesTest: XCTestCase {
       merged.map { $0.text },
       ["天气", "天晴", "添七", "天气怎么样", "天气怎么", "天气怎"])
     XCTAssertEqual(merged.first?.index, -4)
+    // 弱触发混排: 整词首选保留首位, 短词紧随。
+    let weak = RimeContext.mergePartialWords(
+      [candidate("识别", index: -4), candidate("时别", index: -4)],
+      into: [candidate("时别了", index: 0),
+             candidate("时撤了", index: 1)],
+      keepWholeFirst: true)
+    XCTAssertEqual(
+      weak.map { $0.text }, ["时别了", "识别", "时别", "时撤了"])
   }
 }
