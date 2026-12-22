@@ -98,22 +98,5 @@ class LayoutSettingsViewController: NibLessViewController {
       }
       .store(in: &subscriptions)
 
-    // 中文九宫格符号编辑
-    keyboardSettingsViewModel.$symbolsOfChineseNineGridIsEditing
-      .receive(on: DispatchQueue.main)
-      .sink { [unowned self] isEditing in
-        guard keyboardSettingsViewModel.settingsKeyboardType?.isChineseNineGrid ?? false else {
-          navigationItem.rightBarButtonItem = nil
-          return
-        }
-        let rightBarButtonItem = UIBarButtonItem(
-          title: isEditing ? "完成" : "编辑",
-          style: .plain,
-          target: keyboardSettingsViewModel,
-          action: #selector(keyboardSettingsViewModel.changeSymbolsOfChineseNineGridEditorState)
-        )
-        navigationItem.rightBarButtonItem = rightBarButtonItem
-      }
-      .store(in: &subscriptions)
   }
 }

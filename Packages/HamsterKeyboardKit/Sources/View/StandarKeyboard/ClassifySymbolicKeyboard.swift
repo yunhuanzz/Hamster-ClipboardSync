@@ -114,6 +114,36 @@ class ClassifySymbolicKeyboard: NibLessView {
     addSubview(quickStripView)
     addSubview(symbolsView)
     addSubview(bottomRow)
+    symbolsView.onEditNumericSymbols = { [weak self] in
+      self?.showNumericSymbolEditor()
+    }
+  }
+
+  /// 数字键盘符号编辑面板: 全覆盖符号菜单 (含快符条与
+  /// 类别条), 完成即收起回到符号菜单原位置。每次打开
+  /// 新建, 读最新配置 (主 App 改过也立刻反映)。
+  private func showNumericSymbolEditor() {
+    let editor = NumericSymbolEditorView(keyboardContext: keyboardContext)
+    editor.translatesAutoresizingMaskIntoConstraints = false
+    editor.alpha = 0
+    editor.onClose = { [weak editor] in
+      guard let editor else { return }
+      UIView.animate(withDuration: 0.2, animations: {
+        editor.alpha = 0
+      }, completion: { _ in
+        editor.removeFromSuperview()
+      })
+    }
+    addSubview(editor)
+    NSLayoutConstraint.activate([
+      editor.topAnchor.constraint(equalTo: topAnchor),
+      editor.bottomAnchor.constraint(equalTo: bottomAnchor),
+      editor.leadingAnchor.constraint(equalTo: leadingAnchor),
+      editor.trailingAnchor.constraint(equalTo: trailingAnchor),
+    ])
+    UIView.animate(withDuration: 0.2) {
+      editor.alpha = 1
+    }
   }
 
   /// 激活视图约束

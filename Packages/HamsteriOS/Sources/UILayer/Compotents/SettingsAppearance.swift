@@ -70,6 +70,52 @@ public enum SettingsAppearance {
        : QiziTheme.capsule(dark: false)
   }
 
+  // MARK: - 液态玻璃 (栖字自有冷灰蓝调, 非照抄任何一家)
+
+  /// 玻璃卡底: 半透明白 (浅) / 半透明深灰 (深), 透出
+  /// 页面光晕背景的色温, 与 QiziGlassBackgroundView 的
+  /// UIGlassEffect/材质模糊叠用; 降低透明度时玻璃层
+  /// 自己回落不透明卡色。
+  public static let glassCardColor = dynamic {
+    $0 ? UIColor(white: 1, alpha: 0.07) : UIColor(white: 1, alpha: 0.52)
+  }
+  /// 玻璃胶囊 (分段轨道/滑杆轨道/触感盘/测试按钮)。
+  public static let glassCapsuleColor = dynamic {
+    $0 ? UIColor(white: 1, alpha: 0.09) : UIColor(white: 1, alpha: 0.42)
+  }
+  /// 玻璃边缘高光描边: 上沿亮、下沿靠阴影, 一条够了。
+  public static let glassBorderColor = dynamic {
+    $0 ? UIColor(white: 1, alpha: 0.16) : UIColor(white: 1, alpha: 0.65)
+  }
+  /// 玻璃面上的小 chip 底 (符号 chips)。
+  public static let glassChipColor = dynamic {
+    $0 ? UIColor(white: 1, alpha: 0.10) : UIColor(white: 1, alpha: 0.55)
+  }
+
+  /// 给一张卡装玻璃底 (材质层垫在内容下, 卡本身透明)。
+  /// 调用方负责把内容加在卡上; 圆角与卡一致。
+  public static func installGlassBackground(
+    in card: UIView, cornerRadius: CGFloat, interactive: Bool = false
+  ) {
+    card.backgroundColor = .clear
+    card.layer.cornerRadius = cornerRadius
+    card.layer.cornerCurve = .continuous
+    card.layer.shadowColor = UIColor.black.cgColor
+    card.layer.shadowOpacity = 0.07
+    card.layer.shadowRadius = 18
+    card.layer.shadowOffset = CGSize(width: 0, height: 8)
+    let glass = QiziGlassBackgroundView(
+      cornerRadius: cornerRadius, interactive: interactive)
+    glass.translatesAutoresizingMaskIntoConstraints = false
+    card.insertSubview(glass, at: 0)
+    NSLayoutConstraint.activate([
+      glass.topAnchor.constraint(equalTo: card.topAnchor),
+      glass.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+      glass.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+      glass.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+    ])
+  }
+
   /// Dynamic Type 缩放字体: 保持既定字阶 (16/15/13), 随系统字号缩放
   /// (typography.md › Supporting Dynamic Type)。使用处需同时设
   /// adjustsFontForContentSizeCategory = true 才会随设置变化刷新。
@@ -181,5 +227,65 @@ public extension UITableViewCell {
     if !alreadyInstalled {
       contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
     }
+  }
+}
+
+
+/// 玻璃页光晕背景: 冷灰画布上两团极淡的蓝/青径向光晕
+/// (栖字自有色温), 让玻璃卡有东西可透、可折射, 而不是
+/// 在纯色上假装半透明。静态绘制, 无动画, 不拦截触摸;
+/// 深色模式光晕压得更淡。铺在 scrollView 下面即可。
+public final class QiziGlassBackdropView: UIView {
+  private let glowA = CAGradientLayer()
+  private let glowB = CAGradientLayer()
+
+  public override init(frame: CGRect) {
+    super.init(frame: frame)
+    isUserInteractionEnabled = false
+    backgroundColor = SettingsAppearance.pageBackgroundColor
+    for glow in [glowA, glowB] {
+      glow.type = .radial
+      glow.startPoint = CGPoint(x: 0.5, y: 0.5)
+      glow.endPoint = CGPoint(x: 1, y: 1)
+      layer.addSublayer(glow)
+    }
+    refreshColors()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  public override func layoutSubviews() {
+    super.layoutSubviews()
+    let size = max(bounds.width, bounds.height)
+    glowA.frame = CGRect(
+      x: -size * 0.35, y: -size * 0.45, width: size * 1.1, height: size * 1.1)
+    glowB.frame = CGRect(
+      x: bounds.width - size * 0.55, y: bounds.height - size * 0.75,
+      width: size * 1.05, height: size * 1.05)
+  }
+
+  public override func traitCollectionDidChange(
+    _ previousTraitCollection: UITraitCollection?
+  ) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    if traitCollection.hasDifferentColorAppearance(
+      comparedTo: previousTraitCollection) {
+      refreshColors()
+    }
+  }
+
+  private func refreshColors() {
+    let dark = traitCollection.userInterfaceStyle == .dark
+    // 冷蓝 + 青碧, alpha 压到若有若无 (玻璃的色温来源,
+    // 不是装饰色块); 深色再减半。
+    let blue = UIColor(
+      red: 0.45, green: 0.62, blue: 0.95, alpha: dark ? 0.13 : 0.20)
+    let teal = UIColor(
+      red: 0.35, green: 0.85, blue: 0.78, alpha: dark ? 0.09 : 0.15)
+    glowA.colors = [blue.cgColor, blue.withAlphaComponent(0).cgColor]
+    glowB.colors = [teal.cgColor, teal.withAlphaComponent(0).cgColor]
   }
 }

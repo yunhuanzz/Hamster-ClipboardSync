@@ -49,11 +49,10 @@ final class FuzzyPinyinSettingsViewController: NibLessViewController {
   }
 }
 
-/// 符号配置: 9 键左侧符号列编辑 (复用九宫格布局设置视图,
-/// 右上角编辑按钮切换符号表编辑态)。
+/// 符号配置: 9 键左侧符号列编辑 (紧凑 chips 网格,
+/// 点按编辑/长按拖排, 不再需要右上角编辑态切换)。
 final class SymbolConfigViewController: NibLessViewController {
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
-  private var subscriptions = Set<AnyCancellable>()
 
   init(keyboardSettingsViewModel: KeyboardSettingsViewModel) {
     self.keyboardSettingsViewModel = keyboardSettingsViewModel
@@ -63,25 +62,6 @@ final class SymbolConfigViewController: NibLessViewController {
   override func loadView() {
     title = "符号配置"
     view = ChineseNineGridKeyboardSettingsView(keyboardSettingsViewModel: keyboardSettingsViewModel)
-
-    keyboardSettingsViewModel.$symbolsOfChineseNineGridIsEditing
-      .receive(on: DispatchQueue.main)
-      .sink { [unowned self] isEditing in
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-          title: isEditing ? "完成" : "编辑",
-          style: .plain,
-          target: keyboardSettingsViewModel,
-          action: #selector(keyboardSettingsViewModel.changeSymbolsOfChineseNineGridEditorState))
-      }
-      .store(in: &subscriptions)
-  }
-
-  override func viewWillDisappear(_ animated: Bool) {
-    super.viewWillDisappear(animated)
-    // 离开页面退出编辑态, 免得下次进来还停在编辑模式。
-    if keyboardSettingsViewModel.symbolsOfChineseNineGridIsEditing {
-      keyboardSettingsViewModel.symbolsOfChineseNineGridIsEditing = false
-    }
   }
 }
 

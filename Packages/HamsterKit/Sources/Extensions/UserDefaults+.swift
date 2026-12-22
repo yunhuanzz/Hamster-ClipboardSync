@@ -485,6 +485,52 @@ public extension UserDefaults {
     set { set(newValue, forKey: Self.typoCorrectionEnabledKey) }
   }
 
+  // MARK: - 触感详细设置 (栖字 2D 触感盘)
+
+  /// 自定义触感强度 0~1 (nil = 未设置, 键盘回落震动强度档位)。
+  /// 与锐度/预设一起由 QiziHapticProfile 读写, 存 App Group
+  /// 共享 defaults, 主 App 设置页写、键盘进程读。
+  public var qiziHapticIntensity: Double? {
+    get {
+      guard object(forKey: Self.qiziHapticIntensityKey) != nil else { return nil }
+      return min(1, max(0, double(forKey: Self.qiziHapticIntensityKey)))
+    }
+    set {
+      if let newValue {
+        set(min(1, max(0, newValue)), forKey: Self.qiziHapticIntensityKey)
+      } else {
+        removeObject(forKey: Self.qiziHapticIntensityKey)
+      }
+    }
+  }
+
+  /// 自定义触感锐度 0~1 (0 = 柔和, 1 = 清脆; nil = 未设置)。
+  public var qiziHapticSharpness: Double? {
+    get {
+      guard object(forKey: Self.qiziHapticSharpnessKey) != nil else { return nil }
+      return min(1, max(0, double(forKey: Self.qiziHapticSharpnessKey)))
+    }
+    set {
+      if let newValue {
+        set(min(1, max(0, newValue)), forKey: Self.qiziHapticSharpnessKey)
+      } else {
+        removeObject(forKey: Self.qiziHapticSharpnessKey)
+      }
+    }
+  }
+
+  /// 触感预设名 (weak/medium/strong/custom; nil = 未设置)。
+  public var qiziHapticPreset: String? {
+    get { string(forKey: Self.qiziHapticPresetKey) }
+    set {
+      if let newValue {
+        set(newValue, forKey: Self.qiziHapticPresetKey)
+      } else {
+        removeObject(forKey: Self.qiziHapticPresetKey)
+      }
+    }
+  }
+
   /// 上下文学习数据清空代次: 主 App 点「清空学习数据」时 +1,
   /// 键盘进程的 ContextFreqStore 发现代次变化就丢弃内存副本,
   /// 防止旧副本把已清数据重新写回文件。
@@ -1638,6 +1684,9 @@ extension UserDefaults {
   private static let smartCorrectionEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.smartCorrectionEnabled"
   private static let emojiAssociationEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.emojiAssociationEnabled"
   private static let typoCorrectionEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.typoCorrectionEnabled"
+  private static let qiziHapticIntensityKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticIntensity"
+  private static let qiziHapticSharpnessKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticSharpness"
+  private static let qiziHapticPresetKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticPreset"
   private static let contextFreqClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.contextFreqClearEpoch"
   private static let inputStatisticsEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsEnabled"
   private static let inputStatisticsClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsClearEpoch"

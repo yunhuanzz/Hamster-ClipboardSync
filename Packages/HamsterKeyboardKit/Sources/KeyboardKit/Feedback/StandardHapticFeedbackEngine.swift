@@ -65,6 +65,18 @@ open class StandardHapticFeedbackEngine: HapticFeedbackEngine {
     // impactOccurred/selectionChanged 本身异步不阻塞主线程,
     // prepare 也只是预热, 两者都不排队拖住按键路径。
     defer { prepare(feedback) }
+    // 触感详细设置 (2D 盘) 已保存时, 按键类 impact 走
+    // CoreHaptics 档案 (强度×锐度); 未保存或播放失败
+    // 回落下面的档位 generator, 手感与从前一致。
+    // selection/通知类不走档案, 保持系统语义。
+    switch feedback {
+    case .softImpact, .lightImpact, .mediumImpact, .rigidImpact, .heavyImpact:
+      if let profile = QiziHapticProfile.current, profile.play() {
+        return
+      }
+    default:
+      break
+    }
     switch feedback {
     case .error: triggerNotification(.error)
     case .success: triggerNotification(.success)

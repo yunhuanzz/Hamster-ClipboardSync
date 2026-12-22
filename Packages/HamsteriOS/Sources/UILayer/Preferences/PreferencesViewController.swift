@@ -54,6 +54,7 @@ private class PreferencesRootView: NibLessView {
 
   private var themeCards: [QiziColorTheme: ThemeCardView] = [:]
   private var hapticSliderRow: UIView?
+  private var hapticDetailRow: UIView?
   private var lastHapticIntensity: Int
 
   init(frame: CGRect = .zero, preferencesViewModel: PreferencesViewModel) {
@@ -65,6 +66,15 @@ private class PreferencesRootView: NibLessView {
 
   private func setupView() {
     backgroundColor = SettingsAppearance.pageBackgroundColor
+    let backdrop = QiziGlassBackdropView()
+    backdrop.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(backdrop)
+    NSLayoutConstraint.activate([
+      backdrop.topAnchor.constraint(equalTo: topAnchor),
+      backdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
+      backdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
+      backdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+    ])
 
     let scrollView = UIScrollView()
     scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -101,7 +111,8 @@ private class PreferencesRootView: NibLessView {
     stack.addArrangedSubview(makeSection(
       title: "按键效果",
       footer: "开启震动需要为键盘开启「完全访问权限」。",
-      rows: [makeKeySoundsRow(), makeHapticRow(), makeHapticIntensityRow()]))
+      rows: [makeKeySoundsRow(), makeHapticRow(), makeHapticIntensityRow(),
+             makeHapticDetailRow()]))
     stack.addArrangedSubview(makeThemeSection())
 
     refreshThemeSelection()
@@ -119,9 +130,7 @@ private class PreferencesRootView: NibLessView {
 
     // 卡片底用普通 UIView (UIStackView 本身不保证绘制背景)。
     let card = UIView()
-    card.backgroundColor = SettingsAppearance.cardBackgroundColor
-    card.layer.cornerRadius = 24
-    card.clipsToBounds = true
+    SettingsAppearance.installGlassBackground(in: card, cornerRadius: 24)
     let cardStack = UIStackView()
     cardStack.axis = .vertical
     cardStack.translatesAutoresizingMaskIntoConstraints = false
@@ -421,10 +430,21 @@ private class PreferencesRootView: NibLessView {
     return row
   }
 
+  /// 触感详细设置: 预设 + 2D 盘 (轻-重 × 柔和-清脆) +
+  /// 测试按钮。保存后键盘按键走 CoreHaptics 档案, 上方
+  /// 强度档位作回落 (见 QiziHapticProfile)。
+  private func makeHapticDetailRow() -> UIView {
+    let row = HapticDetailRowView()
+    hapticDetailRow = row
+    return row
+  }
+
   private func refreshHapticIntensityEnabled() {
     let enabled = viewModel.enableHapticFeedback
     hapticSliderRow?.alpha = enabled ? 1 : 0.4
     hapticSliderRow?.isUserInteractionEnabled = enabled
+    hapticDetailRow?.alpha = enabled ? 1 : 0.4
+    hapticDetailRow?.isUserInteractionEnabled = enabled
   }
 
   // MARK: - 键盘配色 (横滑色卡)
@@ -682,5 +702,362 @@ private class ThemeCardView: UIControl {
     didSet {
       alpha = isHighlighted ? 0.85 : 1
     }
+  }
+}
+
+/// 触感详细设置行 (栖字自有排版): 标题行 (触感 + 当前
+/// 档位词 + 低调的「恢复档位」), 预设分段 (弱/适中/强/
+/// 自定义), 2D 盘 (横轴柔和→清脆 = 锐度, 纵轴轻→重 =
+/// 强度, 圆点可拖可点), 测试按钮。选预设/拖动落定即
+/// 保存档案并震一下预览; 未保存过时圆点停在「适中」
+/// 落点但不生效, 键盘仍用上方强度档位。
+private class HapticDetailRowView: UIView {
+  private var profile: QiziHapticProfile
+  private var isSaved: Bool
+
+  private let valueLabel = UILabel()
+  private let resetButton = UIButton(type: .system)
+  private let hintLabel = UILabel()
+  private var presetButtons: [QiziHapticPreset: UIButton] = [:]
+  private let padView = UIView()
+  private let dotView = UIView()
+  private var dotCenterX: NSLayoutConstraint?
+  private var dotCenterY: NSLayoutConstraint?
+  private var lastPreviewAt: TimeInterval = 0
+
+  override init(frame: CGRect) {
+    if let current = QiziHapticProfile.current {
+      profile = current
+      isSaved = true
+    } else {
+      let point = QiziHapticPreset.medium.point!
+      profile = QiziHapticProfile(
+        intensity: point.intensity, sharpness: point.sharpness, preset: .medium)
+      isSaved = false
+    }
+    super.init(frame: frame)
+    setupView()
+    refresh()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  private func setupView() {
+    let titleLabel = UILabel()
+    titleLabel.text = "触感"
+    titleLabel.font = SettingsAppearance.rowTitleFont
+    titleLabel.adjustsFontForContentSizeCategory = true
+    titleLabel.textColor = SettingsAppearance.ink
+
+    valueLabel.font = SettingsAppearance.rowSecondaryFont
+    valueLabel.adjustsFontForContentSizeCategory = true
+    valueLabel.textColor = SettingsAppearance.ink4
+
+    resetButton.setTitle("恢复档位", for: .normal)
+    resetButton.titleLabel?.font = SettingsAppearance.sectionFont
+    resetButton.setTitleColor(SettingsAppearance.ink3, for: .normal)
+    resetButton.accessibilityLabel = "清除触感档案, 恢复使用震动强度档位"
+    resetButton.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
+
+    let titleRow = UIStackView(arrangedSubviews: [titleLabel, valueLabel, resetButton])
+    titleRow.axis = .horizontal
+    titleRow.alignment = .center
+    titleRow.spacing = 8
+    valueLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+    // 预设分段: 胶囊轨道 + 选中墨盘 (与全设置页同一语言)。
+    let segmentTrack = UIView()
+    segmentTrack.backgroundColor = SettingsAppearance.glassCapsuleColor
+    segmentTrack.layer.borderWidth = 1
+    segmentTrack.layer.borderColor = SettingsAppearance.glassBorderColor.cgColor
+    segmentTrack.layer.cornerRadius = 14
+    segmentTrack.layer.cornerCurve = .continuous
+    let segmentStack = UIStackView()
+    segmentStack.axis = .horizontal
+    segmentStack.distribution = .fillEqually
+    segmentStack.spacing = 3
+    segmentStack.translatesAutoresizingMaskIntoConstraints = false
+    segmentTrack.addSubview(segmentStack)
+    NSLayoutConstraint.activate([
+      segmentStack.topAnchor.constraint(equalTo: segmentTrack.topAnchor, constant: 3),
+      segmentStack.bottomAnchor.constraint(equalTo: segmentTrack.bottomAnchor, constant: -3),
+      segmentStack.leadingAnchor.constraint(equalTo: segmentTrack.leadingAnchor, constant: 3),
+      segmentStack.trailingAnchor.constraint(equalTo: segmentTrack.trailingAnchor, constant: -3),
+      segmentTrack.heightAnchor.constraint(equalToConstant: 40),
+    ])
+    for preset in QiziHapticPreset.allCases {
+      let button = UIButton(type: .system)
+      button.setTitle(preset.title, for: .normal)
+      button.titleLabel?.font = SettingsAppearance.scaledFont(ofSize: 14, weight: .medium)
+      button.layer.cornerRadius = 11
+      button.layer.cornerCurve = .continuous
+      button.accessibilityLabel = "触感预设 \(preset.title)"
+      button.addAction(UIAction { [weak self] _ in
+        self?.presetTapped(preset)
+      }, for: .touchUpInside)
+      presetButtons[preset] = button
+      segmentStack.addArrangedSubview(button)
+    }
+
+    setupPad()
+
+    hintLabel.font = SettingsAppearance.sectionFont
+    hintLabel.adjustsFontForContentSizeCategory = true
+    hintLabel.textColor = SettingsAppearance.ink3
+    hintLabel.numberOfLines = 0
+
+    var testConfiguration = UIButton.Configuration.plain()
+    testConfiguration.title = "点击测试震动"
+    testConfiguration.baseForegroundColor = SettingsAppearance.ink
+    testConfiguration.titleTextAttributesTransformer =
+      UIConfigurationTextAttributesTransformer { attributes in
+        var attributes = attributes
+        attributes.font = SettingsAppearance.rowTitleFont
+        return attributes
+      }
+    let testButton = UIButton(configuration: testConfiguration)
+    testButton.backgroundColor = SettingsAppearance.glassCapsuleColor
+    testButton.layer.borderWidth = 1
+    testButton.layer.borderColor = SettingsAppearance.glassBorderColor.cgColor
+    testButton.layer.cornerRadius = 14
+    testButton.layer.cornerCurve = .continuous
+    testButton.clipsToBounds = true
+    testButton.heightAnchor.constraint(equalToConstant: 46).isActive = true
+    testButton.addTarget(self, action: #selector(testTapped), for: .touchUpInside)
+
+    let stack = UIStackView(arrangedSubviews: [
+      titleRow, segmentTrack, padView, hintLabel, testButton,
+    ])
+    stack.axis = .vertical
+    stack.spacing = 12
+    stack.isLayoutMarginsRelativeArrangement = true
+    stack.layoutMargins = UIEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: topAnchor),
+      stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+    ])
+  }
+
+  /// 2D 盘: 胶囊底 + 十字发丝线 + 四边轴标签 + 墨色圆点。
+  /// 圆点位置即档案 (x = 锐度, y 反向 = 强度)。
+  private func setupPad() {
+    // 触感盘是本页的玻璃面: 半透明胶囊底 + 高光描边,
+    // 圆点墨盘压在上面 (与分段选中态同一语言)。
+    padView.backgroundColor = SettingsAppearance.glassCapsuleColor
+    padView.layer.borderWidth = 1
+    padView.layer.borderColor = SettingsAppearance.glassBorderColor.cgColor
+    padView.layer.cornerRadius = 20
+    padView.layer.cornerCurve = .continuous
+    padView.clipsToBounds = true
+    padView.heightAnchor.constraint(equalToConstant: 176).isActive = true
+    padView.isAccessibilityElement = true
+    padView.accessibilityLabel = "触感盘, 横轴柔和到清脆, 纵轴轻到重"
+
+    let verticalLine = UIView()
+    verticalLine.backgroundColor = SettingsAppearance.hairline
+    let horizontalLine = UIView()
+    horizontalLine.backgroundColor = SettingsAppearance.hairline
+    for line in [verticalLine, horizontalLine] {
+      line.translatesAutoresizingMaskIntoConstraints = false
+      padView.addSubview(line)
+    }
+    NSLayoutConstraint.activate([
+      verticalLine.centerXAnchor.constraint(equalTo: padView.centerXAnchor),
+      verticalLine.topAnchor.constraint(equalTo: padView.topAnchor, constant: 18),
+      verticalLine.bottomAnchor.constraint(equalTo: padView.bottomAnchor, constant: -18),
+      verticalLine.widthAnchor.constraint(equalToConstant: 1),
+      horizontalLine.centerYAnchor.constraint(equalTo: padView.centerYAnchor),
+      horizontalLine.leadingAnchor.constraint(equalTo: padView.leadingAnchor, constant: 18),
+      horizontalLine.trailingAnchor.constraint(equalTo: padView.trailingAnchor, constant: -18),
+      horizontalLine.heightAnchor.constraint(equalToConstant: 1),
+    ])
+
+    func axisLabel(_ text: String) -> UILabel {
+      let label = UILabel()
+      label.text = text
+      label.font = SettingsAppearance.sectionFont
+      label.adjustsFontForContentSizeCategory = true
+      label.textColor = SettingsAppearance.ink3
+      label.translatesAutoresizingMaskIntoConstraints = false
+      padView.addSubview(label)
+      return label
+    }
+    let heavy = axisLabel("重")
+    let light = axisLabel("轻")
+    let soft = axisLabel("柔和")
+    let crisp = axisLabel("清脆")
+    NSLayoutConstraint.activate([
+      heavy.topAnchor.constraint(equalTo: padView.topAnchor, constant: 8),
+      heavy.centerXAnchor.constraint(equalTo: padView.centerXAnchor),
+      light.bottomAnchor.constraint(equalTo: padView.bottomAnchor, constant: -8),
+      light.centerXAnchor.constraint(equalTo: padView.centerXAnchor),
+      soft.leadingAnchor.constraint(equalTo: padView.leadingAnchor, constant: 12),
+      soft.centerYAnchor.constraint(equalTo: padView.centerYAnchor),
+      crisp.trailingAnchor.constraint(equalTo: padView.trailingAnchor, constant: -12),
+      crisp.centerYAnchor.constraint(equalTo: padView.centerYAnchor),
+    ])
+
+    dotView.backgroundColor = SettingsAppearance.ink
+    dotView.layer.cornerRadius = 15
+    dotView.layer.borderWidth = 3
+    dotView.layer.borderColor = SettingsAppearance.cardBackgroundColor.cgColor
+    dotView.layer.shadowColor = UIColor.black.cgColor
+    dotView.layer.shadowOpacity = 0.18
+    dotView.layer.shadowRadius = 6
+    dotView.layer.shadowOffset = CGSize(width: 0, height: 2)
+    dotView.translatesAutoresizingMaskIntoConstraints = false
+    dotView.isUserInteractionEnabled = false
+    padView.addSubview(dotView)
+    dotCenterX = dotView.centerXAnchor.constraint(equalTo: padView.leadingAnchor)
+    dotCenterY = dotView.centerYAnchor.constraint(equalTo: padView.topAnchor)
+    NSLayoutConstraint.activate([
+      dotView.widthAnchor.constraint(equalToConstant: 30),
+      dotView.heightAnchor.constraint(equalToConstant: 30),
+      dotCenterX!, dotCenterY!,
+    ])
+
+    let pan = UIPanGestureRecognizer(target: self, action: #selector(padPanned(_:)))
+    padView.addGestureRecognizer(pan)
+    let tap = UITapGestureRecognizer(target: self, action: #selector(padTapped(_:)))
+    padView.addGestureRecognizer(tap)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    positionDot()
+  }
+
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+      dotView.layer.borderColor = SettingsAppearance.cardBackgroundColor.cgColor
+      refresh()
+    }
+  }
+
+  /// 圆点可达区内缩 26pt, 不压轴标签; 档案值与位置线性对应。
+  private func positionDot() {
+    let inset: CGFloat = 26
+    let width = max(1, padView.bounds.width - inset * 2)
+    let height = max(1, padView.bounds.height - inset * 2)
+    dotCenterX?.constant = inset + width * CGFloat(profile.sharpness)
+    dotCenterY?.constant = inset + height * CGFloat(1 - profile.intensity)
+  }
+
+  private func updateProfile(from location: CGPoint) {
+    let inset: CGFloat = 26
+    let width = max(1, padView.bounds.width - inset * 2)
+    let height = max(1, padView.bounds.height - inset * 2)
+    let sharpness = min(1, max(0, Double((location.x - inset) / width)))
+    let intensity = min(1, max(0, Double(1 - (location.y - inset) / height)))
+    profile = QiziHapticProfile(
+      intensity: intensity, sharpness: sharpness, preset: .custom)
+    positionDot()
+    refresh()
+  }
+
+  @objc private func padPanned(_ gesture: UIPanGestureRecognizer) {
+    updateProfile(from: gesture.location(in: padView))
+    switch gesture.state {
+    case .changed:
+      // 拖动中节流预览 (约 6 次/秒), 手感跟着圆点走,
+      // 不每帧打一发震动把引擎打满。
+      let now = CACurrentMediaTime()
+      if now - lastPreviewAt > 0.16 {
+        lastPreviewAt = now
+        profile.play()
+      }
+    case .ended, .cancelled:
+      commit()
+    default:
+      break
+    }
+  }
+
+  @objc private func padTapped(_ gesture: UITapGestureRecognizer) {
+    updateProfile(from: gesture.location(in: padView))
+    commit()
+  }
+
+  private func presetTapped(_ preset: QiziHapticPreset) {
+    if let point = preset.point {
+      profile = QiziHapticProfile(
+        intensity: point.intensity, sharpness: point.sharpness, preset: preset)
+      positionDot()
+    } else {
+      // 自定义: 保留当前圆点位置, 只改归属。
+      profile.preset = .custom
+    }
+    commit()
+  }
+
+  /// 保存 + 预览震一下 + 刷新选中态。
+  private func commit() {
+    profile.save()
+    isSaved = true
+    profile.play()
+    refresh()
+  }
+
+  @objc private func testTapped() {
+    // 测试震当前圆点位置; 还没保存过时先落盘,
+    // 免得测完离开页面档案没生效。
+    if !isSaved {
+      profile.save()
+      isSaved = true
+      refresh()
+    }
+    profile.play()
+  }
+
+  @objc private func resetTapped() {
+    QiziHapticProfile.clear()
+    isSaved = false
+    let point = QiziHapticPreset.medium.point!
+    profile = QiziHapticProfile(
+      intensity: point.intensity, sharpness: point.sharpness, preset: .medium)
+    positionDot()
+    refresh()
+  }
+
+  private func refresh() {
+    valueLabel.text = isSaved ? profile.preset.title : "未设置"
+    resetButton.isHidden = !isSaved
+    hintLabel.text = isSaved
+      ? "键盘按键按圆点位置震动: 越靠上越重, 越靠右越清脆。上方强度档位作回落。"
+      : "选预设或拖动圆点后生效; 未设置时键盘用上方震动强度档位。"
+    for (preset, button) in presetButtons {
+      let selected = isSaved && profile.preset == preset
+      button.backgroundColor = selected
+        ? SettingsAppearance.selectedTintBackgroundColor : .clear
+      button.setTitleColor(
+        selected ? SettingsAppearance.selectedTintIconColor : SettingsAppearance.ink2,
+        for: .normal)
+      button.accessibilityTraits = selected ? [.button, .selected] : .button
+    }
+    padView.accessibilityValue =
+      "强度 \(Int((profile.intensity * 100).rounded()))%, 锐度 \(Int((profile.sharpness * 100).rounded()))%"
+  }
+
+  // VoiceOver 上下调节改强度 (锐度保持), 与拖动同一落盘路径。
+  override func accessibilityIncrement() {
+    profile.intensity = min(1, profile.intensity + 0.1)
+    profile.preset = .custom
+    positionDot()
+    commit()
+  }
+
+  override func accessibilityDecrement() {
+    profile.intensity = max(0, profile.intensity - 0.1)
+    profile.preset = .custom
+    positionDot()
+    commit()
   }
 }

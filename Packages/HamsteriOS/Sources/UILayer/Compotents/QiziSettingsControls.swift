@@ -83,12 +83,15 @@ final class QiziGlassBackgroundView: UIView {
       object: nil)
     layer.cornerRadius = cornerRadius
     layer.borderWidth = 1
-    layer.borderColor = SettingsAppearance.hairline.cgColor
+    layer.borderColor = SettingsAppearance.glassBorderColor.cgColor
     clipsToBounds = true
     isUserInteractionEnabled = false
 
     effectView.frame = bounds
     effectView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    // 栖字玻璃色调层: 材质之上压一层半透明白/深灰,
+    // 让玻璃在冷灰画布上仍有卡片的明度层级。
+    effectView.contentView.backgroundColor = SettingsAppearance.glassCardColor
     addSubview(effectView)
     applyEffect(interactive: interactive)
   }
@@ -100,7 +103,7 @@ final class QiziGlassBackgroundView: UIView {
 
   override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
     super.traitCollectionDidChange(previousTraitCollection)
-    layer.borderColor = SettingsAppearance.hairline
+    layer.borderColor = SettingsAppearance.glassBorderColor
       .resolvedColor(with: traitCollection).cgColor
   }
 
@@ -142,7 +145,7 @@ final class QiziToggle: UIControl {
     // 关态轨道与卡片底对比仅约 1.05:1, 加发丝描边让轨道边界可辨
     // (状态本身靠滑块位置区分, 不只靠颜色: toggles.md › Best practices)。
     view.layer.borderWidth = 1
-    view.layer.borderColor = SettingsAppearance.hairline.cgColor
+    view.layer.borderColor = SettingsAppearance.glassBorderColor.cgColor
     view.isUserInteractionEnabled = false
     return view
   }()
@@ -263,10 +266,10 @@ final class QiziSegmentedControl: UIControl {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    backgroundColor = SettingsAppearance.capsuleBackgroundColor
+    backgroundColor = SettingsAppearance.glassCapsuleColor
     layer.cornerRadius = 22
     layer.borderWidth = 1
-    layer.borderColor = SettingsAppearance.hairline.cgColor
+    layer.borderColor = SettingsAppearance.glassBorderColor.cgColor
     addSubview(indicatorView)
   }
 
@@ -277,7 +280,7 @@ final class QiziSegmentedControl: UIControl {
 
   override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
     super.traitCollectionDidChange(previousTraitCollection)
-    layer.borderColor = SettingsAppearance.hairline
+    layer.borderColor = SettingsAppearance.glassBorderColor
       .resolvedColor(with: traitCollection).cgColor
   }
 
@@ -383,10 +386,10 @@ final class QiziSlider: UIControl {
 
   private let trackView: UIView = {
     let view = UIView()
-    view.backgroundColor = SettingsAppearance.capsuleBackgroundColor
+    view.backgroundColor = SettingsAppearance.glassCapsuleColor
     view.layer.cornerRadius = 4
     view.layer.borderWidth = 1
-    view.layer.borderColor = SettingsAppearance.hairline.cgColor
+    view.layer.borderColor = SettingsAppearance.glassBorderColor.cgColor
     view.isUserInteractionEnabled = false
     return view
   }()
@@ -404,7 +407,7 @@ final class QiziSlider: UIControl {
     view.backgroundColor = .white
     view.layer.cornerRadius = 13
     view.layer.borderWidth = 1
-    view.layer.borderColor = SettingsAppearance.hairline.cgColor
+    view.layer.borderColor = SettingsAppearance.glassBorderColor.cgColor
     view.layer.shadowColor = UIColor.black.cgColor
     view.layer.shadowOpacity = 0.12
     view.layer.shadowRadius = 4
@@ -574,10 +577,10 @@ final class QiziSteppedSlider: UIControl {
 
   private let trackView: UIView = {
     let view = UIView()
-    view.backgroundColor = SettingsAppearance.capsuleBackgroundColor
+    view.backgroundColor = SettingsAppearance.glassCapsuleColor
     view.layer.cornerRadius = 4
     view.layer.borderWidth = 1
-    view.layer.borderColor = SettingsAppearance.hairline.cgColor
+    view.layer.borderColor = SettingsAppearance.glassBorderColor.cgColor
     view.isUserInteractionEnabled = false
     return view
   }()
@@ -595,7 +598,7 @@ final class QiziSteppedSlider: UIControl {
     view.backgroundColor = .white
     view.layer.cornerRadius = 13
     view.layer.borderWidth = 1
-    view.layer.borderColor = SettingsAppearance.hairline.cgColor
+    view.layer.borderColor = SettingsAppearance.glassBorderColor.cgColor
     view.layer.shadowColor = UIColor.black.cgColor
     view.layer.shadowOpacity = 0.12
     view.layer.shadowRadius = 4

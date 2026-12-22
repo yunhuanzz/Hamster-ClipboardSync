@@ -18,6 +18,8 @@ class SymbolsView: UICollectionView {
   private var diffableDataSource: UICollectionViewDiffableDataSource<Int, Symbol>!
   /// 按压放大气泡 (加到父视图符号面板上, 见 SymbolPressBubbleView)。
   private let pressBubble = SymbolPressBubbleView()
+  /// 滚到底「编辑符号」入口点击 (宿主打开数字键盘符号编辑面板)。
+  var onEditNumericSymbols: (() -> Void)?
 
   init(style: NonStandardKeyboardStyle, keyboardContext: KeyboardContext, actionHandler: KeyboardActionHandler, viewModel: ClassifySymbolicViewModel) {
     self.style = style
@@ -30,6 +32,8 @@ class SymbolsView: UICollectionView {
       // 旧 SeparatorCollectionViewFlowLayout 会在每行下面画一条横线。
       let layout = UICollectionViewFlowLayout()
       layout.scrollDirection = .vertical
+      // 滚到底的「编辑符号」页脚 (数字键盘左侧符号列编辑入口)。
+      layout.footerReferenceSize = CGSize(width: 0, height: 60)
       return layout
     }()
 
@@ -37,6 +41,10 @@ class SymbolsView: UICollectionView {
 
     self.alwaysBounceVertical = true
     self.delegate = self
+    self.register(
+      EditSymbolsFooterView.self,
+      forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter,
+      withReuseIdentifier: EditSymbolsFooterView.identifier)
     self.diffableDataSource = makeDataSource()
 
     setupAppearance()
@@ -110,6 +118,17 @@ class SymbolsView: UICollectionView {
 
     let dataSource = UICollectionViewDiffableDataSource<Int, Symbol>(collectionView: self) { collectionView, indexPath, symbol in
       collectionView.dequeueConfiguredReusableCell(using: symbolCellRegistration, for: indexPath, item: symbol)
+    }
+    dataSource.supplementaryViewProvider = { [unowned self] collectionView, kind, indexPath in
+      let footer = collectionView.dequeueReusableSupplementaryView(
+        ofKind: kind,
+        withReuseIdentifier: EditSymbolsFooterView.identifier,
+        for: indexPath)
+      (footer as? EditSymbolsFooterView)?.configure(
+        dark: keyboardContext.hasDarkColorScheme) { [weak self] in
+        self?.onEditNumericSymbols?()
+      }
+      return footer
     }
     return dataSource
   }
@@ -212,5 +231,45 @@ extension SymbolsView: UICollectionViewDelegateFlowLayout {
     let width = (availableWidth - SymbolGridLayout.interitemSpacing * (SymbolGridLayout.columns - 1)) / SymbolGridLayout.columns
     guard width > 0 else { return SymbolGridLayout.fallbackItemSize }
     return CGSize(width: width, height: width)
+  }
+}
+
+
+/// 符号网格页脚: 滚到底出现的「编辑符号」入口, 打开
+/// 数字键盘左侧符号列编辑面板。整宽胶囊按钮, 墨色字,
+/// 与符号菜单同一套键帽语言, 不抢符号格子的视觉。
+private final class EditSymbolsFooterView: UICollectionReusableView {
+  static let identifier = "EditSymbolsFooterView"
+  private let button = UIButton(type: .system)
+  private var onTap: (() -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    button.layer.cornerRadius = 16
+    button.layer.cornerCurve = .continuous
+    button.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+    button.accessibilityLabel = "编辑符号, 数字键盘左侧符号列"
+    button.translatesAutoresizingMaskIntoConstraints = false
+    button.addAction(UIAction { [weak self] _ in self?.onTap?() },
+                     for: .touchUpInside)
+    addSubview(button)
+    NSLayoutConstraint.activate([
+      button.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+      button.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+      button.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+      button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  func configure(dark: Bool, onTap: @escaping () -> Void) {
+    self.onTap = onTap
+    button.setTitle("编辑符号 · 数字键盘左侧列", for: .normal)
+    button.setTitleColor(QiziTheme.ink(dark: dark), for: .normal)
+    button.backgroundColor = QiziTheme.key(dark: dark)
   }
 }
