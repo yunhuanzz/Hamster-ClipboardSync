@@ -199,7 +199,7 @@ struct EngineSnapshot {
   let inputKeys: String
   let candidates: [CandidateSuggestion]
   let prefixShadow: PrefixCandidateShadow?
-  let partialShadow: PartialWordShadow?
+  let partialShadow: RimeContext.PartialWordShadow?
 }
 
 extension RimeContext {
@@ -283,14 +283,14 @@ extension RimeContext {
     includePartialShadow: Bool = false
   ) -> EngineSnapshot {
     let context = Rime.shared.context()
-    let preedit = context?.composition?.preedit ?? ""
+    let preedit = context.composition?.preedit ?? ""
     let commitText = Rime.shared.getCommitText()
     let status = Rime.shared.status()
     let inputKeys = Rime.shared.getInputKeys()
     var candidates: [CandidateSuggestion] = []
     if !useContextPaging {
       var highlightIndex = 0
-      if let menu = context?.menu {
+      if let menu = context.menu {
         highlightIndex = Int(
           menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
       }

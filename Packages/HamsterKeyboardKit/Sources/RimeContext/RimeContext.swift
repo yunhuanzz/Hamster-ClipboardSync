@@ -2674,7 +2674,7 @@ public extension RimeContext {
   /// 主线程只做显示层重排/学习/统计; 为空时原地抓取
   /// (短组字同步路径, 抓取逻辑同一份 captureEngineSnapshot)。
   @MainActor
-  func syncContext(snapshot providedSnapshot: EngineSnapshot? = nil) {
+  internal func syncContext(snapshot providedSnapshot: EngineSnapshot? = nil) {
     let diagnosticsStart = ProcessInfo.processInfo.systemUptime
     self.pageIndex = 0
     let snapshot = providedSnapshot ?? captureEngineSnapshot()
