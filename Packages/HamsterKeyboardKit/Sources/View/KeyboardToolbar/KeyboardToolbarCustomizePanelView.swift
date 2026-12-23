@@ -90,7 +90,7 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   /// 默认用系统键盘标准底色 (浅色 #D5D6DD / 深色 #2C2C2C, 不透明)。
   /// 注意: 不能用 .clear——第 3 轮的透明修法是错的, 面板是全屏覆盖层,
   /// 透明底会让键盘按键从列表后面透出来。
-  var panelBackgroundColor: UIColor = HamsterUIColor.shared.standardKeyboardBackground {
+  var panelBackgroundColor: UIColor = QiziIcons.canvas {
     didSet {
       backgroundColor = panelBackgroundColor
     }

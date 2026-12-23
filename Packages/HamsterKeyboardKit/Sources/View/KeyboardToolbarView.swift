@@ -784,7 +784,7 @@ class KeyboardToolbarView: NibLessView {
   /// 全屏面板必须不透明。
   private var opaquePanelBackgroundColor: UIColor {
     if let bg = appearance.backgroundStyle.backgroundColor, bg.cgColor.alpha > 0.5 { return bg }
-    return HamsterUIColor.shared.standardKeyboardBackground
+    return QiziIcons.canvas
   }
 
   func combine() {

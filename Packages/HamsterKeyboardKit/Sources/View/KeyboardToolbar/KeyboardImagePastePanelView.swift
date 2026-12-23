@@ -27,7 +27,7 @@ class KeyboardImagePastePanelView: NibLessView {
 
   /// 覆盖式面板底色: 调用方 (KeyboardToolbarView) 传入与键盘本体一致的不透明颜色;
   /// 默认用系统键盘标准底色 (浅色 #D5D6DD / 深色 #2C2C2C, 不透明)。
-  var panelBackgroundColor: UIColor = HamsterUIColor.shared.standardKeyboardBackground {
+  var panelBackgroundColor: UIColor = QiziIcons.canvas {
     didSet {
       backgroundColor = panelBackgroundColor
     }

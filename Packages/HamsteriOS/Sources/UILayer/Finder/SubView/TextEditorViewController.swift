@@ -39,7 +39,7 @@ class TextEditorViewController: NibLessViewController, TextViewDelegate {
   lazy var textView: TextView = {
     let textView = TextView()
     textView.translatesAutoresizingMaskIntoConstraints = false
-    textView.backgroundColor = .systemBackground
+    textView.backgroundColor = SettingsAppearance.pageBackgroundColor
     textView.showLineNumbers = true
     // Highlight the selected line.
     textView.lineSelectionDisplayType = .line
@@ -68,7 +68,7 @@ extension TextEditorViewController {
     super.viewDidLoad()
 
     title = fileURL.lastPathComponent
-    view.backgroundColor = UIColor.systemBackground
+    view.backgroundColor = SettingsAppearance.pageBackgroundColor
 
     let textView = textView
     let fileContent = (try? String(contentsOfFile: fileURL.path)) ?? ""

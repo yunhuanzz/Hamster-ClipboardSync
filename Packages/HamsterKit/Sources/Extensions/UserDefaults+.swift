@@ -1150,7 +1150,7 @@ public extension UserDefaults {
   // MARK: - 工具栏自定义 (定制工具栏)
 
   /// 工具栏工具顺序: 在工具栏上的工具 id 按显示顺序排列 (不在顺序里的工具
-  /// 在定制面板的工具池里, 点按加入)。未设置过时默认 ["clipboard", "phrases"]。
+  /// 在定制面板的工具池里, 点按加入)。未设置过时默认 ["clipboard"] (常用语不默认钉, 在工具池里)。
   /// 这个顺序是工具栏成员的唯一事实来源 (ITEM 2 修复):
   /// 工具在不在栏上只看它在不在这个顺序里, 不再另由 toolbarVisibleTools
   /// 集合决定——两个键必须时刻一致, 一旦其中一个丢了/旧了, 被拿掉的工具
@@ -1177,8 +1177,9 @@ public extension UserDefaults {
     }
   }
 
-  /// 工具栏默认顺序: 剪贴板、常用语 (收起键盘是固定按钮, 不在顺序里)。
-  static let toolbarToolDefaultOrder: [String] = ["clipboard", "phrases"]
+  /// 工具栏默认顺序: 只钉剪贴板, 常用语不默认钉
+  /// (2026-12-23 用户; 已存顺序不受影响, 恢复默认走此)。
+  static let toolbarToolDefaultOrder: [String] = ["clipboard"]
 
   /// 工具栏工具可见性 (旧模型遗留的镜像集合, 仅作兼容保留):
   /// 存放"显示"的工具 id 集合。未设置过时全部显示。

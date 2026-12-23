@@ -88,22 +88,23 @@ class KeyboardTextListPanelView: NibLessView {
   /// 默认用系统键盘标准底色 (浅色 #D5D6DD / 深色 #2C2C2C, 不透明)。
   /// 注意: 不能用 .clear——第 3 轮的透明修法是错的, 面板是全屏覆盖层,
   /// 透明底会让键盘按键从列表后面透出来。
-  var panelBackgroundColor: UIColor = HamsterUIColor.shared.standardKeyboardBackground {
+  var panelBackgroundColor: UIColor = QiziIcons.canvas {
     didSet {
       backgroundColor = panelBackgroundColor
       tableView.backgroundColor = .clear
     }
   }
 
-  /// 顶部 [剪贴板 | 常用语] 分段切换 (仿微信剪贴板工具顶栏的灰底药丸分段条)。
-  private lazy var segmentedControl: UISegmentedControl = {
-    let control = UISegmentedControl(items: ["剪贴板", "常用语"])
-    control.selectedSegmentIndex = self.currentPage == .clipboard ? 0 : 1
-    // 灰底药丸 + 白底选中段: 浅色下与微信的分段条一致, 深色下自动变深。
-    control.backgroundColor = QiziIcons.capsuleBackground
-    control.selectedSegmentTintColor = QiziIcons.keyBackground
+  /// 顶部 [剪贴板 | 常用语] 分段切换: 自绘玻璃胶囊 +
+  /// 选中滑块 (与布局气泡同一选中语言, apple_design
+  /// segmented-controls + liquid-glass 只用浮层;
+  /// ui_ux_pro_max 触控目标 >=44pt 高含内边距)。
+  private lazy var segmentedControl: QiziSegmentedControl = {
+    let control = QiziSegmentedControl(
+      items: ["剪贴板", "常用语"],
+      selectedIndex: self.currentPage == .clipboard ? 0 : 1)
     control.translatesAutoresizingMaskIntoConstraints = false
-    control.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
+    control.onChange = { [weak self] _ in self?.segmentChanged() }
     return control
   }()
 
@@ -239,15 +240,17 @@ class KeyboardTextListPanelView: NibLessView {
   override func activateViewConstraints() {
     actionRowHeightConstraint = actionRowView.heightAnchor.constraint(equalToConstant: 0)
     NSLayoutConstraint.activate([
-      closeButton.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 8),
+      // 顶栏整体下移一点 (用户反馈贴顶), 分段条加高
+      // 到 36pt 触控更稳。
+      closeButton.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 14),
       closeButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
       closeButton.widthAnchor.constraint(equalToConstant: 32),
       closeButton.heightAnchor.constraint(equalToConstant: 32),
 
       segmentedControl.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
       segmentedControl.centerXAnchor.constraint(equalTo: centerXAnchor),
-      segmentedControl.widthAnchor.constraint(equalToConstant: 200),
-      segmentedControl.heightAnchor.constraint(equalToConstant: 30),
+      segmentedControl.widthAnchor.constraint(equalToConstant: 216),
+      segmentedControl.heightAnchor.constraint(equalToConstant: 36),
 
       actionRowView.topAnchor.constraint(equalTo: closeButton.bottomAnchor, constant: 4),
       actionRowView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
@@ -730,5 +733,95 @@ private final class KeyboardTextListCardCell: UITableViewCell {
     setExtractedItems([])
     onExtractedItemTap = nil
     onMoreButtonTap = nil
+  }
+}
+
+/// 自绘分段胶囊: 玻璃底 + 选中滑块滑动 + 选择震动,
+/// 与布局切换气泡同一选中语言 (selectedTint)。
+final class QiziSegmentedControl: UIView {
+  private(set) var selectedSegmentIndex: Int
+  var onChange: ((Int) -> Void)?
+  private let highlightView = UIView()
+  private var buttons: [UIButton] = []
+
+  init(items: [String], selectedIndex: Int) {
+    selectedSegmentIndex = selectedIndex
+    super.init(frame: .zero)
+    layer.cornerRadius = 18
+    layer.cornerCurve = .continuous
+    QiziGlass.installCardBackground(in: self, cornerRadius: 18)
+    highlightView.backgroundColor = QiziIcons.selectedTintBackground
+    highlightView.layer.cornerRadius = 14
+    highlightView.layer.cornerCurve = .continuous
+    highlightView.isUserInteractionEnabled = false
+    addSubview(highlightView)
+    for (index, title) in items.enumerated() {
+      let button = UIButton(type: .system)
+      button.setTitle(title, for: .normal)
+      button.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+      button.tag = index
+      button.addTarget(
+        self, action: #selector(optionTapped(_:)), for: .touchUpInside)
+      button.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(button)
+      buttons.append(button)
+    }
+    for (index, button) in buttons.enumerated() {
+      NSLayoutConstraint.activate([
+        button.topAnchor.constraint(equalTo: topAnchor),
+        button.bottomAnchor.constraint(equalTo: bottomAnchor),
+        button.widthAnchor.constraint(
+          equalTo: widthAnchor, multiplier: 1 / CGFloat(items.count)),
+        index == 0
+          ? button.leadingAnchor.constraint(equalTo: leadingAnchor)
+          : button.leadingAnchor.constraint(
+              equalTo: buttons[index - 1].trailingAnchor),
+      ])
+    }
+    updateHighlight(animated: false)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    updateHighlight(animated: false)
+  }
+
+  private func updateHighlight(animated: Bool) {
+    guard !buttons.isEmpty, bounds.width > 0 else { return }
+    let segmentWidth = bounds.width / CGFloat(buttons.count)
+    let frame = CGRect(
+      x: segmentWidth * CGFloat(selectedSegmentIndex) + 4,
+      y: 4, width: segmentWidth - 8, height: bounds.height - 8)
+    let apply = {
+      self.highlightView.frame = frame
+      for (index, button) in self.buttons.enumerated() {
+        button.setTitleColor(
+          index == self.selectedSegmentIndex
+            ? QiziIcons.selectedTintIcon : QiziIcons.ink2,
+          for: .normal)
+      }
+    }
+    if animated, !UIAccessibility.isReduceMotionEnabled {
+      UIView.animate(
+        withDuration: 0.22, delay: 0,
+        usingSpringWithDamping: 0.85, initialSpringVelocity: 0.4,
+        options: [.allowUserInteraction, .beginFromCurrentState],
+        animations: apply)
+    } else {
+      apply()
+    }
+  }
+
+  @objc private func optionTapped(_ sender: UIButton) {
+    guard sender.tag != selectedSegmentIndex else { return }
+    selectedSegmentIndex = sender.tag
+    UISelectionFeedbackGenerator().selectionChanged()
+    updateHighlight(animated: true)
+    onChange?(selectedSegmentIndex)
   }
 }
