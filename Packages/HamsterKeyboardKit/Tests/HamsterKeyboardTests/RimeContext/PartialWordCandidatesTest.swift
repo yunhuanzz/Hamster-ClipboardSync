@@ -147,12 +147,13 @@ extension PartialWordCandidatesTest {
       exact: exact, prefixWords: prefix, remainingSegments: 7,
       segments: ["xian", "zai", "bu", "hui", "shao", "tui", "le"])
     // 站在 zhan'zai 非全拼前缀, 沉到词组尾部。
+    // 4 字组 (现在不会) 在 3 字/2 字组之前。
     XCTAssertEqual(laid.map { $0.text }, [
       "现在不会少退了", "现在不会少推了", "现在不会闪退了",
-      "现在", "先在", "现在不", "站在", "先", "现",
+      "现在不会", "现在不", "现在", "先在", "站在", "先", "现",
     ])
     // 重名短词保留影子版 (点选只选这一段)。
-    XCTAssertEqual(laid[3].index, -4)
+    XCTAssertEqual(laid[5].index, -4)
   }
 
   func testStabilizedMergeKeepsVisibleOrder() {
@@ -175,14 +176,20 @@ extension PartialWordCandidatesTest {
       ["天气怎么样", "天气"])
   }
 
-  func testWeChatLayoutFallbackWhenAllDropped() {
-    // 全是 4 字残段、无整句无短词: 退回原表不空白。
-    let exact = [sub("现在不会", index: 0, "xian zai bu hui"),
-                 sub("现在才啊", index: 1, "xian zai cai a")]
-    XCTAssertEqual(
-      RimeContext.weChatCandidateLayout(
-        exact: exact, prefixWords: [], remainingSegments: 7)
-        .map { $0.text },
-      ["现在不会", "现在才啊"])
+  func testWeChatLayoutFourCharGroupFirst() {
+    // wo'shi'yi'xia'da'chang'ju: 4 字组我试一下打头,
+    // 然后 3 字、2 字、单字 (2026-12-23 用户拆分法)。
+    let prefix = [
+      sub("我试一下", index: -4, "wo shi yi xia"),
+      sub("我十一", index: -4, "wo shi yi"),
+      sub("我是", index: -4, "wo shi"),
+      sub("我", index: -4, "wo"),
+    ]
+    let laid = RimeContext.weChatCandidateLayout(
+      exact: [sub("我试一下打长句", index: 0, "wo shi yi xia da chang ju", highlighted: true)],
+      prefixWords: prefix, remainingSegments: 7,
+      segments: ["wo", "shi", "yi", "xia", "da", "chang", "ju"])
+    XCTAssertEqual(laid.map { $0.text },
+      ["我试一下打长句", "我试一下", "我十一", "我是", "我"])
   }
 }

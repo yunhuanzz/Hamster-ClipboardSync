@@ -397,6 +397,8 @@ public class RimeContext {
   @MainActor
   private var learnedExemptCache: (at: Date, words: Set<String>)?
   @MainActor
+  private var learnedJournalCache: [LearnedWordJournalEntry] = []
+  @MainActor
   private var learnedExemptStale = true
 
   /// 内部 reset+重敲期间为 true: reset() 不把待定稿
@@ -2934,6 +2936,9 @@ public extension RimeContext {
     // 后台引擎队列增量追加, 按键路径零影子成本。
     scheduleNineKeyTolerance(
       exact: pinned, fullKeys: sidebarFullKeys, remaining: remainingKeys)
+    let boostedPinned = applyLearnedSelectionBoost(
+      pinned, code: sidebarFullKeys, remainingKeys: remainingKeys,
+      remainingSegments: Self.remainingPreeditSegments(userInputText).segments.count)
     // 分段短词优先 (见 PartialWordCandidates): 后台
     // 快照已带影子结果就当场混排; 同步路径 (选词后)
     // 调度后台影子合并, 主线程不查引擎。
@@ -2943,11 +2948,11 @@ public extension RimeContext {
       partialWordGeneration += 1
       enginePipeline.setPartialGeneration(partialWordGeneration)
       withPartial = applyPartialWordShadow(
-        partialShadow, into: pinned, fullKeys: sidebarFullKeys,
+        partialShadow, into: boostedPinned, fullKeys: sidebarFullKeys,
         preedit: userInputText)
     } else {
       schedulePartialWordCandidates(
-        exact: pinned, fullKeys: sidebarFullKeys,
+        exact: boostedPinned, fullKeys: sidebarFullKeys,
         remainingKeys: remainingKeys, preedit: userInputText)
       // 长组字即使影子还没回来 (积压跳过/同步路径),
       // 先按微信式布局封顶长句, 短词随后异步混入,
@@ -2957,10 +2962,10 @@ public extension RimeContext {
       withPartial = Self.isLongComposition(
         remainingSegments: segments)
         ? Self.weChatCandidateLayout(
-            exact: pinned, prefixWords: [],
+            exact: boostedPinned, prefixWords: [],
             remainingSegments: segments,
             segments: Self.remainingPreeditSegments(userInputText).segments)
-        : pinned
+        : boostedPinned
     }
     let withEmoji = appendingEmojiAssociation(to: withPartial)
     self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: withEmoji))
@@ -3182,6 +3187,42 @@ public extension RimeContext {
         }
       }
     }
+    // 单音节输入 (de): 精确单字 (的) 领衔; 首音节全拼
+    // 对齐的多字词 (的都/得到) 是可接受简拼, 保留在
+    // 精确单字之后; 首音节无关的多字词 (呵呵 he'he,
+    // 只对声母键) 沉尾部。学过词豁免。2026-12-23 截图。
+    if segments.count == 1, segments[0].count >= 2 {
+      if exempt == nil { exempt = exemptWords() }
+      func firstSyllable(_ candidate: CandidateSuggestion) -> String? {
+        candidate.subtitle?
+          .split(whereSeparator: { $0 == " " || $0 == "'" })
+          .first.map { String($0).lowercased() }
+      }
+      var exactSingles: [CandidateSuggestion] = []
+      var related: [CandidateSuggestion] = []
+      var otherSingles: [CandidateSuggestion] = []
+      var unrelated: [CandidateSuggestion] = []
+      var emoji: [CandidateSuggestion] = []
+      for candidate in candidates {
+        if Self.isEmojiOrSymbolCandidate(candidate.text) {
+          emoji.append(candidate)
+        } else if candidate.text.count == 1,
+                  firstSyllable(candidate) == segments[0] {
+          exactSingles.append(candidate)
+        } else if candidate.text.count >= 2,
+                  firstSyllable(candidate) == segments[0]
+                    || exempt?.contains(candidate.text) == true {
+          related.append(candidate)
+        } else if candidate.text.count == 1 {
+          otherSingles.append(candidate)
+        } else {
+          unrelated.append(candidate)
+        }
+      }
+      if !exactSingles.isEmpty {
+        return exactSingles + related + otherSingles + unrelated + emoji
+      }
+    }
     // 全覆盖替代充足时摘掉非末简拼 (见函数头口径);
     // 否则只分区降序, 不摘。
     let removeNonFinalInitialOnly =
@@ -3207,11 +3248,45 @@ public extension RimeContext {
        Date().timeIntervalSince(cache.at) < 60 {
       return cache.words
     }
-    var words = Set(LearnedWordJournal.load().map { $0.word })
+    learnedJournalCache = LearnedWordJournal.load()
+    var words = Set(learnedJournalCache.map { $0.word })
     words.formUnion(PersonalDictionaryStore.loadOverlays().map { $0.word })
     learnedExemptCache = (at: Date(), words: words)
     learnedExemptStale = false
     return words
+  }
+
+  /// 同码记忆提权 (2026-12-23 统计: 简介/简洁同码两次
+  /// rank4 没被学习顶上, 不只是 rank12): 记忆词日志里
+  /// 同码 (或同拼音) 选过的候选提到引擎首选之后的前排
+  /// (按次数降序), 不越首选防劫持; 置顶/抑制层已先行,
+  /// 这里只动显示序, 高亮随后对齐。长组字整句不提
+  /// (字数须与剩余音节对齐, 防短词劫持整句)。
+  @MainActor
+  func applyLearnedSelectionBoost(
+    _ candidates: [CandidateSuggestion], code: String,
+    remainingKeys: String, remainingSegments: Int
+  ) -> [CandidateSuggestion] {
+    guard candidates.count > 2, remainingSegments >= 1,
+          remainingSegments <= 4 else { return candidates }
+    _ = learnedExemptWords()
+    let codes = Set([code, remainingKeys].map {
+      LearnedWordJournal.normalizedCode($0)
+    }.filter { !$0.isEmpty })
+    guard !codes.isEmpty else { return candidates }
+    var counts: [String: Int] = [:]
+    for entry in learnedJournalCache where codes.contains(entry.code) {
+      counts[entry.word] = max(counts[entry.word] ?? 0, entry.count)
+    }
+    guard !counts.isEmpty else { return candidates }
+    let head = Array(candidates.prefix(1))
+    let rest = Array(candidates.dropFirst())
+    let boosted = rest.filter {
+      counts[$0.text] != nil && $0.text.count == remainingSegments
+    }.sorted { (counts[$0.text] ?? 0) > (counts[$1.text] ?? 0) }
+    guard !boosted.isEmpty else { return candidates }
+    let boostedTexts = Set(boosted.map { $0.text })
+    return head + boosted + rest.filter { !boostedTexts.contains($0.text) }
   }
 
   /// 纯 emoji/符号候选: 无汉字无 ASCII 字母数字, 且含

@@ -99,4 +99,17 @@ final class FullPinyinRankingTest: XCTestCase {
     XCTAssertEqual(ranked.count, 2)
     XCTAssertEqual(ranked.first?.index, 0)
   }
+
+  func testSingleSyllableDeExactSingleFirst() {
+    // de: 的领衔, 的都类简拼保留其后, 呵呵无关沉尾。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("的都", "de dou", index: 0),
+       candidate("呵呵", "he he", index: 1),
+       candidate("嗯嗯", "en en", index: 2),
+       candidate("的", "de", index: 3),
+       candidate("大", "da", index: 4)],
+      remainingInput: "33", preedit: "de", exemptWords: { [] })
+    XCTAssertEqual(ranked.map { $0.text },
+      ["的", "的都", "大", "呵呵", "嗯嗯"])
+  }
 }

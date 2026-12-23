@@ -259,7 +259,7 @@ extension RimeContext {
   static func isExactPrefixWord(
     _ candidate: CandidateSuggestion, segments: [String]
   ) -> Bool {
-    guard candidate.text.count >= 1, candidate.text.count <= 3,
+    guard candidate.text.count >= 1, candidate.text.count <= 4,
           segments.count >= candidate.text.count,
           let subtitle = candidate.subtitle, !subtitle.isEmpty
     else { return false }
@@ -340,12 +340,13 @@ extension RimeContext {
     for candidate in fulls where sentences.count < 3 {
       if claim(candidate) { sentences.append(candidate) }
     }
-    // 前缀词组: 影子短词在前 (已加权), 引擎自带
-    // 2-3 字候选随后; 2 字组整体在 3 字组之前。
+    // 前缀词组 (2026-12-23 用户: 按字数从多到少拆):
+    // 4 字组、3 字组、2 字组依次, 每组 2-4 个常用
+    // 全拼词 (影子已加权序), 单字垫底。
     var words: [CandidateSuggestion] = []
     var unverified: [CandidateSuggestion] = []
     for candidate in prefixWords + exact
-    where candidate.text.count >= 2 && candidate.text.count <= 3 {
+    where candidate.text.count >= 2 && candidate.text.count <= 4 {
       // 全拼核验: 注释音节须与剩余段前缀逐个全等;
       // 简拼/异读 (我说混进 wo'shi) 沉到词组尾部。
       if segments.isEmpty
@@ -355,15 +356,17 @@ extension RimeContext {
         unverified.append(candidate)
       }
     }
-    let twoChar = words.filter { $0.text.count == 2 }
-    let threeChar = words.filter { $0.text.count == 3 }
+    // 每组封顶 4 个常用词, 多的进展开续抓尾部不占首屏。
+    let fourChar = Array(words.filter { $0.text.count == 4 }.prefix(4))
+    let threeChar = Array(words.filter { $0.text.count == 3 }.prefix(4))
+    let twoChar = Array(words.filter { $0.text.count == 2 }.prefix(6))
     // 单字垫底: 影子单字在前, 引擎单字随后。
     var singles: [CandidateSuggestion] = []
     for candidate in prefixWords + exact
     where candidate.text.count == 1 {
       if claim(candidate) { singles.append(candidate) }
     }
-    let laid = sentences + twoChar + threeChar + unverified + singles
+    let laid = sentences + fourChar + threeChar + twoChar + unverified + singles
     // 兜底: 布局把候选摘空时 (全是长残段且无整句)
     // 退回原表, 不能让候选条空白。
     return laid.isEmpty ? exact : laid
@@ -480,7 +483,7 @@ extension RimeContext {
     var byLength: [Int: [CandidateSuggestion]] = [:]
     var selections: [UUID: PartialWordSelection] = [:]
     var seenTexts = Set<String>()
-    for syllableCount in (forMainBar ? [2, 3] : [2, 3, 1]) where segments.count > syllableCount {
+    for syllableCount in (forMainBar ? [4, 3, 2] : [4, 3, 2, 1]) where segments.count > syllableCount {
       guard let prefixLength = Self.partialWordPrefixLength(
         segments: segments, remainingKeys: remainingKeys,
         syllableCount: syllableCount) else { continue }
@@ -507,8 +510,8 @@ extension RimeContext {
         return nil
       }
       let takeLimit = forMainBar
-        ? (syllableCount == 2 ? 6 : syllableCount == 3 ? 5 : 3)
-        : (syllableCount == 2 ? 8 : syllableCount == 3 ? 6 : 5)
+        ? (syllableCount == 4 ? 4 : syllableCount == 3 ? 4 : syllableCount == 2 ? 6 : 3)
+        : (syllableCount == 4 ? 6 : syllableCount == 3 ? 6 : syllableCount == 2 ? 8 : 5)
       var collected: [CandidateSuggestion] = []
       for candidate in raw where collected.count < takeLimit {
         // 全拼精确: 注释音节与段前缀逐个全等才收,
@@ -528,9 +531,9 @@ extension RimeContext {
       }
       byLength[syllableCount] = collected
     }
-    // 两字词最常用打头, 三字随后, 单字补尾。
-    let result = (byLength[2] ?? []) + (byLength[3] ?? [])
-      + (byLength[1] ?? [])
+    // 按字数从多到少: 4 字、3 字、2 字、单字。
+    let result = (byLength[4] ?? []) + (byLength[3] ?? [])
+      + (byLength[2] ?? []) + (byLength[1] ?? [])
     guard !result.isEmpty else { return nil }
     return PartialWordShadow(
       candidates: result, selections: selections,

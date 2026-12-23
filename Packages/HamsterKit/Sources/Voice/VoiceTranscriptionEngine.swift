@@ -277,3 +277,35 @@ public struct VoiceTranscriptAccumulator {
     "，；：、,;:".contains(character)
   }
 }
+
+/// 语音最终文本口头禅去重 (2026-12-23 用户: 思考时说
+/// 「就是就是」上屏只留一个)。只折叠相邻重复的填充词,
+/// 真重复 (谢谢谢谢/哈哈/看看/妈妈) 不在名单内不动;
+/// 只在最终上屏前跑, 预览不改。
+public enum VoiceFillerDedup {
+  static let fillers = [
+    "就是说", "怎么说呢", "就是", "然后", "那个", "这个",
+    "嗯", "啊", "呃", "额",
+  ]
+
+  public static func deduplicate(_ text: String) -> String {
+    var result = text
+    for filler in fillers {
+      // 相邻重复 (中间可带弱标点/空格) 折叠为一个, 反复
+      // 到不再变化 (就是就是就是 -> 就是)。
+      var changed = true
+      while changed {
+        changed = false
+        for separator in ["", "，", ",", "、", " "] {
+          let doubled = filler + separator + filler
+          if result.contains(doubled) {
+            result = result.replacingOccurrences(
+              of: doubled, with: filler)
+            changed = true
+          }
+        }
+      }
+    }
+    return result
+  }
+}

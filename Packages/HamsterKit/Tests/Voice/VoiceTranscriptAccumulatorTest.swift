@@ -104,4 +104,11 @@ final class VoiceTranscriptAccumulatorTest: XCTestCase {
     accumulator.updatePartial("明天再去爬山")
     XCTAssertEqual(accumulator.displayText, "今天天气不错，我们出去走走，明天再去爬山")
   }
+
+  func testFillerDedup() {
+    XCTAssertEqual(VoiceFillerDedup.deduplicate("就是就是我想说"), "就是我想说")
+    XCTAssertEqual(VoiceFillerDedup.deduplicate("然后，然后我们走"), "然后我们走")
+    XCTAssertEqual(VoiceFillerDedup.deduplicate("谢谢谢谢"), "谢谢谢谢")
+    XCTAssertEqual(VoiceFillerDedup.deduplicate("哈哈看看"), "哈哈看看")
+  }
 }

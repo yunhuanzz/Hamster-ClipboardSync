@@ -275,7 +275,8 @@ final class VoiceDictationController {
       self.engine = nil
       self.teardownSessionUI()
       self.state = .idle
-      let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmed = VoiceFillerDedup.deduplicate(
+        text.trimmingCharacters(in: .whitespacesAndNewlines))
       // 没说话/没识别到内容: 静默返回, 不弹提示打扰打字
       // (build-112 反馈: No speech detected 黑胶囊)。
       if !trimmed.isEmpty {
