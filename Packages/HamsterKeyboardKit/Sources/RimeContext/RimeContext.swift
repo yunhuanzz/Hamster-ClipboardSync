@@ -2214,7 +2214,9 @@ public extension RimeContext {
 
   @MainActor
   private func exitAsciiModeNow() {
-    guard asciiMode else { return }
+    // 不看缓存标志: 切方案/长按切布局后引擎 asciiMode
+    // 可能与缓存不一致, 缓存 false 时旧实现直接 return,
+    // 九键数字直出不变拼音 (纯数字)。无条件打到引擎。
     asciiMode = false
     Rime.shared.asciiMode(false)
   }
@@ -3394,6 +3396,13 @@ public extension RimeContext {
   /// >= U+2000 的符号/emoji 标量 (🙂/🍬/∀/🉐)。中文词
   /// 带 emoji 的混合候选不算, 不误伤。
   static func isEmojiOrSymbolCandidate(_ text: String) -> Bool {
+    // 键帽 emoji (6️⃣9️⃣: 数字+FE0F+20E3) 带 ASCII
+    // 数字, 旧判定直接放行, jiu 首选被它占 (2026-12-23)。
+    if text.unicodeScalars.contains(where: {
+      $0.value == 0x20E3 || $0.value == 0xFE0F
+    }) {
+      return true
+    }
     var hasSymbol = false
     for scalar in text.unicodeScalars {
       if (0x4E00...0x9FFF).contains(scalar.value)

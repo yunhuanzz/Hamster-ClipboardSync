@@ -86,6 +86,17 @@ final class SessionRecencyTest: XCTestCase {
     XCTAssertEqual(sunk.map { $0.text }, ["这个", "知道", "☝️", "🩸"])
   }
 
+  func testKeycapEmojiSunkBehindExact() {
+    // jiu 首选 6️⃣9️⃣ 键帽 emoji 带 ASCII 数字,
+    // 旧判定放行不沉底。
+    let sunk = RimeContext.sinkEmojiCandidates([
+      candidate("6️⃣9️⃣", "", index: 0),
+      candidate("就", "jiu", index: 1),
+      candidate("九", "jiu", index: 2),
+    ])
+    XCTAssertEqual(sunk.map { $0.text }, ["就", "九", "6️⃣9️⃣"])
+  }
+
   func testDecayByCommitsAndTime() {
     let now = Date()
     let recent = [RimeContext.SessionRecentCommit(

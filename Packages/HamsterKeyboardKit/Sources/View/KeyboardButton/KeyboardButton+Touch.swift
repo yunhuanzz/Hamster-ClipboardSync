@@ -590,9 +590,9 @@ public extension KeyboardButton {
     isNineGrid: Bool, context: KeyboardContext
   ) {
     UserDefaults.hamster.chinesePrimaryKeyboardIsNineGrid = isNineGrid
-    let current = context.keyboardType
-    if isNineGrid, current.isChineseNineGrid { return }
-    if !isNineGrid, current.isChinesePrimaryKeyboard { return }
+    // 不早退: 已在目标布局也要走 setKeyboardType 发通知,
+    // controller 订阅里重绑方案+退 asciiMode, 否则切完
+    // 九键只出纯数字。设置页读同一覆盖值同步显示。
     context.setKeyboardType(
       isNineGrid ? .chineseNineGrid : .chinese(.lowercased))
   }

@@ -593,7 +593,12 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
   /// 选择键盘类型
   public var useKeyboardType: KeyboardType? {
     get {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.useKeyboardType?.keyboardType
+      // 键盘内长按切换写的覆盖值优先 (与键盘启动同口径),
+      // 打字与拼音页显示跟键盘内选择同步, 不再各说各话。
+      if let isNineGrid = UserDefaults.hamster.chinesePrimaryKeyboardIsNineGrid {
+        return isNineGrid ? .chineseNineGrid : .chinese(.lowercased)
+      }
+      return HamsterAppDependencyContainer.shared.configuration.keyboard?.useKeyboardType?.keyboardType
     }
     set {
       guard let keyboardType = newValue else { return }
