@@ -65,11 +65,11 @@ public class SettingsRootView: NibLessView {
       scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
       scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-      contentStackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 20),
-      contentStackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -28),
-      contentStackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 20),
-      contentStackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -20),
-      contentStackView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -40),
+      contentStackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 14),
+      contentStackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -20),
+      contentStackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
+      contentStackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
+      contentStackView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32),
     ])
 
     contentStackView.addArrangedSubview(makeBrandHeader())
@@ -188,9 +188,9 @@ public class SettingsRootView: NibLessView {
     let row = UIStackView(arrangedSubviews: [
       circleButton(icon: QiziMark.image(size: QiziIcons.toolbarIconSize, bold: true)),
       spacer,
-      circleButton(icon: QiziIcons.image(QiziIcons.clipboard, size: QiziIcons.toolbarIconSize)),
-      circleButton(icon: QiziIcons.image(QiziIcons.phrases, size: QiziIcons.toolbarIconSize)),
-      circleButton(icon: QiziIcons.image(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize)),
+      circleButton(icon: QiziIcons.symbolImage(QiziIcons.clipboard, size: 20)),
+      circleButton(icon: QiziIcons.symbolImage(QiziIcons.phrases, size: 20)),
+      circleButton(icon: QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: 20)),
     ])
     row.axis = .horizontal
     row.spacing = 8
@@ -291,7 +291,7 @@ public class SettingsRootView: NibLessView {
     let container = UIStackView(arrangedSubviews: [symbolColumn, mainRows])
     container.axis = .horizontal
     container.spacing = 6
-    container.heightAnchor.constraint(equalToConstant: 150).isActive = true
+    container.heightAnchor.constraint(equalToConstant: 132).isActive = true
     // 符号列与主区单列同宽 (主区 4 列 + 3 间隔)。
     // 两视图已同在 container 层级里, 这时激活才合法
     // (层级外激活跨视图约束会抛异常, 见偏好设置闪退)。
@@ -323,7 +323,7 @@ public class SettingsRootView: NibLessView {
     // 跨视图约束在入栈之后再激活, 层级外激活会抛异常闪退。
     symbol.widthAnchor.constraint(equalTo: send.widthAnchor).isActive = true
     send.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.2, constant: -5).isActive = true
-    row.heightAnchor.constraint(equalToConstant: 46).isActive = true
+    row.heightAnchor.constraint(equalToConstant: 42).isActive = true
     return row
   }
 
@@ -382,11 +382,15 @@ public class SettingsRootView: NibLessView {
       label.isHidden = true
     case .language:
       container.backgroundColor = SettingsAppearance.cardBackgroundColor
-      label.font = .systemFont(ofSize: 14)
       let text = NSMutableAttributedString(
-        string: "中", attributes: [.foregroundColor: SettingsAppearance.ink])
+        string: "中", attributes: [
+          .font: UIFont.systemFont(ofSize: 15, weight: .semibold),
+          .foregroundColor: SettingsAppearance.ink])
       text.append(NSAttributedString(
-        string: "英", attributes: [.foregroundColor: SettingsAppearance.ink3]))
+        string: "英", attributes: [
+          .font: UIFont.systemFont(ofSize: 11),
+          .foregroundColor: SettingsAppearance.ink3,
+          .baselineOffset: 1.5]))
       label.attributedText = text
     case .send:
       label.text = "发送"
@@ -417,7 +421,7 @@ public class SettingsRootView: NibLessView {
     let row = UIStackView()
     row.axis = .horizontal
     row.distribution = .fillEqually
-    row.spacing = 16
+    row.spacing = 12
     for card in cards {
       row.addArrangedSubview(makeCardButton(card))
     }
@@ -429,14 +433,14 @@ public class SettingsRootView: NibLessView {
 
   private func makeCardButton(_ card: (icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)) -> UIControl {
     let button = SettingsHomeCardButton()
-    let icon = QiziIcons.image(card.icon, size: 30) ?? UIImage(
+    let icon = QiziIcons.symbolImage(card.icon, size: 26) ?? UIImage(
       systemName: card.icon,
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .regular))
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .regular))
     button.configure(icon: icon, tint: card.tint, title: card.title, subtitle: card.subtitle)
     button.onTap = { [unowned self] in
       settingsViewModel.navigate(to: card.destination)
     }
-    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 136).isActive = true
+    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 112).isActive = true
     return button
   }
 }
@@ -485,12 +489,12 @@ private class SettingsHomeCardButton: UIControl {
     stack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(stack)
     NSLayoutConstraint.activate([
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: 20),
+      stack.topAnchor.constraint(equalTo: topAnchor, constant: 16),
       stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -18),
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
-      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
-      iconImageView.heightAnchor.constraint(equalToConstant: 32),
-      iconImageView.widthAnchor.constraint(equalToConstant: 32),
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+      iconImageView.heightAnchor.constraint(equalToConstant: 28),
+      iconImageView.widthAnchor.constraint(equalToConstant: 28),
     ])
     addTarget(self, action: #selector(tapped), for: .touchUpInside)
   }

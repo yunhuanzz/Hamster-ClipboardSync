@@ -73,22 +73,21 @@ public class KeyboardButtonContentView: NibLessView {
     // 字号比功能键 15pt 小一档 (13.5pt): 两字横排不挤键面
     // (九键中英键约 51pt 宽), 视觉重量退到与符号/123
     // 同级, 不抢空格与发送键。当前语言墨色, 另一语言次墨。
-    let font = UIFont.systemFont(
-      ofSize: 13.5, weight: QiziTheme.keyLabelWeight)
+    // 当前语言大而墨 (15pt semibold), 另一语言小而淡
+    // (11pt ink4) 并基线微抬: 一眼看出当前是中还是英,
+    // 不靠猜颜色 (不只靠颜色传状态)。
+    func attrs(active: Bool) -> [NSAttributedString.Key: Any] {
+      active
+        ? [.font: UIFont.systemFont(ofSize: 15, weight: .semibold),
+           .foregroundColor: QiziTheme.ink(dark: dark)]
+        : [.font: UIFont.systemFont(ofSize: 11, weight: .regular),
+           .foregroundColor: QiziTheme.ink4(dark: dark),
+           .baselineOffset: 1.5]
+    }
     let attributed = NSMutableAttributedString(
-      string: "中",
-      attributes: [
-        .font: font,
-        .foregroundColor: currentIsChinese
-          ? QiziTheme.ink(dark: dark) : QiziTheme.ink3(dark: dark),
-      ])
+      string: "中", attributes: attrs(active: currentIsChinese))
     attributed.append(NSAttributedString(
-      string: "英",
-      attributes: [
-        .font: font,
-        .foregroundColor: currentIsChinese
-          ? QiziTheme.ink3(dark: dark) : QiziTheme.ink(dark: dark),
-      ]))
+      string: "英", attributes: attrs(active: !currentIsChinese)))
     textContentView.label.attributedText = attributed
   }
 

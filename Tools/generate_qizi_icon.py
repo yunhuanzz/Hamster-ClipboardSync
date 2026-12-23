@@ -20,8 +20,8 @@ from PIL import Image, ImageDraw
 
 INK = (0x1A, 0x1A, 0x1C)
 WHITE = (255, 255, 255)
-STROKE = 1.9            # in viewBox units
-MARK_FRACTION = 112 / 180
+STROKE = 2.15            # in viewBox units
+MARK_FRACTION = 0.60
 SS = 4                  # supersample factor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
