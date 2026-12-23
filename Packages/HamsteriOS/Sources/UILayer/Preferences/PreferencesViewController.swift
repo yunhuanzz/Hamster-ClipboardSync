@@ -64,7 +64,6 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
   private var candidateHexLabel: UILabel?
   private var spectrumIsTheme = true
   private let previewCandidate = UILabel()
-  private let previewBadge = UILabel()
   private let previewToolBubble = UIView()
   private let previewToolIcon = UIImageView()
   private let previewSend = UILabel()
@@ -358,7 +357,7 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
     iconCircle.translatesAutoresizingMaskIntoConstraints = false
     iconCircle.widthAnchor.constraint(equalToConstant: 36).isActive = true
     iconCircle.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    let icon = UIImageView(image: QiziIcons.image(QiziIcons.customize, size: 19))
+    let icon = UIImageView(image: QiziIcons.symbolImage(QiziIcons.customize, size: 19))
     icon.tintColor = SettingsAppearance.ink
     icon.contentMode = .scaleAspectFit
     icon.translatesAutoresizingMaskIntoConstraints = false
@@ -464,8 +463,8 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
   // MARK: - 颜色 (主题色 / 候选词颜色分开设置)
 
   /// 颜色一节: 预览键盘 (键位配色迷你卡) + 键盘主题色
-  /// (8 低饱和色 + 光谱自定义) + 候选词颜色 (跟随主题色
-  /// 开关, 关时同样 8 色 + 光谱)。改完即时刷新预览,
+  /// (8 低饱和色 + 彩虹圆环自定义) + 候选词颜色 (跟随主题色
+  /// 开关, 关时同样 8 色 + 彩虹圆环)。改完即时刷新预览,
   /// 键盘重开/重开工具面板即生效 (现读 App Group)。
   private func makeColorSection() -> UIView {
     let titleLabel = UILabel()
@@ -495,7 +494,7 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
     cardStack.addArrangedSubview(candidateColorRow!)
 
     let footerLabel = UILabel()
-    footerLabel.text = "主题色决定工具面板开关态、档位徽标和发送键; 候选词颜色决定首选候选高亮。点「光谱」可自定义任意颜色, 深色模式自动提亮一档。"
+    footerLabel.text = "主题色决定工具面板开关态、档位徽标和发送键; 候选词颜色决定首选候选高亮。点彩虹圆环可自定义任意颜色, 深色模式自动提亮一档。"
     footerLabel.font = SettingsAppearance.sectionFont
     footerLabel.adjustsFontForContentSizeCategory = true
     footerLabel.textColor = SettingsAppearance.ink3
@@ -509,38 +508,27 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
     return section
   }
 
-  /// 预览键盘: 候选胶囊 (候选色) + 键帽行 + 工具圆泡
-  /// (主题浅调) + 发送键 (主题色), 改色即时跟随。
+  /// 颜色迷你预览: 只留三样真正受颜色影响的元素——
+  /// 首选候选胶囊「栖字输入法」(候选色) + 工具方形泡
+  /// (主题浅调 + 线图标, 与工具菜单开关态同款) + 发送键
+  /// (主题色)。不再堆次选/档位徽标/键帽行/工具名标签,
+  /// 一行看清两种颜色落在哪。
   private func makeColorPreviewRow() -> UIView {
     previewCandidate.text = "栖字输入法"
-    previewCandidate.font = .systemFont(ofSize: 14, weight: .semibold)
+    previewCandidate.font = .systemFont(ofSize: 15, weight: .semibold)
     previewCandidate.textAlignment = .center
-    previewCandidate.layer.cornerRadius = 14
+    previewCandidate.layer.cornerRadius = 18
+    previewCandidate.layer.cornerCurve = .continuous
     previewCandidate.clipsToBounds = true
-    previewCandidate.widthAnchor.constraint(equalToConstant: 88).isActive = true
-    previewCandidate.heightAnchor.constraint(equalToConstant: 28).isActive = true
-    let secondary = UILabel()
-    secondary.text = "生效"
-    secondary.font = .systemFont(ofSize: 14)
-    secondary.textColor = SettingsAppearance.ink2
-    previewBadge.text = "适中"
-    previewBadge.font = .systemFont(ofSize: 11, weight: .medium)
-    previewBadge.textAlignment = .center
-    previewBadge.layer.cornerRadius = 9
-    previewBadge.clipsToBounds = true
-    previewBadge.widthAnchor.constraint(equalToConstant: 40).isActive = true
-    previewBadge.heightAnchor.constraint(equalToConstant: 18).isActive = true
-    let candidateRow = UIStackView(
-      arrangedSubviews: [previewCandidate, secondary, UIView(), previewBadge])
-    candidateRow.axis = .horizontal
-    candidateRow.alignment = .center
-    candidateRow.spacing = 8
+    previewCandidate.widthAnchor.constraint(equalToConstant: 104).isActive = true
+    previewCandidate.heightAnchor.constraint(equalToConstant: 36).isActive = true
 
     previewToolBubble.layer.cornerRadius = 12
+    previewToolBubble.layer.cornerCurve = .continuous
     previewToolBubble.clipsToBounds = true
     previewToolBubble.widthAnchor.constraint(equalToConstant: 40).isActive = true
     previewToolBubble.heightAnchor.constraint(equalToConstant: 40).isActive = true
-    previewToolIcon.image = QiziIcons.image(QiziIcons.keySoundLine, size: 22)
+    previewToolIcon.image = QiziIcons.symbolImage(QiziIcons.keySound, size: 21)
     previewToolIcon.contentMode = .scaleAspectFit
     previewToolIcon.translatesAutoresizingMaskIntoConstraints = false
     previewToolBubble.addSubview(previewToolIcon)
@@ -550,48 +538,29 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
       previewToolIcon.centerYAnchor.constraint(
         equalTo: previewToolBubble.centerYAnchor),
     ])
-    let toolTitle = UILabel()
-    toolTitle.text = "按键声音"
-    toolTitle.font = SettingsAppearance.sectionFont
-    toolTitle.textColor = SettingsAppearance.ink2
 
     previewSend.text = "发送"
     previewSend.font = .systemFont(
-      ofSize: 13, weight: QiziTheme.emphasizedKeyLabelWeight)
+      ofSize: 14, weight: QiziTheme.emphasizedKeyLabelWeight)
     previewSend.textAlignment = .center
-    previewSend.layer.cornerRadius = 9
+    previewSend.layer.cornerRadius = 12
+    previewSend.layer.cornerCurve = .continuous
     previewSend.clipsToBounds = true
-    previewSend.widthAnchor.constraint(equalToConstant: 56).isActive = true
-    previewSend.heightAnchor.constraint(equalToConstant: 36).isActive = true
+    previewSend.widthAnchor.constraint(equalToConstant: 64).isActive = true
+    previewSend.heightAnchor.constraint(equalToConstant: 40).isActive = true
 
-    let keyRow = UIStackView()
-    keyRow.axis = .horizontal
-    keyRow.spacing = 6
-    keyRow.alignment = .center
-    for text in ["ABC", "DEF", "GHI"] {
-      let key = UILabel()
-      key.text = text
-      key.font = .systemFont(ofSize: 12, weight: QiziTheme.keyLabelWeight)
-      key.textAlignment = .center
-      key.layer.cornerRadius = 9
-      key.clipsToBounds = true
-      key.heightAnchor.constraint(equalToConstant: 36).isActive = true
-      key.backgroundColor = SettingsAppearance.capsuleBackgroundColor
-      key.textColor = SettingsAppearance.ink
-      keyRow.addArrangedSubview(key)
-    }
-    keyRow.addArrangedSubview(previewToolBubble)
-    keyRow.addArrangedSubview(previewSend)
-
-    let stack = UIStackView(arrangedSubviews: [candidateRow, keyRow, toolTitle])
-    stack.axis = .vertical
-    stack.spacing = 8
-    stack.isLayoutMarginsRelativeArrangement = true
-    stack.layoutMargins = UIEdgeInsets(top: 16, left: 20, bottom: 14, right: 20)
-    return stack
+    let row = UIStackView(
+      arrangedSubviews: [previewCandidate, UIView(), previewToolBubble, previewSend])
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 10
+    row.isLayoutMarginsRelativeArrangement = true
+    row.layoutMargins = UIEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+    row.accessibilityLabel = "颜色预览: 候选词、工具开关态与发送键"
+    return row
   }
 
-  /// 一行色板: 标题 + 当前 hex, 下一行 8 色圆 + 光谱钮。
+  /// 一行色板: 标题 + 当前 hex, 下一行 8 色圆 + 彩虹圆环钮。
   private func makeColorPickerRow(isTheme: Bool) -> UIView {
     let title = makeTitleLabel(isTheme ? "键盘主题色" : "候选词颜色")
     let hexLabel = makeValueLabel()
@@ -626,7 +595,7 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
       swatchRow.addArrangedSubview(button)
     }
     let spectrum = SpectrumButton()
-    spectrum.accessibilityLabel = isTheme ? "光谱自定义主题色" : "光谱自定义候选词颜色"
+    spectrum.accessibilityLabel = isTheme ? "自定义主题色" : "自定义候选词颜色"
     spectrum.addAction(UIAction { [weak self] _ in
       self?.openSpectrumPicker(isTheme: isTheme)
     }, for: .touchUpInside)
@@ -661,7 +630,7 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
     return row
   }
 
-  /// 系统光谱选色器 (色相/饱和度/亮度 + hex 输入):
+  /// 系统选色器 (色相/饱和度/亮度 + hex 输入):
   /// 拖动实时保存并刷新预览, 保存走 defaults 单键写,
   /// 不触发全量配置落盘。
   private func openSpectrumPicker(isTheme: Bool) {
@@ -699,8 +668,6 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
     let candidate = QiziTheme.candidateColor(dark: dark)
     previewCandidate.backgroundColor = QiziTheme.firstCandidateCapsule(dark: dark)
     previewCandidate.textColor = candidate
-    previewBadge.backgroundColor = QiziTheme.selectedTintBadgeBackground(dark: dark)
-    previewBadge.textColor = QiziTheme.selectedTintBadgeText(dark: dark)
     previewToolBubble.backgroundColor = QiziTheme.selectedTintBackground(dark: dark)
     previewToolIcon.tintColor = theme
     previewSend.backgroundColor = theme
@@ -764,9 +731,12 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
   }
 }
 
-/// 色板圆钮: 实心色圆, 选中加墨色描边 + 白勾 (不只靠颜色)。
+/// 色板圆钮: 单元格由 fillEqually 拉宽, 色点本体是内嵌的
+/// 等宽高正圆 (宽=高约束 + 上限 32), 永远不被拉成椭圆。
+/// 选中加墨色描边 + 白勾 (不只靠颜色)。
 private class ColorSwatchButton: UIControl {
   let hex: String
+  private let dot = UIView()
   private let check = UIImageView(image: UIImage(
     systemName: "checkmark",
     withConfiguration: UIImage.SymbolConfiguration(
@@ -775,17 +745,31 @@ private class ColorSwatchButton: UIControl {
   init(hex: String) {
     self.hex = hex
     super.init(frame: .zero)
-    backgroundColor = QiziTheme.color(fromHex: hex)
-    layer.cornerRadius = 18
-    layer.cornerCurve = .continuous
+    dot.backgroundColor = QiziTheme.color(fromHex: hex)
+    dot.layer.cornerCurve = .continuous
+    dot.isUserInteractionEnabled = false
+    dot.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(dot)
     check.tintColor = .white
     check.contentMode = .scaleAspectFit
     check.isHidden = true
     check.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(check)
+    dot.addSubview(check)
+    // 色点正圆: 宽高相等, 尽量填满单元格但不超过 32pt;
+    // 单元格更窄时等比缩小, 仍是圆不是椭圆。
+    let fillWidth = dot.widthAnchor.constraint(equalTo: widthAnchor)
+    fillWidth.priority = UILayoutPriority(750)
+    let fillHeight = dot.heightAnchor.constraint(equalTo: heightAnchor)
+    fillHeight.priority = UILayoutPriority(750)
     NSLayoutConstraint.activate([
-      check.centerXAnchor.constraint(equalTo: centerXAnchor),
-      check.centerYAnchor.constraint(equalTo: centerYAnchor),
+      dot.centerXAnchor.constraint(equalTo: centerXAnchor),
+      dot.centerYAnchor.constraint(equalTo: centerYAnchor),
+      dot.widthAnchor.constraint(equalTo: dot.heightAnchor),
+      dot.widthAnchor.constraint(lessThanOrEqualToConstant: 32),
+      dot.heightAnchor.constraint(lessThanOrEqualToConstant: 32),
+      fillWidth, fillHeight,
+      check.centerXAnchor.constraint(equalTo: dot.centerXAnchor),
+      check.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
     ])
     accessibilityTraits = .button
   }
@@ -795,43 +779,52 @@ private class ColorSwatchButton: UIControl {
 
   func applySelected(_ selected: Bool) {
     check.isHidden = !selected
-    layer.borderWidth = selected ? 2.5 : 0
-    layer.borderColor = SettingsAppearance.ink.cgColor
+    dot.layer.borderWidth = selected ? 2.5 : 0
+    dot.layer.borderColor = SettingsAppearance.ink.cgColor
     accessibilityTraits = selected ? [.button, .selected] : .button
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    layer.cornerRadius = min(bounds.width, bounds.height) / 2
+    dot.layer.cornerRadius = dot.bounds.width / 2
   }
 }
 
-/// 光谱钮: 彩虹渐变圆 + 「光谱」字, 打开系统选色器。
+/// 自定义色钮: 彩虹圆环图标 (无文字), 打开系统选色器。
+/// 环本体与色点同尺寸的等宽高正圆, 锥形渐变 + 环形遮罩,
+/// 中心透出卡面, 一眼是「选任意颜色」而不是又一个色点。
 private class SpectrumButton: UIControl {
+  private let ring = UIView()
   private let gradient = CAGradientLayer()
-  private let label = UILabel()
+  private let ringMask = CAShapeLayer()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    gradient.type = .conic
     gradient.colors = [
       UIColor.systemRed.cgColor, UIColor.systemOrange.cgColor,
       UIColor.systemYellow.cgColor, UIColor.systemGreen.cgColor,
       UIColor.systemTeal.cgColor, UIColor.systemBlue.cgColor,
-      UIColor.systemPurple.cgColor,
+      UIColor.systemPurple.cgColor, UIColor.systemRed.cgColor,
     ]
-    gradient.startPoint = CGPoint(x: 0, y: 0.5)
-    gradient.endPoint = CGPoint(x: 1, y: 0.5)
-    layer.addSublayer(gradient)
-    clipsToBounds = true
-    label.text = "光谱"
-    label.font = .systemFont(ofSize: 11, weight: .semibold)
-    label.textColor = .white
-    label.textAlignment = .center
-    label.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(label)
+    gradient.startPoint = CGPoint(x: 0.5, y: 0.5)
+    gradient.endPoint = CGPoint(x: 0.5, y: 0)
+    ring.isUserInteractionEnabled = false
+    ring.translatesAutoresizingMaskIntoConstraints = false
+    ring.layer.addSublayer(gradient)
+    ring.layer.mask = ringMask
+    addSubview(ring)
+    let fillWidth = ring.widthAnchor.constraint(equalTo: widthAnchor)
+    fillWidth.priority = UILayoutPriority(750)
+    let fillHeight = ring.heightAnchor.constraint(equalTo: heightAnchor)
+    fillHeight.priority = UILayoutPriority(750)
     NSLayoutConstraint.activate([
-      label.centerXAnchor.constraint(equalTo: centerXAnchor),
-      label.centerYAnchor.constraint(equalTo: centerYAnchor),
+      ring.centerXAnchor.constraint(equalTo: centerXAnchor),
+      ring.centerYAnchor.constraint(equalTo: centerYAnchor),
+      ring.widthAnchor.constraint(equalTo: ring.heightAnchor),
+      ring.widthAnchor.constraint(lessThanOrEqualToConstant: 32),
+      ring.heightAnchor.constraint(lessThanOrEqualToConstant: 32),
+      fillWidth, fillHeight,
     ])
     accessibilityTraits = .button
   }
@@ -841,8 +834,15 @@ private class SpectrumButton: UIControl {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    gradient.frame = bounds
-    layer.cornerRadius = min(bounds.width, bounds.height) / 2
+    gradient.frame = ring.bounds
+    // 环宽约直径 1/6: 与色点同外径, 内圈留白透卡面。
+    let lineWidth = max(4, ring.bounds.width / 6)
+    ringMask.frame = ring.bounds
+    ringMask.path = UIBezierPath(
+      ovalIn: ring.bounds.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)).cgPath
+    ringMask.fillColor = UIColor.clear.cgColor
+    ringMask.strokeColor = UIColor.black.cgColor
+    ringMask.lineWidth = lineWidth
   }
 }
 

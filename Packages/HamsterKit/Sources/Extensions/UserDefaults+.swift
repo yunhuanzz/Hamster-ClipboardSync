@@ -1241,9 +1241,11 @@ public extension UserDefaults {
   /// "定制工具栏"本身是入口, 不上工具栏; "收起键盘"是固定按钮, 不上工具栏
   /// (第 7 轮移出可定制工具; 已存数据里的 "dismiss" 由读写两端的
   /// toolbarToolAllIDs 过滤自动清理)。
+  // 「常用语管理」已并入「常用语」, 不再单独占一格;
+  // 已存顺序里的 managePhrases 在读写时被此表过滤掉。
   static let toolbarToolAllIDs: [String] = [
     "clipboard", "phrases", "switchLayout",
-    "syncNow", "settings", "managePhrases",
+    "syncNow", "settings",
   ]
 
   /// 用户亲手加到工具栏上的工具 id 集合 (第 10 轮)。
@@ -1461,7 +1463,7 @@ public extension UserDefaults {
   /// (2026-11-26 用户要求: 所有工具默认排在工具栏右侧)。
   static let toolbarToolDefaultZone: [String: ToolbarToolZone] = [
     "clipboard": .right, "phrases": .right, "switchLayout": .right,
-    "syncNow": .right, "settings": .right, "managePhrases": .right,
+    "syncNow": .right, "settings": .right,
   ]
 
   /// 各工具的分区 (toolID -> 分区)。未设置过时全部归右区

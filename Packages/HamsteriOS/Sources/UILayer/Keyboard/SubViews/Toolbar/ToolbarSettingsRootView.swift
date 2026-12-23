@@ -34,7 +34,6 @@ class ToolbarSettingsRootView: NibLessView {
     (id: "switchLayout", title: "切换九宫格/26键", systemImage: QiziIcons.switchLayout),
     (id: "syncNow", title: "立即同步剪贴板", systemImage: QiziIcons.syncNow),
     (id: "settings", title: "设置", systemImage: QiziIcons.settings),
-    (id: "managePhrases", title: "常用语管理", systemImage: QiziIcons.managePhrases),
   ]
 
   private let scrollView = UIScrollView()
@@ -245,14 +244,14 @@ class ToolbarSettingsRootView: NibLessView {
       arranged.append(makeCircleButton(icon: QiziMark.image(size: QiziIcons.toolbarIconSize, bold: true), label: "菜单"))
     }
     arranged.append(contentsOf: leftTools.map {
-      makeCircleButton(icon: QiziIcons.image($0.systemImage, size: QiziIcons.toolbarIconSize), label: $0.title)
+      makeCircleButton(icon: QiziIcons.symbolImage($0.systemImage, size: 21), label: $0.title)
     })
     arranged.append(UIView()) // 中间留空, 左右分组
     arranged.append(contentsOf: rightTools.map {
-      makeCircleButton(icon: QiziIcons.image($0.systemImage, size: QiziIcons.toolbarIconSize), label: $0.title)
+      makeCircleButton(icon: QiziIcons.symbolImage($0.systemImage, size: 21), label: $0.title)
     })
     arranged.append(makeCircleButton(
-      icon: QiziIcons.image(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize), label: "收起键盘"))
+      icon: QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: 21), label: "收起键盘"))
 
     let row = UIStackView(arrangedSubviews: arranged)
     row.axis = .horizontal
@@ -379,14 +378,15 @@ class ToolbarSettingsRootView: NibLessView {
     // 已上栏贴纸一致); 点按图标/标题即取消固定, 无删除徽标。
     let iconCircle = UIView()
     iconCircle.backgroundColor = SettingsAppearance.selectedTintBackgroundColor
-    iconCircle.layer.cornerRadius = 18
+    // 与工具菜单格子同款圆角方形泡 (36pt 按比例 r11), 不再是圆形。
+    iconCircle.layer.cornerRadius = 11
     iconCircle.layer.cornerCurve = .continuous
-    // 不裁切: ✓ 徽标要探出圆右上角。
+    // 不裁切: ✓ 徽标要探出泡右上角。
     iconCircle.clipsToBounds = false
     iconCircle.translatesAutoresizingMaskIntoConstraints = false
     iconCircle.widthAnchor.constraint(equalToConstant: 36).isActive = true
     iconCircle.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    let icon = UIImageView(image: QiziIcons.image(tool.systemImage, size: 19))
+    let icon = UIImageView(image: QiziIcons.symbolImage(tool.systemImage, size: 19))
     icon.tintColor = SettingsAppearance.selectedTintIconColor
     icon.contentMode = .scaleAspectFit
     icon.translatesAutoresizingMaskIntoConstraints = false
@@ -562,12 +562,14 @@ class ToolbarSettingsRootView: NibLessView {
     // 点按整行固定, 无添加徽标。
     let iconCircle = UIView()
     iconCircle.backgroundColor = SettingsAppearance.capsuleBackgroundColor
-    iconCircle.layer.cornerRadius = 18
+    // 与工具菜单格子同款圆角方形泡 (36pt 按比例 r11)。
+    iconCircle.layer.cornerRadius = 11
+    iconCircle.layer.cornerCurve = .continuous
     iconCircle.clipsToBounds = true
     iconCircle.translatesAutoresizingMaskIntoConstraints = false
     iconCircle.widthAnchor.constraint(equalToConstant: 36).isActive = true
     iconCircle.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    let icon = UIImageView(image: QiziIcons.image(tool.systemImage, size: 19))
+    let icon = UIImageView(image: QiziIcons.symbolImage(tool.systemImage, size: 19))
     icon.tintColor = SettingsAppearance.ink
     icon.contentMode = .scaleAspectFit
     icon.translatesAutoresizingMaskIntoConstraints = false

@@ -2,8 +2,9 @@
 //  KeyboardTextListPanelView.swift
 //
 //  键盘内剪贴板 / 常用语二合一面板 (仿微信输入法剪贴板工具, 第 13 轮重做)。
-//  顶部是 [剪贴板 | 常用语] 分段切换 (UISegmentedControl), 两页共用一个面板:
-//  每条内容一张白底圆角卡片 (浅色下 .systemBackground 白底、圆角 12pt),
+//  顶部是 [剪贴板 | 常用语] 分段胶囊, 两页共用一个面板:
+//  底是液态玻璃片浮在键盘画布上 (build190: 不要白底), 每条内容
+//  一张半透明气泡卡 (透玻璃 + 发丝亮边 + 淡影, 安静的墨),
 //  每条右上角 ⋮ 菜单 (剪贴板页: + 常用语 / 删除; 常用语页: 编辑 / 删除;
 //  自定义弹出菜单, 字号 14——系统 UIMenu 字号改不了, 且挂在 cell 上会被
 //  同步每秒一拍的 reloadData() 杀掉, 点开就自动关闭, 见 showMoreMenu)。
@@ -112,7 +113,9 @@ class KeyboardTextListPanelView: NibLessView {
   private lazy var closeButton: UIButton = {
     let button = UIButton(type: .system)
     button.setImage(QiziIcons.image(QiziIcons.collapseUp, size: 18), for: .normal)
-    button.tintColor = .label
+    button.tintColor = QiziIcons.ink2
+    QiziGlass.styleBubbleCard(button, cornerRadius: 17)
+    button.accessibilityLabel = "关闭"
     button.translatesAutoresizingMaskIntoConstraints = false
     button.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
     return button
@@ -122,7 +125,7 @@ class KeyboardTextListPanelView: NibLessView {
   private lazy var statusLabel: UILabel = {
     let label = UILabel()
     label.font = .systemFont(ofSize: 12)
-    label.textColor = .secondaryLabel
+    label.textColor = QiziIcons.ink3
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()
@@ -139,7 +142,7 @@ class KeyboardTextListPanelView: NibLessView {
     let label = UILabel()
     label.text = "点 ⋮ 可编辑、删除"
     label.font = .systemFont(ofSize: 12)
-    label.textColor = .secondaryLabel
+    label.textColor = QiziIcons.ink3
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()
@@ -171,6 +174,8 @@ class KeyboardTextListPanelView: NibLessView {
     tableView.estimatedRowHeight = 64
     // 卡片之间用 cell 内的留白分隔, 不用系统分割线。
     tableView.separatorStyle = .none
+    tableView.showsVerticalScrollIndicator = false
+    tableView.contentInset = UIEdgeInsets(top: 2, left: 0, bottom: 14, right: 0)
     // 不透明: 面板本身已是不透明底色, 列表用同一颜色, 按键透不出来;
     // 深色模式下是深灰, 不是纯黑, 不会出现黑斑。
     tableView.backgroundColor = .clear
@@ -181,24 +186,67 @@ class KeyboardTextListPanelView: NibLessView {
   private lazy var emptyLabel: UILabel = {
     let label = UILabel()
     label.text = "暂无内容"
-    label.font = .systemFont(ofSize: 15)
-    label.textColor = .secondaryLabel
+    label.font = .systemFont(ofSize: 15, weight: .medium)
+    label.textColor = QiziIcons.ink2
     label.textAlignment = .center
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()
 
-  /// 浅灰药丸按钮 (同步行 / 管理行共用): 旧"立即同步"文字链的样式收进药丸里。
-  /// 键盘走白灰极简, 不用彩色。
+  private lazy var emptyHintLabel: UILabel = {
+    let label = UILabel()
+    label.font = .systemFont(ofSize: 13)
+    label.textColor = QiziIcons.ink3
+    label.textAlignment = .center
+    label.translatesAutoresizingMaskIntoConstraints = false
+    return label
+  }()
+
+  /// 空态图标泡: 与卡片左上角同一圆泡语言, 空面板也不裸。
+  private lazy var emptyIconBubble: UIView = {
+    let bubble = UIView()
+    bubble.backgroundColor = QiziIcons.capsuleBackground
+    bubble.layer.cornerRadius = 28
+    bubble.layer.cornerCurve = .continuous
+    bubble.translatesAutoresizingMaskIntoConstraints = false
+    bubble.widthAnchor.constraint(equalToConstant: 56).isActive = true
+    bubble.heightAnchor.constraint(equalToConstant: 56).isActive = true
+    bubble.addSubview(emptyIconView)
+    NSLayoutConstraint.activate([
+      emptyIconView.centerXAnchor.constraint(equalTo: bubble.centerXAnchor),
+      emptyIconView.centerYAnchor.constraint(equalTo: bubble.centerYAnchor),
+    ])
+    return bubble
+  }()
+
+  private lazy var emptyIconView: UIImageView = {
+    let imageView = UIImageView()
+    imageView.tintColor = QiziIcons.ink3
+    imageView.contentMode = .scaleAspectFit
+    imageView.translatesAutoresizingMaskIntoConstraints = false
+    return imageView
+  }()
+
+  private lazy var emptyStackView: UIStackView = {
+    let stack = UIStackView(arrangedSubviews: [emptyIconBubble, emptyLabel, emptyHintLabel])
+    stack.axis = .vertical
+    stack.alignment = .center
+    stack.spacing = 8
+    stack.setCustomSpacing(12, after: emptyIconBubble)
+    stack.isUserInteractionEnabled = false
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    return stack
+  }()
+
+  /// 气泡药丸按钮 (同步行 / 管理行共用): 半透明泡 + 发丝亮边,
+  /// 与卡片同一材质语言, 不用彩色。
   private static func makePillButton(title: String) -> UIButton {
     let button = UIButton(type: .system)
     button.setTitle(title, for: .normal)
-    button.setTitleColor(.label, for: .normal)
+    button.setTitleColor(QiziIcons.ink, for: .normal)
     button.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-    button.backgroundColor = QiziIcons.capsuleBackground
-    button.layer.cornerRadius = 13
-    button.layer.cornerCurve = .continuous
-    button.contentEdgeInsets = UIEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
+    QiziGlass.styleBubbleCard(button, cornerRadius: 14)
+    button.contentEdgeInsets = UIEdgeInsets(top: 5, left: 13, bottom: 5, right: 13)
     button.translatesAutoresizingMaskIntoConstraints = false
     return button
   }
@@ -224,8 +272,8 @@ class KeyboardTextListPanelView: NibLessView {
   }
 
   override func constructViewHierarchy() {
-    // 玻璃卡底 (build-109 PART C, 与工具菜单同一语言)。
-    QiziGlass.installPanelBackground(in: self)
+    // 液态玻璃片浮在键盘画布上 (build190: 不要扁平白底)。
+    QiziGlass.installGlassPanelBackground(in: self)
     addSubview(closeButton)
     addSubview(segmentedControl)
     actionRowView.addSubview(statusLabel)
@@ -234,7 +282,7 @@ class KeyboardTextListPanelView: NibLessView {
     actionRowView.addSubview(manageButton)
     addSubview(actionRowView)
     addSubview(tableView)
-    addSubview(emptyLabel)
+    addSubview(emptyStackView)
   }
 
   override func activateViewConstraints() {
@@ -244,8 +292,8 @@ class KeyboardTextListPanelView: NibLessView {
       // 到 36pt 触控更稳。
       closeButton.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 14),
       closeButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-      closeButton.widthAnchor.constraint(equalToConstant: 32),
-      closeButton.heightAnchor.constraint(equalToConstant: 32),
+      closeButton.widthAnchor.constraint(equalToConstant: 34),
+      closeButton.heightAnchor.constraint(equalToConstant: 34),
 
       segmentedControl.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
       segmentedControl.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -276,8 +324,10 @@ class KeyboardTextListPanelView: NibLessView {
       tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
       tableView.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -8),
 
-      emptyLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-      emptyLabel.centerYAnchor.constraint(equalTo: tableView.centerYAnchor),
+      emptyStackView.centerXAnchor.constraint(equalTo: centerXAnchor),
+      emptyStackView.centerYAnchor.constraint(equalTo: tableView.centerYAnchor),
+      emptyStackView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 32),
+      emptyStackView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -32),
     ])
   }
 
@@ -298,7 +348,11 @@ class KeyboardTextListPanelView: NibLessView {
   /// 刷新当前页的列表与空态 (切段 / 数据变化时调用)。
   private func reloadCurrentPage() {
     emptyLabel.text = currentPage == .clipboard ? "暂无剪贴板内容" : "暂无常用语"
-    emptyLabel.isHidden = !currentItems.isEmpty
+    emptyHintLabel.text = currentPage == .clipboard
+      ? "复制内容后会出现在这里" : "点「管理常用语」添加"
+    emptyIconView.image = QiziIcons.image(
+      currentPage == .clipboard ? QiziIcons.clipboardLine : QiziIcons.phrasesLine, size: 26)
+    emptyStackView.isHidden = !currentItems.isEmpty
     tableView.reloadData()
   }
 
@@ -494,7 +548,9 @@ extension KeyboardTextListPanelView: UITableViewDataSource {
     let cell = tableView.dequeueReusableCell(withIdentifier: "TextListCardCell", for: indexPath)
     guard let cardCell = cell as? KeyboardTextListCardCell else { return cell }
     let text = currentItems[indexPath.row]
-    cardCell.contentLabel.text = text
+    cardCell.configure(
+      text: text,
+      iconName: currentPage == .clipboard ? QiziIcons.clipboardLine : QiziIcons.phrasesLine)
     // 剪贴板页: 卡片内出提取条目药丸 (链接 / 验证码, 第 17 轮第 6 项);
     // 常用语页没有提取项。
     if currentPage == .clipboard {
@@ -563,7 +619,7 @@ private final class KeyboardTextListMoreMenuView: UIView {
       button.contentHorizontalAlignment = .left
       button.imageEdgeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 0)
       button.titleEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 0)
-      button.tintColor = row.isDestructive ? .systemRed : .label
+      button.tintColor = row.isDestructive ? .systemRed : QiziIcons.ink
       button.translatesAutoresizingMaskIntoConstraints = false
       button.heightAnchor.constraint(equalToConstant: 40).isActive = true
       button.addAction(UIAction { _ in row.action() }, for: .touchUpInside)
@@ -577,111 +633,204 @@ private final class KeyboardTextListMoreMenuView: UIView {
   }
 }
 
-/// 卡片式列表行: 白底圆角卡片 + 内容文字 + 右上角 ⋮ 按钮。
-/// 卡片与面板底色拉开层次 (浅色下白卡片配灰底, 与微信剪贴板工具一致);
-/// 深色下 .systemBackground 自动变深, 不会刺眼。
-/// 剪贴板页的卡片在内容下方另有一行提取条目药丸 (链接 / 验证码,
-/// 第 17 轮第 6 项), 点药丸只粘贴该部分; 无提取项时该行高度为 0。
+/// 提取条目药丸流 (链接 / 验证码分开点, build190 恢复):
+/// 旧实现是单行 UIStackView(.fill) + trailing <= 约束, 链接
+/// 药丸 (截断后仍 ~200pt) 与验证码药丸同行时总宽超卡片,
+/// stack 把后一颗压缩到截断/点不中, 看着像没分开。这里手动
+/// 流式排版: 每颗按自身固有宽、高 32pt, 放不下整颗换行,
+/// 永不压缩; 点哪颗只粘哪颗 (闭包直捕原文, 不靠 tag 下标)。
+/// 剪贴板卡片内与粘贴分段面板共用这一份。
+final class QiziExtractedChipsView: UIView {
+  /// 点某颗药丸时的回调 (只粘贴该部分原文)。
+  var onTap: ((String) -> Void)?
+
+  private var chips: [UIButton] = []
+  private let chipHeight: CGFloat = 32
+  private let spacing: CGFloat = 8
+  /// 上次排版宽度; 宽度变化时固有高可能变 (换行行数), 需失效重算。
+  private var lastLayoutWidth: CGFloat = 0
+
+  /// 按提取结果重建药丸 (复用时重建, 不串上一行)。
+  func setItems(_ items: [ClipboardContentExtractor.ExtractedItem]) {
+    chips.forEach { $0.removeFromSuperview() }
+    chips = items.map { item in
+      let chip = Self.makeChip(for: item)
+      chip.addAction(UIAction { [weak self] _ in
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        self?.onTap?(item.text)
+      }, for: .touchUpInside)
+      addSubview(chip)
+      return chip
+    }
+    isHidden = items.isEmpty
+    invalidateIntrinsicContentSize()
+    setNeedsLayout()
+  }
+
+  var isEmpty: Bool { chips.isEmpty }
+
+  private static func makeChip(for item: ClipboardContentExtractor.ExtractedItem) -> UIButton {
+    let isURL = item.kind == .url
+    // 链接只留首尾 (前 18 + … + 后 8), 药丸不撑爆卡片;
+    // 验证码全显、等宽数字, 一眼能核对位数。
+    let displayText = isURL && item.text.count > 27
+      ? String(item.text.prefix(18)) + "…" + String(item.text.suffix(8))
+      : item.text
+    var config = UIButton.Configuration.filled()
+    config.title = displayText
+    config.image = QiziIcons.image(isURL ? "link" : "key", size: 14)
+    config.imagePadding = 6
+    config.cornerStyle = .capsule
+    config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+    // 主题浅调泡底 + 墨字 + 主题色图标: 与选中态同一语言,
+    // 在气泡卡上明确是「可单独点的另一块」, 不是正文的一部分。
+    config.baseBackgroundColor = QiziIcons.selectedTintBackground
+    config.baseForegroundColor = QiziIcons.ink
+    config.imageColorTransformer = UIConfigurationColorTransformer { _ in
+      QiziIcons.selectedTintIcon
+    }
+    config.background.strokeColor = UIColor { trait in
+      QiziTheme.hairline(dark: trait.userInterfaceStyle == .dark)
+    }
+    config.background.strokeWidth = 0.6
+    let font: UIFont = isURL
+      ? .systemFont(ofSize: 13, weight: .medium)
+      : .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+      var attributes = attributes
+      attributes.font = font
+      return attributes
+    }
+    let button = UIButton(configuration: config)
+    button.titleLabel?.lineBreakMode = .byTruncatingMiddle
+    button.titleLabel?.numberOfLines = 1
+    button.accessibilityLabel = isURL ? "粘贴链接 \(item.text)" : "粘贴验证码 \(item.text)"
+    button.accessibilityHint = "只粘贴这一部分"
+    // 按下时泡底加深一档, 给手指回执 (不靠整卡高亮误导)。
+    button.configurationUpdateHandler = { button in
+      var config = button.configuration
+      config?.baseBackgroundColor = button.isHighlighted
+        ? QiziIcons.selectedTintBadgeBackground
+        : QiziIcons.selectedTintBackground
+      button.configuration = config
+    }
+    return button
+  }
+
+  /// 给定可用宽时的总高 (行数 × 32 + 行距); 无药丸为 0。
+  /// 宽度未知 (首帧 bounds 为 0) 时按竖屏卡片内宽估算,
+  /// 宁可高估留白也不裁掉第二行; 真实宽度到达后 layoutSubviews
+  /// 会失效固有高重排。
+  private func height(forWidth width: CGFloat) -> CGFloat {
+    guard !chips.isEmpty else { return 0 }
+    let available = width > 0 ? width : max(240, UIScreen.main.bounds.width - 102)
+    var rows = 1
+    var x: CGFloat = 0
+    for chip in chips {
+      let chipWidth = min(chip.sizeThatFits(.zero).width, available)
+      if x > 0, x + chipWidth > available {
+        rows += 1
+        x = 0
+      }
+      x += chipWidth + spacing
+    }
+    return CGFloat(rows) * chipHeight + CGFloat(rows - 1) * spacing
+  }
+
+  override var intrinsicContentSize: CGSize {
+    CGSize(width: UIView.noIntrinsicMetric, height: height(forWidth: bounds.width))
+  }
+
+  override func sizeThatFits(_ size: CGSize) -> CGSize {
+    CGSize(width: size.width, height: height(forWidth: size.width))
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let width = bounds.width
+    guard width > 0 else { return }
+    if abs(width - lastLayoutWidth) > 0.5 {
+      lastLayoutWidth = width
+      invalidateIntrinsicContentSize()
+    }
+    var x: CGFloat = 0
+    var y: CGFloat = 0
+    for chip in chips {
+      let chipWidth = min(chip.sizeThatFits(.zero).width, width)
+      if x > 0, x + chipWidth > width {
+        x = 0
+        y += chipHeight + spacing
+      }
+      chip.frame = CGRect(x: x, y: y, width: chipWidth, height: chipHeight)
+      x += chipWidth + spacing
+    }
+  }
+}
+
+/// 气泡卡片列表行: 半透明泡卡 (透玻璃) + 左上图标圆泡 +
+/// 内容文字 + 右上 ⋮ 小泡。剪贴板页卡片在正文下方另有
+/// 提取药丸流 (链接 / 验证码分开点); 无提取项时正文贴卡底。
 private final class KeyboardTextListCardCell: UITableViewCell {
-  /// 点卡片内提取条目药丸时的回调 (只粘贴该部分), 由面板在 cellForRowAt 里接上。
-  var onExtractedItemTap: ((String) -> Void)?
+  /// 点卡片内提取药丸时的回调 (只粘贴该部分), 由面板在 cellForRowAt 里接上。
+  var onExtractedItemTap: ((String) -> Void)? {
+    didSet { chipsView.onTap = onExtractedItemTap }
+  }
+  /// 点右上角 ⋮ 时的回调 (由面板弹出自定义菜单, 见 showMoreMenu)。
+  var onMoreButtonTap: ((KeyboardTextListCardCell) -> Void)?
 
   let cardView: UIView = {
     let view = UIView()
-    // 浅色白底、深色自动变深; 圆角 12pt 向微信/菜单宫格看齐。
-    view.backgroundColor = QiziIcons.cardBackground
-    view.layer.cornerRadius = 16
-    view.layer.cornerCurve = .continuous
+    QiziGlass.styleBubbleCard(view, cornerRadius: 20)
     view.translatesAutoresizingMaskIntoConstraints = false
     return view
+  }()
+
+  private let iconBubble: UIView = {
+    let bubble = UIView()
+    bubble.backgroundColor = QiziIcons.capsuleBackground
+    bubble.layer.cornerRadius = 17
+    bubble.layer.cornerCurve = .continuous
+    bubble.translatesAutoresizingMaskIntoConstraints = false
+    return bubble
+  }()
+
+  private let iconView: UIImageView = {
+    let imageView = UIImageView()
+    imageView.tintColor = QiziIcons.ink2
+    imageView.contentMode = .scaleAspectFit
+    imageView.translatesAutoresizingMaskIntoConstraints = false
+    return imageView
   }()
 
   let contentLabel: UILabel = {
     let label = UILabel()
     label.font = .systemFont(ofSize: 16)
-    label.textColor = .label
+    label.textColor = QiziIcons.ink
     label.numberOfLines = 2
     label.lineBreakMode = .byTruncatingTail
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()
 
-  /// 提取条目药丸行 (横向, 最多 5+5 项; 无提取项时高度约束为 0)。
-  private lazy var extractedStackView: UIStackView = {
-    let stack = UIStackView()
-    stack.axis = .horizontal
-    stack.spacing = 6
-    stack.alignment = .center
-    stack.distribution = .fill
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    return stack
-  }()
+  /// 提取药丸流 (链接 / 验证码); 无提取项时隐藏且不占高。
+  private let chipsView = QiziExtractedChipsView()
 
-  private var extractedStackHeightConstraint: NSLayoutConstraint?
-
-  /// 提取条目小气泡: 白底 + 细边框, 与正文用间距隔开, 不用背景色区分;
-  /// 网址/验证码用图标区分 (link / key.fill) + 截断文字; 点按只粘贴该部分。
-  private func makeExtractedChip(for item: ClipboardContentExtractor.ExtractedItem) -> UIButton {
-    let button = UIButton(type: .system)
-    let iconName = item.kind == .url ? "link" : "key"
-    let displayText: String
-    if item.kind == .url {
-      displayText = item.text.count > 28
-        ? String(item.text.prefix(20)) + "…" + String(item.text.suffix(6)) : item.text
-    } else {
-      displayText = item.text
-    }
-    button.setTitle(displayText, for: .normal)
-    button.setImage(QiziIcons.image(iconName, size: 13), for: .normal)
-    button.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
-    button.tintColor = .label
-    button.backgroundColor = QiziIcons.capsuleBackground
-    button.layer.cornerRadius = 11
-    button.layer.cornerCurve = .continuous
-    button.layer.borderColor = UIColor { QiziTheme.hairline(dark: $0.userInterfaceStyle == .dark) }.cgColor
-    button.layer.borderWidth = 1
-    button.contentEdgeInsets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
-    button.translatesAutoresizingMaskIntoConstraints = false
-    button.addTarget(self, action: #selector(extractedChipTapped(_:)), for: .touchUpInside)
-    return button
-  }
-
-  @objc private func extractedChipTapped(_ sender: UIButton) {
-    // 药丸按提取项下标编号 (tag), 点按时取对应项的原文。
-    guard extractedItems.indices.contains(sender.tag) else { return }
-    onExtractedItemTap?(extractedItems[sender.tag].text)
-  }
-
-  private var extractedItems: [ClipboardContentExtractor.ExtractedItem] = []
-
-  /// 按提取结果重建卡片内的药丸行 (复用时重建, 不会串到上一行)。
-  func setExtractedItems(_ items: [ClipboardContentExtractor.ExtractedItem]) {
-    extractedItems = items
-    extractedStackView.arrangedSubviews.forEach {
-      extractedStackView.removeArrangedSubview($0)
-      $0.removeFromSuperview()
-    }
-    for (index, item) in items.enumerated() {
-      let chip = makeExtractedChip(for: item)
-      chip.tag = index
-      extractedStackView.addArrangedSubview(chip)
-    }
-    extractedStackView.isHidden = items.isEmpty
-    extractedStackHeightConstraint?.constant = items.isEmpty ? 0 : 22
-  }
-
-  /// 点右上角 ⋮ 时的回调 (由面板弹出自定义菜单, 见 showMoreMenu)。
-  var onMoreButtonTap: ((KeyboardTextListCardCell) -> Void)?
-
-  /// 右上角 ⋮: 点按弹出自定义菜单 (面板上的浮层, 不是系统 UIMenu)。
+  /// 右上角 ⋮ 小泡: 点按弹出自定义菜单 (面板上的浮层, 不是系统 UIMenu)。
   let moreButton: UIButton = {
     let button = UIButton(type: .system)
     button.setTitle("⋮", for: .normal)
-    button.titleLabel?.font = .systemFont(ofSize: 18, weight: .bold)
-    button.setTitleColor(.secondaryLabel, for: .normal)
+    button.titleLabel?.font = .systemFont(ofSize: 16, weight: .bold)
+    button.setTitleColor(QiziIcons.ink3, for: .normal)
+    QiziGlass.styleBubbleCard(button, cornerRadius: 15)
+    button.accessibilityLabel = "更多操作"
     button.translatesAutoresizingMaskIntoConstraints = false
     return button
   }()
+
+  /// 正文贴卡底 (无药丸) 与药丸贴卡底 (有药丸) 二选一,
+  /// 避免旧版两条 <= 约束把卡高算得含糊。
+  private var labelBottomConstraint: NSLayoutConstraint?
+  private var chipsBottomConstraint: NSLayoutConstraint?
 
   @objc private func moreButtonTapped() {
     onMoreButtonTap?(self)
@@ -692,34 +841,48 @@ private final class KeyboardTextListCardCell: UITableViewCell {
     backgroundColor = .clear
     selectionStyle = .none
     moreButton.addTarget(self, action: #selector(moreButtonTapped), for: .touchUpInside)
+    chipsView.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(cardView)
+    cardView.addSubview(iconBubble)
+    iconBubble.addSubview(iconView)
     cardView.addSubview(contentLabel)
-    cardView.addSubview(extractedStackView)
+    cardView.addSubview(chipsView)
     cardView.addSubview(moreButton)
-    extractedStackHeightConstraint = extractedStackView.heightAnchor.constraint(equalToConstant: 0)
+    labelBottomConstraint = contentLabel.bottomAnchor.constraint(
+      equalTo: cardView.bottomAnchor, constant: -14)
+    chipsBottomConstraint = chipsView.bottomAnchor.constraint(
+      equalTo: cardView.bottomAnchor, constant: -14)
     NSLayoutConstraint.activate([
-      cardView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
-      cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-      cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-      cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+      cardView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+      cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+      cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+      cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
 
-      contentLabel.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
-      contentLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
-      contentLabel.trailingAnchor.constraint(lessThanOrEqualTo: moreButton.leadingAnchor, constant: -4),
-      // 内容底边: 药丸行在时贴药丸行, 无药丸时贴卡片底 (两条 <=, 紧的那条生效)。
-      contentLabel.bottomAnchor.constraint(lessThanOrEqualTo: extractedStackView.topAnchor, constant: -6),
-      contentLabel.bottomAnchor.constraint(lessThanOrEqualTo: cardView.bottomAnchor, constant: -12),
+      iconBubble.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 14),
+      iconBubble.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 14),
+      iconBubble.widthAnchor.constraint(equalToConstant: 34),
+      iconBubble.heightAnchor.constraint(equalToConstant: 34),
+      iconBubble.bottomAnchor.constraint(lessThanOrEqualTo: cardView.bottomAnchor, constant: -14),
+      iconView.centerXAnchor.constraint(equalTo: iconBubble.centerXAnchor),
+      iconView.centerYAnchor.constraint(equalTo: iconBubble.centerYAnchor),
 
-      extractedStackView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
-      extractedStackView.trailingAnchor.constraint(lessThanOrEqualTo: moreButton.leadingAnchor, constant: -4),
-      extractedStackView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -10),
-      extractedStackHeightConstraint!,
+      // 单行正文与图标泡光学居中 (泡 34、正文行高 ~20, 差/2≈6);
+      // 两行时正文向下长, 卡高由正文/药丸链决定。
+      contentLabel.topAnchor.constraint(equalTo: iconBubble.topAnchor, constant: 6),
+      contentLabel.leadingAnchor.constraint(equalTo: iconBubble.trailingAnchor, constant: 12),
+      contentLabel.trailingAnchor.constraint(lessThanOrEqualTo: moreButton.leadingAnchor, constant: -8),
 
-      moreButton.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -8),
-      moreButton.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
-      moreButton.widthAnchor.constraint(equalToConstant: 32),
-      moreButton.heightAnchor.constraint(equalToConstant: 32),
+      // 药丸与正文同列对齐、整行可用宽 (不再被 ⋮ 挤压)。
+      chipsView.topAnchor.constraint(equalTo: contentLabel.bottomAnchor, constant: 10),
+      chipsView.leadingAnchor.constraint(equalTo: contentLabel.leadingAnchor),
+      chipsView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -14),
+
+      moreButton.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 10),
+      moreButton.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10),
+      moreButton.widthAnchor.constraint(equalToConstant: 30),
+      moreButton.heightAnchor.constraint(equalToConstant: 30),
     ])
+    labelBottomConstraint?.isActive = true
   }
 
   @available(*, unavailable)
@@ -727,12 +890,57 @@ private final class KeyboardTextListCardCell: UITableViewCell {
     fatalError("init(coder:) has not been implemented")
   }
 
+  func configure(text: String, iconName: String) {
+    contentLabel.text = text
+    iconView.image = QiziIcons.image(iconName, size: 19)
+  }
+
+  /// 按提取结果重建药丸流并切换卡底约束 (复用时重建, 不串行)。
+  func setExtractedItems(_ items: [ClipboardContentExtractor.ExtractedItem]) {
+    chipsView.setItems(items)
+    let hasChips = !items.isEmpty
+    labelBottomConstraint?.isActive = !hasChips
+    chipsBottomConstraint?.isActive = hasChips
+  }
+
+  /// 按压回执: 整泡轻缩 + 底色加深一档 (减弱动态效果时只变色)。
+  override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+    super.setHighlighted(highlighted, animated: animated)
+    let apply = {
+      self.cardView.backgroundColor = highlighted
+        ? QiziIcons.capsuleBackground : QiziIcons.cardBackground
+      self.cardView.transform = highlighted && !UIAccessibility.isReduceMotionEnabled
+        ? CGAffineTransform(scaleX: 0.985, y: 0.985) : .identity
+    }
+    if animated {
+      UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: apply)
+    } else {
+      apply()
+    }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // 显式 shadowPath: 滚动时不离屏渲染整卡 (键盘扩展帧预算)。
+    cardView.layer.shadowPath = UIBezierPath(
+      roundedRect: cardView.bounds, cornerRadius: 20).cgPath
+  }
+
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    // 边框色是 cgColor 快照, 深浅切换时刷新。
+    QiziGlass.styleBubbleCard(cardView, cornerRadius: 20)
+    QiziGlass.styleBubbleCard(moreButton, cornerRadius: 15)
+  }
+
   override func prepareForReuse() {
     super.prepareForReuse()
     contentLabel.text = nil
+    iconView.image = nil
     setExtractedItems([])
     onExtractedItemTap = nil
     onMoreButtonTap = nil
+    cardView.transform = .identity
   }
 }
 

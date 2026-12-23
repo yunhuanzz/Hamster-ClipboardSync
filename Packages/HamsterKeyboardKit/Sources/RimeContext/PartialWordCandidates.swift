@@ -473,10 +473,11 @@ extension RimeContext {
         // 不能再 stabilizedMerge 保旧序, 旧表是影子未到
         // 时的占位表 (3 字垃圾行), 保序会把新分组全
         // 追加到底部 (build-174 展开没变化的根因)。
-        self.suggestions = Self.sinkEmojiCandidates(
-          phraseHead + (isLong
-            ? merged
-            : Self.stabilizedMerge(old: base, new: merged)))
+        self.suggestions = Self.normalizedHighlight(
+          Self.sinkEmojiCandidates(
+            phraseHead + (isLong
+              ? merged
+              : Self.stabilizedMerge(old: base, new: merged))))
       }
     }, main: {})
   }
@@ -599,14 +600,15 @@ extension RimeContext {
           // 同上: 展开列表直接用布局序, 不保旧表序,
           // 否则续抓先到的 3 字垃圾行钉死在前面,
           // 4/2 字组只能沉底 (build-174)。
-          self.suggestions = Self.sinkEmojiCandidates(
-            phraseHead + merged)
+          self.suggestions = Self.normalizedHighlight(
+            Self.sinkEmojiCandidates(phraseHead + merged))
         } else {
           let shorts = merged.filter { $0.index == -4 }
           let rest = merged.filter { $0.index != -4 }
-          self.suggestions = Self.sinkEmojiCandidates(
-            phraseHead + Array(shorts.prefix(8))
-              + rest + Array(shorts.dropFirst(8)))
+          self.suggestions = Self.normalizedHighlight(
+            Self.sinkEmojiCandidates(
+              phraseHead + Array(shorts.prefix(8))
+                + rest + Array(shorts.dropFirst(8))))
         }
       }
     }, main: {})

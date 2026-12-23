@@ -149,14 +149,17 @@ public class CandidateWordsCollectionView: UICollectionView {
       changeLayout(.collapse)
     }
     reloadData()
-    if currentUserInputKey != rimeContext.userInputKey {
+    let inputChanged = currentUserInputKey != rimeContext.userInputKey
+    if inputChanged {
       currentUserInputKey = rimeContext.userInputKey
-      if !suggestions.isEmpty {
-        if candidatesViewState.isCollapse() {
-          scrollToItem(at: IndexPath(item: 0, section: 0), at: .right, animated: false)
-        } else {
-          scrollToItem(at: IndexPath(item: 0, section: 0), at: .top, animated: false)
-        }
+    }
+    if !suggestions.isEmpty {
+      if candidatesViewState.isCollapse() {
+        ensureSelectedCandidateFullyVisible(resetToStart: inputChanged)
+      } else if inputChanged {
+        scrollToItem(at: IndexPath(item: 0, section: 0), at: .top, animated: false)
+      }
+      if inputChanged {
         return
       }
     }
@@ -165,6 +168,49 @@ public class CandidateWordsCollectionView: UICollectionView {
       candidatesViewState = .collapse
       keyboardContext.candidatesViewState = .collapse
       changeLayout(.collapse)
+    }
+  }
+
+  /// 收起态横滑条: 高亮胶囊必须完整可见, 不许被候选
+  /// 区右缘 (展开圆钮一侧) 裁掉一半。输入变化时先回
+  /// 到起点再确保胶囊露出 (胶囊恒在首位/空格目标,
+  /// 正常零滚动); 异步续抓/影子合并同输入重排后胶囊
+  /// 若被边缘裁切, 最小滚动把它完整露出并留 8pt
+  /// padding。用户已横滑浏览、胶囊完全在视口外时不
+  /// 抢滚动。旧实现 scrollToItem(item0, at: .right)
+  /// 把首位往右缘对齐, 与胶囊位置无关。
+  private func ensureSelectedCandidateFullyVisible(resetToStart: Bool) {
+    layoutIfNeeded()
+    guard bounds.width > 0, numberOfItems(inSection: 0) > 0 else {
+      return
+    }
+    let targetItem = rimeContext.suggestions
+      .firstIndex(where: { $0.isAutocomplete }) ?? 0
+    guard targetItem < numberOfItems(inSection: 0),
+          let frame = collectionViewLayout.layoutAttributesForItem(
+            at: IndexPath(item: targetItem, section: 0))?.frame
+    else { return }
+    let padding: CGFloat = 8
+    var offsetX = resetToStart ? -contentInset.left : contentOffset.x
+    let visibleMinX = offsetX + contentInset.left
+    let visibleMaxX = offsetX + bounds.width - contentInset.right
+    if frame.minX < visibleMinX + padding {
+      // 左缘裁切才修正; 完全滑出视口左侧是用户在浏览。
+      guard resetToStart || frame.maxX > visibleMinX else { return }
+      offsetX = frame.minX - padding - contentInset.left
+    } else if frame.maxX > visibleMaxX - padding {
+      // 右缘裁切才修正; 完全在视口右侧同理不抢滚动,
+      // 输入变化时胶囊必须露出则例外。
+      guard resetToStart || frame.minX < visibleMaxX else { return }
+      offsetX = frame.maxX + padding + contentInset.right - bounds.width
+    }
+    let maxOffsetX = max(
+      -contentInset.left,
+      contentSize.width - bounds.width + contentInset.right)
+    offsetX = min(max(offsetX, -contentInset.left), maxOffsetX)
+    if abs(offsetX - contentOffset.x) > 0.5 {
+      setContentOffset(
+        CGPoint(x: offsetX, y: contentOffset.y), animated: false)
     }
   }
 
@@ -260,7 +306,11 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
 extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, insetForSectionAt section: Int) -> UIEdgeInsets {
     // 顶 inset 1: 拼音行紧贴候选上方 (编码区 17 后候选行 31)。
-    return UIEdgeInsets(top: 1, left: 0, bottom: 0, right: 0)
+    // 收起态右 inset 8: 滑到尾时末位候选胶囊与展开
+    // 圆钮之间留 padding, 不贴边被裁; 展开网格不留。
+    return UIEdgeInsets(
+      top: 1, left: 0, bottom: 0,
+      right: candidatesViewState.isCollapse() ? 8 : 0)
   }
 
   // 询问委托一个部分连续的行或列之间的间距。

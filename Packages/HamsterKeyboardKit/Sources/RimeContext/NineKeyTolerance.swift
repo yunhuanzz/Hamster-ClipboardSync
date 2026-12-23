@@ -314,7 +314,8 @@ extension RimeContext {
                 self.toleranceSelections[candidate.id] = selection
               }
             }
-            self.suggestions = self.suggestions + toAppend
+            self.suggestions = Self.normalizedHighlight(
+              self.suggestions + toAppend)
             TypingDiagnostics.noteToleranceShown(count: toAppend.count)
           }
         }

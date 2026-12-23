@@ -156,7 +156,7 @@ public class SettingsRootView: NibLessView {
   }
 
   /// 工具栏行: 左栖字标记圆钮, 右剪贴板/常用语/收起圆钮,
-  /// 35pt 白圆 + B 版填充图标, 与键盘现行工具栏一致
+  /// 35pt 白圆 + 线图标, 与键盘现行工具栏/工具菜单一致
   /// (build-105「小而美」圆钮)。中间留空, 不堆假工具。
   private func makeToolbarRow() -> UIView {
     func circleButton(icon: UIImage?) -> UIView {
@@ -186,9 +186,9 @@ public class SettingsRootView: NibLessView {
     let row = UIStackView(arrangedSubviews: [
       circleButton(icon: QiziMark.image(size: QiziIcons.toolbarIconSize, bold: true)),
       spacer,
-      circleButton(icon: QiziIcons.image(QiziIcons.clipboard, size: QiziIcons.toolbarIconSize)),
-      circleButton(icon: QiziIcons.image(QiziIcons.phrases, size: QiziIcons.toolbarIconSize)),
-      circleButton(icon: QiziIcons.image(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize)),
+      circleButton(icon: QiziIcons.symbolImage(QiziIcons.clipboard, size: 21)),
+      circleButton(icon: QiziIcons.symbolImage(QiziIcons.phrases, size: 21)),
+      circleButton(icon: QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: 21)),
     ])
     row.axis = .horizontal
     row.spacing = 8
@@ -196,11 +196,11 @@ public class SettingsRootView: NibLessView {
     return row
   }
 
-  /// 候选行: 首位键帽色真胶囊「生效吧」+ 次选纯文字
-  /// (与键盘候选栏一致, 无序号无背景条)。
+  /// 候选行: 只放首位键帽色真胶囊「栖字输入法」
+  /// (预览不堆假次选, 与偏好设置颜色预览同一文案)。
   private func makeCandidateRow() -> UIView {
     let capsule = UILabel()
-    capsule.text = "  生效吧  "
+    capsule.text = "  栖字输入法  "
     capsule.font = .systemFont(ofSize: 17, weight: .medium)
     capsule.textColor = SettingsAppearance.ink
     capsule.backgroundColor = SettingsAppearance.cardBackgroundColor
@@ -210,21 +210,13 @@ public class SettingsRootView: NibLessView {
     capsule.textAlignment = .center
     capsule.heightAnchor.constraint(equalToConstant: 36).isActive = true
 
-    func candidate(_ text: String) -> UILabel {
-      let label = UILabel()
-      label.text = text
-      label.font = .systemFont(ofSize: 17)
-      label.textColor = SettingsAppearance.ink2
-      return label
-    }
-
     let chevron = UIImageView(image: UIImage(systemName: "chevron.down"))
     chevron.tintColor = SettingsAppearance.ink3
     chevron.contentMode = .scaleAspectFit
     chevron.widthAnchor.constraint(equalToConstant: 16).isActive = true
 
     let spacer = UIView()
-    let row = UIStackView(arrangedSubviews: [capsule, candidate("生效"), candidate("升效"), spacer, chevron])
+    let row = UIStackView(arrangedSubviews: [capsule, spacer, chevron])
     row.axis = .horizontal
     row.spacing = 14
     row.alignment = .center
@@ -431,7 +423,8 @@ public class SettingsRootView: NibLessView {
 
   private func makeCardButton(_ card: (icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)) -> UIControl {
     let button = SettingsHomeCardButton()
-    let icon = QiziIcons.image(card.icon, size: 30) ?? UIImage(
+    // 卡片图标与工具菜单同一套线图标 (symbolImage), 不用旧填充版。
+    let icon = QiziIcons.symbolImage(card.icon, size: 26) ?? UIImage(
       systemName: card.icon,
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .regular))
     button.configure(icon: icon, tint: card.tint, title: card.title, subtitle: card.subtitle)

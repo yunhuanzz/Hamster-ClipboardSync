@@ -467,7 +467,7 @@ extension KeyboardToolbarCustomizePanelView: UIGestureRecognizerDelegate {
 
 // MARK: - 工具池格子
 
-/// 工具池格子: 小圆图标 + 名称 (微信式), 点按加入 / 点绿拿掉。
+/// 工具池格子: 圆角方形泡图标 + 名称 (与工具菜单格子同款), 点按加入 / 点绿拿掉。
 /// 圆底在白容器里用浅灰 (浅色) / 半透明白 (深色) 才看得出;
 /// 已在栏上的墨盘 + 反白图标 (只表示在栏上)。
 /// 微信的池子里没有 + 标记, 点按即加入, 这里也不加。
@@ -487,7 +487,10 @@ private class PoolToolView: UIView {
     let view = UIView()
     view.translatesAutoresizingMaskIntoConstraints = false
     view.backgroundColor = KeyboardToolbarCustomizePanelView.poolCircleBackgroundColor
-    view.layer.cornerRadius = KeyboardToolbarCustomizePanelView.poolCircleDiameter / 2
+    // 与工具菜单格子同款圆角方形泡 (菜单 48pt/r14, 这里 44pt 按比例 r13),
+    // 不再是圆形, 两处定制/菜单视觉统一。
+    view.layer.cornerRadius = 13
+    view.layer.cornerCurve = .continuous
     return view
   }()
 

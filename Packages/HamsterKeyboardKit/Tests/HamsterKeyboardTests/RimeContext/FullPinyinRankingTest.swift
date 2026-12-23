@@ -38,14 +38,18 @@ final class FullPinyinRankingTest: XCTestCase {
   }
 
   func testWTaoLearnedExemptStays() {
+    // 学过词豁免不被摘/不沉尾, 但 exact/对齐必须领衔:
+    // 一套学过也排在对齐的我套之后 (对齐组尾), 不再
+    // 靠学习压过全拼对齐候选。
     let ranked = RimeContext.rankFullPinyinCandidates(
       [
         candidate("一套", "yi tao", index: 0),
         candidate("我套", "wo tao", index: 1),
+        candidate("再谈", "zai tan", index: 2),
       ],
       remainingInput: "9826", preedit: "w'tao",
       exemptWords: { ["一套"] })
-    XCTAssertEqual(ranked.map { $0.text }, ["一套", "我套"])
+    XCTAssertEqual(ranked.map { $0.text }, ["我套", "一套", "再谈"])
   }
 
   func testNonFinalInitialOnlyRemovedWhenFullCoveragePlenty() {
@@ -139,6 +143,132 @@ final class FullPinyinRankingTest: XCTestCase {
       exemptWords: { [] })
     XCTAssertEqual(ranked.map { $0.text },
       ["绞盘机", "绞盘", "键盘机", "键盘"])
+  }
+
+  func testSingleSyllableMaExactSinglesBeforeAbbreviationWords() {
+    // ma: 没错/明白只对声母 m、那边声母都不对, 靠九键
+    // 62 整串简拼合规压在吗前面; 精确单字前三, 补全
+    // 词妈妈随后, 简拼词最后。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("没错", "mei cuo", index: 0),
+       candidate("那边", "na bian", index: 1),
+       candidate("明白", "ming bai", index: 2),
+       candidate("吗", "ma", index: 3),
+       candidate("麻", "ma", index: 4),
+       candidate("马", "ma", index: 5),
+       candidate("妈妈", "ma ma", index: 6)],
+      remainingInput: "62", preedit: "ma", exemptWords: { [] })
+    XCTAssertEqual(ranked.map { $0.text },
+      ["吗", "麻", "马", "妈妈", "没错", "明白", "那边"])
+  }
+
+  func testSingleSyllableBuExactSinglesFirstThree() {
+    // bu: 不/步/部精确单字前三, 不同 (首音节精确补全)
+    // 随后, 拜托/白天只对声母 b 的简拼词最后。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("拜托", "bai tuo", index: 0),
+       candidate("白天", "bai tian", index: 1),
+       candidate("不同", "bu tong", index: 2),
+       candidate("不", "bu", index: 3),
+       candidate("步", "bu", index: 4),
+       candidate("部", "bu", index: 5),
+       candidate("布", "bu", index: 6)],
+      remainingInput: "28", preedit: "bu", exemptWords: { [] })
+    XCTAssertEqual(ranked.map { $0.text },
+      ["不", "步", "部", "不同", "布", "拜托", "白天"])
+  }
+
+  func testSingleSyllableZheExactBeforeCompletionAndMismatch() {
+    // zhe: 这个首音节精确补全, 一定/一点首音节不对齐;
+    // 这注释为空 (不判单字) 也不能被这个压住, 着多
+    // 读音注释含 zhe 算精确。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("这个", "zhe ge", index: 0),
+       candidate("一定", "yi ding", index: 1),
+       candidate("一点", "yi dian", index: 2),
+       candidate("这", "", index: 3),
+       candidate("着", "zhao zhe", index: 4)],
+      remainingInput: "943", preedit: "zhe", exemptWords: { [] })
+    XCTAssertEqual(ranked.map { $0.text },
+      ["着", "这", "这个", "一定", "一点"])
+  }
+
+  func testAbbreviationPlusFullSyllableExactAlignedFirst() {
+    // y'ge: 一个 yi'ge 简拼+全拼逐段对齐领衔; 这个
+    // 首段不对齐但 ge 精确, 一点首段对齐但 dian 不对
+    // 齐, 知道两段都不对齐, 依次沉后, 不许靠 DP 合规/
+    // 不判压过一个。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("这个", "zhe ge", index: 0),
+       candidate("一点", "yi dian", index: 1),
+       candidate("知道", "zhi dao", index: 2),
+       candidate("一个", "yi ge", index: 3)],
+      remainingInput: "943", preedit: "y'ge", exemptWords: { [] })
+    XCTAssertEqual(ranked.map { $0.text },
+      ["一个", "这个", "一点", "知道"])
+  }
+
+  func testRGuoAlignedRuGuoBeforeShuoGuo() {
+    // r'guo: 如果 ru'guo 简拼+全拼对齐必须第一 (空格
+    // 目标), 说过 shuo'guo 首段不对齐沉后。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("说过", "shuo guo", index: 0),
+       candidate("不过", "bu guo", index: 1),
+       candidate("如果", "ru guo", index: 2)],
+      remainingInput: "7486", preedit: "r'guo", exemptWords: { [] })
+    XCTAssertEqual(ranked.map { $0.text },
+      ["如果", "说过", "不过"])
+  }
+
+  func testLearnedExemptNeverBeatsExactSingle() {
+    // 学过词豁免只升到对齐组尾: 没错学过也不能越过
+    // 精确单字吗与对齐补全妈妈, 但排在未学简拼词前。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("没错", "mei cuo", index: 0),
+       candidate("明白", "ming bai", index: 1),
+       candidate("妈妈", "ma ma", index: 2),
+       candidate("吗", "ma", index: 3)],
+      remainingInput: "62", preedit: "ma",
+      exemptWords: { ["没错"] })
+    XCTAssertEqual(ranked.map { $0.text },
+      ["吗", "妈妈", "没错", "明白"])
+  }
+
+  func testCommittedPrefixDoesNotPolluteSegments() {
+    // 已选中文前导 + 剩余 ma: 切分只取尾部 ma,
+    // 精确单字仍领衔。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("没错", "mei cuo", index: 0),
+       candidate("吗", "ma", index: 1)],
+      remainingInput: "62", preedit: "我ma", exemptWords: { [] })
+    XCTAssertEqual(ranked.map { $0.text }, ["吗", "没错"])
+  }
+
+  func testNormalizedHighlightAlwaysOnSpaceTarget() {
+    // 胶囊恒在空格目标: 引擎高亮标志停在第 4 位如果
+    // 上、首位说过时, 归一后胶囊只在首位; 常用语打头
+    // 时胶囊在首位引擎候选 (空格目标) 而非常用语;
+    // 分段短词打头时胶囊在短词 (空格选短词)。
+    func item(_ text: String, _ index: Int, _ highlighted: Bool)
+      -> CandidateSuggestion {
+      CandidateSuggestion(
+        index: index, label: "", text: text,
+        isAutocomplete: highlighted, subtitle: nil)
+    }
+    let wandered = RimeContext.normalizedHighlight([
+      item("说过", 0, false), item("不过", 1, false),
+      item("如果", 3, true)])
+    XCTAssertEqual(
+      wandered.map { $0.isAutocomplete }, [true, false, false])
+    let phraseHead = RimeContext.normalizedHighlight([
+      item("常用语词", -1, true), item("如果", 2, true),
+      item("说过", 0, false)])
+    XCTAssertEqual(
+      phraseHead.map { $0.isAutocomplete }, [false, true, false])
+    let partialHead = RimeContext.normalizedHighlight([
+      item("如果", -4, false), item("如果说", 0, true)])
+    XCTAssertEqual(
+      partialHead.map { $0.isAutocomplete }, [true, false])
   }
 
   func testSingleSyllableDeExactSingleFirst() {

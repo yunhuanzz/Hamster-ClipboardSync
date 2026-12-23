@@ -1,7 +1,8 @@
 //
 //  KeyboardPasteSegmentsPanelView.swift
 //
-//  粘贴行 ⌄ 的展开视图 (仿微信输入法):
+//  粘贴行 ⌄ 的展开视图 (仿微信输入法, build190 与剪贴板面板
+//  同一语言: 液态玻璃底 + 气泡卡 + 链接/验证码药丸分开点):
 //  微信里复制内容在候选栏时, ⌄ 不是隐藏键盘, 而是展开复制内容、智能分段,
 //  让用户选其中一段粘贴。本面板把剪贴板内容按行、再按句读标点切成片段,
 //  每段一行可点 (点某段只粘贴那段并关闭); 顶部一行"粘贴全部"。
@@ -41,28 +42,60 @@ class KeyboardPasteSegmentsPanelView: NibLessView {
   private lazy var titleLabel: UILabel = {
     let label = UILabel()
     label.text = "复制内容"
-    label.font = .systemFont(ofSize: 15, weight: .semibold)
-    label.textColor = .label
+    label.font = .systemFont(ofSize: 16, weight: .semibold)
+    label.textColor = QiziIcons.ink
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()
 
   private lazy var closeButton: UIButton = {
-    let button = UIButton(type: .system)
-    button.setTitle("关闭", for: .normal)
-    button.titleLabel?.font = .systemFont(ofSize: 15)
+    var config = UIButton.Configuration.filled()
+    config.title = "关闭"
+    config.cornerStyle = .capsule
+    config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 15, bottom: 7, trailing: 15)
+    config.baseBackgroundColor = QiziIcons.cardBackground
+    config.baseForegroundColor = QiziIcons.ink
+    config.background.strokeColor = UIColor { trait in
+      trait.userInterfaceStyle == .dark
+        ? UIColor.white.withAlphaComponent(0.14)
+        : UIColor.white.withAlphaComponent(0.65)
+    }
+    config.background.strokeWidth = 0.6
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+      var attributes = attributes
+      attributes.font = .systemFont(ofSize: 14, weight: .medium)
+      return attributes
+    }
+    let button = UIButton(configuration: config)
     button.translatesAutoresizingMaskIntoConstraints = false
     button.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
     return button
   }()
 
-  /// 顶部"粘贴全部"行: 点按粘贴全部剪贴板内容。
+  /// 顶部"粘贴全部"气泡卡: 点按粘贴全部剪贴板内容。
   private lazy var pasteAllButton: UIButton = {
-    let button = UIButton(type: .system)
-    button.setTitle("粘贴全部", for: .normal)
-    button.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-    button.contentHorizontalAlignment = .left
-    button.titleEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+    var config = UIButton.Configuration.filled()
+    config.title = "粘贴全部"
+    config.image = QiziIcons.image(QiziIcons.clipboardLine, size: 18)
+    config.imagePadding = 9
+    config.cornerStyle = .capsule
+    config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
+    config.baseBackgroundColor = QiziIcons.selectedTintBackground
+    config.baseForegroundColor = QiziIcons.ink
+    config.imageColorTransformer = UIConfigurationColorTransformer { _ in
+      QiziIcons.selectedTintIcon
+    }
+    config.background.strokeColor = UIColor { trait in
+      QiziTheme.hairline(dark: trait.userInterfaceStyle == .dark)
+    }
+    config.background.strokeWidth = 0.6
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+      var attributes = attributes
+      attributes.font = .systemFont(ofSize: 15, weight: .semibold)
+      return attributes
+    }
+    let button = UIButton(configuration: config)
+    button.contentHorizontalAlignment = .leading
     button.translatesAutoresizingMaskIntoConstraints = false
     button.addTarget(self, action: #selector(pasteAllTapped), for: .touchUpInside)
     return button
@@ -74,71 +107,39 @@ class KeyboardPasteSegmentsPanelView: NibLessView {
     tableView.dataSource = self
     tableView.delegate = self
     tableView.rowHeight = UITableView.automaticDimension
-    tableView.estimatedRowHeight = 44
+    tableView.estimatedRowHeight = 62
+    tableView.separatorStyle = .none
+    tableView.showsVerticalScrollIndicator = false
+    tableView.contentInset = UIEdgeInsets(top: 2, left: 0, bottom: 14, right: 0)
     // 不透明: 面板本身已是不透明底色, 列表用同一颜色, 按键透不出来;
     // 深色模式下是深灰, 不是纯黑, 不会出现黑斑。
     tableView.backgroundColor = .clear
-    tableView.register(UITableViewCell.self, forCellReuseIdentifier: "PasteSegmentCell")
+    tableView.register(KeyboardPasteSegmentBubbleCell.self, forCellReuseIdentifier: "PasteSegmentCell")
     return tableView
   }()
 
   private lazy var emptyLabel: UILabel = {
     let label = UILabel()
     label.text = "没有可分段的内容"
-    label.font = .systemFont(ofSize: 15)
-    label.textColor = .secondaryLabel
+    label.font = .systemFont(ofSize: 15, weight: .medium)
+    label.textColor = QiziIcons.ink2
     label.textAlignment = .center
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()
 
-  /// 提取条目行 (第 17 轮第 6 项): 链接 / 验证码各一颗药丸, 点按只粘贴该部分;
-  /// 无提取项时整行隐藏 (高度 0, 不占位置)。
-  private lazy var extractedStackView: UIStackView = {
-    let stack = UIStackView()
-    stack.axis = .horizontal
-    stack.spacing = 8
-    stack.alignment = .center
-    stack.distribution = .fill
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    return stack
+  /// 提取条目药丸流 (链接 / 验证码各一颗、放不下换行, 永不
+  /// 压缩——旧单行 stack 超宽会把后一颗挤到点不中, build190
+  /// 恢复分开点); 无提取项时隐藏不占高。与剪贴板卡片共用。
+  private lazy var extractedChipsView: QiziExtractedChipsView = {
+    let view = QiziExtractedChipsView()
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.onTap = { [weak self] part in self?.onSelectExtractedItem?(part) }
+    return view
   }()
 
-  private var extractedStackHeightConstraint: NSLayoutConstraint?
-
-  /// 提取条目小气泡: 白底 + 细边框, 与正文用间距隔开, 不用背景色区分;
-  /// 网址/验证码用图标区分 (link / key.fill) + 截断文字; 点按只粘贴该部分。
-  private func makeExtractedChip(for item: ClipboardContentExtractor.ExtractedItem) -> UIButton {
-    let button = UIButton(type: .system)
-    let iconName = item.kind == .url ? "link" : "key"
-    let displayText: String
-    if item.kind == .url {
-      // 链接太长只留首尾 (前 24 字 + … + 后 8 字), 药丸不把行撑爆。
-      displayText = item.text.count > 32
-        ? String(item.text.prefix(24)) + "…" + String(item.text.suffix(8)) : item.text
-    } else {
-      displayText = item.text
-    }
-    button.setTitle(displayText, for: .normal)
-    button.setImage(QiziIcons.image(iconName, size: 14), for: .normal)
-    button.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-    button.tintColor = .label
-    button.backgroundColor = QiziIcons.cardBackground
-    button.layer.cornerRadius = 13
-    button.layer.cornerCurve = .continuous
-    button.layer.borderColor = UIColor { QiziTheme.hairline(dark: $0.userInterfaceStyle == .dark) }.cgColor
-    button.layer.borderWidth = 1
-    button.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
-    button.translatesAutoresizingMaskIntoConstraints = false
-    button.addTarget(self, action: #selector(extractedChipTapped(_:)), for: .touchUpInside)
-    return button
-  }
-
-  @objc private func extractedChipTapped(_ sender: UIButton) {
-    // 药丸按 extractedItems 的下标编号 (tag), 点按时取对应项的原文。
-    guard extractedItems.indices.contains(sender.tag) else { return }
-    onSelectExtractedItem?(extractedItems[sender.tag].text)
-  }
+  /// 表格与药丸流间距 (无药丸时收紧)。
+  private var tableTopConstraint: NSLayoutConstraint?
 
   init() {
     super.init(frame: .zero)
@@ -148,39 +149,39 @@ class KeyboardPasteSegmentsPanelView: NibLessView {
   }
 
   override func constructViewHierarchy() {
-    // 玻璃卡底 (build-109 PART C, 与工具菜单同一语言)。
-    QiziGlass.installPanelBackground(in: self)
+    // 液态玻璃片浮在键盘画布上 (build190: 不要扁平白底)。
+    QiziGlass.installGlassPanelBackground(in: self)
     addSubview(titleLabel)
     addSubview(closeButton)
     addSubview(pasteAllButton)
-    addSubview(extractedStackView)
+    addSubview(extractedChipsView)
     addSubview(tableView)
     addSubview(emptyLabel)
   }
 
   override func activateViewConstraints() {
-    extractedStackHeightConstraint = extractedStackView.heightAnchor.constraint(equalToConstant: 0)
+    tableTopConstraint = tableView.topAnchor.constraint(
+      equalTo: extractedChipsView.bottomAnchor, constant: 6)
     NSLayoutConstraint.activate([
-      titleLabel.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 8),
-      titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+      titleLabel.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 14),
+      titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
 
       closeButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-      closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+      closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
 
-      pasteAllButton.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 8),
-      pasteAllButton.leadingAnchor.constraint(equalTo: leadingAnchor),
-      pasteAllButton.trailingAnchor.constraint(equalTo: trailingAnchor),
-      pasteAllButton.heightAnchor.constraint(equalToConstant: 44),
+      pasteAllButton.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 12),
+      pasteAllButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+      pasteAllButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+      pasteAllButton.heightAnchor.constraint(equalToConstant: 52),
 
-      extractedStackView.topAnchor.constraint(equalTo: pasteAllButton.bottomAnchor, constant: 4),
-      extractedStackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-      extractedStackView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
-      extractedStackHeightConstraint!,
+      extractedChipsView.topAnchor.constraint(equalTo: pasteAllButton.bottomAnchor, constant: 12),
+      extractedChipsView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+      extractedChipsView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
 
-      tableView.topAnchor.constraint(equalTo: extractedStackView.bottomAnchor, constant: 4),
+      tableTopConstraint!,
       tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
       tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
+      tableView.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -8),
 
       emptyLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
       emptyLabel.centerYAnchor.constraint(equalTo: tableView.centerYAnchor),
@@ -203,20 +204,11 @@ class KeyboardPasteSegmentsPanelView: NibLessView {
     rebuildExtractedChips()
   }
 
-  /// 按提取结果重建药丸行: 无提取项时高度 0 不占位置; 有则一行药丸
-  /// (超宽时 trailing 截断, 最多 5+5 项, 行内横滑不做——药丸本身已截断)。
+  /// 按提取结果重建药丸流: 无提取项时隐藏不占高、表格上移;
+  /// 有则流式换行, 每颗完整可点 (最多链接 5 + 验证码 5)。
   private func rebuildExtractedChips() {
-    extractedStackView.arrangedSubviews.forEach {
-      extractedStackView.removeArrangedSubview($0)
-      $0.removeFromSuperview()
-    }
-    for (index, item) in extractedItems.enumerated() {
-      let chip = makeExtractedChip(for: item)
-      chip.tag = index
-      extractedStackView.addArrangedSubview(chip)
-    }
-    extractedStackView.isHidden = extractedItems.isEmpty
-    extractedStackHeightConstraint?.constant = extractedItems.isEmpty ? 0 : 26
+    extractedChipsView.setItems(extractedItems)
+    tableTopConstraint?.constant = extractedItems.isEmpty ? -6 : 12
   }
 
   /// 按行、再按句读标点把文本切成片段, 去空、上限 20 段。
@@ -259,14 +251,9 @@ extension KeyboardPasteSegmentsPanelView: UITableViewDataSource {
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
     let cell = tableView.dequeueReusableCell(withIdentifier: "PasteSegmentCell", for: indexPath)
-    var content = cell.defaultContentConfiguration()
-    content.text = segments[indexPath.row]
-    content.textProperties.numberOfLines = 2
-    content.textProperties.lineBreakMode = .byTruncatingTail
-    cell.contentConfiguration = content
-    // 列表是不透明底色, cell 本身透明即可 (透出列表底色, 不透出按键)。
-    cell.backgroundColor = .clear
-    return cell
+    guard let bubbleCell = cell as? KeyboardPasteSegmentBubbleCell else { return cell }
+    bubbleCell.configure(text: segments[indexPath.row])
+    return bubbleCell
   }
 }
 
@@ -274,5 +261,86 @@ extension KeyboardPasteSegmentsPanelView: UITableViewDelegate {
   func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
     tableView.deselectRow(at: indexPath, animated: true)
     onSelectSegment?(segments[indexPath.row])
+  }
+}
+
+
+/// 分段气泡行: 半透明泡卡 + 正文 (与剪贴板卡片同一材质,
+/// 无图标泡——分段是同一段内容的切片, 不冒充独立条目)。
+private final class KeyboardPasteSegmentBubbleCell: UITableViewCell {
+  private let cardView: UIView = {
+    let view = UIView()
+    QiziGlass.styleBubbleCard(view, cornerRadius: 20)
+    view.translatesAutoresizingMaskIntoConstraints = false
+    return view
+  }()
+
+  private let contentLabel: UILabel = {
+    let label = UILabel()
+    label.font = .systemFont(ofSize: 16)
+    label.textColor = QiziIcons.ink
+    label.numberOfLines = 2
+    label.lineBreakMode = .byTruncatingTail
+    label.translatesAutoresizingMaskIntoConstraints = false
+    return label
+  }()
+
+  override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+    super.init(style: style, reuseIdentifier: reuseIdentifier)
+    backgroundColor = .clear
+    selectionStyle = .none
+    contentView.addSubview(cardView)
+    cardView.addSubview(contentLabel)
+    NSLayoutConstraint.activate([
+      cardView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+      cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+      cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+      cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
+      contentLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 14),
+      contentLabel.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
+      contentLabel.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -16),
+      contentLabel.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -14),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  func configure(text: String) {
+    contentLabel.text = text
+  }
+
+  override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+    super.setHighlighted(highlighted, animated: animated)
+    let apply = {
+      self.cardView.backgroundColor = highlighted
+        ? QiziIcons.capsuleBackground : QiziIcons.cardBackground
+      self.cardView.transform = highlighted && !UIAccessibility.isReduceMotionEnabled
+        ? CGAffineTransform(scaleX: 0.985, y: 0.985) : .identity
+    }
+    if animated {
+      UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: apply)
+    } else {
+      apply()
+    }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    cardView.layer.shadowPath = UIBezierPath(
+      roundedRect: cardView.bounds, cornerRadius: 20).cgPath
+  }
+
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    QiziGlass.styleBubbleCard(cardView, cornerRadius: 20)
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    contentLabel.text = nil
+    cardView.transform = .identity
   }
 }

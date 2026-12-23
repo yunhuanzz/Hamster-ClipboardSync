@@ -108,7 +108,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var dismissKeyboardButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.image(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: 21), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(dismissKeyboardTouchDownAction), for: .touchDown)
@@ -122,7 +122,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var clipboardButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.image(QiziIcons.clipboard, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.clipboard, size: 21), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(clipboardButtonTouchDownAction), for: .touchDown)
@@ -136,7 +136,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var phrasesButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.image(QiziIcons.phrases, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.phrases, size: 21), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(phrasesButtonTouchDownAction), for: .touchDown)
@@ -150,7 +150,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var switchLayoutButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.image(QiziIcons.switchLayout, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.switchLayout, size: 21), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(switchLayoutButtonTouchDownAction), for: .touchDown)
@@ -164,7 +164,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var syncNowButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.image(QiziIcons.syncNow, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.syncNow, size: 21), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(syncNowButtonTouchDownAction), for: .touchDown)
@@ -178,7 +178,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var settingsButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.image(QiziIcons.settings, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.settings, size: 21), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(settingsButtonTouchDownAction), for: .touchDown)
@@ -192,7 +192,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var managePhrasesButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.image(QiziIcons.managePhrases, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.managePhrases, size: 21), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(managePhrasesButtonTouchDownAction), for: .touchDown)
@@ -237,7 +237,7 @@ class KeyboardToolbarView: NibLessView {
   private lazy var pasteRowExpandButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.image(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: 21), for: .normal)
     button.accessibilityLabel = "展开复制内容"
     button.tintColor = .label
     button.addTarget(self, action: #selector(pasteRowExpandTapped), for: .touchUpInside)
@@ -391,7 +391,7 @@ class KeyboardToolbarView: NibLessView {
   private lazy var tempCopyButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.image(QiziIcons.tempCopy, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.tempCopy, size: 21), for: .normal)
     button.accessibilityLabel = "打开复制内容"
     button.tintColor = .label
     button.backgroundColor = .clear
@@ -416,7 +416,7 @@ class KeyboardToolbarView: NibLessView {
   private lazy var undoDeleteButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.image(QiziIcons.undoDelete, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.undoDelete, size: 21), for: .normal)
     button.accessibilityLabel = "撤回删除"
     button.tintColor = .label
     button.backgroundColor = .clear
@@ -450,7 +450,7 @@ class KeyboardToolbarView: NibLessView {
   private lazy var tempImageButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.image(QiziIcons.tempImage, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.tempImage, size: 21), for: .normal)
     button.tintColor = .label
     button.backgroundColor = .clear
     button.isHidden = true
@@ -1044,7 +1044,10 @@ class KeyboardToolbarView: NibLessView {
         id: "candidateFont", title: "候选字号", icon: QiziIcons.candidateFont,
         subtitle: Self.fontStepLabel(for: keyboard?.candidateFontSize ?? 20)),
       QiziToolTile(
-        id: "keySound", title: "按键声音", icon: QiziIcons.keySound,
+        id: "keySound", title: "按键声音",
+        // 关时换静音图标, 不只靠灰色区分状态。
+        icon: (keyboard?.enableKeySounds ?? false)
+          ? QiziIcons.keySound : QiziIcons.keySoundOff,
         isOn: keyboard?.enableKeySounds ?? false),
       QiziToolTile(
         id: "vibration", title: "震动反馈", icon: QiziIcons.vibration,
@@ -1950,11 +1953,11 @@ class KeyboardToolbarView: NibLessView {
     }
   }
 
-  /// 统一工具注册表: 全部 6 个可上工具栏的工具 (id, 标题, 图标)。
-  /// 第 14 轮起不再从 menuTiles() 派生: 菜单宫格只有 5 格
-  /// (立即同步 / 常用语管理已从菜单拿掉), 但这两个仍是可上栏的工具
-  /// (工具池里还在、工具栏按钮还在), 注册表必须保持 6 个,
-  /// 与 UserDefaults.toolbarToolAllIDs 一一对应。
+  /// 统一工具注册表: 全部 5 个可上工具栏的工具 (id, 标题, 图标)。
+  /// 「常用语管理」已并入「常用语」(面板内可编辑/添加), 不再单独占一格;
+  /// 已存顺序里的 managePhrases 由 toolbarToolAllIDs 过滤自动清理。
+  /// 与 UserDefaults.toolbarToolAllIDs 一一对应 (立即同步不在
+  /// 菜单宫格里, 但仍是可上栏的工具, 故注册表不从 menuTiles 派生)。
   /// "定制工具栏"本身是入口, 不上栏; "收起键盘"是固定按钮, 也不在内。
   /// 标题/图标与 menuTiles() 同一套, 切换 26 键/九宫格的标题随当前布局而变。
   private func toolbarToolDefinitions() -> [(id: String, title: String, systemImage: String)] {
@@ -1965,7 +1968,6 @@ class KeyboardToolbarView: NibLessView {
       (id: "switchLayout", title: layoutTitle, systemImage: QiziIcons.switchLayout),
       (id: "syncNow", title: "立即同步剪贴板", systemImage: QiziIcons.syncNow),
       (id: "settings", title: "设置", systemImage: QiziIcons.settings),
-      (id: "managePhrases", title: "常用语管理", systemImage: QiziIcons.managePhrases),
     ]
   }
 

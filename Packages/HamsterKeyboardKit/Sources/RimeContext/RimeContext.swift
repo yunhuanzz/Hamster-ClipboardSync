@@ -2950,11 +2950,13 @@ public extension RimeContext {
     let learnedBoosted = applyLearnedSelectionBoost(
       pinned, code: sidebarFullKeys, remainingKeys: remainingKeys,
       remainingSegments: Self.remainingPreeditSegments(userInputText).segments.count)
-    // 单音节全拼 (wo/de) 精确单字必须第一: 近期/学习/
-    // 置顶层在全拼分区之后跑, 可能把简拼词 (我们) 顶
-    // 到我前面, 末尾再过一遍全拼分区兜底。
-    let boostedPinned = Self.remainingPreeditSegments(userInputText)
-      .segments.count == 1
+    // 精确全拼必须领衔 (wo/de 单音节、y'ge/r'guo 两段
+    // 同理): 近期/学习/置顶层在全拼分区之后跑, 可能把
+    // 简拼词 (我们/说过) 顶到精确候选 (我/如果) 前面,
+    // 末尾再过一遍全拼分区兜底。长组字 (>=5 段) 走
+    // 微信式布局, 不在此重排。
+    let boostedPinned = (1...4).contains(
+      Self.remainingPreeditSegments(userInputText).segments.count)
       ? demoteNonFullPinyinAndEmoji(
           learnedBoosted, remainingInput: remainingKeys,
           preedit: userInputText)
@@ -3166,11 +3168,12 @@ public extension RimeContext {
     let input = Array(remainingInput.lowercased().filter { $0 != "'" })
     let isDigits = !input.isEmpty && input.allSatisfy { $0 >= "2" && $0 <= "9" }
     let isLetters = !input.isEmpty && input.allSatisfy { $0 >= "a" && $0 <= "z" }
-    // preedit 切分段 (w'tao -> ["w", "tao"]): 单字母段
+    // preedit 剩余切分段 (w'tao -> ["w", "tao"]): 单字母段
     // 是引擎选定的声母读法, 候选该音节声母须与它一致。
-    let segments = (preedit ?? "")
-      .split(whereSeparator: { $0 == " " || $0 == "'" })
-      .map { String($0).lowercased() }
+    // 只取尾部剩余段, 已选定的中文前导 (我ma) 不进切分,
+    // 否则整串被当成一个段, 精确单字永远判不出来。
+    let segments = Self.remainingPreeditSegments(
+      (preedit ?? "").lowercased()).segments
     // tier: 0 合规组, 1 非末简拼声母对齐,
     // 2 非末简拼声母不对齐, 3 emoji/符号。
     var tiers: [Int] = []
@@ -3223,6 +3226,248 @@ public extension RimeContext {
           tiers.append(verdict.initialMismatch ? 2 : 1)
         }
       }
+    }
+    // 逐段对齐分区 (1-4 段字母切分, 通用口径): 旧 tier
+    // 只看剩余码的 DP 对齐, 不看切分段——ma 的没错
+    // (mei'cuo 声母 m/c 对九键 62) 被判整串简拼合规、
+    // y'ge 的这个 (zhe 吃满 943) 被判补全合规、一点/
+    // 知道无 DP 路径被判不判 tier0, 全部压在精确候选
+    // (吗/一个) 前面。现按注释音节与切分段逐个比:
+    // 精确 (音节==段) > 简拼/前缀 (音节以段开头, 如
+    // y->yi、zh->zhe、ma->mai) > 只对声母 (ma 的
+    // mei、de 的 da) > 不对齐 (y'ge 的 zhe、ma 的 na)。
+    // 全段对齐组领衔 (组内全覆盖 > 前缀词 > 补全词,
+    // 精确段多者先); 单音节精确单字占前 3 位, 简拼/
+    // 补全词随后, 其余精确单字再跟上 (既有口径)。
+    // 无注释/注释音节数与字数对不上的候选不判: 排在
+    // 对齐组之后、不对齐组之前, 不许靠不判占首位;
+    // 单音节全拼时无注释单字 (注释为空的吗/这) 排在
+    // 精确单字之后、补全词之前——已证伪的简拼词
+    // (没错) 不能压过它。学过词豁免只升到对齐组尾,
+    // 永不越过精确/对齐候选。emoji 沉底不变。
+    if (1...4).contains(segments.count),
+       segments.allSatisfy({ segment in
+         !segment.isEmpty && segment.allSatisfy {
+           $0 >= "a" && $0 <= "z"
+         }
+       }) {
+      // 注释音节解析: 只留拼音字母 (带调字母归一到
+      // 基础字母, ü->v), 其余字符 (［］空格'声调数字)
+      // 都是分隔符; 空注释/纯中文注释解析为空 = 不判。
+      func annotationSyllables(_ subtitle: String?) -> [String] {
+        guard let subtitle else { return [] }
+        var syllables: [String] = []
+        var current = ""
+        func flush() {
+          if !current.isEmpty {
+            syllables.append(current)
+            current = ""
+          }
+        }
+        for scalar in subtitle.unicodeScalars {
+          switch scalar.value {
+          case 0x61...0x7A:
+            current.unicodeScalars.append(scalar)
+          case 0x41...0x5A:
+            current.unicodeScalars.append(
+              UnicodeScalar(scalar.value + 32)!)
+          case 0xE0...0xE5, 0xC0...0xC5: // à-å À-Å
+            current.append("a")
+          case 0xE8...0xEB, 0xC8...0xCB:
+            current.append("e")
+          case 0xEC...0xEF, 0xCC...0xCF:
+            current.append("i")
+          case 0xF2...0xF6, 0xD2...0xD6:
+            current.append("o")
+          case 0xF9...0xFB, 0xD9...0xDB:
+            current.append("u")
+          case 0x101, 0x100, 0x1CE, 0x1CD:
+            current.append("a")
+          case 0x113, 0x112, 0x11B, 0x11A:
+            current.append("e")
+          case 0x12B, 0x12A, 0x1D0, 0x1CF:
+            current.append("i")
+          case 0x14D, 0x14C, 0x1D2, 0x1D1:
+            current.append("o")
+          case 0x16B, 0x16A, 0x1D4, 0x1D3:
+            current.append("u")
+          case 0xFC, 0xDC, 0x1D6, 0x1D8, 0x1DA, 0x1DC:
+            current.append("v")
+          default:
+            flush()
+          }
+        }
+        flush()
+        return syllables
+      }
+      func initialOf(_ syllable: String) -> String {
+        for digraph in ["zh", "ch", "sh"]
+        where syllable.hasPrefix(digraph) {
+          return digraph
+        }
+        return String(syllable.prefix(1))
+      }
+      // 段-音节匹配档: 3 精确, 2 简拼/前缀,
+      // 1 只对声母, 0 不对齐。
+      func matchClass(segment: String, syllable: String) -> Int {
+        if syllable == segment { return 3 }
+        if syllable.hasPrefix(segment) { return 2 }
+        if segment.count >= 2,
+           initialOf(syllable) == initialOf(segment) {
+          return 1
+        }
+        return 0
+      }
+      // group: 0 全段对齐, 1 不判, 2 有段不对齐/只对
+      // 声母, 3 emoji/符号。coverageRank: 0 全覆盖,
+      // 1 前缀词 (音节少于段数), 2 补全词 (音节多于
+      // 段数)。lengthRank 只给不判组分序。
+      struct AlignmentInfo {
+        var group = 1
+        var exactSingle = false
+        var unjudgedSingle = false
+        var coverageRank = 0
+        var exactCount = 0
+        var totalScore = 0
+        var firstClass = 0
+        var hasMismatch = false
+        var lengthRank = 0
+      }
+      var infos: [AlignmentInfo] = []
+      infos.reserveCapacity(candidates.count)
+      for candidate in candidates {
+        var info = AlignmentInfo()
+        info.lengthRank = candidate.text.count == segments.count
+          ? 0 : (candidate.text.count < segments.count ? 1 : 2)
+        if Self.isEmojiOrSymbolCandidate(candidate.text) {
+          info.group = 3
+          infos.append(info)
+          continue
+        }
+        let syllables = annotationSyllables(candidate.subtitle)
+        if candidate.text.count == 1 {
+          // 单字注释可能是多读音列表 (着 zhao zhe):
+          // 任一读音对齐即算对齐, 取最好一档。
+          if syllables.isEmpty {
+            info.unjudgedSingle = segments.count == 1
+              && segments[0].count >= 2
+          } else {
+            let best = syllables.map {
+              matchClass(segment: segments[0], syllable: $0)
+            }.max() ?? 0
+            info.group = best >= 2 ? 0 : 2
+            info.exactSingle = segments.count == 1 && best == 3
+            info.coverageRank = segments.count == 1 ? 0 : 1
+            info.exactCount = best == 3 ? 1 : 0
+            info.totalScore = best
+            info.firstClass = best
+            info.hasMismatch = best == 0
+          }
+        } else if syllables.count == candidate.text.count,
+                  !syllables.isEmpty {
+          let paired = min(syllables.count, segments.count)
+          let classes = (0..<paired).map {
+            matchClass(segment: segments[$0], syllable: syllables[$0])
+          }
+          info.group = classes.allSatisfy { $0 >= 2 } ? 0 : 2
+          info.coverageRank = syllables.count == segments.count
+            ? 0 : (syllables.count < segments.count ? 1 : 2)
+          info.exactCount = classes.filter { $0 == 3 }.count
+          info.totalScore = classes.reduce(0, +)
+          info.firstClass = classes.first ?? 0
+          info.hasMismatch = classes.contains(0)
+        }
+        infos.append(info)
+      }
+      if exempt == nil { exempt = exemptWords() }
+      let exemptSet = exempt ?? []
+      // 摘除口径与旧 tier 一致, 但只摘已证伪组:
+      // 纯简拼 (w'm) 有全对齐候选时声母不对齐的摘掉;
+      // 全覆盖充足时非末简拼摘掉 (nihao 的哪好)。
+      // 对齐组 (y'ge 的一个, DP 判非末简拼) 永不摘。
+      let pureAbbreviation = segments.count >= 2
+        && segments.allSatisfy { $0.count == 1 }
+      let hasAligned = infos.contains { $0.group == 0 }
+      let removeTier = fullCoverageCount >= 1 && compliantCount >= 3
+      typealias Indexed = (Int, CandidateSuggestion)
+      var exactSingles: [Indexed] = []
+      var unjudgedSingles: [Indexed] = []
+      var aligned: [Indexed] = []
+      var exemptPromoted: [Indexed] = []
+      var unjudged: [Indexed] = []
+      var misaligned: [Indexed] = []
+      var emoji: [Indexed] = []
+      for (index, candidate) in candidates.enumerated() {
+        let info = infos[index]
+        let isExempt = exemptSet.contains(candidate.text)
+        if !isExempt, info.group == 2,
+           (pureAbbreviation && hasAligned && info.hasMismatch)
+            || (removeTier && (tiers[index] == 1 || tiers[index] == 2)) {
+          continue
+        }
+        let item = (index, candidate)
+        if info.group == 3 {
+          emoji.append(item)
+        } else if info.exactSingle {
+          exactSingles.append(item)
+        } else if info.unjudgedSingle {
+          unjudgedSingles.append(item)
+        } else if info.group == 0 {
+          aligned.append(item)
+        } else if isExempt {
+          exemptPromoted.append(item)
+        } else if info.group == 1 {
+          unjudged.append(item)
+        } else {
+          misaligned.append(item)
+        }
+      }
+      aligned.sort {
+        let a = infos[$0.0], b = infos[$1.0]
+        if a.coverageRank != b.coverageRank {
+          return a.coverageRank < b.coverageRank
+        }
+        if a.exactCount != b.exactCount {
+          return a.exactCount > b.exactCount
+        }
+        if a.totalScore != b.totalScore {
+          return a.totalScore > b.totalScore
+        }
+        return $0.0 < $1.0
+      }
+      unjudged.sort {
+        let a = infos[$0.0], b = infos[$1.0]
+        if a.lengthRank != b.lengthRank {
+          return a.lengthRank < b.lengthRank
+        }
+        return $0.0 < $1.0
+      }
+      misaligned.sort {
+        let a = infos[$0.0], b = infos[$1.0]
+        if a.exactCount != b.exactCount {
+          return a.exactCount > b.exactCount
+        }
+        if a.totalScore != b.totalScore {
+          return a.totalScore > b.totalScore
+        }
+        if a.firstClass != b.firstClass {
+          return a.firstClass > b.firstClass
+        }
+        return $0.0 < $1.0
+      }
+      let ranked: [Indexed]
+      if segments.count == 1 {
+        // 前 3 位只给全拼精确单字, 简拼/补全词从
+        // 第 4 位起 (bu: 不/步/部 -> 不同 -> 拜托)。
+        ranked = Array(exactSingles.prefix(3)) + unjudgedSingles
+          + aligned + Array(exactSingles.dropFirst(3))
+          + exemptPromoted + unjudged + misaligned + emoji
+      } else {
+        ranked = aligned + exemptPromoted + unjudgedSingles
+          + unjudged + misaligned + emoji
+      }
+      let result = ranked.map { $0.1 }
+      return result.isEmpty ? candidates : result
     }
     // 单音节输入 (de): 精确单字 (的) 领衔; 首音节全拼
     // 对齐的多字词 (的都/得到) 是可接受简拼, 保留在
@@ -3767,8 +4012,47 @@ public extension RimeContext {
     return result
   }
 
-  /// 把引擎高亮对齐到显示首位引擎候选 (空格上屏一致性)。
-  /// 高亮已在目标上时无操作; 对齐后重算 isAutocomplete 标志。
+  /// 高亮胶囊归一: 全表只留一个胶囊, 位置 = 空格
+  /// 上屏目标——分段短词打头 (或常用语后紧跟) 时空格
+  /// 选短词, 胶囊在短词上; 否则空格选显示首位引擎
+  /// 候选, 胶囊在它身上。旧实现各层各自维护
+  /// isAutocomplete (引擎高亮标志 + 常用语自带标志),
+  /// 重排后胶囊留在原引擎高亮上游荡到候选条右缘被
+  /// 裁 (r'guo: 首位说过, 胶囊在第 4 位如果上), 还
+  /// 可能同屏两个胶囊。所有写 suggestions 的入口都
+  /// 过一遍这里, 胶囊恒在首位/空格目标。
+  static func normalizedHighlight(
+    _ candidates: [CandidateSuggestion]
+  ) -> [CandidateSuggestion] {
+    guard !candidates.isEmpty else { return candidates }
+    var target = candidates.firstIndex { $0.index >= 0 } ?? 0
+    // 分段短词 (index=-4) 在首位或常用语之后: 空格
+    // 走 tryHandleInputCode 的短词分支, 它是空格目标。
+    if candidates[0].index == -4 {
+      target = 0
+    } else if candidates.count > 1,
+              candidates[0].index == -1,
+              candidates[1].index == -4 {
+      target = 1
+    }
+    // 已归一时不重建数组, 免得每键多发一轮 @Published。
+    let alreadyNormalized = candidates.enumerated().allSatisfy {
+      $0.element.isAutocomplete == ($0.offset == target)
+    }
+    guard !alreadyNormalized else { return candidates }
+    return candidates.enumerated().map { offset, suggestion in
+      var s = suggestion
+      s.isAutocomplete = offset == target
+      return s
+    }
+  }
+
+  /// 把引擎高亮对齐到显示首位引擎候选 (空格上屏一致性):
+  /// 引擎高亮不在显示首位时移过去 (含首位就是引擎
+  /// #0、但高亮停在后面候选上的情况——旧实现以
+  /// first.index == 0 早退, 胶囊/空格目标留在第 4 位
+  /// 如果上, 首位却是说过)。胶囊标志随后归一到空格
+  /// 目标, 移高亮失败也归一并记日志, 不让胶囊游荡。
   @MainActor
   private func alignEngineHighlightToDisplayFirst() {
     // 有后台积压且不在流水线主段内时绝不摸引擎
@@ -3776,23 +4060,17 @@ public extension RimeContext {
     guard externalSuggestionsKind == .none,
           enginePipeline.isExecutingMainPhase
             || !enginePipeline.hasPendingWork,
-          let first = suggestions.first(where: { $0.index >= 0 }),
-          first.index != 0 else { return }
+          let first = suggestions.first(where: { $0.index >= 0 })
+    else { return }
     let menu = Rime.shared.context().menu
     let current = menu.map { Int($0.pageSize * $0.pageNo + $0.highlightedCandidateIndex) } ?? -1
-    guard current != first.index else { return }
-    let landed = moveEngineHighlightTo(first.index)
-    guard landed == first.index else {
-      Logger.statistics.info("context rerank: highlight align to \(first.index) failed (landed \(landed)), display reordered only")
-      return
-    }
-    suggestions = suggestions.map { suggestion in
-      var s = suggestion
-      if s.index >= 0 {
-        s.isAutocomplete = (s.index == first.index)
+    if current != first.index {
+      let landed = moveEngineHighlightTo(first.index)
+      if landed != first.index {
+        Logger.statistics.info("context rerank: highlight align to \(first.index) failed (landed \(landed)), display reordered only")
       }
-      return s
     }
+    suggestions = Self.normalizedHighlight(suggestions)
   }
 
   /// 智能纠错整句备选 (长按候选菜单用): 当前显示序第 2-10
@@ -4003,14 +4281,43 @@ public extension RimeContext {
           }
           let prefixWords = base.filter { $0.index == -4 }
           let exact = base.filter { $0.index >= 0 } + candidates
-          self.suggestions = Self.sinkEmojiCandidates(
-            phraseHead + Self.weChatCandidateLayout(
-              exact: exact, prefixWords: prefixWords,
-              remainingSegments: segmentList.count,
-              segments: segmentList))
+          self.suggestions = Self.normalizedHighlight(
+            Self.sinkEmojiCandidates(
+              phraseHead + Self.weChatCandidateLayout(
+                exact: exact, prefixWords: prefixWords,
+                remainingSegments: segmentList.count,
+                segments: segmentList)))
+        } else if (1...4).contains(segmentList.count),
+                  segmentList.allSatisfy({ segment in
+                    !segment.isEmpty && segment.allSatisfy {
+                      $0 >= "a" && $0 <= "z"
+                    }
+                  }),
+                  !self.suggestions.contains(where: { $0.index == -4 }) {
+          // 短组字续抓整表重排: 首屏抓取有截止/上限,
+          // 精确候选 (zhe 的这) 可能在续抓批次才到,
+          // 只尾部追加它永远领不了衔。整表过一遍逐段
+          // 对齐分区, 精确/对齐候选回到首位, 高亮与
+          // 胶囊随之对齐空格目标。分段短词在场时不走
+          // 这里 (短词回放序不动), 仍尾部追加。
+          var base = self.suggestions
+          var phraseHead: [CandidateSuggestion] = []
+          if let first = base.first, first.index == -1 {
+            phraseHead = [first]
+            base = Array(base.dropFirst())
+          }
+          self.suggestions = Self.normalizedHighlight(
+            Self.sinkEmojiCandidates(
+              phraseHead + self.demoteNonFullPinyinAndEmoji(
+                base + candidates,
+                remainingInput: remainingKeys.isEmpty
+                  ? fullKeys : remainingKeys,
+                preedit: self.rimeContext?.composition.preedit)))
+          self.alignEngineHighlightToDisplayFirst()
         } else {
-          self.suggestions = Self.sinkEmojiCandidates(
-            self.suggestions + candidates)
+          self.suggestions = Self.normalizedHighlight(
+            Self.sinkEmojiCandidates(
+              self.suggestions + candidates))
         }
         self.noteCandidatePageFlip()
       }
@@ -4680,7 +4987,8 @@ public extension RimeContext {
   /// 中文一打字联想/纠错就消失, 不会串台。
   @MainActor
   private func setEngineSuggestions(_ candidates: [CandidateSuggestion]) {
-    self.suggestions = Self.sinkEmojiCandidates(candidates)
+    self.suggestions = Self.normalizedHighlight(
+      Self.sinkEmojiCandidates(candidates))
     setExternalSuggestionsKindIfChanged(.none)
   }
 
@@ -4692,7 +5000,7 @@ public extension RimeContext {
       clearExternalSuggestions()
       return
     }
-    self.suggestions = items
+    self.suggestions = Self.normalizedHighlight(items)
     setExternalSuggestionsKindIfChanged(kind)
   }
 

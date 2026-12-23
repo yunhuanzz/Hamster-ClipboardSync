@@ -289,6 +289,7 @@ public enum QiziIcons {
   public static let pencil = "pencil"
   public static let keyboardHeight = "keyboardHeight"
   public static let keySound = "keySound"
+  public static let keySoundOff = "keySoundOff"
   public static let vibration = "vibration"
   public static let swipeUp = "swipeUp"
   public static let candidateFont = "candidateFont"
@@ -333,6 +334,11 @@ public enum QiziIcons {
     case keyboardHeight: symbol = "arrow.up.and.down"
     case candidateFont: symbol = "textformat.size"
     case keySound: symbol = "speaker.wave.2"
+    case keySoundOff: symbol = "speaker.slash"
+    case tempCopy: symbol = "doc.on.doc"
+    case tempImage: symbol = "photo"
+    case undoDelete: symbol = "arrow.uturn.backward"
+    case xmark: symbol = "xmark"
     case vibration: symbol = "waveform"
     case swipeUp: symbol = "arrow.up.to.line"
     case syncNow: symbol = "arrow.triangle.2.circlepath"
@@ -596,6 +602,62 @@ public enum QiziGlass {
       background.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -8),
     ])
     return background
+  }
+
+  /// 剪贴板 / 常用语整面板的液态玻璃底 (build190 反馈: 不要
+  /// 白底): 面板自身 backgroundColor 仍是调用方给的键盘画布色
+  /// (不透明, 按键透不出来), 玻璃片内缩 8pt、圆角 28 浮在
+  /// 画布上采样它——iOS 26 真 UIGlassEffect, 旧系统薄材质
+  /// 模糊 + 键帽色 tint + 高光, 降低透明度时不透明键帽色。
+  /// 与 installPanelBackground 的扁平白卡区别只在材质: 几何
+  /// (内缩/圆角) 完全一致, 两类面板并排不跳。边缘靠玻璃
+  /// 自带发丝亮边分层, 不加整片阴影 (键盘扩展帧预算)。
+  @discardableResult
+  public static func installGlassPanelBackground(in panel: UIView) -> UIView {
+    let wrapper = UIView()
+    wrapper.isUserInteractionEnabled = false
+    wrapper.backgroundColor = .clear
+    wrapper.layer.cornerRadius = 28
+    wrapper.layer.cornerCurve = .continuous
+    wrapper.translatesAutoresizingMaskIntoConstraints = false
+    panel.insertSubview(wrapper, at: 0)
+    NSLayoutConstraint.activate([
+      wrapper.topAnchor.constraint(equalTo: panel.topAnchor, constant: 8),
+      wrapper.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 8),
+      wrapper.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -8),
+      wrapper.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -8),
+    ])
+    let glass = makeCardBackground(cornerRadius: 28)
+    glass.translatesAutoresizingMaskIntoConstraints = false
+    wrapper.addSubview(glass)
+    NSLayoutConstraint.activate([
+      glass.topAnchor.constraint(equalTo: wrapper.topAnchor),
+      glass.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+      glass.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+      glass.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+    ])
+    return wrapper
+  }
+
+  /// 气泡卡片样式 (剪贴板 / 常用语每条一张): 半透明卡底让
+  /// 玻璃透上来 + 发丝亮边 + 极淡投影, 安静的墨, 不用实心白。
+  /// 每格不叠真玻璃 (键盘扩展内存), 只靠透底 + 边 + 影分层。
+  /// 边框色是动态色的 cgColor 快照, trait 变化时调用方需
+  /// 再调一次本方法刷新 (cell 的 traitCollectionDidChange)。
+  public static func styleBubbleCard(_ card: UIView, cornerRadius: CGFloat = 20) {
+    card.backgroundColor = QiziIcons.cardBackground
+    card.layer.cornerRadius = cornerRadius
+    card.layer.cornerCurve = .continuous
+    card.layer.borderWidth = 0.6
+    card.layer.borderColor = UIColor { trait in
+      trait.userInterfaceStyle == .dark
+        ? UIColor.white.withAlphaComponent(0.14)
+        : UIColor.white.withAlphaComponent(0.65)
+    }.cgColor
+    card.layer.shadowColor = UIColor.black.cgColor
+    card.layer.shadowOpacity = 0.05
+    card.layer.shadowRadius = 10
+    card.layer.shadowOffset = CGSize(width: 0, height: 3)
   }
 
   /// 把玻璃卡背景装进卡片 (第一个子视图, 四边贴齐), 并把卡片
