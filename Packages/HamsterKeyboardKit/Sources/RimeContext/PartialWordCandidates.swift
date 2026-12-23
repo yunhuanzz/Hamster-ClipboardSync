@@ -366,7 +366,15 @@ extension RimeContext {
     where candidate.text.count == 1 {
       if claim(candidate) { singles.append(candidate) }
     }
-    let laid = sentences + fourChar + threeChar + twoChar + unverified + singles
+    // 未核验词 (简拼/异读, 如 wo'shi'yi 里的我是在
+    // wo'shi'zai) 有全拼词组时直接摘除, 不许一排排
+    // 垃圾 3 字词占展开列表 (build-174 真机: 3 字垃圾
+    // 行占满、2 字组沉底)。一组全拼词都没有时才留
+    // 最多 6 个垫底, 免得候选只剩整句。
+    let verified = fourChar + threeChar + twoChar
+    let unverifiedKept = verified.isEmpty
+      ? Array(unverified.prefix(6)) : []
+    let laid = sentences + verified + singles + unverifiedKept
     // 兜底: 布局把候选摘空时 (全是长残段且无整句)
     // 退回原表, 不能让候选条空白。
     return laid.isEmpty ? exact : laid
@@ -461,8 +469,14 @@ extension RimeContext {
         }
         let merged = self.applyPartialWordShadow(
           shadow, into: base, fullKeys: fullKeys, preedit: preedit)
+        // 长组字布局序是权威序 (整句→4/3/2 字组→单字):
+        // 不能再 stabilizedMerge 保旧序, 旧表是影子未到
+        // 时的占位表 (3 字垃圾行), 保序会把新分组全
+        // 追加到底部 (build-174 展开没变化的根因)。
         self.suggestions = Self.sinkEmojiCandidates(
-          phraseHead + Self.stabilizedMerge(old: base, new: merged))
+          phraseHead + (isLong
+            ? merged
+            : Self.stabilizedMerge(old: base, new: merged)))
       }
     }, main: {})
   }
@@ -582,8 +596,11 @@ extension RimeContext {
         let segments = Self.remainingPreeditSegments(preedit)
           .segments.count
         if Self.isLongComposition(remainingSegments: segments) {
+          // 同上: 展开列表直接用布局序, 不保旧表序,
+          // 否则续抓先到的 3 字垃圾行钉死在前面,
+          // 4/2 字组只能沉底 (build-174)。
           self.suggestions = Self.sinkEmojiCandidates(
-            phraseHead + Self.stabilizedMerge(old: base, new: merged))
+            phraseHead + merged)
         } else {
           let shorts = merged.filter { $0.index == -4 }
           let rest = merged.filter { $0.index != -4 }

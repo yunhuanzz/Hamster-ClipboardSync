@@ -146,11 +146,11 @@ extension PartialWordCandidatesTest {
     let laid = RimeContext.weChatCandidateLayout(
       exact: exact, prefixWords: prefix, remainingSegments: 7,
       segments: ["xian", "zai", "bu", "hui", "shao", "tui", "le"])
-    // 站在 zhan'zai 非全拼前缀, 沉到词组尾部。
+    // 站在 zhan'zai 非全拼前缀, 有全拼词组时直接摘掉。
     // 4 字组 (现在不会) 在 3 字/2 字组之前。
     XCTAssertEqual(laid.map { $0.text }, [
       "现在不会少退了", "现在不会少推了", "现在不会闪退了",
-      "现在不会", "现在不", "现在", "先在", "站在", "先", "现",
+      "现在不会", "现在不", "现在", "先在", "先", "现",
     ])
     // 重名短词保留影子版 (点选只选这一段)。
     XCTAssertEqual(laid[5].index, -4)
@@ -191,5 +191,39 @@ extension PartialWordCandidatesTest {
       segments: ["wo", "shi", "yi", "xia", "da", "chang", "ju"])
     XCTAssertEqual(laid.map { $0.text },
       ["我试一下打长句", "我试一下", "我十一", "我是", "我"])
+  }
+
+  func testExpandedLayoutDropsUnverifiedThreeCharRows() {
+    // build-174 真机 wo'shi'yi'xia'da'chang'ku 展开:
+    // 引擎续抓 3 字垃圾行 (我是在 wo'shi'zai 等简拼/
+    // 异读) 占满、2 字组沉底、无 4 字组。布局须摘掉
+    // 未核验词, 顺序整句→4 字→3 字→2 字→单字。
+    let exact = [
+      sub("我试一下大长裤", index: 0,
+          "wo shi yi xia da chang ku", highlighted: true),
+      sub("我试一下发长裤", index: 1, "wo shi yi xia fa chang ku"),
+      sub("我试一下打长裤", index: 2, "wo shi yi xia da chang ku"),
+      sub("我试着", index: 3, "wo shi zhe"),
+      sub("我是在", index: 4, "wo shi zai"),
+      sub("我实在", index: 5, "wo shi zai"),
+      sub("我是想", index: 6, "wo shi xiang"),
+      sub("我是要", index: 7, "wo shi yao"),
+      sub("我始终", index: 8, "wo shi zhong"),
+      sub("卧室中", index: 9, "wo shi zhong"),
+    ]
+    let prefix = [
+      sub("我试一下", index: -4, "wo shi yi xia"),
+      sub("我十一", index: -4, "wo shi yi"),
+      sub("我是", index: -4, "wo shi"),
+      sub("我试", index: -4, "wo shi"),
+      sub("我", index: -4, "wo"),
+    ]
+    let laid = RimeContext.weChatCandidateLayout(
+      exact: exact, prefixWords: prefix, remainingSegments: 7,
+      segments: ["wo", "shi", "yi", "xia", "da", "chang", "ku"])
+    XCTAssertEqual(laid.map { $0.text }, [
+      "我试一下大长裤", "我试一下发长裤", "我试一下打长裤",
+      "我试一下", "我十一", "我是", "我试", "我",
+    ])
   }
 }

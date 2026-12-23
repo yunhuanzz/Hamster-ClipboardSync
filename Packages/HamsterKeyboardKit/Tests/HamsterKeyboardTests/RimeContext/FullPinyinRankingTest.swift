@@ -100,6 +100,23 @@ final class FullPinyinRankingTest: XCTestCase {
     XCTAssertEqual(ranked.first?.index, 0)
   }
 
+  func testAbbreviationInitialsMustMatchExactly() {
+    // w'm (九键 96): 我们 wo'men 声母全对保留;
+    // 这么 zhe'me / 一年 yi'nian 九键同键但声母不对,
+    // 一路 yi'lu 同理, 全部摘掉。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [
+        candidate("我们", "wo men", index: 0),
+        candidate("这么", "zhe me", index: 1),
+        candidate("一年", "yi nian", index: 2),
+        candidate("一路", "yi lu", index: 3),
+        candidate("文明", "wen ming", index: 4),
+      ],
+      remainingInput: "96", preedit: "w'm",
+      exemptWords: { [] })
+    XCTAssertEqual(ranked.map { $0.text }, ["我们", "文明"])
+  }
+
   func testSingleSyllableDeExactSingleFirst() {
     // de: 的领衔, 的都类简拼保留其后, 呵呵无关沉尾。
     let ranked = RimeContext.rankFullPinyinCandidates(

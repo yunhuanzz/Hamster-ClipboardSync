@@ -3155,12 +3155,14 @@ public extension RimeContext {
     // 2 非末简拼声母不对齐, 3 emoji/符号。
     var tiers: [Int] = []
     tiers.reserveCapacity(candidates.count)
+    var initialMismatches: [Bool] = []
     var fullCoverageCount = 0
     var compliantCount = 0
     var exempt: Set<String>?
     for candidate in candidates {
       if Self.isEmojiOrSymbolCandidate(candidate.text) {
         tiers.append(3)
+        initialMismatches.append(false)
         continue
       }
       let verdict = (isDigits || isLetters)
@@ -3168,6 +3170,21 @@ public extension RimeContext {
             subtitle: candidate.subtitle, text: candidate.text,
             input: input, isDigits: isDigits, segments: segments)
         : FullPinyinVerdict(kind: .unjudged, initialMismatch: false)
+      // 声母与切分段不对齐 (w'm 的这么/一年): 不管
+      // DP 判合规还是不判, 都降到 tier2; 学过词豁免。
+      // 纯简拼输入时有声母全对候选则直接摘 (见下)。
+      if verdict.initialMismatch {
+        if exempt == nil { exempt = exemptWords() }
+        if exempt?.contains(candidate.text) == true {
+          initialMismatches.append(false)
+        } else {
+          initialMismatches.append(true)
+          tiers.append(2)
+          continue
+        }
+      } else {
+        initialMismatches.append(false)
+      }
       switch verdict.kind {
       case .fullCoverage:
         fullCoverageCount += 1
@@ -3230,10 +3247,23 @@ public extension RimeContext {
     // 否则只分区降序, 不摘。
     let removeNonFinalInitialOnly =
       fullCoverageCount >= 1 && compliantCount >= 3
+    // 纯简拼输入 (w'm 每段单字母): 声母必须逐个对齐,
+    // 有全对候选 (我们) 时不对齐的 (这么/一年/一路)
+    // 直接摘掉, 不留尾部占位。
+    let pureAbbreviation = segments.count >= 2
+      && segments.allSatisfy { $0.count == 1 }
+    let removeInitialMismatch = pureAbbreviation
+      && zip(tiers, initialMismatches).contains {
+        $0.0 == 0 && !$0.1
+      }
     guard tiers.contains(where: { $0 > 0 }) else { return candidates }
     var groups: [[CandidateSuggestion]] = [[], [], [], []]
-    for (candidate, tier) in zip(candidates, tiers) {
+    for (index, candidate) in candidates.enumerated() {
+      let tier = tiers[index]
       if removeNonFinalInitialOnly, tier == 1 || tier == 2 {
+        continue
+      }
+      if removeInitialMismatch, initialMismatches[index] {
         continue
       }
       groups[tier].append(candidate)
@@ -3405,12 +3435,14 @@ public extension RimeContext {
     guard syllables.count >= 2, syllables.count == text.count else {
       return unjudged
     }
-    // 声母不对齐: preedit 段数与音节数一致时, 非末
-    // 单字母段的字母须等于该音节声母 (w'tao: 一套
-    // yi 的 y != w, 我套 wo 的 w == w)。
+    // 声母不对齐: preedit 段数与音节数一致时, 单字母
+    // 段的字母须等于该音节声母 (w'tao: 一套 yi 的
+    // y != w; w'm: 这么 zhe'me 九键同键 96 但 z != w,
+    // 一年 yi'nian 同理, 只有我们 wo'men 声母全对)。
+    // 末段也查: 整串简拼每段都是单字母。
     var initialMismatch = false
     if segments.count == syllables.count {
-      for index in 0..<(syllables.count - 1) {
+      for index in 0..<syllables.count {
         let segment = segments[index]
         if segment.count == 1, let letter = segment.first,
            letter.isLetter, letter != syllableInitials[index] {
@@ -3499,10 +3531,14 @@ public extension RimeContext {
         consider(.compliant)
       }
     }
-    guard let best else { return unjudged }
+    guard let best else {
+      // DP 无对齐路径 (26 键 w'm 的这么 zhe'me) 也要
+      // 带出声母不对齐, 否则不判候选留在首组占位。
+      return FullPinyinVerdict(
+        kind: .unjudged, initialMismatch: initialMismatch)
+    }
     return FullPinyinVerdict(
-      kind: best,
-      initialMismatch: best == .nonFinalInitialOnly && initialMismatch)
+      kind: best, initialMismatch: initialMismatch)
   }
 
   /// QWERTY 行列坐标 (行, 列), 触点重排邻键判定用。
@@ -3863,35 +3899,29 @@ public extension RimeContext {
           self.enginePipeline.setAllCandidatesSuppressed(false)
         }
         self.pageIndex += 1
-        // 微信式布局续抓封顶: 长组字展开/翻页续抓不许
-        // 把整句一排排塞回来——长句总数封顶 3 句 (补
-        // 的插回长句组后), 其余只收 2-3 字词与单字,
-        // 4 字以上残段摘除。
-        let segments = Self.remainingPreeditSegments(
-          self.rimeContext?.composition.preedit ?? "")
-          .segments.count
-        if Self.isLongComposition(remainingSegments: segments) {
-          let existingFulls = self.suggestions.filter {
-            $0.index >= 0 && Self.isFullCoverageCandidate(
-              $0, remainingSegments: segments)
-          }.count
-          var fullRoom = max(0, 3 - existingFulls)
-          var extraFulls: [CandidateSuggestion] = []
-          var extraWords: [CandidateSuggestion] = []
-          for candidate in candidates {
-            if Self.isFullCoverageCandidate(
-              candidate, remainingSegments: segments) {
-              if fullRoom > 0 {
-                fullRoom -= 1
-                extraFulls.append(candidate)
-              }
-            } else if candidate.text.count <= 3 {
-              extraWords.append(candidate)
-            }
+        // 微信式布局续抓: 长组字展开/翻页续抓回来整表
+        // 重新布局 (整句<=3→4/3/2 字全拼组封顶→单字),
+        // 不许尾部无上限追加——旧做法把引擎 3 字垃圾
+        // 行一排排塞进展开列表、2 字组沉底 (build-174
+        // 真机展开与上一版没变化)。影子短词 (index=-4)
+        // 作为 prefixWords 保留点选回放语义。
+        let segmentList = Self.remainingPreeditSegments(
+          self.rimeContext?.composition.preedit ?? "").segments
+        if Self.isLongComposition(
+          remainingSegments: segmentList.count) {
+          var base = self.suggestions
+          var phraseHead: [CandidateSuggestion] = []
+          if let first = base.first, first.index == -1 {
+            phraseHead = [first]
+            base = Array(base.dropFirst())
           }
-          // 续抓只追加尾部, 不插进已显示区 (候选跳动)。
+          let prefixWords = base.filter { $0.index == -4 }
+          let exact = base.filter { $0.index >= 0 } + candidates
           self.suggestions = Self.sinkEmojiCandidates(
-            self.suggestions + extraFulls + extraWords)
+            phraseHead + Self.weChatCandidateLayout(
+              exact: exact, prefixWords: prefixWords,
+              remainingSegments: segmentList.count,
+              segments: segmentList))
         } else {
           self.suggestions = Self.sinkEmojiCandidates(
             self.suggestions + candidates)
