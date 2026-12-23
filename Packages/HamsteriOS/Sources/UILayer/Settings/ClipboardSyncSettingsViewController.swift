@@ -20,7 +20,7 @@ public class ClipboardSyncSettingsViewController: NibLessViewController {
   }
 
   override public func loadView() {
-    title = "剪贴板与跨设备"
+    title = "剪贴板与同步"
     // 同步完成后刷新"上次同步"状态行。
     let reloadPublisher = NotificationCenter.default
       .publisher(for: ClipboardSyncService.didFinishNotification)

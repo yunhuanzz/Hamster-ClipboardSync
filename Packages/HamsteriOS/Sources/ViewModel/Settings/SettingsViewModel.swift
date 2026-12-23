@@ -61,10 +61,12 @@ public class SettingsViewModel: ObservableObject {
     set { UserDefaults.hamster.clipboardSyncPassword = newValue }
   }
 
-  /// 剪贴板同步设置 (首页"剪贴板与跨设备"卡的子页)。
-  /// 同步 URL/账号/密码原样保留, 不迁移。
-  public lazy var clipboardSyncSettings: [SettingSectionModel] = [
+  /// "剪贴板与同步"一页装满: 跨设备同步 + 本机 + 备份与换机
+  /// (原剪贴板页/备份枢纽页三页并一页, 设置一个不少, 数据不迁移)。
+  public var clipboardSyncSettings: [SettingSectionModel] {
+    [
     SettingSectionModel(
+      title: "跨设备同步",
       footer: "键盘每次弹出时同步一次: 上传本机剪贴板, 再下载服务器最新内容。需在系统设置中为栖字开启「允许完全访问」, 否则无法读取剪贴板与联网。注意: iOS 14 起每次读取剪贴板都会在屏幕顶部弹出提示横幅, 这是系统行为。",
       items: [
         .init(
@@ -118,7 +120,26 @@ public class SettingsViewModel: ObservableObject {
         ),
       ]
     ),
-  ]
+    SettingSectionModel(
+      title: "本机",
+      footer: "常用语保存后即时生效; 剪贴板历史只存本机最近 20 条。",
+      items: [
+        .init(
+          icon: QiziIcons.image(QiziIcons.phrases, size: 20),
+          text: "常用语",
+          accessoryType: .disclosureIndicator,
+          navigationAction: { [unowned self] in navigate(to: .commonPhrases) }
+        ),
+        .init(
+          icon: UIImage(systemName: "list.bullet.clipboard"),
+          text: "剪贴板历史",
+          accessoryType: .disclosureIndicator,
+          navigationAction: { [unowned self] in navigate(to: .clipboardHistory) }
+        ),
+      ]
+    ),
+    ] + backupHubSections
+  }
 
   /// 词库枢纽页刷新信号 (清空学习数据后更新已学对数)。
   public var reloadPhrasesHubSubject = PassthroughSubject<Bool, Never>()

@@ -33,16 +33,15 @@ public class SettingsRootView: NibLessView {
     return stack
   }()
 
-  /// 7 张卡: (图标 id, 图标色, 标题, 副标题, 目标页)。
+  /// 6 张卡 (备份与同步并入剪贴板与同步页): (图标 id, 图标色, 标题, 副标题, 目标页)。
   /// 图标 id 先查 QiziIconSet (B 版填充), 查不到回退 SF Symbol。
   private var cards: [(icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)] {
     [
       ("keyboard", SettingsAppearance.ink, "打字与拼音", "布局、词库、模糊拼音与符号", .keyboardSettings),
       ("mic", SettingsAppearance.ink, "语音输入", "长按空格，Apple 离线与豆包", .voiceInput),
-      ("clipboard", SettingsAppearance.ink, "剪贴板与跨设备", "局域网同步到电脑，不上云", .clipboardSync),
+      ("clipboard", SettingsAppearance.ink, "剪贴板与同步", "跨设备同步、本机历史与备份", .clipboardSync),
       ("phrases", SettingsAppearance.ink, "词库与常用语", "记忆词、我的词组与常用语", .phrases),
       ("customize", SettingsAppearance.ink, "偏好设置", "高度、候选字号、配色与工具栏", .preferences),
-      ("syncNow", SettingsAppearance.ink, "备份与同步", "软件备份与 iCloud", .backupHub),
       ("info.circle", SettingsAppearance.ink, "关于栖字", "版本、许可证与开源库", .about),
     ]
   }
@@ -188,9 +187,9 @@ public class SettingsRootView: NibLessView {
     let row = UIStackView(arrangedSubviews: [
       circleButton(icon: QiziMark.image(size: QiziIcons.toolbarIconSize, bold: true)),
       spacer,
-      circleButton(icon: QiziIcons.symbolImage(QiziIcons.clipboard, size: 20)),
-      circleButton(icon: QiziIcons.symbolImage(QiziIcons.phrases, size: 20)),
-      circleButton(icon: QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: 20)),
+      circleButton(icon: QiziIcons.image(QiziIcons.clipboard, size: QiziIcons.toolbarIconSize)),
+      circleButton(icon: QiziIcons.image(QiziIcons.phrases, size: QiziIcons.toolbarIconSize)),
+      circleButton(icon: QiziIcons.image(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize)),
     ])
     row.axis = .horizontal
     row.spacing = 8
@@ -433,7 +432,7 @@ public class SettingsRootView: NibLessView {
 
   private func makeCardButton(_ card: (icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)) -> UIControl {
     let button = SettingsHomeCardButton()
-    let icon = QiziIcons.symbolImage(card.icon, size: 26) ?? UIImage(
+    let icon = QiziIcons.image(card.icon, size: 30) ?? UIImage(
       systemName: card.icon,
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .regular))
     button.configure(icon: icon, tint: card.tint, title: card.title, subtitle: card.subtitle)
