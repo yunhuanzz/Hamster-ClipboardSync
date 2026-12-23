@@ -117,6 +117,30 @@ final class FullPinyinRankingTest: XCTestCase {
     XCTAssertEqual(ranked.map { $0.text }, ["我们", "文明"])
   }
 
+  func testSingleSyllableWoExactSingleFirst() {
+    // wo 全拼: 我第一, 我们类简拼词在精确单字之后。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("我们", "wo men", index: 0),
+       candidate("我", "［wo］", index: 1),
+       candidate("窝", "wo", index: 2)],
+      remainingInput: "96", preedit: "wo", exemptWords: { [] })
+    XCTAssertEqual(ranked.map { $0.text }, ["我", "窝", "我们"])
+  }
+
+  func testThreeSyllableFullCoverageBeforePrefixWord() {
+    // jiao'pan'ji: 全覆盖三字词在前, 两字前缀绞盘
+    // 随后, 音节不对齐的键盘沉后。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("绞盘", "jiao pan", index: 0),
+       candidate("绞盘机", "jiao pan ji", index: 1),
+       candidate("键盘机", "jian pan ji", index: 2),
+       candidate("键盘", "jian pan", index: 3)],
+      remainingInput: "5426726454", preedit: "jiao pan ji",
+      exemptWords: { [] })
+    XCTAssertEqual(ranked.map { $0.text },
+      ["绞盘机", "绞盘", "键盘机", "键盘"])
+  }
+
   func testSingleSyllableDeExactSingleFirst() {
     // de: 的领衔, 的都类简拼保留其后, 呵呵无关沉尾。
     let ranked = RimeContext.rankFullPinyinCandidates(

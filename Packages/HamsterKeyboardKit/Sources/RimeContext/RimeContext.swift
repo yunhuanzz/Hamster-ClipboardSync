@@ -2936,9 +2936,18 @@ public extension RimeContext {
     // 后台引擎队列增量追加, 按键路径零影子成本。
     scheduleNineKeyTolerance(
       exact: pinned, fullKeys: sidebarFullKeys, remaining: remainingKeys)
-    let boostedPinned = applyLearnedSelectionBoost(
+    let learnedBoosted = applyLearnedSelectionBoost(
       pinned, code: sidebarFullKeys, remainingKeys: remainingKeys,
       remainingSegments: Self.remainingPreeditSegments(userInputText).segments.count)
+    // 单音节全拼 (wo/de) 精确单字必须第一: 近期/学习/
+    // 置顶层在全拼分区之后跑, 可能把简拼词 (我们) 顶
+    // 到我前面, 末尾再过一遍全拼分区兜底。
+    let boostedPinned = Self.remainingPreeditSegments(userInputText)
+      .segments.count == 1
+      ? demoteNonFullPinyinAndEmoji(
+          learnedBoosted, remainingInput: remainingKeys,
+          preedit: userInputText)
+      : learnedBoosted
     // 分段短词优先 (见 PartialWordCandidates): 后台
     // 快照已带影子结果就当场混排; 同步路径 (选词后)
     // 调度后台影子合并, 主线程不查引擎。
@@ -3211,9 +3220,13 @@ public extension RimeContext {
     if segments.count == 1, segments[0].count >= 2 {
       if exempt == nil { exempt = exemptWords() }
       func firstSyllable(_ candidate: CandidateSuggestion) -> String? {
+        // 注释可能带 ［］括号 (［wo］), 只留字母再比,
+        // 否则 wo 的我判不成精确单字、被我们压住。
         candidate.subtitle?
           .split(whereSeparator: { $0 == " " || $0 == "'" })
-          .first.map { String($0).lowercased() }
+          .first.map {
+            String($0.lowercased().filter { $0.isLetter })
+          }
       }
       var exactSingles: [CandidateSuggestion] = []
       var related: [CandidateSuggestion] = []
@@ -3241,6 +3254,61 @@ public extension RimeContext {
         return Array(exactSingles.prefix(3)) + related
           + Array(exactSingles.dropFirst(3))
           + otherSingles + unrelated + emoji
+      }
+    }
+    // 三音节以上全拼输入 (jiao'pan'ji): 全覆盖精确
+    // 三字词 (绞盘机/键盘机) 必须在两字前缀词 (绞盘)
+    // 之前, 音节不对齐的 (键盘 jian'pan) 沉后。引擎
+    // 序把绞盘放首、键盘压尾都不可靠, 按注释音节与
+    // 切分段逐个全等分区: 全覆盖 → 精确前缀 (长到
+    // 短) → 其余 (tier 序)。学过词进全覆盖组尾。
+    if segments.count >= 3,
+       segments.allSatisfy({ $0.count >= 2 }) {
+      func syllablesOf(
+        _ candidate: CandidateSuggestion
+      ) -> [String] {
+        (candidate.subtitle ?? "")
+          .split(whereSeparator: {
+            $0 == " " || $0 == "'" || $0 == "［" || $0 == "］"
+          })
+          .map { String($0).lowercased().filter { $0.isLetter } }
+          .filter { !$0.isEmpty }
+      }
+      var exactFull: [CandidateSuggestion] = []
+      var exactPrefix: [(Int, Int, CandidateSuggestion)] = []
+      var restIndexes: [Int] = []
+      for (index, candidate) in candidates.enumerated() {
+        if Self.isEmojiOrSymbolCandidate(candidate.text) {
+          restIndexes.append(index)
+          continue
+        }
+        let syllables = syllablesOf(candidate)
+        if syllables == segments {
+          exactFull.append(candidate)
+        } else if !syllables.isEmpty,
+                  syllables.count < segments.count,
+                  syllables == Array(segments.prefix(syllables.count)) {
+          exactPrefix.append((syllables.count, index, candidate))
+        } else {
+          if exempt == nil { exempt = exemptWords() }
+          if exempt?.contains(candidate.text) == true,
+             !exactFull.isEmpty {
+            exactFull.append(candidate)
+          } else {
+            restIndexes.append(index)
+          }
+        }
+      }
+      if !exactFull.isEmpty {
+        let prefixSorted = exactPrefix.sorted {
+          $0.0 != $1.0 ? $0.0 > $1.0 : $0.1 < $1.1
+        }.map { $0.2 }
+        // 其余按 tier 稳定分区 (emoji 沉底)。
+        var restGroups: [[CandidateSuggestion]] = [[], [], [], []]
+        for index in restIndexes {
+          restGroups[tiers[index]].append(candidates[index])
+        }
+        return exactFull + prefixSorted + restGroups.flatMap { $0 }
       }
     }
     // 全覆盖替代充足时摘掉非末简拼 (见函数头口径);
