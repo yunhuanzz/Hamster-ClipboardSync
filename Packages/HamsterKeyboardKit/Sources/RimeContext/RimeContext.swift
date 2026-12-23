@@ -3237,6 +3237,18 @@ public extension RimeContext {
   static func sinkEmojiCandidates(
     _ candidates: [CandidateSuggestion]
   ) -> [CandidateSuggestion] {
+    // 中文组字里单字母拉丁候选是垃圾 (mei'yi'ban
+    // 首选 'o' 压每一版): 有汉字候选时直接摘掉。
+    var candidates = candidates
+    if candidates.contains(where: {
+      $0.text.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+    }) {
+      candidates = candidates.filter {
+        !($0.text.count == 1
+          && $0.text.first?.isASCII == true
+          && $0.text.first?.isLetter == true)
+      }
+    }
     guard candidates.count > 1,
           candidates.contains(where: { isEmojiOrSymbolCandidate($0.text) })
     else { return candidates }
