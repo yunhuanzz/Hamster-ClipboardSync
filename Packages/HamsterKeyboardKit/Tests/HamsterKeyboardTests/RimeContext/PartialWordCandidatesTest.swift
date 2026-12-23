@@ -144,13 +144,25 @@ extension PartialWordCandidatesTest {
       sub("先", index: -4, "xian"),
     ]
     let laid = RimeContext.weChatCandidateLayout(
-      exact: exact, prefixWords: prefix, remainingSegments: 7)
+      exact: exact, prefixWords: prefix, remainingSegments: 7,
+      segments: ["xian", "zai", "bu", "hui", "shao", "tui", "le"])
+    // 站在 zhan'zai 非全拼前缀, 沉到词组尾部。
     XCTAssertEqual(laid.map { $0.text }, [
       "现在不会少退了", "现在不会少推了", "现在不会闪退了",
-      "现在", "先在", "站在", "现在不", "先", "现",
+      "现在", "先在", "现在不", "站在", "先", "现",
     ])
     // 重名短词保留影子版 (点选只选这一段)。
     XCTAssertEqual(laid[3].index, -4)
+  }
+
+  func testStabilizedMergeKeepsVisibleOrder() {
+    let old = [candidate("整句", index: 0), candidate("我是", index: 1),
+               candidate("我", index: 2)]
+    let new = [candidate("我是", index: -4), candidate("整句", index: 0),
+               candidate("我试", index: -4), candidate("我", index: 2)]
+    XCTAssertEqual(
+      RimeContext.stabilizedMerge(old: old, new: new).map { $0.text },
+      ["整句", "我是", "我试", "我"])
   }
 
   func testWeChatLayoutNotForShortComposition() {

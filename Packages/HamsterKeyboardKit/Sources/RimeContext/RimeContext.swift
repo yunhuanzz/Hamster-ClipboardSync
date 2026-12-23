@@ -2958,7 +2958,8 @@ public extension RimeContext {
         remainingSegments: segments)
         ? Self.weChatCandidateLayout(
             exact: pinned, prefixWords: [],
-            remainingSegments: segments)
+            remainingSegments: segments,
+            segments: Self.remainingPreeditSegments(userInputText).segments)
         : pinned
     }
     let withEmoji = appendingEmojiAssociation(to: withPartial)
@@ -3798,16 +3799,9 @@ public extension RimeContext {
               extraWords.append(candidate)
             }
           }
-          var merged = self.suggestions
-          if !extraFulls.isEmpty {
-            let insertAt = merged.lastIndex {
-              $0.index >= 0 && Self.isFullCoverageCandidate(
-                $0, remainingSegments: segments)
-            }.map { $0 + 1 } ?? 0
-            merged.insert(contentsOf: extraFulls, at: insertAt)
-          }
+          // 续抓只追加尾部, 不插进已显示区 (候选跳动)。
           self.suggestions = Self.sinkEmojiCandidates(
-            merged + extraWords)
+            self.suggestions + extraFulls + extraWords)
         } else {
           self.suggestions = Self.sinkEmojiCandidates(
             self.suggestions + candidates)
@@ -3988,13 +3982,18 @@ public extension RimeContext {
   /// 这里只负责引擎侧的撤销。
   @MainActor
   func undoLastCommit() -> Bool {
-    if hasPendingEngineWork, !enginePipeline.isExecutingMainPhase {
-      enqueueEngineOperation(background: {}, main: { [weak self] in
-        _ = self?.undoLastCommitNow()
-      })
-      return true
+    // 永远进有序队列 (2026-12-23 build-170 闪退):
+    // hasPendingWork 检查与后台翻译启动之间有竞态窗口,
+    // 主线程重敲 commit.code + moveHighlight 与后台
+    // 线程释放翻译图并发, Menu::Prepare 空指针。
+    // 排队后主段在积压排空后跑, 引擎独占。
+    if enginePipeline.isExecutingMainPhase {
+      return undoLastCommitNow()
     }
-    return undoLastCommitNow()
+    enqueueEngineOperation(background: {}, main: { [weak self] in
+      _ = self?.undoLastCommitNow()
+    })
+    return true
   }
 
   @MainActor

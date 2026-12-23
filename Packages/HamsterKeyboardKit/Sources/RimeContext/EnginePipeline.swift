@@ -308,7 +308,11 @@ extension RimeContext {
     let generation = enginePipeline.beginOperation(isKey: isKey)
     let enqueuedAt = ProcessInfo.processInfo.systemUptime
     enginePipeline.queue.async { [weak self] in
-      guard let self else { return }
+      guard let self else {
+        // 实例已释放也要销账, 否则 pending 永远 >0。
+        EnginePipelineState.shared.endOperation(isKey: isKey)
+        return
+      }
       if isKey {
         TypingDiagnostics.noteAsyncEngineOp(
           queueWaitMs:

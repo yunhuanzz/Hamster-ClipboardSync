@@ -155,12 +155,8 @@ extension RimeContext {
       else { continue }
       // 注释音节数须与字数一致 (2-3 音节短词), 假完整
       // 的整句残段不混进来。
-      if let subtitle = candidate.subtitle {
-        let syllableCount = subtitle
-          .split(whereSeparator: { $0 == " " || $0 == "'" })
-          .count
-        guard syllableCount == candidate.text.count else { continue }
-      }
+      guard Self.isExactPrefixWord(candidate, segments: segments)
+      else { continue }
       seenTexts.insert(candidate.text)
       let suggestion = CandidateSuggestion(
         index: -4, label: "", text: candidate.text,
@@ -256,6 +252,47 @@ extension RimeContext {
     remainingSegments >= 5
   }
 
+  /// 注释音节与剩余段前缀逐个全等才算全拼短词
+  /// (2026-12-23: wo'shi 影子里我说 wo'shuo/我上
+  /// wo'shang 只验音节数就混进来, 全是垃圾词)。
+  /// 无注释无法核验, 不算全拼。
+  static func isExactPrefixWord(
+    _ candidate: CandidateSuggestion, segments: [String]
+  ) -> Bool {
+    guard candidate.text.count >= 1, candidate.text.count <= 3,
+          segments.count >= candidate.text.count,
+          let subtitle = candidate.subtitle, !subtitle.isEmpty
+    else { return false }
+    let syllables = subtitle
+      .split(whereSeparator: { $0 == " " || $0 == "'" })
+      .map(String.init)
+    return syllables == Array(segments.prefix(candidate.text.count))
+  }
+
+  /// 异步合并保序 (候选跳动): 已显示候选保持相对
+  /// 顺序与位置, 新候选插到单字/尾部之前, 不因
+  /// 影子/续抓晚到把整表重排一遍。
+  static func stabilizedMerge(
+    old: [CandidateSuggestion], new: [CandidateSuggestion]
+  ) -> [CandidateSuggestion] {
+    guard !old.isEmpty else { return new }
+    let newByText = Dictionary(
+      new.map { ($0.text, $0) }, uniquingKeysWith: { first, _ in first })
+    var kept: [CandidateSuggestion] = []
+    var keptTexts = Set<String>()
+    for candidate in old {
+      if let fresh = newByText[candidate.text],
+         keptTexts.insert(candidate.text).inserted {
+        kept.append(fresh)
+      }
+    }
+    let additions = new.filter { !keptTexts.contains($0.text) }
+    guard !additions.isEmpty else { return kept }
+    let insertAt = kept.firstIndex { $0.text.count == 1 } ?? kept.count
+    kept.insert(contentsOf: additions, at: insertAt)
+    return kept
+  }
+
   static func subtitleSyllableCount(_ subtitle: String?) -> Int? {
     guard let subtitle, !subtitle.isEmpty else { return nil }
     let count = subtitle
@@ -282,7 +319,8 @@ extension RimeContext {
   static func weChatCandidateLayout(
     exact: [CandidateSuggestion],
     prefixWords: [CandidateSuggestion],
-    remainingSegments: Int
+    remainingSegments: Int,
+    segments: [String] = []
   ) -> [CandidateSuggestion] {
     guard isLongComposition(remainingSegments: remainingSegments)
     else { return exact }
@@ -305,9 +343,17 @@ extension RimeContext {
     // 前缀词组: 影子短词在前 (已加权), 引擎自带
     // 2-3 字候选随后; 2 字组整体在 3 字组之前。
     var words: [CandidateSuggestion] = []
+    var unverified: [CandidateSuggestion] = []
     for candidate in prefixWords + exact
     where candidate.text.count >= 2 && candidate.text.count <= 3 {
-      if claim(candidate) { words.append(candidate) }
+      // 全拼核验: 注释音节须与剩余段前缀逐个全等;
+      // 简拼/异读 (我说混进 wo'shi) 沉到词组尾部。
+      if segments.isEmpty
+        || isExactPrefixWord(candidate, segments: segments) {
+        if claim(candidate) { words.append(candidate) }
+      } else if claim(candidate) {
+        unverified.append(candidate)
+      }
     }
     let twoChar = words.filter { $0.text.count == 2 }
     let threeChar = words.filter { $0.text.count == 3 }
@@ -317,7 +363,7 @@ extension RimeContext {
     where candidate.text.count == 1 {
       if claim(candidate) { singles.append(candidate) }
     }
-    let laid = sentences + twoChar + threeChar + singles
+    let laid = sentences + twoChar + threeChar + unverified + singles
     // 兜底: 布局把候选摘空时 (全是长残段且无整句)
     // 退回原表, 不能让候选条空白。
     return laid.isEmpty ? exact : laid
@@ -353,9 +399,10 @@ extension RimeContext {
       let segments = Self.remainingPreeditSegments(preedit)
         .segments.count
       if Self.isLongComposition(remainingSegments: segments) {
+        let segmentList = Self.remainingPreeditSegments(preedit).segments
         return Self.weChatCandidateLayout(
           exact: exact, prefixWords: visible,
-          remainingSegments: segments)
+          remainingSegments: segments, segments: segmentList)
       }
     }
     return Self.mergePartialWords(
@@ -411,7 +458,8 @@ extension RimeContext {
         }
         let merged = self.applyPartialWordShadow(
           shadow, into: base, fullKeys: fullKeys, preedit: preedit)
-        self.suggestions = Self.sinkEmojiCandidates(phraseHead + merged)
+        self.suggestions = Self.sinkEmojiCandidates(
+          phraseHead + Self.stabilizedMerge(old: base, new: merged))
       }
     }, main: {})
   }
@@ -432,7 +480,7 @@ extension RimeContext {
     var byLength: [Int: [CandidateSuggestion]] = [:]
     var selections: [UUID: PartialWordSelection] = [:]
     var seenTexts = Set<String>()
-    for syllableCount in [2, 3, 1] where segments.count > syllableCount {
+    for syllableCount in (forMainBar ? [2, 3] : [2, 3, 1]) where segments.count > syllableCount {
       guard let prefixLength = Self.partialWordPrefixLength(
         segments: segments, remainingKeys: remainingKeys,
         syllableCount: syllableCount) else { continue }
@@ -448,7 +496,7 @@ extension RimeContext {
       // 方已跳过, 不拖下一键。
       let raw = candidateListLimit(
         index: 0, highlightIndex: -1,
-        count: forMainBar ? 12 : 20,
+        count: forMainBar ? 8 : 20,
         deadlineMs: forMainBar ? 8 : 16,
         minCount: 4, trackFetchEnd: false)
       let current = Rime.shared.getInputKeys()
@@ -463,13 +511,11 @@ extension RimeContext {
         : (syllableCount == 2 ? 8 : syllableCount == 3 ? 6 : 5)
       var collected: [CandidateSuggestion] = []
       for candidate in raw where collected.count < takeLimit {
+        // 全拼精确: 注释音节与段前缀逐个全等才收,
+        // 简拼/异读/无注释一律不进短词组。
         guard candidate.text.count == syllableCount,
+              Self.isExactPrefixWord(candidate, segments: segments),
               !seenTexts.contains(candidate.text) else { continue }
-        if let subtitle = candidate.subtitle, !subtitle.isEmpty {
-          let subtitleSyllables = subtitle
-            .split(whereSeparator: { $0 == " " || $0 == "'" }).count
-          guard subtitleSyllables == syllableCount else { continue }
-        }
         seenTexts.insert(candidate.text)
         let suggestion = CandidateSuggestion(
           index: -4, label: "", text: candidate.text,
@@ -534,7 +580,7 @@ extension RimeContext {
           .segments.count
         if Self.isLongComposition(remainingSegments: segments) {
           self.suggestions = Self.sinkEmojiCandidates(
-            phraseHead + merged)
+            phraseHead + Self.stabilizedMerge(old: base, new: merged))
         } else {
           let shorts = merged.filter { $0.index == -4 }
           let rest = merged.filter { $0.index != -4 }
