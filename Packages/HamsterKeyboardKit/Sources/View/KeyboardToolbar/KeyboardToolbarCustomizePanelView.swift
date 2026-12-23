@@ -598,7 +598,7 @@ private class PoolToolView: UIView {
       titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
     ])
     titleLabel.text = tool.title
-    iconImageView.image = QiziIcons.image(tool.systemImage, size: 24)
+    iconImageView.image = QiziIcons.symbolImage(tool.systemImage, size: 22)
     let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
     addGestureRecognizer(tap)
   }

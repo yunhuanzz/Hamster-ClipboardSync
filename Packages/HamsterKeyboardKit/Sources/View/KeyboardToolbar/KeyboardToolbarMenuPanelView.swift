@@ -56,7 +56,7 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
 
   private lazy var collapseButton: UIButton = {
     let button = UIButton(type: .system)
-    button.setImage(QiziIcons.image(QiziIcons.collapseUp, size: 18), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.collapseUp, size: 15), for: .normal)
     button.tintColor = QiziIcons.ink2
     button.translatesAutoresizingMaskIntoConstraints = false
     button.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
@@ -168,14 +168,16 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
 
   override func constructViewHierarchy() {
     cardView.translatesAutoresizingMaskIntoConstraints = false
-    cardView.layer.cornerRadius = 26
+    // 首版安静的墨: 扁平白卡大圆角落在冷灰画布, 无玻璃
+    // 无阴影, 发丝边分界 (深色 #2C2C33 抬升)。
+    cardView.layer.cornerRadius = 28
     cardView.layer.cornerCurve = .continuous
-    cardView.layer.shadowColor = UIColor.black.cgColor
-    cardView.layer.shadowOpacity = 0.12
-    cardView.layer.shadowRadius = 16
-    cardView.layer.shadowOffset = CGSize(width: 0, height: 6)
+    cardView.backgroundColor = QiziIcons.panelBackground
+    cardView.layer.borderWidth = 0.5
+    cardView.layer.borderColor = UIColor { trait in
+      QiziTheme.hairline(dark: trait.userInterfaceStyle == .dark)
+    }.cgColor
     addSubview(cardView)
-    QiziGlass.installCardBackground(in: cardView, cornerRadius: 26)
 
     cardView.addSubview(collapseButton)
     cardView.addSubview(titleLabel)
@@ -727,14 +729,22 @@ private class MenuTileButton: UIControl {
     // 「关」徽标用次墨字: 墨字徽标只表示已启用/当前档位。
     badgeLabel.textColor = tile.subtitle == "关"
       ? QiziIcons.ink3 : QiziIcons.selectedTintBadgeText
-    iconImageView.image = QiziIcons.image(tile.icon, size: QiziIcons.tileIconSize)
+    iconImageView.image = QiziIcons.symbolImage(tile.icon, size: 22)
     let apply = {
       if tile.isOn == true {
-        self.circleView.backgroundColor = QiziIcons.selectedTintBackground
-        self.iconImageView.tintColor = QiziIcons.selectedTintIcon
+        // 开: 墨盘 + 反白线条图标 (最高对比, 一眼分开/关)
+        self.circleView.backgroundColor = QiziIcons.toggleOnBackground
+        self.iconImageView.tintColor = QiziIcons.toggleOnIcon
+        self.titleLabel.textColor = QiziIcons.ink
+      } else if tile.isOn == false {
+        // 关: 灰圆 + 次墨图标退后, 徽标写「关」不只靠颜色
+        self.circleView.backgroundColor = QiziIcons.capsuleBackground
+        self.iconImageView.tintColor = QiziIcons.ink3
+        self.titleLabel.textColor = QiziIcons.ink2
       } else {
         self.circleView.backgroundColor = QiziIcons.capsuleBackground
         self.iconImageView.tintColor = QiziIcons.ink
+        self.titleLabel.textColor = QiziIcons.ink
       }
     }
     if animated && !QiziMotion.reduceMotion {

@@ -104,6 +104,14 @@ public enum QiziTheme {
   public static func sendKeyText(dark: Bool) -> UIColor { rgb(dark ? 0x1A1A1C : 0xFFFFFF) }
   /// 工具栏圆形钮底
   public static func toolCircle(dark: Bool) -> UIColor { key(dark: dark) }
+  /// 面板底 (首版安静的墨: 扁平白卡落在冷灰画布上, 无玻璃
+  /// 无阴影; 深色抬升一档 #2C2C33 与键帽同级)。工具菜单/
+  /// 剪贴板/常用语等整面板共用, 不再各处玻璃平涂。
+  public static func panel(dark: Bool) -> UIColor { rgb(dark ? 0x2C2C33 : 0xFFFFFF) }
+  /// 开关开态圆底: 墨盘 (与发送键同一最高对比语言, CTA
+  /// 靠对比度胜出); 深色反转白盘。关态走 capsule 灰圆。
+  public static func toggleOn(dark: Bool) -> UIColor { sendKey(dark: dark) }
+  public static func toggleOnIcon(dark: Bool) -> UIColor { sendKeyText(dark: dark) }
 
   /// 按键字重 token (build-109 反馈: regular 太细、旧 medium
   /// 又太粗): 取两者之间 0.12, 全键盘键面共用; 发送/前往
@@ -190,6 +198,37 @@ public enum QiziIcons {
     QiziIconSet.image(name, size: size)
   }
 
+  /// SF Symbols 线条图标 (首版规格: 工具图标用系统符号同名
+  /// 线条, 21pt 光学尺寸/regular 圆头, 不自绘填充——自绘
+  /// 填充版粗细光学尺寸不一致正是观感降级根源)。未知 id
+  /// 回落自绘集, 不空白。
+  public static func symbolImage(_ name: String, size: CGFloat = 22) -> UIImage? {
+    let symbol: String?
+    switch name {
+    case clipboard: symbol = "list.bullet.clipboard"
+    case phrases, managePhrases: symbol = "text.bubble"
+    case switchLayout: symbol = "keyboard"
+    case customize: symbol = "slider.horizontal.3"
+    case settings: symbol = "gearshape"
+    case keyboardHeight: symbol = "arrow.up.and.down"
+    case candidateFont: symbol = "textformat.size"
+    case keySound: symbol = "speaker.wave.2"
+    case vibration: symbol = "waveform"
+    case swipeUp: symbol = "arrow.up.to.line"
+    case syncNow: symbol = "arrow.triangle.2.circlepath"
+    case dismissKeyboard: symbol = "chevron.down"
+    case collapseUp: symbol = "chevron.up"
+    case back: symbol = "chevron.left"
+    case mic: symbol = "mic"
+    default: symbol = nil
+    }
+    guard let symbol else { return image(name, size: size) }
+    let config = UIImage.SymbolConfiguration(
+      pointSize: size, weight: .regular, scale: .medium)
+    return UIImage(systemName: symbol, withConfiguration: config)?
+      .withRenderingMode(.alwaysTemplate)
+  }
+
   /// 墨色动态色 (跟随 trait 深浅, 与 QiziTheme.ink 同值):
   /// 符号/表情底栏没有 keyboardContext 深浅时用。
   public static let ink = UIColor { QiziTheme.ink(dark: $0.userInterfaceStyle == .dark) }
@@ -197,6 +236,9 @@ public enum QiziIcons {
   public static let ink3 = UIColor { QiziTheme.ink3(dark: $0.userInterfaceStyle == .dark) }
   public static let keyBackground = UIColor { QiziTheme.key(dark: $0.userInterfaceStyle == .dark) }
   public static let capsuleBackground = UIColor { QiziTheme.capsule(dark: $0.userInterfaceStyle == .dark) }
+  public static let panelBackground = UIColor { QiziTheme.panel(dark: $0.userInterfaceStyle == .dark) }
+  public static let toggleOnBackground = UIColor { QiziTheme.toggleOn(dark: $0.userInterfaceStyle == .dark) }
+  public static let toggleOnIcon = UIColor { QiziTheme.toggleOnIcon(dark: $0.userInterfaceStyle == .dark) }
   /// 画布色 (选中分类圆钮里图标的反色)。
   public static let canvas = UIColor { QiziTheme.canvas(dark: $0.userInterfaceStyle == .dark) }
   /// 玻璃面板内的卡片底: 半透明白 (浅) / 半透明白低 alpha (深),
@@ -410,12 +452,21 @@ public enum QiziGlass {
     return container
   }
 
-  /// 覆盖面板的玻璃底: 内缩 8pt、圆角 24 的一整块玻璃卡,
-  /// 面板自身底色保持画布色 (玻璃采样画布 + 高光边, 与工具
-  /// 菜单同一语言)。内容约束不变, 只作最底层背景。
+  /// 覆盖面板底: 首版安静的墨扁平白卡 (内缩 8pt、圆角 28、
+  /// 发丝边、无阴影无玻璃), 剪贴板/常用语/定制等整面板共用
+  /// 同一语言; 玻璃只留给小浮层气泡 (HIG: Liquid Glass 用于
+  /// 浮层控件, 不铺满内容面板)。
   @discardableResult
   public static func installPanelBackground(in panel: UIView) -> UIView {
-    let background = makeCardBackground(cornerRadius: 24)
+    let background = UIView()
+    background.isUserInteractionEnabled = false
+    background.backgroundColor = QiziIcons.panelBackground
+    background.layer.cornerRadius = 28
+    background.layer.cornerCurve = .continuous
+    background.layer.borderWidth = 0.5
+    background.layer.borderColor = UIColor { trait in
+      QiziTheme.hairline(dark: trait.userInterfaceStyle == .dark)
+    }.cgColor
     background.translatesAutoresizingMaskIntoConstraints = false
     panel.insertSubview(background, at: 0)
     NSLayoutConstraint.activate([
