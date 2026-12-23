@@ -1874,9 +1874,18 @@ public extension RimeContext {
       word: segment.text, code: code, pinyin: pinyin,
       rank: statsPendingSegmentRank, source: "candidate",
       consumedCode: consumedCode)
+    let segmentRank = statsPendingSegmentRank
     statsPendingSegmentRank = nil
     if let prev = segment.previousText, prev != segment.text {
       AssociationStore.recordLearnedPair(previous: prev, next: segment.text)
+    }
+    // 上下文学习分段也学 (以前只整段提交学, 日常分段选词
+    // 对子恒少/为 0); 名次用本段点选名次, 首选低权重。
+    if UserDefaults.hamster.smartCandidateRankingEnabled {
+      ContextFreqStore.shared.learn(
+        commitText: segment.text,
+        rank: segmentRank ?? 1,
+        previousText: segment.previousText)
     }
     previousCommitText = segment.text
     previousCommitAt = Date()

@@ -66,6 +66,11 @@ public final class ContextFreqStore {
   private var lastDecay: TimeInterval = 0
   private var loaded = false
   private var loadedEpoch = -1
+  /// 已加载文件戳 (mtime+size): 主 App 进程 pairCount 首次
+  /// 读到空后 loaded 恒真, 键盘进程之后写入永远看不见,
+  /// 「已学 0 对」恒显 (2026-12-23 反馈)。戳变且本进程
+  /// 无待落盘修改时重读文件。
+  private var loadedStamp: (modified: Date?, size: Int)?
   /// 最近一次学习事件记下的对子 (闸③退格撤销只认这一次)。
   private var lastLearnedPairs: [(String, String, Double)] = []
 
@@ -260,7 +265,16 @@ public final class ContextFreqStore {
 
   private func ensureLoadedLocked() {
     let epoch = UserDefaults.hamster.contextFreqClearEpoch
-    if loaded, epoch == loadedEpoch { return }
+    if loaded, epoch == loadedEpoch {
+      if pendingSaveWorkItem == nil {
+        let stamp = Self.currentStamp()
+        if let loadedStamp,
+           loadedStamp.modified != stamp.modified || loadedStamp.size != stamp.size {
+          reloadFromFileLocked()
+        }
+      }
+      return
+    }
     // 代次变化 = 另一进程清空过: 丢弃内存副本, 从空开始
     // (文件已被对方删除; 即使还在, 也不许读回来)。
     if loaded, epoch != loadedEpoch {
@@ -272,10 +286,24 @@ public final class ContextFreqStore {
     }
     loaded = true
     loadedEpoch = epoch
+    reloadFromFileLocked()
+  }
+
+  private static func currentStamp() -> (modified: Date?, size: Int) {
+    guard let url = fileURL,
+          let values = try? url.resourceValues(
+            forKeys: [.contentModificationDateKey, .fileSizeKey]) else {
+      return (nil, 0)
+    }
+    return (values.contentModificationDate, values.fileSize ?? 0)
+  }
+
+  private func reloadFromFileLocked() {
+    loadedStamp = Self.currentStamp()
     guard let url = Self.fileURL,
           let data = try? Data(contentsOf: url),
           let file = try? JSONDecoder().decode(FileFormat.self, from: data) else {
-      lastDecay = Date().timeIntervalSince1970
+      if entries.isEmpty { lastDecay = Date().timeIntervalSince1970 }
       return
     }
     entries = file.entries
@@ -343,6 +371,9 @@ public final class ContextFreqStore {
       guard let url = Self.fileURL,
             let data = try? JSONEncoder().encode(file) else { return }
       try? data.write(to: url, options: .atomic)
+      self.lock.lock()
+      self.loadedStamp = Self.currentStamp()
+      self.lock.unlock()
     }
     pendingSaveWorkItem = workItem
     saveQueue.asyncAfter(deadline: .now() + Self.saveCoalesceDelay, execute: workItem)
