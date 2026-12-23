@@ -512,12 +512,12 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
   /// 预览键盘: 候选胶囊 (候选色) + 键帽行 + 工具圆泡
   /// (主题浅调) + 发送键 (主题色), 改色即时跟随。
   private func makeColorPreviewRow() -> UIView {
-    previewCandidate.text = "生效吧"
+    previewCandidate.text = "栖字输入法"
     previewCandidate.font = .systemFont(ofSize: 14, weight: .semibold)
     previewCandidate.textAlignment = .center
     previewCandidate.layer.cornerRadius = 14
     previewCandidate.clipsToBounds = true
-    previewCandidate.widthAnchor.constraint(equalToConstant: 64).isActive = true
+    previewCandidate.widthAnchor.constraint(equalToConstant: 88).isActive = true
     previewCandidate.heightAnchor.constraint(equalToConstant: 28).isActive = true
     let secondary = UILabel()
     secondary.text = "生效"
@@ -536,7 +536,7 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
     candidateRow.alignment = .center
     candidateRow.spacing = 8
 
-    previewToolBubble.layer.cornerRadius = 20
+    previewToolBubble.layer.cornerRadius = 12
     previewToolBubble.clipsToBounds = true
     previewToolBubble.widthAnchor.constraint(equalToConstant: 40).isActive = true
     previewToolBubble.heightAnchor.constraint(equalToConstant: 40).isActive = true

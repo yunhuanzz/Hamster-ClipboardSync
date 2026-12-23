@@ -689,7 +689,7 @@ private class MenuTileButton: UIControl {
       badgeLabel.leadingAnchor.constraint(equalTo: badgeView.leadingAnchor, constant: 6),
       badgeLabel.trailingAnchor.constraint(equalTo: badgeView.trailingAnchor, constant: -6),
     ])
-    circleView.layer.cornerRadius = Self.maxCircleDiameter / 2
+    circleView.layer.cornerRadius = 14  // 圆角方形泡 (非圆形)
     // 内容组纵向居中: 圆心上移标题块一半 (约 10pt, 状态
     // 已移进徽标不再占副标题行); 行高不足时 top>=/bottom<=
     // 两条硬约束优先, 居中让位。
@@ -715,7 +715,7 @@ private class MenuTileButton: UIControl {
     // 图标与圆同比例 (上限时正好 tileIconSize), 不贴圆边。
     iconSizeConstraint?.constant =
       QiziIcons.tileIconSize * diameter / Self.maxCircleDiameter
-    circleView.layer.cornerRadius = diameter / 2
+    circleView.layer.cornerRadius = min(14, diameter * 0.3)
   }
 
   required init?(coder: NSCoder) {
