@@ -74,33 +74,17 @@ extension RimeContext {
     preedit: String, remainingKeys: String,
     candidates: [CandidateSuggestion]
   ) -> Bool {
-    guard remainingKeys.count >= 8, !candidates.isEmpty else {
+    // 主候选条只在分段选词后给短词优先 (2026-12-23
+    // build-167 回归: fa'xie'fa'xie'you'qian'tui'le
+    // 未分段时短词打折/发泄/打着占满首屏, 整句被挤
+    // 到后面)。未分段的整句弱/3 音节弱触发全部取消,
+    // 短词只进展开列表 (scheduleExpandedShortWords)。
+    guard remainingKeys.count >= 6, !candidates.isEmpty else {
       return false
     }
     let (segments, hasCommittedPrefix) =
       remainingPreeditSegments(preedit)
-    if hasCommittedPrefix { return segments.count >= 4 }
-    if segments.count >= 4 {
-      // 整句候选弱 (统计回归: 我现在是十大长裤辣不辣
-      // 11 字垃圾居首、我现在排第 6; 一个圣母... 一个
-      // 排 106): 首选是长整句, 或前三没有 2-3 字短词。
-      if let first = candidates.first, first.text.count >= 6 {
-        return true
-      }
-      return !candidates.prefix(3).contains {
-        $0.index >= 0 && $0.text.count >= 2 && $0.text.count <= 3
-      }
-    }
-    if segments.count == 3 {
-      // 剩余 3 音节整词垃圾盖住分段短词 (统计回归:
-      // 时别了... 识别排 17、手动炫... 手动排 7、
-      // 先理解... 先排 29): 前六没有 2 字以内候选时
-      // 给短词混排 (整词首选保留首位)。
-      return !candidates.prefix(6).contains {
-        $0.index >= 0 && $0.text.count <= 2
-      }
-    }
-    return false
+    return hasCommittedPrefix && segments.count >= 3
   }
 
   /// 前两个音节对应的剩余输入码长度 (影子查询前缀):
@@ -191,7 +175,8 @@ extension RimeContext {
     // 要的是单字「先」排 29): 取前 2 个单字候选,
     // 混排顺序 2 字前二 + 单字首选 + 其余。
     let (_, hasCommittedPrefix) = Self.remainingPreeditSegments(preedit)
-    let keepWholeFirst = segments.count == 3 && !hasCommittedPrefix
+    let keepWholeFirst = false // 弱触发已取消, 分段后短词打头
+    _ = hasCommittedPrefix
     if keepWholeFirst,
        let singleLength = Self.partialWordPrefixLength(
          segments: segments, remainingKeys: remainingKeys,
@@ -321,7 +306,7 @@ extension RimeContext {
         }
         let merged = self.applyPartialWordShadow(
           shadow, into: base, fullKeys: fullKeys)
-        self.suggestions = phraseHead + merged
+        self.suggestions = Self.sinkEmojiCandidates(phraseHead + merged)
       }
     }, main: {})
   }
@@ -432,8 +417,9 @@ extension RimeContext {
         // 候选随后, 其余短词再跟上。
         let shorts = merged.filter { $0.index == -4 }
         let rest = merged.filter { $0.index != -4 }
-        self.suggestions = phraseHead + Array(shorts.prefix(8))
-          + rest + Array(shorts.dropFirst(8))
+        self.suggestions = Self.sinkEmojiCandidates(
+          phraseHead + Array(shorts.prefix(8))
+            + rest + Array(shorts.dropFirst(8)))
       }
     }, main: {})
   }

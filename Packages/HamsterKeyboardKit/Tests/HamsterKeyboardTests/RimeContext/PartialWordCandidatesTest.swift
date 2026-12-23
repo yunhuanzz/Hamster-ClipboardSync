@@ -43,39 +43,24 @@ final class PartialWordCandidatesTest: XCTestCase {
       candidates: [candidate("天气", index: 0)]))
   }
 
-  func testShouldShowWhenWholeSentenceWeak() {
-    // 无分段提交但抓到的全是整句长候选: 给短词。
-    XCTAssertTrue(RimeContext.shouldShowPartialWords(
-      preedit: "jin tian tian qi zen me yang",
-      remainingKeys: "54684268426749363639264",
-      candidates: [candidate("今天天气怎么样", index: 0),
-                   candidate("今天天气怎么", index: 1)]))
-    // 已有短词在前: 不额外影子查询。
+  func testNoShortWordsOnMainBarWithoutPartialCommit() {
+    // build-167 回归: 未分段时整句弱也不许短词占主
+    // 候选条首屏, 短词只进展开列表。
     XCTAssertFalse(RimeContext.shouldShowPartialWords(
-      preedit: "jin tian tian qi zen me yang",
-      remainingKeys: "54684268426749363639264",
-      candidates: [candidate("今天", index: 0),
-                   candidate("今天天气怎么样", index: 1)]))
-    // 统计回归: 11 字整句垃圾居首、我现在排第 6,
-    // 首选长整句即弱, 给短词。
-    XCTAssertTrue(RimeContext.shouldShowPartialWords(
-      preedit: "wo xian zai shi shi da zhang ku la bu la",
-      remainingKeys: "969426924744744322426458522852",
-      candidates: [candidate("我现在是十大长裤辣不辣", index: 0),
-                   candidate("我现在", index: 5)]))
-    // 统计回归: 剩余 3 音节时别了... 识别被盖住。
-    XCTAssertTrue(RimeContext.shouldShowPartialWords(
+      preedit: "fa xie fa xie you qian tui le",
+      remainingKeys: "329432943294968742648853",
+      candidates: [candidate("发泄发泄有钱退了", index: 3),
+                   candidate("打折", index: 0)]))
+    XCTAssertFalse(RimeContext.shouldShowPartialWords(
       preedit: "shi bie le",
       remainingKeys: "74424353",
       candidates: [candidate("时别了", index: 0),
-                   candidate("时撤了", index: 1),
                    candidate("识别", index: 16)]))
-    // 剩余 3 音节但已有 2 字候选在前六: 不影子查。
-    XCTAssertFalse(RimeContext.shouldShowPartialWords(
-      preedit: "tu shu guan",
-      remainingKeys: "8887464826",
-      candidates: [candidate("图书馆", index: 0),
-                   candidate("图书", index: 1)]))
+    // 分段选词后剩余 3 音节仍给短词。
+    XCTAssertTrue(RimeContext.shouldShowPartialWords(
+      preedit: "发泄 you qian tui",
+      remainingKeys: "96874264884",
+      candidates: [candidate("有钱退", index: 0)]))
   }
 
   func testPrefixLengthFirstTwoSyllables() {

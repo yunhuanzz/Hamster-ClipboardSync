@@ -73,7 +73,7 @@ public class RimeContext {
 
   /// 长组字引擎流水线状态 (见 EnginePipeline.swift):
   /// 后台串行队列独占引擎翻译, 主线程只应用快照。
-  let enginePipeline = EnginePipelineState()
+  let enginePipeline = EnginePipelineState.shared
 
   /// 异步按键未被引擎处理时的回退直输回调 (VC 接):
   /// 在流水线主线程段按按键顺序调用, 与同步路径
@@ -2924,7 +2924,7 @@ public extension RimeContext {
     // 生僻字/豆腐块降权在近期加权之后 (近期词里的
     // 生僻字不借加权上位), 置顶层之前 (置顶豁免)。
     let recencyBoosted = applyRareCharDemotion(
-      applySessionRecencyBoost(reranked))
+      applySessionRecencyBoost(reranked, remainingSegments: Self.remainingPreeditSegments(userInputText).segments.count))
     let pinned = TypingDiagnostics.measure(TypingDiagnostics.notePinnedLayer) {
       applyPinnedCandidates(
         recencyBoosted, code: sidebarFullKeys, moveHighlight: true,
@@ -3205,7 +3205,7 @@ public extension RimeContext {
   /// 纯 emoji/符号候选: 无汉字无 ASCII 字母数字, 且含
   /// >= U+2000 的符号/emoji 标量 (🙂/🍬/∀/🉐)。中文词
   /// 带 emoji 的混合候选不算, 不误伤。
-  private static func isEmojiOrSymbolCandidate(_ text: String) -> Bool {
+  static func isEmojiOrSymbolCandidate(_ text: String) -> Bool {
     var hasSymbol = false
     for scalar in text.unicodeScalars {
       if (0x4E00...0x9FFF).contains(scalar.value)
@@ -3217,6 +3217,19 @@ public extension RimeContext {
       if scalar.value >= 0x2000 { hasSymbol = true }
     }
     return hasSymbol
+  }
+
+  /// emoji/符号末端不变量 (2026-12-23 zhe 首屏全是
+  /// emoji): 无论哪条管线组装候选表, 纯 emoji/符号
+  /// 永远排在全部非 emoji 候选之后, 稳定分区。
+  static func sinkEmojiCandidates(
+    _ candidates: [CandidateSuggestion]
+  ) -> [CandidateSuggestion] {
+    guard candidates.count > 1,
+          candidates.contains(where: { isEmojiOrSymbolCandidate($0.text) })
+    else { return candidates }
+    return candidates.filter { !isEmojiOrSymbolCandidate($0.text) }
+      + candidates.filter { isEmojiOrSymbolCandidate($0.text) }
   }
 
   /// 全拼判定结果: kind 分全覆盖/合规/非末简拼/不判,
@@ -3534,7 +3547,11 @@ public extension RimeContext {
   /// 高亮已在目标上时无操作; 对齐后重算 isAutocomplete 标志。
   @MainActor
   private func alignEngineHighlightToDisplayFirst() {
+    // 有后台积压且不在流水线主段内时绝不摸引擎
+    // (2026-12-23 闪退: 与后台影子查询并发 SIGSEGV)。
     guard externalSuggestionsKind == .none,
+          enginePipeline.isExecutingMainPhase
+            || !enginePipeline.hasPendingWork,
           let first = suggestions.first(where: { $0.index >= 0 }),
           first.index != 0 else { return }
     let menu = Rime.shared.context().menu
@@ -3744,7 +3761,7 @@ public extension RimeContext {
           self.enginePipeline.setAllCandidatesSuppressed(false)
         }
         self.pageIndex += 1
-        self.suggestions.append(contentsOf: candidates)
+        self.suggestions = Self.sinkEmojiCandidates(self.suggestions + candidates)
         self.noteCandidatePageFlip()
       }
       // 过滤后没补够且引擎还有: 自动续抓, 不等用户滚到底
@@ -4374,8 +4391,12 @@ public extension RimeContext {
   /// 返回移动后的高亮绝对下标 (读不到菜单时 -1)。
   @MainActor
   private func moveEngineHighlightTo(_ target: Int) -> Int {
-    let menu = Rime.shared.context().menu
-    let current = menu.map { Int($0.pageSize * $0.pageNo + $0.highlightedCandidateIndex) } ?? -1
+    // 菜单为空/无候选时 NextCandidate 会空指针
+    // (Menu::Prepare 0x18, build-167 崩溃栈), 直接放弃。
+    guard target >= 0,
+          let menu = Rime.shared.context().menu,
+          menu.numCandidates > 0 else { return -1 }
+    let current = Int(menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
     if current != 0, current >= 0 {
       _ = Rime.shared.inputKeyCode(XK_Home)
     }
@@ -4404,7 +4425,7 @@ public extension RimeContext {
   /// 中文一打字联想/纠错就消失, 不会串台。
   @MainActor
   private func setEngineSuggestions(_ candidates: [CandidateSuggestion]) {
-    self.suggestions = candidates
+    self.suggestions = Self.sinkEmojiCandidates(candidates)
     setExternalSuggestionsKindIfChanged(.none)
   }
 

@@ -18,7 +18,7 @@ final class SessionRecencyTest: XCTestCase {
       index: index, label: "", text: text, subtitle: subtitle)
   }
 
-  func testSubPhraseBoostedToFront() {
+  func testSubPhraseBoostedCappedBehindEngineFirst() {
     let now = Date()
     let recent = [RimeContext.SessionRecentCommit(
       text: "遗忘掉后半段", commitIndex: 10, at: now)]
@@ -29,7 +29,8 @@ final class SessionRecencyTest: XCTestCase {
         candidate("遗忘", "yi wang", index: 2),
       ],
       recent: recent, currentCommitIndex: 12, now: now)
-    XCTAssertEqual(boosted.map { $0.text }, ["遗忘", "以往", "一望"])
+    // 封顶: 不压引擎首选以往, 遗忘提到第 2 位。
+    XCTAssertEqual(boosted.map { $0.text }, ["以往", "遗忘", "一望"])
   }
 
   func testLongerSubPhraseBeatsShorter() {
@@ -58,6 +59,31 @@ final class SessionRecencyTest: XCTestCase {
       ],
       recent: recent, currentCommitIndex: 11, now: now)
     XCTAssertEqual(boosted.first?.text, "以往")
+  }
+
+  func testSyllableMismatchNotBoosted() {
+    // bei (1 段) 不许 2 音节近期词彻底劫持。
+    let now = Date()
+    let recent = [RimeContext.SessionRecentCommit(
+      text: "彻底", commitIndex: 10, at: now)]
+    let boosted = RimeContext.boostSessionRecency(
+      [
+        candidate("被", "bei", index: 0),
+        candidate("彻底", "che di", index: 1),
+      ],
+      recent: recent, currentCommitIndex: 11, now: now,
+      remainingSegments: 1)
+    XCTAssertEqual(boosted.map { $0.text }, ["被", "彻底"])
+  }
+
+  func testEmojiSunkBehindExact() {
+    let sunk = RimeContext.sinkEmojiCandidates([
+      candidate("☝️", "", index: 0),
+      candidate("这个", "zhe ge", index: 1),
+      candidate("🩸", "", index: 2),
+      candidate("知道", "zhi dao", index: 3),
+    ])
+    XCTAssertEqual(sunk.map { $0.text }, ["这个", "知道", "☝️", "🩸"])
   }
 
   func testDecayByCommitsAndTime() {

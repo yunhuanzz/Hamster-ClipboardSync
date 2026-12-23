@@ -89,7 +89,8 @@ extension RimeContext {
     _ candidates: [CandidateSuggestion],
     recent: [SessionRecentCommit],
     currentCommitIndex: Int,
-    now: Date = Date()
+    now: Date = Date(),
+    remainingSegments: Int? = nil
   ) -> [CandidateSuggestion] {
     guard !recent.isEmpty, candidates.count > 1 else {
       return candidates
@@ -108,6 +109,13 @@ extension RimeContext {
         let syllables = subtitle
           .split(whereSeparator: { $0 == " " || $0 == "'" }).count
         if syllables != item.candidate.text.count { return false }
+        // 音节数须与剩余输入段对齐 (2026-12-23 bei ->
+        // 彻底劫持首位: 1 段输入不许 2 音节近期词上位;
+        // 遗忘 yi'wang 2 段对 2 音节正常提)。
+        if let remainingSegments, remainingSegments > 0,
+           syllables != remainingSegments { return false }
+      } else if remainingSegments != nil {
+        return false
       }
       return true
     }.sorted {
@@ -120,8 +128,21 @@ extension RimeContext {
        boosted.map({ $0.offset }) == Array(0..<boosted.count) {
       return candidates
     }
+    if boostedOffsets == Set(1...boosted.count),
+       boosted.map({ $0.offset }) == Array(1...boosted.count) {
+      return candidates
+    }
     let rest = scored.filter { !boostedOffsets.contains($0.offset) }
       .map { $0.candidate }
+    // 封顶 (2026-12-23): 近期加权不许压过引擎精确
+    // 首选, 最多排到第 2 位起 (遗忘可见靠前即可,
+    // 主候选条首位永远是引擎序)。首位本身是被提词
+    // 或非引擎项时不额外保留。
+    if let head = rest.first, head.index >= 0,
+       candidates.first?.index == head.index {
+      return [head] + boosted.map { $0.candidate }
+        + Array(rest.dropFirst())
+    }
     return boosted.map { $0.candidate } + rest
   }
 
@@ -129,10 +150,12 @@ extension RimeContext {
   /// 与分段短词合并共用。
   @MainActor
   func applySessionRecencyBoost(
-    _ candidates: [CandidateSuggestion]
+    _ candidates: [CandidateSuggestion],
+    remainingSegments: Int? = nil
   ) -> [CandidateSuggestion] {
     Self.boostSessionRecency(
       candidates, recent: sessionRecentCommits,
-      currentCommitIndex: sessionCommitCounter)
+      currentCommitIndex: sessionCommitCounter,
+      remainingSegments: remainingSegments)
   }
 }

@@ -43,6 +43,14 @@ import RimeKit
 /// MainActor 状态 (suggestions 等) 不放这里, 只放
 /// 后台决策需要的镜像与计数。
 final class EnginePipelineState {
+  /// 进程级共享 (2026-12-23 build-167 闪退): 键盘 VC
+  /// 重建时旧 RimeContext 的后台影子查询还在跑, 新实例
+  /// pending=0 走主线程同步键, 两边并发摸同一 librime
+  /// session SIGSEGV (主线程 align NextCandidate × 引擎
+  /// 队列 tolerance replaceInputKeys)。队列/计数/代数
+  /// 必须进程唯一, 所有实例串行同一条流水线。
+  static let shared = EnginePipelineState()
+
   let queue = DispatchQueue(
     label: "qizi.rime-engine", qos: .userInteractive)
 
@@ -56,6 +64,8 @@ final class EnginePipelineState {
   private var lastAppliedInputKeys = ""
   private var allCandidatesSuppressed = false
   private var externalSuggestionsAreNone = true
+  private var keyBuffer: [EngineKeyInput] = []
+  private var keyDrainScheduled = false
   private var toleranceGeneration = 0
   private var partialGeneration = 0
   private var startupClaimed = false
@@ -77,7 +87,47 @@ final class EnginePipelineState {
 
   var pendingKeyCount: Int {
     lock.lock(); defer { lock.unlock() }
-    return pendingKeyOperations
+    return pendingKeyOperations + keyBuffer.count
+  }
+
+  /// 按键合并缓冲 (2026-12-23 候选滞后): 快速打字时
+  /// 后续键只进缓冲, 排水操作一次取走全部积压键合并
+  /// 翻译, 不再逐键排队逐键翻译逐键抓候选。
+  /// 返回 true 表示调用方需调度排水操作。
+  func appendKey(_ key: EngineKeyInput) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    keyBuffer.append(key)
+    if keyDrainScheduled { return false }
+    keyDrainScheduled = true
+    return true
+  }
+
+  func takeBufferedKeys() -> [EngineKeyInput] {
+    lock.lock(); defer { lock.unlock() }
+    let keys = keyBuffer
+    keyBuffer = []
+    return keys
+  }
+
+  func prependBufferedKeys(_ keys: [EngineKeyInput]) {
+    lock.lock(); defer { lock.unlock() }
+    keyBuffer = keys + keyBuffer
+  }
+
+  var bufferedKeyCount: Int {
+    lock.lock(); defer { lock.unlock() }
+    return keyBuffer.count
+  }
+
+  /// 排水主段结束: 缓冲还有键 (屏障键后剩余) 返回
+  /// true 需再调度一轮排水, 否则释放调度标志。
+  func finishKeyDrain() -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    if keyBuffer.isEmpty {
+      keyDrainScheduled = false
+      return false
+    }
+    return true
   }
 
   var isExecutingMainPhase: Bool {
@@ -192,6 +242,28 @@ final class EnginePipelineState {
 
   func endAuxiliaryMainPhase() {
     lock.lock(); executingMainPhase = false; lock.unlock()
+  }
+}
+
+/// 引擎按键输入 (流水线缓冲合并用)。
+enum EngineKeyInput {
+  case text(String)
+  case code(Int32, Int32, Bool)
+  case backspace
+
+  /// 纯组字键: 可与相邻组字键/退格合并成一次整串
+  /// 输入替换翻译。空格/回车/编码键是屏障, 单独处理
+  /// (提交语义不能合并)。
+  var isPlainCompositionKey: Bool {
+    switch self {
+    case .backspace:
+      return true
+    case .text(let text):
+      guard text.count == 1, let ch = text.first else { return false }
+      return ch.isNumber || (ch >= "a" && ch <= "z") || ch == "'"
+    case .code:
+      return false
+    }
   }
 }
 
@@ -419,11 +491,411 @@ extension RimeContext {
 
   // MARK: - 按键入队
 
-  enum EngineKeyInput {
-    case text(String)
-    case code(Int32, Int32, Bool)
-    case backspace
+  /// 按键走后台队列 + 合并排水 (2026-12-23 候选滞后
+  /// 修复): 旧实现逐键入队逐键翻译, 打字快于引擎时
+  /// 积压一键一键累加, 候选/上屏滞后无上限。现按键
+  /// 只进缓冲; 排水操作一次取走全部积压: 纯组字键段
+  /// 合并成一次整串输入替换 (replaceInput 只翻译一
+  /// 次), 中间状态不抓快照不应用, 只算最新一版候选。
+  /// 空格/回车等屏障键单独处理并立即出快照 (提交
+  /// 顺序不变), 其后按键下一轮排水。候选滞后上限 =
+  /// 一次整串翻译 + 一次抓取, 不随积压键数增长。
+  @MainActor
+  func enqueueEngineKey(_ key: EngineKeyInput) {
+    if enginePipeline.appendKey(key) {
+      scheduleKeyDrain()
+    }
   }
+
+  @MainActor
+  private func scheduleKeyDrain() {
+    final class ResultBox {
+      var preInputKeys = ""
+      var handled = true
+      var swallowed = false
+      var snapshot: EngineSnapshot?
+      var barrierKey: EngineKeyInput?
+      var onlyBackspaces = false
+    }
+    let box = ResultBox()
+    enqueueEngineOperation(isKey: true, background: { [weak self] in
+      guard let self else { return }
+      let drainStart = ProcessInfo.processInfo.systemUptime
+      var firstBatch = true
+      while true {
+        let keys = self.enginePipeline.takeBufferedKeys()
+        if keys.isEmpty { break }
+        if firstBatch {
+          box.preInputKeys = Rime.shared.getInputKeys()
+          firstBatch = false
+        }
+        box.onlyBackspaces = keys.allSatisfy {
+          if case .backspace = $0 { return true }
+          return false
+        }
+        var index = 0
+        var hitBarrier = false
+        while index < keys.count {
+          if keys[index].isPlainCompositionKey {
+            var run: [EngineKeyInput] = []
+            while index < keys.count,
+                  keys[index].isPlainCompositionKey {
+              run.append(keys[index])
+              index += 1
+            }
+            if !self.applyPlainKeyRun(run) {
+              box.handled = false
+            }
+          } else {
+            let key = keys[index]
+            index += 1
+            hitBarrier = true
+            box.barrierKey = key
+            box.onlyBackspaces = false
+            if case .code(let code, _, _) = key, code == XK_space,
+               self.enginePipeline.spaceShouldBeSwallowed {
+              box.swallowed = true
+              Logger.statistics.info("space swallowed: all candidates permanently suppressed")
+            } else {
+              switch key {
+              case .text(let text):
+                box.handled = Rime.shared.inputKey(text)
+              case .code(let code, let modifier, _):
+                box.handled = Rime.shared.inputKeyCode(
+                  code, modifier: modifier)
+              case .backspace:
+                box.handled = Rime.shared.inputKeyCode(XK_BackSpace)
+              }
+            }
+            // 屏障后剩余键回缓冲, 下一轮排水处理,
+            // 提交与后续组字不混进同一快照。
+            if index < keys.count {
+              self.enginePipeline.prependBufferedKeys(
+                Array(keys[index...]))
+            }
+            break
+          }
+        }
+        if hitBarrier {
+          if box.handled, !box.swallowed {
+            box.snapshot = self.captureEngineSnapshot(
+              includePartialShadow: true)
+          }
+          break
+        }
+        // 无屏障且缓冲又有新键: 当前状态已过期, 跳过
+        // 快照直接合并下一批, 只算最新。
+        if self.enginePipeline.bufferedKeyCount > 0 {
+          continue
+        }
+        box.snapshot = self.captureEngineSnapshot(
+          includePartialShadow: true)
+        break
+      }
+      let engineMs =
+        (ProcessInfo.processInfo.systemUptime - drainStart) * 1000
+      if engineMs > EnginePipelineState.stickyEngineMs {
+        self.enginePipeline.setStickyAsync()
+      }
+      TypingDiagnostics.noteEngineInput(
+        ms: engineMs,
+        inputLength: box.snapshot?.inputKeys.count
+          ?? box.preInputKeys.count)
+    }, main: { [weak self] in
+      guard let self else { return }
+      defer {
+        if self.enginePipeline.finishKeyDrain() {
+          self.scheduleKeyDrain()
+        }
+      }
+      if box.swallowed { return }
+      if box.onlyBackspaces, box.barrierKey == nil {
+        if let snapshot = box.snapshot {
+          self.syncContext(snapshot: snapshot)
+        }
+        return
+      }
+      self.pendingCommitCode = box.preInputKeys
+      self.lastCommit = nil
+      switch box.barrierKey {
+      case .text(let text) where text == " " || text == "\n" || text == "\r":
+        self.recordHighlightedSelectionRank()
+      case .code(let code, _, _) where code == XK_space || code == XK_Return:
+        self.recordHighlightedSelectionRank()
+      default:
+        break
+      }
+      // 纯组字段个别键未处理也应用快照 (显示不能陈旧);
+      // 只有屏障键未处理才走回退直输。
+      guard let snapshot = box.snapshot,
+            box.handled || box.barrierKey == nil else {
+        switch box.barrierKey {
+        case .text(let text):
+          self.onUnhandledInputText?(text)
+        case .code(let code, _, let fallback):
+          if fallback { self.onUnhandledInputCode?(code) }
+        default:
+          break
+        }
+        return
+      }
+      self.syncContext(snapshot: snapshot)
+    })
+  }
+
+  /// 纯组字键段合并应用 (后台段): 把整段键的净效果
+  /// (追加字符/退格删尾) 算到当前输入串上, 一次
+  /// replaceInput 只翻译一次。已有选定分段 (preedit
+  /// 含汉字) 或净效果越界/清空时回退逐键喂, 语义
+  /// 与旧逐键路径一致。返回最后键是否被处理。
+  func applyPlainKeyRun(_ run: [EngineKeyInput]) -> Bool {
+    let current = Rime.shared.getInputKeys()
+    var edited = current
+    var coalescible = !run.isEmpty
+    for key in run {
+      switch key {
+      case .text(let text):
+        edited += text
+      case .backspace:
+        if edited.isEmpty {
+          coalescible = false
+        } else {
+          edited.removeLast()
+        }
+      case .code:
+        coalescible = false
+      }
+    }
+    if coalescible, edited == current {
+      return true
+    }
+    let preedit = Rime.shared.context().composition?.preedit ?? ""
+    let hasSelectedSegment = preedit.unicodeScalars.contains {
+      (0x4E00...0x9FFF).contains($0.value)
+        || (0x3400...0x4DBF).contains($0.value)
+    }
+    if coalescible, !edited.isEmpty, !hasSelectedSegment,
+       Rime.shared.replaceInput(edited) {
+      return true
+    }
+    var handled = true
+    for key in run {
+      switch key {
+      case .text(let text):
+        handled = Rime.shared.inputKey(text)
+      case .backspace:
+        handled = Rime.shared.inputKeyCode(XK_BackSpace)
+      case .code(let code, let modifier, _):
+        handled = Rime.shared.inputKeyCode(code, modifier: modifier)
+      }
+    }
+    return handled
+  }
+
+}
+
+extension RimeContext {
+  /// 是否有引擎积压 (后台翻译/待应用快照/有序操作)。
+  public var hasPendingEngineWork: Bool {
+    enginePipeline.hasPendingWork
+  }
+
+  // MARK: - 有序操作队列
+
+  /// 把一个操作排进引擎流水线: 后台段在串行队列跑,
+  /// 主线程段随后应用且应用完才放行下一个操作。
+  /// 后台段绝不能等主线程之外的东西; 主线程段绝不能
+  /// 同步等后台 (嵌套调用靠 executing 标志走内联)。
+  func enqueueEngineOperation(
+    isKey: Bool = false,
+    background: @escaping () -> Void,
+    main: @escaping @MainActor () -> Void
+  ) {
+    let generation = enginePipeline.beginOperation(isKey: isKey)
+    let enqueuedAt = ProcessInfo.processInfo.systemUptime
+    enginePipeline.queue.async { [weak self] in
+      guard let self else { return }
+      if isKey {
+        TypingDiagnostics.noteAsyncEngineOp(
+          queueWaitMs:
+            (ProcessInfo.processInfo.systemUptime - enqueuedAt) * 1000)
+      }
+      background()
+      let semaphore = DispatchSemaphore(value: 0)
+      DispatchQueue.main.async { [weak self] in
+        defer { semaphore.signal() }
+        guard let self,
+              self.enginePipeline.beginMainPhase(generation: generation)
+        else { return }
+        main()
+        self.enginePipeline.endMainPhase()
+      }
+      semaphore.wait()
+      self.enginePipeline.endOperation(isKey: isKey)
+    }
+  }
+
+  /// 后台段中途需要主线程段 (容错分段追加): 同步等
+  /// 主线程执行完, 与流水线主段同款串行保证。
+  func dispatchMainAndWait(_ main: @escaping @MainActor () -> Void) {
+    let semaphore = DispatchSemaphore(value: 0)
+    DispatchQueue.main.async { [weak self] in
+      defer { semaphore.signal() }
+      guard let self else { return }
+      self.enginePipeline.beginAuxiliaryMainPhase()
+      main()
+      self.enginePipeline.endAuxiliaryMainPhase()
+    }
+    semaphore.wait()
+  }
+
+  /// 依赖当前组字状态的操作入口: 无积压或正处于
+  /// 应用段内时立即内联执行 (与改版前一致); 有积压
+  /// 时排到按键之后, 执行时状态已是排空后的真实值。
+  /// 返回 true 表示已排队 (调用方不能再读即时结果)。
+  @MainActor
+  @discardableResult
+  public func performOrderedMainOperation(
+    _ operation: @escaping @MainActor () -> Void
+  ) -> Bool {
+    if enginePipeline.isExecutingMainPhase
+      || !enginePipeline.hasPendingWork {
+      operation()
+      return false
+    }
+    enqueueEngineOperation(background: {}, main: operation)
+    return true
+  }
+
+  // MARK: - 引擎快照抓取 (后台/同步共用)
+
+  /// 抓取 syncContext 需要的全部引擎读数。调用方须
+  /// 保证独占引擎: 后台队列段内, 或无积压的主线程。
+  func captureEngineSnapshot(
+    includePartialShadow: Bool = false
+  ) -> EngineSnapshot {
+    let context = Rime.shared.context()
+    let preedit = context.composition?.preedit ?? ""
+    let commitText = Rime.shared.getCommitText()
+    let status = Rime.shared.status()
+    let inputKeys = Rime.shared.getInputKeys()
+    var candidates: [CandidateSuggestion] = []
+    if !useContextPaging {
+      var highlightIndex = 0
+      if let menu = context.menu {
+        highlightIndex = Int(
+          menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
+      }
+      // 抓取分档与原 syncContext 一致 (长组字首屏只抓
+      // 一排, 翻页续抓): <=8 码 20/16ms, 9-14 码
+      // 10/12ms, 15-24 码 6/8ms, >24 码 5/8ms。
+      let fetchCount: Int
+      let fetchDeadlineMs: Double
+      let fetchMinCount: Int
+      switch inputKeys.count {
+      case ...8:
+        fetchCount = maximumNumberOfCandidateWords
+        fetchDeadlineMs = 16
+        fetchMinCount = 6
+      case 9...14:
+        fetchCount = 10
+        fetchDeadlineMs = 12
+        fetchMinCount = 5
+      case 15...24:
+        fetchCount = 6
+        fetchDeadlineMs = 8
+        fetchMinCount = 4
+      default:
+        fetchCount = 5
+        fetchDeadlineMs = 8
+        fetchMinCount = 3
+      }
+      let fetchStart = ProcessInfo.processInfo.systemUptime
+      candidates = candidateListLimit(
+        index: 0, highlightIndex: highlightIndex,
+        count: fetchCount, deadlineMs: fetchDeadlineMs,
+        minCount: fetchMinCount)
+      TypingDiagnostics.noteCandidateFetch(
+        ms: (ProcessInfo.processInfo.systemUptime - fetchStart) * 1000,
+        inputLength: inputKeys.count)
+    }
+    // 前缀候选影子查询 (引擎零候选时换前缀查再恢复)
+    // 是两次整串翻译, 必须在后台段做, 不能留主线程。
+    var prefixShadow: PrefixCandidateShadow?
+    var finalContext = context
+    if !useContextPaging, candidates.isEmpty, status.isComposing {
+      prefixShadow = capturePrefixCandidateShadow(preedit: preedit)
+      if let prefixShadow {
+        finalContext = prefixShadow.restoredContext ?? context
+      }
+    }
+    // 分段短词影子只在后台抓取时做 (按键路径);
+    // 主线程同步抓取走 schedulePartialWordCandidates
+    // 异步合并, 选词当刻不堵帧。
+    var partialShadow: PartialWordShadow?
+    if includePartialShadow, status.isComposing,
+       prefixShadow == nil, !candidates.isEmpty {
+      let remainingKeys = remainingKeysForSnapshot(
+        preedit: preedit, fullKeys: inputKeys)
+      partialShadow = capturePartialWordShadow(
+        preedit: preedit, fullKeys: inputKeys,
+        remainingKeys: remainingKeys, candidates: candidates)
+    }
+    return EngineSnapshot(
+      context: finalContext,
+      commitText: commitText,
+      isComposing: status.isComposing,
+      inputKeys: inputKeys,
+      candidates: candidates,
+      prefixShadow: prefixShadow,
+      partialShadow: partialShadow)
+  }
+
+  /// 前缀影子查询的纯引擎部分 (状态落点在 syncContext
+  /// 主线程段): 逻辑与原 prefixCandidatesForUnsegmentable
+  /// T9Input 一致, 只是不碰 MainActor 状态。
+  func capturePrefixCandidateShadow(
+    preedit: String
+  ) -> PrefixCandidateShadow? {
+    guard preedit.count >= 2,
+          preedit.allSatisfy({ $0.isNumber }) else { return nil }
+    let prefixLength = Self.longestValidT9PrefixLength(preedit)
+    guard prefixLength >= 2, prefixLength < preedit.count else {
+      if prefixLength == preedit.count {
+        Logger.statistics.error("t9 translation dead: fully segmentable input \"\(preedit)\" yields zero candidates; redeploy RIME in the app.")
+      }
+      return nil
+    }
+    let prefix = String(preedit.prefix(prefixLength))
+    let tail = String(preedit.dropFirst(prefixLength))
+    guard Rime.shared.replaceInputKeys(
+      prefix, startPos: 0, count: preedit.count) else { return nil }
+    let shadowContext = Rime.shared.context()
+    var shadowHighlightIndex = 0
+    if let menu = shadowContext.menu {
+      shadowHighlightIndex = Int(
+        menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
+    }
+    let shadowCandidates = candidateListLimit(
+      index: 0, highlightIndex: shadowHighlightIndex, count: 12,
+      deadlineMs: 16, minCount: 6, trackFetchEnd: false)
+    guard Rime.shared.replaceInputKeys(
+      preedit, startPos: 0, count: prefix.count) else {
+      Logger.statistics.error("t9 prefix candidates: failed to restore full input \"\(preedit)\" after shadow query for prefix \"\(prefix)\".")
+      return nil
+    }
+    let restoredContext = Rime.shared.context()
+    guard !shadowCandidates.isEmpty else {
+      Logger.statistics.error("t9 translation dead: longest valid prefix \"\(prefix)\" of \"\(preedit)\" yields zero candidates; redeploy RIME in the app.")
+      return nil
+    }
+    Logger.statistics.info("t9 prefix candidates: input \"\(preedit)\" has no candidates, showing \(shadowCandidates.count) candidates for prefix \"\(prefix)\", tail \"\(tail)\" kept.")
+    return PrefixCandidateShadow(
+      prefix: prefix, tail: tail, fullInput: preedit,
+      candidates: shadowCandidates, restoredContext: restoredContext)
+  }
+
+  // MARK: - 按键入队
 
   /// 按键走后台队列: 翻译+抓快照在后台, 状态落点
   /// (pendingCommitCode/名次/学习/上屏) 在主线程段
@@ -503,7 +975,10 @@ extension RimeContext {
       default:
         break
       }
-      guard box.handled, let snapshot = box.snapshot else {
+      // 纯组字段个别键未处理也应用快照 (显示不能陈旧);
+      // 只有屏障键未处理才走回退直输。
+      guard let snapshot = box.snapshot,
+            box.handled || box.barrierKey == nil else {
         switch key {
         case .text(let text):
           self.onUnhandledInputText?(text)
