@@ -2943,12 +2943,23 @@ public extension RimeContext {
       partialWordGeneration += 1
       enginePipeline.setPartialGeneration(partialWordGeneration)
       withPartial = applyPartialWordShadow(
-        partialShadow, into: pinned, fullKeys: sidebarFullKeys)
+        partialShadow, into: pinned, fullKeys: sidebarFullKeys,
+        preedit: userInputText)
     } else {
       schedulePartialWordCandidates(
         exact: pinned, fullKeys: sidebarFullKeys,
         remainingKeys: remainingKeys, preedit: userInputText)
-      withPartial = pinned
+      // 长组字即使影子还没回来 (积压跳过/同步路径),
+      // 先按微信式布局封顶长句, 短词随后异步混入,
+      // 不闪一排整句再重排。
+      let segments = Self.remainingPreeditSegments(userInputText)
+        .segments.count
+      withPartial = Self.isLongComposition(
+        remainingSegments: segments)
+        ? Self.weChatCandidateLayout(
+            exact: pinned, prefixWords: [],
+            remainingSegments: segments)
+        : pinned
     }
     let withEmoji = appendingEmojiAssociation(to: withPartial)
     self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: withEmoji))
@@ -3498,7 +3509,7 @@ public extension RimeContext {
   /// 固定槽位)。智能候选排序关时原样返回, 行为与
   /// build-73 完全一致。
   @MainActor
-  private func applyContextRerank(_ candidates: [CandidateSuggestion], prefix: String) -> [CandidateSuggestion] {
+  func applyContextRerank(_ candidates: [CandidateSuggestion], prefix: String) -> [CandidateSuggestion] {
     guard UserDefaults.hamster.smartCandidateRankingEnabled, candidates.count > 1 else {
       return candidates
     }
@@ -3761,7 +3772,46 @@ public extension RimeContext {
           self.enginePipeline.setAllCandidatesSuppressed(false)
         }
         self.pageIndex += 1
-        self.suggestions = Self.sinkEmojiCandidates(self.suggestions + candidates)
+        // 微信式布局续抓封顶: 长组字展开/翻页续抓不许
+        // 把整句一排排塞回来——长句总数封顶 3 句 (补
+        // 的插回长句组后), 其余只收 2-3 字词与单字,
+        // 4 字以上残段摘除。
+        let segments = Self.remainingPreeditSegments(
+          self.rimeContext?.composition.preedit ?? "")
+          .segments.count
+        if Self.isLongComposition(remainingSegments: segments) {
+          let existingFulls = self.suggestions.filter {
+            $0.index >= 0 && Self.isFullCoverageCandidate(
+              $0, remainingSegments: segments)
+          }.count
+          var fullRoom = max(0, 3 - existingFulls)
+          var extraFulls: [CandidateSuggestion] = []
+          var extraWords: [CandidateSuggestion] = []
+          for candidate in candidates {
+            if Self.isFullCoverageCandidate(
+              candidate, remainingSegments: segments) {
+              if fullRoom > 0 {
+                fullRoom -= 1
+                extraFulls.append(candidate)
+              }
+            } else if candidate.text.count <= 3 {
+              extraWords.append(candidate)
+            }
+          }
+          var merged = self.suggestions
+          if !extraFulls.isEmpty {
+            let insertAt = merged.lastIndex {
+              $0.index >= 0 && Self.isFullCoverageCandidate(
+                $0, remainingSegments: segments)
+            }.map { $0 + 1 } ?? 0
+            merged.insert(contentsOf: extraFulls, at: insertAt)
+          }
+          self.suggestions = Self.sinkEmojiCandidates(
+            merged + extraWords)
+        } else {
+          self.suggestions = Self.sinkEmojiCandidates(
+            self.suggestions + candidates)
+        }
         self.noteCandidatePageFlip()
       }
       // 过滤后没补够且引擎还有: 自动续抓, 不等用户滚到底

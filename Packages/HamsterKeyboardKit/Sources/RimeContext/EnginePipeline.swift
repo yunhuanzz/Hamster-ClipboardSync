@@ -396,12 +396,15 @@ extension RimeContext {
         fetchDeadlineMs = 12
         fetchMinCount = 5
       case 15...24:
-        fetchCount = 6
-        fetchDeadlineMs = 8
+        // 微信式布局要从首屏抓取里挑 1-3 句长句 +
+        // 引擎自带短词, 抓太少只剩整句; 截止仍封顶
+        // 保候选延迟。
+        fetchCount = 10
+        fetchDeadlineMs = 10
         fetchMinCount = 4
       default:
-        fetchCount = 5
-        fetchDeadlineMs = 8
+        fetchCount = 8
+        fetchDeadlineMs = 10
         fetchMinCount = 3
       }
       let fetchStart = ProcessInfo.processInfo.systemUptime
@@ -431,9 +434,22 @@ extension RimeContext {
        prefixShadow == nil, !candidates.isEmpty {
       let remainingKeys = remainingKeysForSnapshot(
         preedit: preedit, fullKeys: inputKeys)
-      partialShadow = capturePartialWordShadow(
-        preedit: preedit, fullKeys: inputKeys,
-        remainingKeys: remainingKeys, candidates: candidates)
+      let segments = Self.remainingPreeditSegments(preedit)
+        .segments.count
+      if Self.isLongComposition(remainingSegments: segments) {
+        // 微信式布局的前缀词影子 (2/3/1 音节): 有按键
+        // 积压时跳过, 先把长句布局发出去, 下一版快照
+        // 再补短词, 不拖候选显示。
+        if enginePipeline.pendingKeyCount == 0 {
+          partialShadow = captureExpandedShortWordShadow(
+            preedit: preedit, fullKeys: inputKeys,
+            remainingKeys: remainingKeys, forMainBar: true)
+        }
+      } else {
+        partialShadow = capturePartialWordShadow(
+          preedit: preedit, fullKeys: inputKeys,
+          remainingKeys: remainingKeys, candidates: candidates)
+      }
     }
     return EngineSnapshot(
       context: finalContext,

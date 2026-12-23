@@ -241,24 +241,121 @@ extension RimeContext {
       + Array(partial.dropFirst(3))
   }
 
+  // MARK: - 微信式长句候选布局 (2026-12-23 用户拍板)
+  //
+  // 长组字 (剩余 >=5 音节) 不再一排整句候选: 只推
+  // 1-3 句全覆盖长句 (高亮整句领衔, 空格上屏不变),
+  // 后面全是 2-3 字前缀词 (影子查询 + 引擎自带短词,
+  // 会话近期/上下文加权在组内排), 单字垫底; 其余
+  // 长句与 4 字以上残段摘除。主候选条与展开列表
+  // 同一布局; 分段选词后剩余仍长时同样适用, 短词
+  // 点选回放 (index=-4) 不变。剩余 <5 音节不启用,
+  // 短词/成语的正常排序不动。
+
+  static func isLongComposition(remainingSegments: Int) -> Bool {
+    remainingSegments >= 5
+  }
+
+  static func subtitleSyllableCount(_ subtitle: String?) -> Int? {
+    guard let subtitle, !subtitle.isEmpty else { return nil }
+    let count = subtitle
+      .split(whereSeparator: { $0 == " " || $0 == "'" }).count
+    return count > 0 ? count : nil
+  }
+
+  /// 全覆盖候选: 注释音节数吃满剩余段, 或无注释时
+  /// 字数不少于剩余段 (整句/整段)。
+  static func isFullCoverageCandidate(
+    _ candidate: CandidateSuggestion, remainingSegments: Int
+  ) -> Bool {
+    if let syllables = subtitleSyllableCount(candidate.subtitle) {
+      return syllables >= remainingSegments
+    }
+    return candidate.text.count >= remainingSegments
+  }
+
+  /// 微信式布局 (纯函数, 可单测): 长句 <=3 在前
+  /// (引擎高亮整句领衔), 2 字词组、3 字词组随后
+  /// (组内保持传入序 = 加权后序), 单字垫底。
+  /// prefixWords 为影子短词 (index=-4), 与引擎短词
+  /// 重名时保留影子版 (点选只选这一段)。
+  static func weChatCandidateLayout(
+    exact: [CandidateSuggestion],
+    prefixWords: [CandidateSuggestion],
+    remainingSegments: Int
+  ) -> [CandidateSuggestion] {
+    guard isLongComposition(remainingSegments: remainingSegments)
+    else { return exact }
+    var seen = Set<String>()
+    func claim(_ candidate: CandidateSuggestion) -> Bool {
+      seen.insert(candidate.text).inserted
+    }
+    // 长句组: 高亮整句先占首位, 其余按管线序补到 3 句。
+    var sentences: [CandidateSuggestion] = []
+    let fulls = exact.filter {
+      isFullCoverageCandidate($0, remainingSegments: remainingSegments)
+    }
+    if let highlighted = fulls.first(where: { $0.isAutocomplete }),
+       claim(highlighted) {
+      sentences.append(highlighted)
+    }
+    for candidate in fulls where sentences.count < 3 {
+      if claim(candidate) { sentences.append(candidate) }
+    }
+    // 前缀词组: 影子短词在前 (已加权), 引擎自带
+    // 2-3 字候选随后; 2 字组整体在 3 字组之前。
+    var words: [CandidateSuggestion] = []
+    for candidate in prefixWords + exact
+    where candidate.text.count >= 2 && candidate.text.count <= 3 {
+      if claim(candidate) { words.append(candidate) }
+    }
+    let twoChar = words.filter { $0.text.count == 2 }
+    let threeChar = words.filter { $0.text.count == 3 }
+    // 单字垫底: 影子单字在前, 引擎单字随后。
+    var singles: [CandidateSuggestion] = []
+    for candidate in prefixWords + exact
+    where candidate.text.count == 1 {
+      if claim(candidate) { singles.append(candidate) }
+    }
+    let laid = sentences + twoChar + threeChar + singles
+    // 兜底: 布局把候选摘空时 (全是长残段且无整句)
+    // 退回原表, 不能让候选条空白。
+    return laid.isEmpty ? exact : laid
+  }
+
   /// 主线程合并短词影子结果: 过滤 permanent 忘记的
   /// 短词, 登记回放信息, 返回混排后的候选表。
   @MainActor
   func applyPartialWordShadow(
     _ shadow: PartialWordShadow,
     into exact: [CandidateSuggestion],
-    fullKeys: String
+    fullKeys: String,
+    preedit: String? = nil
   ) -> [CandidateSuggestion] {
     let filtered = shadow.candidates.filter {
       !isPermanentlySuppressed(text: $0.text, code: shadow.prefixKeys)
         && !isPermanentlySuppressed(text: $0.text, code: fullKeys)
     }
     guard !filtered.isEmpty else { return exact }
-    // 短词组内先按会话近期加权 (刚打过的短词打头)。
-    let visible = applySessionRecencyBoost(filtered)
+    // 短词组内先按会话近期加权 (刚打过的短词打头),
+    // 再按上文上下文重排 (智能候选排序开时)。
+    let contextPrefix = (previousCommitText ?? "")
+      + committedPrefixText()
+    let visible = applyContextRerank(
+      applySessionRecencyBoost(filtered), prefix: contextPrefix)
     for candidate in visible {
       if let selection = shadow.selections[candidate.id] {
         partialWordSelections[candidate.id] = selection
+      }
+    }
+    // 长组字走微信式布局: 长句 <=3 + 2-3 字词 + 单字。
+    if let preedit {
+      let segments = Self.remainingPreeditSegments(preedit)
+        .segments.count
+      if Self.isLongComposition(remainingSegments: segments) {
+        return Self.weChatCandidateLayout(
+          exact: exact, prefixWords: visible,
+          remainingSegments: segments)
       }
     }
     return Self.mergePartialWords(
@@ -276,7 +373,11 @@ extension RimeContext {
     partialWordGeneration += 1
     enginePipeline.setPartialGeneration(partialWordGeneration)
     let generation = partialWordGeneration
-    guard Self.shouldShowPartialWords(
+    let segments = Self.remainingPreeditSegments(preedit)
+      .segments.count
+    let isLong = Self.isLongComposition(
+      remainingSegments: segments)
+    guard isLong || Self.shouldShowPartialWords(
       preedit: preedit, remainingKeys: remainingKeys,
       candidates: exact)
     else { return }
@@ -286,9 +387,13 @@ extension RimeContext {
             self.enginePipeline.pendingKeyCount == 0,
             self.enginePipeline.pendingOperationCount <= 1,
             Rime.shared.getInputKeys() == fullKeys,
-            let shadow = self.capturePartialWordShadow(
-              preedit: preedit, fullKeys: fullKeys,
-              remainingKeys: remainingKeys, candidates: exact)
+            let shadow = isLong
+              ? self.captureExpandedShortWordShadow(
+                  preedit: preedit, fullKeys: fullKeys,
+                  remainingKeys: remainingKeys, forMainBar: true)
+              : self.capturePartialWordShadow(
+                  preedit: preedit, fullKeys: fullKeys,
+                  remainingKeys: remainingKeys, candidates: exact)
       else { return }
       self.dispatchMainAndWait { [weak self] in
         guard let self,
@@ -305,7 +410,7 @@ extension RimeContext {
           base = Array(base.dropFirst())
         }
         let merged = self.applyPartialWordShadow(
-          shadow, into: base, fullKeys: fullKeys)
+          shadow, into: base, fullKeys: fullKeys, preedit: preedit)
         self.suggestions = Self.sinkEmojiCandidates(phraseHead + merged)
       }
     }, main: {})
@@ -318,7 +423,8 @@ extension RimeContext {
   /// 一致的单字/两字/三字词 (咋/咋留/咋留了) 填进展开
   /// 列表。点选走既有 partial 回放 (选段+尾巴重敲)。
   func captureExpandedShortWordShadow(
-    preedit: String, fullKeys: String, remainingKeys: String
+    preedit: String, fullKeys: String, remainingKeys: String,
+    forMainBar: Bool = false
   ) -> PartialWordShadow? {
     let (segments, _) = Self.remainingPreeditSegments(preedit)
     guard segments.count >= 3, remainingKeys.count >= 6 else { return nil }
@@ -336,9 +442,15 @@ extension RimeContext {
       guard Rime.shared.replaceInputKeys(
         prefixFullInput, startPos: 0, count: fullKeys.count)
       else { continue }
+      // 主候选条影子查询要快 (候选滞后零容忍): 抓取
+      // 量/截止都收紧, 只取够填一排的短词; 展开时
+      // 放宽补满。影子在后台队列, 有按键积压时调用
+      // 方已跳过, 不拖下一键。
       let raw = candidateListLimit(
-        index: 0, highlightIndex: -1, count: 16,
-        deadlineMs: 16, minCount: 4, trackFetchEnd: false)
+        index: 0, highlightIndex: -1,
+        count: forMainBar ? 12 : 20,
+        deadlineMs: forMainBar ? 8 : 16,
+        minCount: 4, trackFetchEnd: false)
       let current = Rime.shared.getInputKeys()
       if current != fullKeys,
          !Rime.shared.replaceInputKeys(
@@ -346,8 +458,11 @@ extension RimeContext {
         Logger.statistics.error("expanded short words: failed to restore input \"\(fullKeys)\"")
         return nil
       }
+      let takeLimit = forMainBar
+        ? (syllableCount == 2 ? 6 : syllableCount == 3 ? 5 : 3)
+        : (syllableCount == 2 ? 8 : syllableCount == 3 ? 6 : 5)
       var collected: [CandidateSuggestion] = []
-      for candidate in raw where collected.count < 5 {
+      for candidate in raw where collected.count < takeLimit {
         guard candidate.text.count == syllableCount,
               !seenTexts.contains(candidate.text) else { continue }
         if let subtitle = candidate.subtitle, !subtitle.isEmpty {
@@ -411,15 +526,22 @@ extension RimeContext {
           phraseHead = [first]
           base = Array(base.dropFirst())
         }
+        // 展开列表与主条同一微信式布局 (长句 <=3 +
+        // 2-3 字词 + 单字); 非长组字保持短词填充混排。
         let merged = self.applyPartialWordShadow(
-          shadow, into: base, fullKeys: fullKeys)
-        // 展开列表短词要看得见: 前 8 个短词打头, 整句
-        // 候选随后, 其余短词再跟上。
-        let shorts = merged.filter { $0.index == -4 }
-        let rest = merged.filter { $0.index != -4 }
-        self.suggestions = Self.sinkEmojiCandidates(
-          phraseHead + Array(shorts.prefix(8))
-            + rest + Array(shorts.dropFirst(8)))
+          shadow, into: base, fullKeys: fullKeys, preedit: preedit)
+        let segments = Self.remainingPreeditSegments(preedit)
+          .segments.count
+        if Self.isLongComposition(remainingSegments: segments) {
+          self.suggestions = Self.sinkEmojiCandidates(
+            phraseHead + merged)
+        } else {
+          let shorts = merged.filter { $0.index == -4 }
+          let rest = merged.filter { $0.index != -4 }
+          self.suggestions = Self.sinkEmojiCandidates(
+            phraseHead + Array(shorts.prefix(8))
+              + rest + Array(shorts.dropFirst(8)))
+        }
       }
     }, main: {})
   }

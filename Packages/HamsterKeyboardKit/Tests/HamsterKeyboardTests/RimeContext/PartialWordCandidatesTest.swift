@@ -113,3 +113,64 @@ final class PartialWordCandidatesTest: XCTestCase {
       weak.map { $0.text }, ["时别了", "识别", "时别", "时撤了"])
   }
 }
+
+extension PartialWordCandidatesTest {
+  private func sub(
+    _ text: String, index: Int, _ subtitle: String,
+    highlighted: Bool = false
+  ) -> CandidateSuggestion {
+    CandidateSuggestion(
+      index: index, label: "", text: text,
+      isAutocomplete: highlighted, subtitle: subtitle)
+  }
+
+  func testWeChatLayoutCapsSentences() {
+    // xian'zai'bu'hui'shao'tui'le (7 音节): 长句只留
+    // 3 句 (高亮句领衔), 后面 2 字组、3 字组、单字。
+    let exact = [
+      sub("现在", index: 0, "xian zai"),
+      sub("站在", index: 1, "zhan zai"),
+      sub("现在不会少推了", index: 2, "xian zai bu hui shao tui le"),
+      sub("现在不会少退了", index: 3, "xian zai bu hui shao tui le", highlighted: true),
+      sub("现在不会闪退了", index: 4, "xian zai bu hui shan tui le"),
+      sub("现在不会骗退了", index: 5, "xian zai bu hui pian tui le"),
+      sub("现在不会", index: 6, "xian zai bu hui"),
+      sub("现", index: 7, "xian"),
+    ]
+    let prefix = [
+      sub("现在", index: -4, "xian zai"),
+      sub("先在", index: -4, "xian zai"),
+      sub("现在不", index: -4, "xian zai bu"),
+      sub("先", index: -4, "xian"),
+    ]
+    let laid = RimeContext.weChatCandidateLayout(
+      exact: exact, prefixWords: prefix, remainingSegments: 7)
+    XCTAssertEqual(laid.map { $0.text }, [
+      "现在不会少退了", "现在不会少推了", "现在不会闪退了",
+      "现在", "先在", "站在", "现在不", "先", "现",
+    ])
+    // 重名短词保留影子版 (点选只选这一段)。
+    XCTAssertEqual(laid[3].index, -4)
+  }
+
+  func testWeChatLayoutNotForShortComposition() {
+    let exact = [candidate("天气怎么样", index: 0),
+                 candidate("天气", index: 1)]
+    XCTAssertEqual(
+      RimeContext.weChatCandidateLayout(
+        exact: exact, prefixWords: [], remainingSegments: 4)
+        .map { $0.text },
+      ["天气怎么样", "天气"])
+  }
+
+  func testWeChatLayoutFallbackWhenAllDropped() {
+    // 全是 4 字残段、无整句无短词: 退回原表不空白。
+    let exact = [sub("现在不会", index: 0, "xian zai bu hui"),
+                 sub("现在才啊", index: 1, "xian zai cai a")]
+    XCTAssertEqual(
+      RimeContext.weChatCandidateLayout(
+        exact: exact, prefixWords: [], remainingSegments: 7)
+        .map { $0.text },
+      ["现在不会", "现在才啊"])
+  }
+}
