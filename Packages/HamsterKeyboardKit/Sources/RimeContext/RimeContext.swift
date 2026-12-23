@@ -3220,7 +3220,10 @@ public extension RimeContext {
         }
       }
       if !exactSingles.isEmpty {
-        return exactSingles + related + otherSingles + unrelated + emoji
+        // 前 2-3 位只给全拼精确单字, 简拼词从第 4 位起。
+        return Array(exactSingles.prefix(3)) + related
+          + Array(exactSingles.dropFirst(3))
+          + otherSingles + unrelated + emoji
       }
     }
     // 全覆盖替代充足时摘掉非末简拼 (见函数头口径);
