@@ -709,11 +709,11 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
     candidateHexLabel?.text = viewModel.candidateColorFollowsTheme
       ? "跟随主题色" : viewModel.candidateColorHex.uppercased()
     for swatch in themeSwatches {
-      swatch.setSelected(
+      swatch.applySelected(
         swatch.hex.uppercased() == viewModel.themeColorHex.uppercased())
     }
     for swatch in candidateSwatches {
-      swatch.setSelected(
+      swatch.applySelected(
         !viewModel.candidateColorFollowsTheme
           && swatch.hex.uppercased() == viewModel.candidateColorHex.uppercased())
     }
@@ -793,7 +793,7 @@ private class ColorSwatchButton: UIControl {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  func setSelected(_ selected: Bool) {
+  func applySelected(_ selected: Bool) {
     check.isHidden = !selected
     layer.borderWidth = selected ? 2.5 : 0
     layer.borderColor = SettingsAppearance.ink.cgColor
