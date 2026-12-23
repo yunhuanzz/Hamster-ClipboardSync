@@ -169,11 +169,11 @@ public class SettingsViewModel: ObservableObject {
       let custom = CustomPhraseStore.load().count
       DispatchQueue.main.async {
         guard let self else { return }
-        if cachedPersonalWordCount != personal
-          || cachedCustomPhraseCount != custom {
-          cachedPersonalWordCount = personal
-          cachedCustomPhraseCount = custom
-          reloadPhrasesHubSubject.send(true)
+        if self.cachedPersonalWordCount != personal
+          || self.cachedCustomPhraseCount != custom {
+          self.cachedPersonalWordCount = personal
+          self.cachedCustomPhraseCount = custom
+          self.reloadPhrasesHubSubject.send(true)
         }
       }
     }
