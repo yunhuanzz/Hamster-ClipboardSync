@@ -531,6 +531,40 @@ public extension UserDefaults {
     }
   }
 
+  // MARK: - 键盘颜色 (主题色 / 候选词颜色)
+
+  /// 键盘主题色 hex (如 "#33565E", nil = 默认墨青/旧主题)。
+  /// 工具面板开关态、档位徽标、发送键共用; 存 App Group,
+  /// 主 App 偏好设置写、键盘每次打开面板/渲染时读, 改完
+  /// 重开键盘即生效, 不进 hamster.plist 配置文件。
+  public var qiziThemeColorHex: String? {
+    get { string(forKey: Self.qiziThemeColorHexKey) }
+    set {
+      if let newValue { set(newValue, forKey: Self.qiziThemeColorHexKey) }
+      else { removeObject(forKey: Self.qiziThemeColorHexKey) }
+    }
+  }
+
+  /// 候选词颜色 hex (nil = 未单独设置)。
+  public var qiziCandidateColorHex: String? {
+    get { string(forKey: Self.qiziCandidateColorHexKey) }
+    set {
+      if let newValue { set(newValue, forKey: Self.qiziCandidateColorHexKey) }
+      else { removeObject(forKey: Self.qiziCandidateColorHexKey) }
+    }
+  }
+
+  /// 候选词颜色跟随主题色 (默认开)。
+  public var qiziCandidateColorFollowsTheme: Bool {
+    get {
+      if object(forKey: Self.qiziCandidateColorFollowsThemeKey) != nil {
+        return bool(forKey: Self.qiziCandidateColorFollowsThemeKey)
+      }
+      return true
+    }
+    set { set(newValue, forKey: Self.qiziCandidateColorFollowsThemeKey) }
+  }
+
   /// 上下文学习数据清空代次: 主 App 点「清空学习数据」时 +1,
   /// 键盘进程的 ContextFreqStore 发现代次变化就丢弃内存副本,
   /// 防止旧副本把已清数据重新写回文件。
@@ -1481,7 +1515,7 @@ public extension UserDefaults {
   // MARK: - 剪贴板历史 (键盘内剪贴板按钮)
 
   /// 最近剪贴板文本历史, 最新在前, 最多 20 条 (只存文本)
-  var clipboardHistory: [String] {
+  public var clipboardHistory: [String] {
     get { array(forKey: Self.clipboardHistoryKey) as? [String] ?? [] }
     set { set(Array(newValue.prefix(Self.clipboardHistoryMaxCount)), forKey: Self.clipboardHistoryKey) }
   }
@@ -1609,7 +1643,7 @@ public extension UserDefaults {
   /// 下线, 不再内置任何句子); 设置过后返回保存的值
   /// (即使删空也返回保存的空数组, 不会重置回内置)。
   /// App 设置页可通过此属性增删; 键盘内长按可删除单条。
-  var commonPhrases: [String] {
+  public var commonPhrases: [String] {
     get {
       if object(forKey: Self.commonPhrasesKey) != nil {
         return array(forKey: Self.commonPhrasesKey) as? [String] ?? []
@@ -1688,6 +1722,9 @@ extension UserDefaults {
   private static let qiziHapticIntensityKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticIntensity"
   private static let qiziHapticSharpnessKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticSharpness"
   private static let qiziHapticPresetKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticPreset"
+  private static let qiziThemeColorHexKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziThemeColorHex"
+  private static let qiziCandidateColorHexKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziCandidateColorHex"
+  private static let qiziCandidateColorFollowsThemeKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziCandidateColorFollowsTheme"
   private static let contextFreqClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.contextFreqClearEpoch"
   private static let inputStatisticsEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsEnabled"
   private static let inputStatisticsClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsClearEpoch"

@@ -4,6 +4,7 @@
 //  冷灰扁平画布 + 纯白大圆角键、无阴影；绿色仅表示同步成功。
 //
 
+import HamsterKit
 import UIKit
 
 public enum QiziTheme {
@@ -63,28 +64,28 @@ public enum QiziTheme {
   public static func accent(dark: Bool) -> UIColor { rgb(dark ? 0x22B573 : 0x05803D) }
   /// 选中/已启用/已固定状态 (工具菜单开关、定制工具栏
   /// 已上栏贴纸、设置页已上栏行、档位条选中 pill、布局气泡
-  /// 高亮共用): 用户 2026-12-21 选定 S5 冷灰蓝、实心不要
-  /// 晕染渐变——浅色实心冷灰蓝底 #D7DEE8 + 深蓝灰图标
-  /// #33506E (对比约 6.4:1), 深色实心 #31435A + 浅蓝灰
-  /// 图标 #BFD2E8 (约 6.9:1)。状态不只靠颜色: 菜单另有
-  /// 档位徽标文字、定制池/设置行另有 ✓ 徽标
-  /// (apple_design color.md › 不只靠颜色传状态)。
+  /// 高亮共用): 主题色的浅色调 (light tint) 圆底 + 主题色
+  /// 图标, 不再写死冷灰蓝——用户在偏好设置换主题色, 这里
+  /// 跟着换。状态不只靠颜色: 菜单另有档位徽标文字、定制池/
+  /// 设置行另有 ✓ 徽标 (apple_design color.md)。
   public static func selectedTintBackground(dark: Bool) -> UIColor {
-    rgb(dark ? 0x31435A : 0xD7DEE8)
+    blend(themeColor(dark: dark), with: key(dark: dark),
+          themeWeight: dark ? 0.42 : 0.18)
   }
-  /// 冷灰蓝实心底上的图标/选中 pill 字色。
+  /// 浅色调圆底上的图标/选中 pill 字色 = 主题色本身
+  /// (深色已提亮一档保证可读)。
   public static func selectedTintIcon(dark: Bool) -> UIColor {
-    rgb(dark ? 0xBFD2E8 : 0x33506E)
+    themeColor(dark: dark)
   }
-  /// 状态徽标小药丸底 (圆右上角, 档位名如「适中/轻」/✓):
-  /// 浅色近白、深色蓝灰抬升, 压在选中圆边缘也读得清。
+  /// 状态徽标小药丸底 (圆右上角档位名/✓): 主题色浅调,
+  /// 比圆底再浅一档, 压在圆边缘也读得清。
   public static func selectedTintBadgeBackground(dark: Bool) -> UIColor {
-    dark ? rgb(0x3A4656) : UIColor.white.withAlphaComponent(0.92)
+    blend(themeColor(dark: dark), with: key(dark: dark),
+          themeWeight: dark ? 0.34 : 0.13)
   }
-  /// 徽标药丸上的字/✓ 色: 深蓝灰 (浅) / 浅蓝灰 (深),
-  /// 与选中图标同色系。
+  /// 徽标药丸上的字/✓ 色 = 主题色。
   public static func selectedTintBadgeText(dark: Bool) -> UIColor {
-    rgb(dark ? 0xD7E3F2 : 0x33506E)
+    themeColor(dark: dark)
   }
   /// 发丝分隔线
   public static func hairline(dark: Bool) -> UIColor {
@@ -99,9 +100,18 @@ public enum QiziTheme {
   /// 首位候选胶囊（候选栏本身无背景）: 与键帽同色, 在画布上只浮起
   /// 一档, 不再用纯白大胶囊 (用户 2026-12-20: 胶囊不好看)。
   public static func firstCandidateCapsule(dark: Bool) -> UIColor { key(dark: dark) }
-  /// 发送/前往键底（黑底白字，深色反转; 换行等普通 primary 用白键）
-  public static func sendKey(dark: Bool) -> UIColor { rgb(dark ? 0xF2F2F4 : 0x1A1A1C) }
-  public static func sendKeyText(dark: Bool) -> UIColor { rgb(dark ? 0x1A1A1C : 0xFFFFFF) }
+  /// 发送/前往键底 = 键盘主题色 (默认墨青; 换行等普通
+  /// primary 仍用白键)。深色档主题色已提亮, 字色按亮度
+  /// 在白/深墨之间选, 自定义浅色也不会白字看不见。
+  public static func sendKey(dark: Bool) -> UIColor { themeColor(dark: dark) }
+  public static func sendKeyText(dark: Bool) -> UIColor {
+    onColorText(themeColor(dark: dark))
+  }
+  /// 墨底上的字色 (设置页分段指示/按钮, 与主题色无关):
+  /// 浅色墨底白字, 深色浅墨底深字。
+  public static func onInkText(dark: Bool) -> UIColor {
+    rgb(dark ? 0x1A1A1C : 0xFFFFFF)
+  }
   /// 工具栏圆形钮底
   public static func toolCircle(dark: Bool) -> UIColor { key(dark: dark) }
   /// 面板底 (首版安静的墨: 扁平白卡落在冷灰画布上, 无玻璃
@@ -123,28 +133,127 @@ public enum QiziTheme {
   /// 档才与键面文字同等墨量。符号列/符号面板/标点键共用。
   public static let symbolWeight = UIFont.Weight(rawValue: 0.30)
 
-  /// 偏好设置颜色主题 (qiziColorTheme) 的强调色: 首选候选字色 +
-  /// 发送/前往键底色。nil/"default"/未知值返回 nil, 调用方回落
-  /// 冷灰默认 (墨色候选 + 黑/白发送键)。深色档比浅色档亮一阶,
-  /// 保证在深色画布/键帽上仍可读; 发送键文字色见 themeSendKeyText。
-  /// 规范取值 (设置页写这些): green/blue/orange/purple/pink/teal;
-  /// 中文别名一并认, 免得设置页写中文时静默失效。
-  public static func themeAccent(_ theme: String?, dark: Bool) -> UIColor? {
+  // MARK: - 键盘主题色 / 候选词颜色 (偏好设置)
+
+  /// 8 个默认低饱和色 (名字, hex): 墨青为默认。设置页
+  /// 色卡与键盘共用这一份, 不复制色值免得漂移。
+  public static let colorPresets: [(name: String, hex: String)] = [
+    ("墨青", "#33565E"), ("靛蓝", "#3E5C8A"),
+    ("青绿", "#3F7A5E"), ("青碧", "#2F7A78"),
+    ("赭橙", "#B06A3B"), ("紫棠", "#6E5A8E"),
+    ("粉红", "#B05C7A"), ("墨灰", "#4A4A52"),
+  ]
+  public static let defaultThemeHex = "#33565E"
+
+  /// "#RRGGBB" / "RRGGBB" -> UIColor, 解析不了返回 nil。
+  public static func color(fromHex hex: String?) -> UIColor? {
+    guard var text = hex?.trimmingCharacters(in: .whitespaces),
+          !text.isEmpty else { return nil }
+    if text.hasPrefix("#") { text.removeFirst() }
+    guard text.count == 6, let value = UInt32(text, radix: 16)
+    else { return nil }
+    return rgb(value)
+  }
+
+  /// UIColor -> "#RRGGBB" (取 sRGB 分量, alpha 丢弃)。
+  public static func hexString(from color: UIColor) -> String {
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    color.getRed(&r, green: &g, blue: &b, alpha: &a)
+    return String(
+      format: "#%02X%02X%02X",
+      Int((min(1, max(0, r)) * 255).rounded()),
+      Int((min(1, max(0, g)) * 255).rounded()),
+      Int((min(1, max(0, b)) * 255).rounded()))
+  }
+
+  /// 两色混合: themeWeight 为第一色的权重。
+  public static func blend(
+    _ color: UIColor, with other: UIColor, themeWeight: CGFloat
+  ) -> UIColor {
+    var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+    var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+    guard color.getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
+          other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+    else { return color }
+    let w = min(1, max(0, themeWeight))
+    return UIColor(
+      red: r1 * w + r2 * (1 - w), green: g1 * w + g2 * (1 - w),
+      blue: b1 * w + b2 * (1 - w), alpha: 1)
+  }
+
+  /// 相对亮度 (WCAG), 选字色/判断深色提亮用。
+  public static func luminance(_ color: UIColor) -> CGFloat {
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return 0 }
+    func lin(_ v: CGFloat) -> CGFloat {
+      v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+  }
+
+  /// 压在某色上的字色: 底够深用白, 底浅用深墨。
+  public static func onColorText(_ color: UIColor) -> UIColor {
+    luminance(color) > 0.32 ? rgb(0x1A1A1C) : .white
+  }
+
+  /// 深色模式把颜色往白提一档 (低饱和深色在深画布上
+  /// 会糊); 浅色原样。提亮量随原亮度: 越暗提得越多。
+  static func adjusted(_ color: UIColor, dark: Bool) -> UIColor {
+    guard dark else { return color }
+    let lum = luminance(color)
+    let weight: CGFloat = lum < 0.04 ? 0.62 : (lum < 0.12 ? 0.72 : 0.85)
+    return blend(color, with: .white, themeWeight: weight)
+  }
+
+  /// 旧版 qiziColorTheme 名字 -> 基础色 (没存 hex 时的
+  /// 迁移回落; default/未知返回 nil 走墨青)。
+  static func legacyThemeColor(_ theme: String?) -> UIColor? {
     switch theme?.lowercased() {
-    case "green", "绿", "绿色": return rgb(dark ? 0x22B573 : 0x05803D)
-    case "blue", "蓝", "蓝色": return rgb(dark ? 0x4C9AFF : 0x0B5BD3)
-    case "orange", "橙", "橙色": return rgb(dark ? 0xFF9F45 : 0xC75B00)
-    case "purple", "紫", "紫色": return rgb(dark ? 0xB18CFF : 0x6D3BD1)
-    case "pink", "粉", "粉色": return rgb(dark ? 0xFF7EB6 : 0xC2185B)
-    case "teal", "青", "青色": return rgb(dark ? 0x2DD4BF : 0x0F766E)
+    case "green", "绿", "绿色": return rgb(0x3F7A5E)
+    case "blue", "蓝", "蓝色": return rgb(0x3E5C8A)
+    case "orange", "橙", "橙色": return rgb(0xB06A3B)
+    case "purple", "紫", "紫色": return rgb(0x6E5A8E)
+    case "pink", "粉", "粉色": return rgb(0xB05C7A)
+    case "teal", "青", "青色": return rgb(0x2F7A78)
     default: return nil
     }
   }
 
-  /// 主题发送键文字色: 浅色档强调色够深用白字; 深色档强调色偏亮,
-  /// 白字对比不足, 改用深墨字 (与默认发送键深色反转同一逻辑)。
+  /// 键盘主题色 (工具面板开关态/徽标/发送键): 存的 hex
+  /// 优先, 其次旧主题名, 都没有用默认墨青。每次调用现读
+  /// App Group defaults, 设置页改完重开键盘/面板即生效。
+  public static func themeColor(
+    legacyTheme: String? = nil, dark: Bool
+  ) -> UIColor {
+    let base = color(fromHex: UserDefaults.hamster.qiziThemeColorHex)
+      ?? legacyThemeColor(legacyTheme)
+      ?? color(fromHex: defaultThemeHex)!
+    return adjusted(base, dark: dark)
+  }
+
+  /// 候选词颜色 (首选候选高亮): 跟随主题色开时同主题色;
+  /// 关时用单独存的 hex, 没存过回落主题色。
+  public static func candidateColor(
+    legacyTheme: String? = nil, dark: Bool
+  ) -> UIColor {
+    if UserDefaults.hamster.qiziCandidateColorFollowsTheme {
+      return themeColor(legacyTheme: legacyTheme, dark: dark)
+    }
+    guard let base = color(
+      fromHex: UserDefaults.hamster.qiziCandidateColorHex)
+    else { return themeColor(legacyTheme: legacyTheme, dark: dark) }
+    return adjusted(base, dark: dark)
+  }
+
+  /// 兼容旧调用点: 主题强调色现在恒有值 (默认墨青),
+  /// 不再返回 nil 表示无主题。
+  public static func themeAccent(_ theme: String?, dark: Bool) -> UIColor? {
+    themeColor(legacyTheme: theme, dark: dark)
+  }
+
+  /// 主题发送键文字色 (按主题色亮度选白/深墨)。
   public static func themeSendKeyText(dark: Bool) -> UIColor {
-    dark ? rgb(0x1A1A1C) : rgb(0xFFFFFF)
+    onColorText(themeColor(dark: dark))
   }
 }
 
@@ -184,6 +293,17 @@ public enum QiziIcons {
   public static let swipeUp = "swipeUp"
   public static let candidateFont = "candidateFont"
   public static let mic = "mic"
+  // 工具面板线图标 (圆泡里用线版, 工具栏仍实心版)。
+  public static let clipboardLine = "clipboardLine"
+  public static let phrasesLine = "phrasesLine"
+  public static let keyboardLine = "keyboardLine"
+  public static let customizeLine = "customizeLine"
+  public static let settingsLine = "settingsLine"
+  public static let keyboardHeightLine = "keyboardHeightLine"
+  public static let candidateFontLine = "candidateFontLine"
+  public static let keySoundLine = "keySoundLine"
+  public static let vibrationLine = "vibrationLine"
+  public static let swipeUpLine = "swipeUpLine"
 
   /// 工具栏圆钮内图标边长 (35pt 圆钮里 23pt, build-118 反馈
   /// 再加大; 图标 24 网格自带内边距, 字形不贴圆边不裁剪)。
@@ -206,7 +326,7 @@ public enum QiziIcons {
     let symbol: String?
     switch name {
     case clipboard: symbol = "list.bullet.clipboard"
-    case phrases, managePhrases: symbol = "text.bubble"
+    case phrases, managePhrases: symbol = "book"
     case switchLayout: symbol = "keyboard"
     case customize: symbol = "slider.horizontal.3"
     case settings: symbol = "gearshape"

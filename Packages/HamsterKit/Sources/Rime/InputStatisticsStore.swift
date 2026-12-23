@@ -544,7 +544,26 @@ public enum InputStatisticsStore {
       typingDiagnostics: typingDiagnostics)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-    return try? encoder.encode(file)
+    // 导出不能静默失败 (用户反馈统计没法发): 诊断聚合里
+    // 若混进 NaN/Inf (文件损坏/旧版本写入), 整份 encode
+    // 会抛错、旧实现 try? 吞掉后点导出毫无反应。先全量,
+    // 失败就去掉 typingDiagnostics 再编, 还失败编最小
+    // 空壳——无论如何产出一份可发的文件。
+    if let data = try? encoder.encode(file) { return data }
+    var withoutDiagnostics = file
+    withoutDiagnostics.typingDiagnostics = nil
+    if let data = try? encoder.encode(withoutDiagnostics) {
+      Logger.statistics.error(
+        "input statistics export: diagnostics dropped, encode failed with them")
+      return data
+    }
+    Logger.statistics.error("input statistics export: full encode failed")
+    let minimal = ExportFile(
+      schemaVersion: 4, exportedAt: file.exportedAt,
+      rankBasis: file.rankBasis, eventCount: 0, events: [],
+      suppressedWords: [], flaggedCount: 0, flaggedCandidates: [],
+      typingDiagnostics: nil)
+    return try? encoder.encode(minimal)
   }
 
   /// 导出 CSV: 第一节一行一事件, 列与 JSON 一致; 空行后

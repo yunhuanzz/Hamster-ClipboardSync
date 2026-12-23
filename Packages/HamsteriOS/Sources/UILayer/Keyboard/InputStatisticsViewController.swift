@@ -225,8 +225,16 @@ class InputStatisticsViewController: NibLessViewController {
   // MARK: - 动作
 
   @objc private func exportJSONTapped(_ sender: UIControl) {
+    // 先重新读一遍落盘数据再导出: 页面打开后键盘新记的
+    // 事件也要带上, 且不依赖 viewWillAppear 时的快照。
+    let loaded = InputStatisticsStore.loadAll()
+    events = loaded.events
+    flaggedCandidates = loaded.flaggedCandidates
     guard let data = InputStatisticsStore.exportJSON(
-      events: events, flaggedCandidates: flaggedCandidates) else { return }
+      events: events, flaggedCandidates: flaggedCandidates) else {
+      showExportError("统计数据生成失败，请重试。")
+      return
+    }
     share(data: data, fileName: exportFileName(extension: "json"), sender: sender)
   }
 
@@ -238,9 +246,19 @@ class InputStatisticsViewController: NibLessViewController {
   }
 
   private func exportFileName(extension fileExtension: String) -> String {
-    let day = InputStatisticsStore.dayString(for: Date())
-      .replacingOccurrences(of: "-", with: "")
-    return "qizi-input-statistics-\(day).\(fileExtension)"
+    // 带时分秒: 同名文件反复覆盖时, 分享目标 (文件/微信)
+    // 可能拿到旧缓存或直接拒绝; 每次导出都是新文件。
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyyMMdd-HHmmss"
+    return "qizi-input-statistics-\(formatter.string(from: Date())).\(fileExtension)"
+  }
+
+  private func showExportError(_ message: String) {
+    let alert = UIAlertController(
+      title: "导出失败", message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "好", style: .default))
+    present(alert, animated: true)
   }
 
   private func share(data: Data, fileName: String, sender: UIControl) {
@@ -248,11 +266,16 @@ class InputStatisticsViewController: NibLessViewController {
     do {
       try data.write(to: url, options: .atomic)
     } catch {
+      // 写文件失败必须让用户看见, 不能点了没反应。
+      showExportError("文件写入失败：\(error.localizedDescription)")
       return
     }
     let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    activity.popoverPresentationController?.sourceView = sender
-    activity.popoverPresentationController?.sourceRect = sender.bounds
+    // popover 锚点用整页 view: sender 可能是已重排的行,
+    // bounds 坐标在 iPad 上会指错位置甚至不弹出。
+    activity.popoverPresentationController?.sourceView = view
+    activity.popoverPresentationController?.sourceRect = CGRect(
+      x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
     present(activity, animated: true)
   }
 

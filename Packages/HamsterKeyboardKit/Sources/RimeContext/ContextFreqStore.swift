@@ -219,7 +219,7 @@ public final class ContextFreqStore {
     lock.lock()
     defer { lock.unlock() }
     ensureLoadedLocked()
-    guard committedText.count >= 2 else { return [] }
+    guard !committedText.isEmpty else { return [] }
     // 尾2字精确上下文优先, 再退尾1字泛化 (学到的对子键是
     // 尾2字, 尾1字只命中 3 字词的后1字续接等少量键)。
     var merged: [String: Double] = [:]

@@ -128,12 +128,14 @@ public class SettingsViewModel: ObservableObject {
           icon: QiziIcons.image(QiziIcons.phrases, size: 20),
           text: "常用语",
           accessoryType: .disclosureIndicator,
+          navigationLinkLabel: { "\(UserDefaults.hamster.commonPhrases.count) 条" },
           navigationAction: { [unowned self] in navigate(to: .commonPhrases) }
         ),
         .init(
           icon: UIImage(systemName: "list.bullet.clipboard"),
           text: "剪贴板历史",
           accessoryType: .disclosureIndicator,
+          navigationLinkLabel: { "\(UserDefaults.hamster.clipboardHistory.count) 条" },
           navigationAction: { [unowned self] in navigate(to: .clipboardHistory) }
         ),
       ]
@@ -152,10 +154,36 @@ public class SettingsViewModel: ObservableObject {
     mainViewModel.subViewSubject.send(subView)
   }
 
+  /// 词库行计数缓存 (个人词库/我的词组要读文件, 后台算,
+  /// 变了发 reloadPhrasesHubSubject 刷新行)。
+  private var cachedPersonalWordCount: Int?
+  private var cachedCustomPhraseCount: Int?
+  private var lastCountsRefreshAt: Date?
+
+  private func refreshDictionaryCountsIfNeeded() {
+    if let last = lastCountsRefreshAt,
+       Date().timeIntervalSince(last) < 2 { return }
+    lastCountsRefreshAt = Date()
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let personal = LearnedWordJournal.load().count
+      let custom = CustomPhraseStore.load().count
+      DispatchQueue.main.async {
+        guard let self else { return }
+        if cachedPersonalWordCount != personal
+          || cachedCustomPhraseCount != custom {
+          cachedPersonalWordCount = personal
+          cachedCustomPhraseCount = custom
+          reloadPhrasesHubSubject.send(true)
+        }
+      }
+    }
+  }
+
   /// "词库与常用语"枢纽页: 个人词库 (记忆词管理) + 我的词组 +
-  /// 常用语 + 剪贴板历史, 全部本地。
+  /// 常用语 + 剪贴板历史, 全部本地。每行带计数。
   var phrasesHubSections: [SettingSectionModel] {
-    [
+    refreshDictionaryCountsIfNeeded()
+    return [
       SettingSectionModel(
         title: "词库",
         footer: "个人词库管学习到的记忆词 (置顶/提升/降权/删除); 我的词组是手动短语, 改完自动生效。",
@@ -164,12 +192,18 @@ public class SettingsViewModel: ObservableObject {
             icon: UIImage(systemName: "character.book.closed"),
             text: "个人词库",
             accessoryType: .disclosureIndicator,
+            navigationLinkLabel: { [unowned self] in
+              cachedPersonalWordCount.map { "\($0) 词" } ?? "…"
+            },
             navigationAction: { [unowned self] in navigate(to: .personalDictionary) }
           ),
           .init(
             icon: UIImage(systemName: "book"),
             text: "我的词组",
             accessoryType: .disclosureIndicator,
+            navigationLinkLabel: { [unowned self] in
+              cachedCustomPhraseCount.map { "\($0) 条" } ?? "…"
+            },
             navigationAction: { [unowned self] in navigate(to: .customPhrases) }
           ),
           .init(
@@ -198,12 +232,14 @@ public class SettingsViewModel: ObservableObject {
             icon: QiziIcons.image(QiziIcons.phrases, size: 20),
             text: "常用语",
             accessoryType: .disclosureIndicator,
+            navigationLinkLabel: { "\(UserDefaults.hamster.commonPhrases.count) 条" },
             navigationAction: { [unowned self] in navigate(to: .commonPhrases) }
           ),
           .init(
             icon: UIImage(systemName: "list.bullet.clipboard"),
             text: "剪贴板历史",
             accessoryType: .disclosureIndicator,
+            navigationLinkLabel: { "\(UserDefaults.hamster.clipboardHistory.count) 条" },
             navigationAction: { [unowned self] in navigate(to: .clipboardHistory) }
           ),
         ]

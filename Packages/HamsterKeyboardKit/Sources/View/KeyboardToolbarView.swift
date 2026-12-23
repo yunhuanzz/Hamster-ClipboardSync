@@ -1025,6 +1025,11 @@ class KeyboardToolbarView: NibLessView {
   private func menuTiles() -> [QiziToolTile] {
     let layoutTitle = currentChineseLayoutIsNineGrid ? "切换26键" : "切换九宫格"
     let keyboard = keyboardContext.hamsterConfiguration?.keyboard
+    // 状态逻辑只给可调工具: 开关类 (按键声音/上滑输入)
+    // isOn 决定圆泡浅色调+主题色图标 / 灰圆灰图标, 不带
+    // 徽标; 可调类 (布局/高度/字号/震动) 徽标药丸显示
+    // 当前值; 动作类 (剪贴板/常用语/定制/设置) 无状态。
+    // 图标全用线版进圆泡 (批准截图逻辑, 不是实心)。
     return [
       QiziToolTile(id: "clipboard", title: "剪贴板", icon: QiziIcons.clipboard),
       QiziToolTile(id: "phrases", title: "常用语", icon: QiziIcons.phrases),
@@ -1040,17 +1045,14 @@ class KeyboardToolbarView: NibLessView {
         subtitle: Self.fontStepLabel(for: keyboard?.candidateFontSize ?? 20)),
       QiziToolTile(
         id: "keySound", title: "按键声音", icon: QiziIcons.keySound,
-        subtitle: (keyboard?.enableKeySounds ?? false) ? "开" : "关",
         isOn: keyboard?.enableKeySounds ?? false),
       QiziToolTile(
         id: "vibration", title: "震动反馈", icon: QiziIcons.vibration,
         subtitle: Self.vibrationStepLabel(
           enabled: keyboard?.enableHapticFeedback ?? true,
-          intensity: keyboard?.hapticFeedbackIntensity ?? 1),
-        isOn: keyboard?.enableHapticFeedback ?? true),
+          intensity: keyboard?.hapticFeedbackIntensity ?? 1)),
       QiziToolTile(
         id: "swipeUp", title: "上滑输入", icon: QiziIcons.swipeUp,
-        subtitle: keyboardContext.enableSwipeUpQuickInput ? "开" : "关",
         isOn: keyboardContext.enableSwipeUpQuickInput),
     ]
   }

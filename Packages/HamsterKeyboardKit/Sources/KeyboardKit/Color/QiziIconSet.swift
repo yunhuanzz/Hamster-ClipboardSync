@@ -123,6 +123,20 @@ public enum QiziIconSet {
     "link": [.arc(9.2, 14.8, 4.6, 55, 235), .arc(14.8, 9.2, 4.6, -125, 55), .path([.move(9.8, 14.2), .line(14.2, 9.8)])],
     "key": [.circle(8.2, 15.8, 4.4), .path([.move(11.4, 12.6), .line(19.6, 4.4)]), .path([.move(16.4, 7.6), .line(19.2, 10.4)]), .path([.move(13.8, 10.2), .line(16, 12.4)])],
     "minusCircle": [.circle(12, 12, 8.6), .path([.move(7.6, 12), .line(16.4, 12)])],
+    // 工具面板线图标 (用户批准的截图逻辑: 圆泡里线图标,
+    // 不是实心): clipboard-list / book / keyboard / sliders /
+    // gear / unfold-vertical / AA / volume / vibration / swipe。
+    // 与实心版同 id 加 Line 后缀, 工具栏仍用实心版。
+    "clipboardLine": [.rect(5.6, 4.6, 12.8, 15.8, 2.4), .rect(9, 2.8, 6, 3.6, 1.6), .path([.move(8.8, 11), .line(15.2, 11)]), .path([.move(8.8, 14.8), .line(13.4, 14.8)])],
+    "phrasesLine": [.path([.move(6.4, 3.8), .line(17.8, 3.8), .quad(19.6, 3.8, 19.6, 5.6), .line(19.6, 18.6), .quad(19.6, 20.2, 18, 20.2), .line(6.4, 20.2), .close]), .path([.move(6.4, 3.8), .line(6.4, 20.2)]), .path([.move(9.6, 8.2), .line(16.4, 8.2)]), .path([.move(9.6, 11.8), .line(14.6, 11.8)])],
+    "keyboardLine": [.rect(3.2, 6.2, 17.6, 11.6, 2.8), .dot(6.8, 10, 0.95), .dot(10.4, 10, 0.95), .dot(14, 10, 0.95), .dot(17.4, 10, 0.95), .path([.move(7.8, 14.4), .line(16.2, 14.4)])],
+    "customizeLine": [.path([.move(4, 7), .line(20, 7)]), .path([.move(4, 12), .line(20, 12)]), .path([.move(4, 17), .line(20, 17)]), .circle(16, 7, 2.1), .circle(8, 12, 2.1), .circle(16, 17, 2.1)],
+    "settingsLine": [.circle(12, 12, 3.1), .path([.move(12, 3.4), .line(12, 6)]), .path([.move(12, 18), .line(12, 20.6)]), .path([.move(3.4, 12), .line(6, 12)]), .path([.move(18, 12), .line(20.6, 12)]), .path([.move(5.9, 5.9), .line(7.8, 7.8)]), .path([.move(16.2, 16.2), .line(18.1, 18.1)]), .path([.move(18.1, 5.9), .line(16.2, 7.8)]), .path([.move(7.8, 16.2), .line(5.9, 18.1)])],
+    "keyboardHeightLine": [.path([.move(7.4, 8.6), .line(12, 4.2), .line(16.6, 8.6)]), .path([.move(7.4, 15.4), .line(12, 19.8), .line(16.6, 15.4)]), .path([.move(5, 12), .line(19, 12)])],
+    "candidateFontLine": [.path([.move(3.6, 19), .line(8.6, 5.6), .line(13.6, 19)]), .path([.move(5.4, 14.6), .line(11.8, 14.6)]), .path([.move(15.4, 19), .line(18.2, 11.4), .line(21, 19)]), .path([.move(16.4, 16.4), .line(20, 16.4)])],
+    "keySoundLine": [.path([.move(4, 9.8), .line(8, 9.8), .line(13.4, 5.2), .line(13.4, 18.8), .line(8, 14.2), .line(4, 14.2), .close]), .arc(14.8, 12, 3.6, -52, 52), .arc(14.8, 12, 6.4, -52, 52)],
+    "vibrationLine": [.rect(8.6, 3.8, 6.8, 16.4, 2.2), .path([.move(10.9, 17.4), .line(13.1, 17.4)]), .arc(6.2, 12, 2.8, 125, 235), .arc(17.8, 12, 2.8, -55, 55)],
+    "swipeUpLine": [.path([.move(12, 4.6), .line(17.2, 10.4), .line(13.8, 10.4), .line(13.8, 17.6), .line(10.2, 17.6), .line(10.2, 10.4), .line(6.8, 10.4), .close]), .path([.move(5, 20.6), .line(19, 20.6)])],
     "mic": [.greyRect(9.3, 3.2, 5.4, 10.8, 2.7), .thickPath([.move(5.6, 10.6), .quad(5.6, 17.4, 12, 17.4), .quad(18.4, 17.4, 18.4, 10.6)], 2.3), .thickPath([.move(12, 17.4), .line(12, 20.3)], 2.3), .thickPath([.move(8.8, 20.7), .line(15.2, 20.7)], 2.3)],
   ]
 

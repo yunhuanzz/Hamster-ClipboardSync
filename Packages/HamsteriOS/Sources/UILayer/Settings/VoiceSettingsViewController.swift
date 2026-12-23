@@ -10,7 +10,7 @@
 //  - 豆包凭据: API Key 安全输入框 (Keychain 保存), 资源 ID 选择,
 //    旧版控制台 App ID + Access Token, 测试连接。
 //  - 长按触发时长档位滑杆 (很快~很慢, 标准 = 350ms 默认),
-//    与「打字与拼音 > 长按空格键」共用同一组档位与同一配置
+//    与「打字与拼音」页共用同一组档位与同一配置
 //    swipe.longPressDelay, 两处改的是同一个值。
 //  美术与全设置页统一: 冷灰画布、白卡大圆角、墨色控件
 //  (QiziToggle/QiziSegmentedControl/QiziSteppedSlider),
@@ -321,7 +321,7 @@ public class VoiceSettingsViewController: NibLessViewController {
     delaySlider.addTarget(self, action: #selector(delayChanged), for: .valueChanged)
 
     let note = makeLabel(
-      "按住空格达到这个时长且几乎不移动，进入听写；先移动超过 10pt 则移动光标。调短触发更快，调长更不易误触。与「打字与拼音 > 长按空格键」是同一个设置。",
+      "按住空格达到这个时长且几乎不移动，进入听写；先移动超过 10pt 则移动光标。调短触发更快，调长更不易误触。与「打字与拼音」页的长按空格触发时长是同一个设置。",
       size: 13, color: SettingsAppearance.ink3)
     note.numberOfLines = 0
 

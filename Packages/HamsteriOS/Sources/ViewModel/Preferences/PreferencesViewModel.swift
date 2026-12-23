@@ -14,6 +14,7 @@
 
 import Foundation
 import HamsterKeyboardKit
+import HamsterKit
 import UIKit
 
 /// 键盘配色主题: rawValue 即写入 qiziColorTheme 的值, 与键盘侧
@@ -157,6 +158,45 @@ public class PreferencesViewModel {
   }
 
   // MARK: - 键盘配色 (keyboard.qiziColorTheme)
+
+  // MARK: - 主题色 / 候选词颜色 (App Group defaults, 键盘现读)
+
+  /// 键盘主题色 hex; 没存过时按旧主题名映射, 都没有是墨青。
+  public var themeColorHex: String {
+    get {
+      if let hex = UserDefaults.hamster.qiziThemeColorHex { return hex }
+      switch qiziColorTheme {
+      case .green: return "#3F7A5E"
+      case .blue: return "#3E5C8A"
+      case .orange: return "#B06A3B"
+      case .purple: return "#6E5A8E"
+      case .pink: return "#B05C7A"
+      case .teal: return "#2F7A78"
+      case .default: return QiziTheme.defaultThemeHex
+      }
+    }
+    set {
+      UserDefaults.hamster.qiziThemeColorHex = newValue
+      // 新颜色体系接管后旧主题名清掉, 免得两边打架;
+      // 旧配色方案开关一并关 (同 qiziColorTheme setter)。
+      if qiziColorTheme != .default { qiziColorTheme = .default }
+      if container.configuration.keyboard?.enableColorSchema != false {
+        container.configuration.keyboard?.enableColorSchema = false
+        container.applicationConfiguration.keyboard?.enableColorSchema = false
+      }
+    }
+  }
+
+  /// 候选词颜色 hex (跟随主题色关时用); 没存过回主题色。
+  public var candidateColorHex: String {
+    get { UserDefaults.hamster.qiziCandidateColorHex ?? themeColorHex }
+    set { UserDefaults.hamster.qiziCandidateColorHex = newValue }
+  }
+
+  public var candidateColorFollowsTheme: Bool {
+    get { UserDefaults.hamster.qiziCandidateColorFollowsTheme }
+    set { UserDefaults.hamster.qiziCandidateColorFollowsTheme = newValue }
+  }
 
   public var qiziColorTheme: QiziColorTheme {
     get {

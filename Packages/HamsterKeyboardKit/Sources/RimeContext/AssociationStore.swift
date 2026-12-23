@@ -128,7 +128,10 @@ public enum AssociationStore {
   /// 内置表补在后面, 去重。例: 反复打 福建省->厦门市 后,
   /// 提交福建省时厦门市排第一。
   public static func suggestions(after committedText: String) -> [String] {
-    guard isCJKText(committedText) else { return [] }
+    // 单字上屏也查 (统计里 predictionShown 只有 1/44:
+    // 的/个/是这类单字段占了大量上屏, 旧门槛 >=2 字把
+    // 它们全挡在联想外)。查不到对子自然不展示, 不会乱弹。
+    guard isCJKSegment(committedText) else { return [] }
     // 学到的对子只取一次 (不跟手): 旧实现 lookupKey 按后缀
     // 长度逐个重读 learnedAssociations、learnedNextLines 再读
     // 一遍, 每次上屏主线程反复解码整表。
@@ -146,7 +149,11 @@ public enum AssociationStore {
   /// 词/短语量级才记, 计数与持久化见
   /// UserDefaults.hamster.recordLearnedAssociation。
   public static func recordLearnedPair(previous prev: String, next: String) {
-    guard isCJKText(prev), isCJKText(next), prev != next,
+    // 单字段也记对子 (的->都、我->是 这类接续正是联想
+    // 最该学的); 两段都单字时太泛 (的->了), 要求至少
+    // 一段 >=2 字, 免得单字对单字刷满 50 条上限。
+    guard isCJKSegment(prev), isCJKSegment(next), prev != next,
+          prev.count >= 2 || next.count >= 2,
           prev.count <= maxSegmentLength, next.count <= maxSegmentLength else { return }
     UserDefaults.hamster.recordLearnedAssociation(previous: prev, next: next)
   }
@@ -162,8 +169,10 @@ public enum AssociationStore {
       return committedText
     }
     let chars = Array(committedText)
-    guard chars.count > 2 else { return nil }
-    for length in (2..<chars.count).reversed() {
+    guard chars.count > 1 else { return nil }
+    // 后缀退到尾 1 字也查: 整句上屏的尾字接续 (…的 -> 都)
+    // 以前退到 2 字就停, 尾字对子永远命中不了。
+    for length in (1..<chars.count).reversed() {
       let suffix = String(chars.suffix(length))
       if bundledNextLines[suffix] != nil
         || learned.contains(where: { $0.prev == suffix && $0.count >= minLearnedCount }) {
@@ -183,9 +192,9 @@ public enum AssociationStore {
       .map { $0.next }
   }
 
-  /// 是不是中文段 (>= 2 字且含 CJK 字符; 字母/数字/符号提交不触发联想)。
-  static func isCJKText(_ text: String) -> Bool {
-    guard text.count >= 2 else { return false }
+  /// 是不是中文段 (>= 1 字且含 CJK 字符; 字母/数字/符号提交不触发联想)。
+  static func isCJKSegment(_ text: String) -> Bool {
+    guard !text.isEmpty else { return false }
     return text.unicodeScalars.contains {
       (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value)
     }

@@ -100,7 +100,7 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
 
   private lazy var pageControl: UIPageControl = {
     let control = UIPageControl()
-    control.currentPageIndicatorTintColor = QiziIcons.ink
+    control.currentPageIndicatorTintColor = QiziIcons.selectedTintIcon
     control.pageIndicatorTintColor = UIColor { trait in
       QiziTheme.ink3(dark: trait.userInterfaceStyle == .dark)
         .withAlphaComponent(0.35)
@@ -726,22 +726,28 @@ private class MenuTileButton: UIControl {
     titleLabel.text = tile.title
     badgeLabel.text = tile.subtitle
     badgeView.isHidden = tile.subtitle == nil
-    // 「关」徽标用次墨字: 墨字徽标只表示已启用/当前档位。
-    badgeLabel.textColor = tile.subtitle == "关"
-      ? QiziIcons.ink3 : QiziIcons.selectedTintBadgeText
+    // 「关」徽标灰底灰字; 其余档位徽标主题色浅调底+主题字。
+    if tile.subtitle == "关" {
+      badgeView.backgroundColor = QiziIcons.capsuleBackground
+      badgeLabel.textColor = QiziIcons.ink3
+    } else {
+      badgeView.backgroundColor = QiziIcons.selectedTintBadgeBackground
+      badgeLabel.textColor = QiziIcons.selectedTintBadgeText
+    }
     iconImageView.image = QiziIcons.symbolImage(tile.icon, size: 22)
     let apply = {
       if tile.isOn == true {
-        // 开: 墨盘 + 反白线条图标 (最高对比, 一眼分开/关)
-        self.circleView.backgroundColor = QiziIcons.toggleOnBackground
-        self.iconImageView.tintColor = QiziIcons.toggleOnIcon
+        // 开关开: 主题色浅调圆 + 主题色线图标。
+        self.circleView.backgroundColor = QiziIcons.selectedTintBackground
+        self.iconImageView.tintColor = QiziIcons.selectedTintIcon
         self.titleLabel.textColor = QiziIcons.ink
       } else if tile.isOn == false {
-        // 关: 灰圆 + 次墨图标退后, 徽标写「关」不只靠颜色
+        // 开关关: 灰圆 + 灰图标退后。
         self.circleView.backgroundColor = QiziIcons.capsuleBackground
         self.iconImageView.tintColor = QiziIcons.ink3
         self.titleLabel.textColor = QiziIcons.ink2
       } else {
+        // 动作/可调格: 灰圆 + 墨图标 (可调状态在徽标)。
         self.circleView.backgroundColor = QiziIcons.capsuleBackground
         self.iconImageView.tintColor = QiziIcons.ink
         self.titleLabel.textColor = QiziIcons.ink
@@ -763,7 +769,13 @@ private class MenuTileButton: UIControl {
     } else {
       apply()
     }
-    accessibilityLabel = tile.subtitle.map { "\(tile.title)，\($0)" } ?? tile.title
+    if let subtitle = tile.subtitle {
+      accessibilityLabel = "\(tile.title)，\(subtitle)"
+    } else if let isOn = tile.isOn {
+      accessibilityLabel = "\(tile.title)，\(isOn ? "开" : "关")"
+    } else {
+      accessibilityLabel = tile.title
+    }
   }
 
   // MARK: - 手势仲裁 (点按 vs 横滑翻页/长按)

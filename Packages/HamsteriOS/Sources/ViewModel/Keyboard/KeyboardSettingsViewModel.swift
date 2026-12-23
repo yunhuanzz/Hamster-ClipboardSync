@@ -926,17 +926,9 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
         ]),
       .init(
         title: "拼音",
-        items: [
-          .init(
-            icon: UIImage(systemName: "hand.tap"),
-            text: "长按空格键",
-            secondaryText: "拖动移动光标, 长按不放语音听写",
-            accessoryType: .disclosureIndicator,
-            type: .navigation,
-            navigationLinkLabel: { "光标 / 语音" },
-            navigationAction: { [unowned self] in
-              self.subViewSubject.send(.spaceLongPress)
-            }),
+        // 长按空格两个滑杆直接在本页 (不再进子页):
+        // 空格滑动灵敏度 + 长按触发时长, 与语音页同设置。
+        items: spaceLongPressSettings.flatMap(\.items) + [
           .init(
             icon: UIImage(systemName: "book.closed"),
             text: "拼音词库",
@@ -1129,8 +1121,8 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
         footer: "按下空格就横向拖动即可移动光标; 按住不放则进入语音听写 (引擎与权限在首页「语音输入」里设置)。灵敏度档位越快, 滑动同样距离光标移动越多; 长按触发时长「标准」为默认。",
         items: [
           .init(
-            text: "灵敏度",
-            secondaryText: "空格滑动时光标移动的快慢",
+            text: "空格滑动灵敏度",
+            secondaryText: "拖动空格移动光标的快慢",
             type: .step,
             textValue: { [unowned self] in String(spaceDragSensitivity) },
             minValue: 1,
@@ -1147,8 +1139,8 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
               .init(value: 12, label: "很慢"),
             ]),
           .init(
-            text: "长按触发时长",
-            secondaryText: "按住空格多久后进入语音听写",
+            text: "长按空格触发时长",
+            secondaryText: "按住空格不放多久后进入语音听写",
             type: .step,
             textValue: { [unowned self] in "\(spaceLongPressDelayMs) ms" },
             minValue: 250,

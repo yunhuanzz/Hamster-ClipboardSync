@@ -53,26 +53,39 @@ open class HamsterAppDependencyContainer {
     return vm
   }()
 
+  /// 配置落盘防抖: 设置页连续改动 (滑杆/色板/开关连点)
+  /// 以前每改一次就全量编码写 defaults + plist, 键盘侧
+  /// 还可能反复重读; 现在合并 250ms 内的改动只写最后
+  /// 一份。内存里的 configuration 本身即时更新, 页面
+  /// 显示不受影响。
+  private var configurationSaveWorkItem: DispatchWorkItem?
+  private var applicationConfigurationSaveWorkItem: DispatchWorkItem?
+
   /// 应用配置
   public var configuration: HamsterConfiguration {
     didSet {
-      Task {
+      configurationSaveWorkItem?.cancel()
+      let snapshot = configuration
+      let workItem = DispatchWorkItem {
         do {
           Logger.statistics.debug("hamster configuration didSet")
-          try HamsterConfigurationRepositories.shared.saveToUserDefaults(configuration)
+          try HamsterConfigurationRepositories.shared.saveToUserDefaults(snapshot)
           // try HamsterConfigurationRepositories.shared.saveToYAML(config: configuration, path: FileManager.hamsterConfigFileOnBuild)
 //          try HamsterConfigurationRepositories.shared.saveToJSON(
 //            config: configuration,
 //            path: FileManager.appGroupUserDataDirectoryURL.appendingPathComponent("/build/hamster.json")
 //          )
           try HamsterConfigurationRepositories.shared.saveToPropertyList(
-            config: configuration,
+            config: snapshot,
             path: FileManager.appGroupUserDataDirectoryURL.appendingPathComponent("/build/hamster.plist")
           )
         } catch {
           Logger.statistics.error("hamster configuration didSet error: \(error.localizedDescription)")
         }
       }
+      configurationSaveWorkItem = workItem
+      DispatchQueue.global(qos: .utility)
+        .asyncAfter(deadline: .now() + 0.25, execute: workItem)
     }
   }
 
@@ -93,11 +106,18 @@ open class HamsterAppDependencyContainer {
     )
   }() {
     didSet {
-      do {
-        try HamsterConfigurationRepositories.shared.saveAppConfigurationToUserDefaults(applicationConfiguration)
-      } catch {
-        Logger.statistics.error("hamster app configuration set error: \(error.localizedDescription)")
+      applicationConfigurationSaveWorkItem?.cancel()
+      let snapshot = applicationConfiguration
+      let workItem = DispatchWorkItem {
+        do {
+          try HamsterConfigurationRepositories.shared.saveAppConfigurationToUserDefaults(snapshot)
+        } catch {
+          Logger.statistics.error("hamster app configuration set error: \(error.localizedDescription)")
+        }
       }
+      applicationConfigurationSaveWorkItem = workItem
+      DispatchQueue.global(qos: .utility)
+        .asyncAfter(deadline: .now() + 0.25, execute: workItem)
     }
   }
 
@@ -346,9 +366,13 @@ extension HamsterAppDependencyContainer: SubViewControllerFactory {
   }
 
   func makePreferencesViewController() -> PreferencesViewController {
-    PreferencesViewController(
+    let vc = PreferencesViewController(
       preferencesViewModel: preferencesViewModel,
       keyboardSettingsViewModel: keyboardSettingsViewModel)
+    vc.onOpenAbout = { [weak self] in
+      self?.mainViewModel.subViewSubject.send(.about)
+    }
+    return vc
   }
 
   func makeAppleCloudViewController() -> AppleCloudViewController {

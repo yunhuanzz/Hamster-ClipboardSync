@@ -33,7 +33,7 @@ public class SettingsRootView: NibLessView {
     return stack
   }()
 
-  /// 6 张卡 (备份与同步并入剪贴板与同步页): (图标 id, 图标色, 标题, 副标题, 目标页)。
+  /// 5 张卡 (备份并入剪贴板与同步, 关于在偏好底部): (图标 id, 图标色, 标题, 副标题, 目标页)。
   /// 图标 id 先查 QiziIconSet (B 版填充), 查不到回退 SF Symbol。
   private var cards: [(icon: String, tint: UIColor, title: String, subtitle: String, destination: SettingsSubView)] {
     [
@@ -42,7 +42,6 @@ public class SettingsRootView: NibLessView {
       ("clipboard", SettingsAppearance.ink, "剪贴板与同步", "跨设备同步、本机历史与备份", .clipboardSync),
       ("phrases", SettingsAppearance.ink, "词库与常用语", "记忆词、我的词组与常用语", .phrases),
       ("customize", SettingsAppearance.ink, "偏好设置", "高度、候选字号、配色与工具栏", .preferences),
-      ("info.circle", SettingsAppearance.ink, "关于栖字", "版本、许可证与开源库", .about),
     ]
   }
 
@@ -394,8 +393,8 @@ public class SettingsRootView: NibLessView {
     case .send:
       label.text = "发送"
       label.font = .systemFont(ofSize: 15, weight: QiziTheme.emphasizedKeyLabelWeight)
-      container.backgroundColor = SettingsAppearance.ink
-      label.textColor = SettingsAppearance.onInkTextColor
+      container.backgroundColor = SettingsAppearance.themeColor
+      label.textColor = SettingsAppearance.onThemeTextColor
     }
     return container
   }

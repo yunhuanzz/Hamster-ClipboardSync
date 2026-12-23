@@ -21,6 +21,8 @@ import HamsterUIKit
 import UIKit
 
 public class PreferencesViewController: NibLessViewController {
+  /// 关于入口在偏好底部, 跳转由容器注入 (走主导航)。
+  var onOpenAbout: (() -> Void)?
   private let preferencesViewModel: PreferencesViewModel
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
 
@@ -43,16 +45,29 @@ public class PreferencesViewController: NibLessViewController {
       guard let self else { return }
       navigationController?.pushViewController(toolbarSettingsViewController, animated: true)
     }
+    rootView.onOpenAbout = { [weak self] in self?.onOpenAbout?() }
     view = rootView
   }
 }
 
-private class PreferencesRootView: NibLessView {
+private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDelegate {
   private let viewModel: PreferencesViewModel
 
   var onOpenToolbarSettings: (() -> Void)?
+  var onOpenAbout: (() -> Void)?
 
-  private var themeCards: [QiziColorTheme: ThemeCardView] = [:]
+  private var themeSwatches: [ColorSwatchButton] = []
+  private var candidateSwatches: [ColorSwatchButton] = []
+  private var candidateColorRow: UIView?
+  private var candidateFollowToggle: QiziToggle?
+  private var themeHexLabel: UILabel?
+  private var candidateHexLabel: UILabel?
+  private var spectrumIsTheme = true
+  private let previewCandidate = UILabel()
+  private let previewBadge = UILabel()
+  private let previewToolBubble = UIView()
+  private let previewToolIcon = UIImageView()
+  private let previewSend = UILabel()
   private var hapticSliderRow: UIView?
   private var hapticDetailRow: UIView?
   private var lastHapticIntensity: Int
@@ -113,9 +128,10 @@ private class PreferencesRootView: NibLessView {
       footer: "开启震动需要为键盘开启「完全访问权限」。",
       rows: [makeKeySoundsRow(), makeHapticRow(), makeHapticIntensityRow(),
              makeHapticDetailRow()]))
-    stack.addArrangedSubview(makeThemeSection())
-
-    refreshThemeSelection()
+    stack.addArrangedSubview(makeColorSection())
+    stack.addArrangedSubview(makeSection(
+      title: "关于", footer: "版本、许可证与开源库。",
+      rows: [makeAboutRow()]))
     refreshHapticIntensityEnabled()
   }
 
@@ -430,9 +446,7 @@ private class PreferencesRootView: NibLessView {
     return row
   }
 
-  /// 触感详细设置: 预设 + 2D 盘 (轻-重 × 柔和-清脆) +
-  /// 测试按钮。保存后键盘按键走 CoreHaptics 档案, 上方
-  /// 强度档位作回落 (见 QiziHapticProfile)。
+  /// 触感行 (默认折叠, 点标题展开预设 + 2D 盘)。
   private func makeHapticDetailRow() -> UIView {
     let row = HapticDetailRowView()
     hapticDetailRow = row
@@ -447,277 +461,407 @@ private class PreferencesRootView: NibLessView {
     hapticDetailRow?.isUserInteractionEnabled = enabled
   }
 
-  // MARK: - 键盘配色 (横滑色卡)
+  // MARK: - 颜色 (主题色 / 候选词颜色分开设置)
 
-  /// 配色一节: 标题 + 横滑色卡 + 页脚, 不套大白卡
-  /// (色卡本身就是键盘画布色, 再套卡是卡中卡)。
-  /// 横滑让 7 个方案只占一行高, 下一张露边提示可滑
-  /// (collections.md › 横向滚动要有可发现性)。
-  private func makeThemeSection() -> UIView {
+  /// 颜色一节: 预览键盘 (键位配色迷你卡) + 键盘主题色
+  /// (8 低饱和色 + 光谱自定义) + 候选词颜色 (跟随主题色
+  /// 开关, 关时同样 8 色 + 光谱)。改完即时刷新预览,
+  /// 键盘重开/重开工具面板即生效 (现读 App Group)。
+  private func makeColorSection() -> UIView {
     let titleLabel = UILabel()
-    titleLabel.text = "键盘配色"
+    titleLabel.text = "颜色"
     titleLabel.font = SettingsAppearance.sectionFont
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = SettingsAppearance.ink3
 
-    let scrollView = UIScrollView()
-    scrollView.showsHorizontalScrollIndicator = false
-    scrollView.decelerationRate = .fast
-    scrollView.clipsToBounds = false
-
+    let card = UIView()
+    SettingsAppearance.installGlassBackground(in: card, cornerRadius: 24)
     let cardStack = UIStackView()
-    cardStack.axis = .horizontal
-    cardStack.spacing = 12
+    cardStack.axis = .vertical
     cardStack.translatesAutoresizingMaskIntoConstraints = false
-    scrollView.addSubview(cardStack)
+    card.addSubview(cardStack)
     NSLayoutConstraint.activate([
-      cardStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 2),
-      cardStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -2),
-      cardStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 2),
-      cardStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -2),
-      cardStack.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor, constant: -4),
-      scrollView.heightAnchor.constraint(equalToConstant: 156),
+      cardStack.topAnchor.constraint(equalTo: card.topAnchor),
+      cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+      cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+      cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
     ])
-    for theme in QiziColorTheme.allCases {
-      let card = ThemeCardView(theme: theme)
-      card.onTap = { [weak self] in
-        guard let self else { return }
-        viewModel.qiziColorTheme = theme
-        refreshThemeSelection()
-      }
-      themeCards[theme] = card
-      cardStack.addArrangedSubview(card)
-    }
+    cardStack.addArrangedSubview(makeColorPreviewRow())
+    cardStack.addArrangedSubview(makeHairline())
+    cardStack.addArrangedSubview(makeColorPickerRow(isTheme: true))
+    cardStack.addArrangedSubview(makeHairline())
+    cardStack.addArrangedSubview(makeCandidateFollowRow())
+    candidateColorRow = makeColorPickerRow(isTheme: false)
+    cardStack.addArrangedSubview(candidateColorRow!)
 
     let footerLabel = UILabel()
-    footerLabel.text = "主题决定首选候选词颜色和发送键颜色, 预览跟随当前深浅模式, 深色模式自动换一档。"
+    footerLabel.text = "主题色决定工具面板开关态、档位徽标和发送键; 候选词颜色决定首选候选高亮。点「光谱」可自定义任意颜色, 深色模式自动提亮一档。"
     footerLabel.font = SettingsAppearance.sectionFont
     footerLabel.adjustsFontForContentSizeCategory = true
     footerLabel.textColor = SettingsAppearance.ink3
     footerLabel.numberOfLines = 0
 
-    let section = UIStackView(arrangedSubviews: [titleLabel, scrollView, footerLabel])
+    let section = UIStackView(arrangedSubviews: [titleLabel, card, footerLabel])
     section.axis = .vertical
     section.spacing = 8
-    section.setCustomSpacing(10, after: scrollView)
+    section.setCustomSpacing(10, after: card)
+    refreshColorUI()
     return section
   }
 
-  private func refreshThemeSelection() {
-    let selected = viewModel.qiziColorTheme
-    let dark = traitCollection.userInterfaceStyle == .dark
-    for (theme, card) in themeCards {
-      card.apply(dark: dark, selected: theme == selected)
-    }
-  }
-
-  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-    super.traitCollectionDidChange(previousTraitCollection)
-    // 色卡是静态色值 (浅/深各一档), 系统深浅切换时重刷预览,
-    // 让它永远预览「现在这个模式下键盘长什么样」。
-    if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
-      refreshThemeSelection()
-    }
-  }
-}
-
-/// 配色色卡 (build-114 反馈重做): 一张迷你键盘——画布底、
-/// 首选候选胶囊 (主题色字) + 次选、键帽行、空格 + 发送键
-/// (主题色底), 名字在卡底。选中 = 主题色描边 + 右上角勾徽,
-/// 不只靠颜色 (accessibility.md › Vision)。卡宽 140, 横滑
-/// 一屏露 2 张半, 7 个方案不再占满整屏行高。
-private class ThemeCardView: UIControl {
-  var onTap: (() -> Void)?
-
-  private let theme: QiziColorTheme
-  private var isSelectedCard = false
-  private var isDark = false
-
-  private let candidateCapsule = UILabel()
-  private let candidateSecondary = UILabel()
-  private var keyLabels: [UILabel] = []
-  private let spaceLabel = UILabel()
-  private let sendLabel = UILabel()
-  private let nameLabel = UILabel()
-  private let checkBadge = UIView()
-  private let checkImage = UIImageView(image: UIImage(
-    systemName: "checkmark",
-    withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)))
-
-  init(theme: QiziColorTheme) {
-    self.theme = theme
-    super.init(frame: .zero)
-    layer.cornerRadius = 20
-    layer.cornerCurve = .continuous
-    clipsToBounds = true
-    widthAnchor.constraint(equalToConstant: 140).isActive = true
-
-    // 候选行: 首选胶囊 + 次选纯文字 (与键盘候选栏一致)。
-    candidateCapsule.text = "生效吧"
-    candidateCapsule.font = .systemFont(ofSize: 13, weight: .semibold)
-    candidateCapsule.textAlignment = .center
-    candidateCapsule.layer.cornerRadius = 13
-    candidateCapsule.layer.cornerCurve = .continuous
-    candidateCapsule.clipsToBounds = true
-    candidateCapsule.heightAnchor.constraint(equalToConstant: 26).isActive = true
-    candidateCapsule.widthAnchor.constraint(equalToConstant: 56).isActive = true
-
-    candidateSecondary.text = "生效"
-    candidateSecondary.font = .systemFont(ofSize: 13)
-
-    let candidateRow = UIStackView(arrangedSubviews: [candidateCapsule, candidateSecondary])
+  /// 预览键盘: 候选胶囊 (候选色) + 键帽行 + 工具圆泡
+  /// (主题浅调) + 发送键 (主题色), 改色即时跟随。
+  private func makeColorPreviewRow() -> UIView {
+    previewCandidate.text = "生效吧"
+    previewCandidate.font = .systemFont(ofSize: 14, weight: .semibold)
+    previewCandidate.textAlignment = .center
+    previewCandidate.layer.cornerRadius = 14
+    previewCandidate.clipsToBounds = true
+    previewCandidate.widthAnchor.constraint(equalToConstant: 64).isActive = true
+    previewCandidate.heightAnchor.constraint(equalToConstant: 28).isActive = true
+    let secondary = UILabel()
+    secondary.text = "生效"
+    secondary.font = .systemFont(ofSize: 14)
+    secondary.textColor = SettingsAppearance.ink2
+    previewBadge.text = "适中"
+    previewBadge.font = .systemFont(ofSize: 11, weight: .medium)
+    previewBadge.textAlignment = .center
+    previewBadge.layer.cornerRadius = 9
+    previewBadge.clipsToBounds = true
+    previewBadge.widthAnchor.constraint(equalToConstant: 40).isActive = true
+    previewBadge.heightAnchor.constraint(equalToConstant: 18).isActive = true
+    let candidateRow = UIStackView(
+      arrangedSubviews: [previewCandidate, secondary, UIView(), previewBadge])
     candidateRow.axis = .horizontal
     candidateRow.alignment = .center
     candidateRow.spacing = 8
 
-    // 键帽行
+    previewToolBubble.layer.cornerRadius = 20
+    previewToolBubble.clipsToBounds = true
+    previewToolBubble.widthAnchor.constraint(equalToConstant: 40).isActive = true
+    previewToolBubble.heightAnchor.constraint(equalToConstant: 40).isActive = true
+    previewToolIcon.image = QiziIcons.image(QiziIcons.keySoundLine, size: 22)
+    previewToolIcon.contentMode = .scaleAspectFit
+    previewToolIcon.translatesAutoresizingMaskIntoConstraints = false
+    previewToolBubble.addSubview(previewToolIcon)
+    NSLayoutConstraint.activate([
+      previewToolIcon.centerXAnchor.constraint(
+        equalTo: previewToolBubble.centerXAnchor),
+      previewToolIcon.centerYAnchor.constraint(
+        equalTo: previewToolBubble.centerYAnchor),
+    ])
+    let toolTitle = UILabel()
+    toolTitle.text = "按键声音"
+    toolTitle.font = SettingsAppearance.sectionFont
+    toolTitle.textColor = SettingsAppearance.ink2
+
+    previewSend.text = "发送"
+    previewSend.font = .systemFont(
+      ofSize: 13, weight: QiziTheme.emphasizedKeyLabelWeight)
+    previewSend.textAlignment = .center
+    previewSend.layer.cornerRadius = 9
+    previewSend.clipsToBounds = true
+    previewSend.widthAnchor.constraint(equalToConstant: 56).isActive = true
+    previewSend.heightAnchor.constraint(equalToConstant: 36).isActive = true
+
     let keyRow = UIStackView()
     keyRow.axis = .horizontal
-    keyRow.spacing = 5
-    keyRow.distribution = .fillEqually
+    keyRow.spacing = 6
+    keyRow.alignment = .center
     for text in ["ABC", "DEF", "GHI"] {
-      let key = makeMiniKey(text: text, fontSize: 11, weight: QiziTheme.keyLabelWeight)
-      keyLabels.append(key)
+      let key = UILabel()
+      key.text = text
+      key.font = .systemFont(ofSize: 12, weight: QiziTheme.keyLabelWeight)
+      key.textAlignment = .center
+      key.layer.cornerRadius = 9
+      key.clipsToBounds = true
+      key.heightAnchor.constraint(equalToConstant: 36).isActive = true
+      key.backgroundColor = SettingsAppearance.capsuleBackgroundColor
+      key.textColor = SettingsAppearance.ink
       keyRow.addArrangedSubview(key)
     }
-    keyRow.heightAnchor.constraint(equalToConstant: 28).isActive = true
+    keyRow.addArrangedSubview(previewToolBubble)
+    keyRow.addArrangedSubview(previewSend)
 
-    // 底行: 空格 + 发送 (主题色)
-    spaceLabel.text = "空格"
-    spaceLabel.font = .systemFont(ofSize: 11)
-    spaceLabel.textAlignment = .center
-    spaceLabel.layer.cornerRadius = 8
-    spaceLabel.layer.cornerCurve = .continuous
-    spaceLabel.clipsToBounds = true
-
-    sendLabel.text = "发送"
-    sendLabel.font = .systemFont(ofSize: 12, weight: QiziTheme.emphasizedKeyLabelWeight)
-    sendLabel.textAlignment = .center
-    sendLabel.layer.cornerRadius = 8
-    sendLabel.layer.cornerCurve = .continuous
-    sendLabel.clipsToBounds = true
-    sendLabel.widthAnchor.constraint(equalToConstant: 48).isActive = true
-
-    let bottomRow = UIStackView(arrangedSubviews: [spaceLabel, sendLabel])
-    bottomRow.axis = .horizontal
-    bottomRow.spacing = 5
-    bottomRow.heightAnchor.constraint(equalToConstant: 28).isActive = true
-
-    // 名字行: 主题名 + 强调色点 (个性化识别, 不只靠预览色)
-    nameLabel.text = theme.displayName
-    nameLabel.font = SettingsAppearance.scaledFont(ofSize: 15, weight: .medium)
-    nameLabel.adjustsFontForContentSizeCategory = true
-    let nameRow = UIStackView(arrangedSubviews: [nameLabel])
-    nameRow.axis = .horizontal
-    nameRow.alignment = .center
-
-    let stack = UIStackView(arrangedSubviews: [candidateRow, keyRow, bottomRow, nameRow])
+    let stack = UIStackView(arrangedSubviews: [candidateRow, keyRow, toolTitle])
     stack.axis = .vertical
-    stack.spacing = 7
-    stack.setCustomSpacing(10, after: bottomRow)
+    stack.spacing = 8
+    stack.isLayoutMarginsRelativeArrangement = true
+    stack.layoutMargins = UIEdgeInsets(top: 16, left: 20, bottom: 14, right: 20)
+    return stack
+  }
+
+  /// 一行色板: 标题 + 当前 hex, 下一行 8 色圆 + 光谱钮。
+  private func makeColorPickerRow(isTheme: Bool) -> UIView {
+    let title = makeTitleLabel(isTheme ? "键盘主题色" : "候选词颜色")
+    let hexLabel = makeValueLabel()
+    if isTheme { themeHexLabel = hexLabel } else { candidateHexLabel = hexLabel }
+    let titleRow = UIStackView(arrangedSubviews: [title, hexLabel])
+    titleRow.axis = .horizontal
+    titleRow.alignment = .center
+    titleRow.spacing = 8
+
+    let swatchRow = UIStackView()
+    swatchRow.axis = .horizontal
+    swatchRow.distribution = .fillEqually
+    swatchRow.spacing = 8
+    for preset in QiziTheme.colorPresets {
+      let button = ColorSwatchButton(hex: preset.hex)
+      button.accessibilityLabel =
+        "\(isTheme ? "主题色" : "候选词颜色") \(preset.name)"
+      button.addAction(UIAction { [weak self] _ in
+        guard let self else { return }
+        if isTheme {
+          viewModel.themeColorHex = preset.hex
+        } else {
+          viewModel.candidateColorHex = preset.hex
+        }
+        refreshColorUI()
+      }, for: .touchUpInside)
+      if isTheme {
+        themeSwatches.append(button)
+      } else {
+        candidateSwatches.append(button)
+      }
+      swatchRow.addArrangedSubview(button)
+    }
+    let spectrum = SpectrumButton()
+    spectrum.accessibilityLabel = isTheme ? "光谱自定义主题色" : "光谱自定义候选词颜色"
+    spectrum.addAction(UIAction { [weak self] _ in
+      self?.openSpectrumPicker(isTheme: isTheme)
+    }, for: .touchUpInside)
+    swatchRow.addArrangedSubview(spectrum)
+    swatchRow.heightAnchor.constraint(equalToConstant: 36).isActive = true
+
+    let stack = UIStackView(arrangedSubviews: [titleRow, swatchRow])
+    stack.axis = .vertical
+    stack.spacing = 10
+    stack.isLayoutMarginsRelativeArrangement = true
+    stack.layoutMargins = UIEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
+    return stack
+  }
+
+  private func makeCandidateFollowRow() -> UIView {
+    let toggle = QiziToggle()
+    toggle.setOn(viewModel.candidateColorFollowsTheme, animated: false)
+    toggle.accessibilityLabel = "候选词颜色跟随主题色"
+    candidateFollowToggle = toggle
+    toggle.addAction(UIAction { [weak self, weak toggle] _ in
+      guard let self, let toggle else { return }
+      viewModel.candidateColorFollowsTheme = toggle.isOn
+      refreshColorUI()
+    }, for: .valueChanged)
+    let row = UIStackView(
+      arrangedSubviews: [makeTitleLabel("候选词颜色跟随主题色"), toggle])
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 12
+    row.isLayoutMarginsRelativeArrangement = true
+    row.layoutMargins = UIEdgeInsets(top: 16, left: 20, bottom: 8, right: 20)
+    return row
+  }
+
+  /// 系统光谱选色器 (色相/饱和度/亮度 + hex 输入):
+  /// 拖动实时保存并刷新预览, 保存走 defaults 单键写,
+  /// 不触发全量配置落盘。
+  private func openSpectrumPicker(isTheme: Bool) {
+    spectrumIsTheme = isTheme
+    let picker = UIColorPickerViewController()
+    picker.supportsAlpha = false
+    picker.title = isTheme ? "键盘主题色" : "候选词颜色"
+    let hex = isTheme ? viewModel.themeColorHex : viewModel.candidateColorHex
+    if let color = QiziTheme.color(fromHex: hex) {
+      picker.selectedColor = color
+    }
+    picker.delegate = self
+    var responder: UIResponder? = self
+    while let current = responder, !(current is UIViewController) {
+      responder = current.next
+    }
+    (responder as? UIViewController)?.present(picker, animated: true)
+  }
+
+  func colorPickerViewControllerDidSelectColor(
+    _ viewController: UIColorPickerViewController
+  ) {
+    let hex = QiziTheme.hexString(from: viewController.selectedColor)
+    if spectrumIsTheme {
+      viewModel.themeColorHex = hex
+    } else {
+      viewModel.candidateColorHex = hex
+    }
+    refreshColorUI()
+  }
+
+  private func refreshColorUI() {
+    let dark = traitCollection.userInterfaceStyle == .dark
+    let theme = QiziTheme.themeColor(dark: dark)
+    let candidate = QiziTheme.candidateColor(dark: dark)
+    previewCandidate.backgroundColor = QiziTheme.firstCandidateCapsule(dark: dark)
+    previewCandidate.textColor = candidate
+    previewBadge.backgroundColor = QiziTheme.selectedTintBadgeBackground(dark: dark)
+    previewBadge.textColor = QiziTheme.selectedTintBadgeText(dark: dark)
+    previewToolBubble.backgroundColor = QiziTheme.selectedTintBackground(dark: dark)
+    previewToolIcon.tintColor = theme
+    previewSend.backgroundColor = theme
+    previewSend.textColor = QiziTheme.onColorText(theme)
+    themeHexLabel?.text = viewModel.themeColorHex.uppercased()
+    candidateHexLabel?.text = viewModel.candidateColorFollowsTheme
+      ? "跟随主题色" : viewModel.candidateColorHex.uppercased()
+    for swatch in themeSwatches {
+      swatch.setSelected(
+        swatch.hex.uppercased() == viewModel.themeColorHex.uppercased())
+    }
+    for swatch in candidateSwatches {
+      swatch.setSelected(
+        !viewModel.candidateColorFollowsTheme
+          && swatch.hex.uppercased() == viewModel.candidateColorHex.uppercased())
+    }
+    candidateColorRow?.alpha = viewModel.candidateColorFollowsTheme ? 0.35 : 1
+    candidateColorRow?.isUserInteractionEnabled =
+      !viewModel.candidateColorFollowsTheme
+  }
+
+  override func traitCollectionDidChange(
+    _ previousTraitCollection: UITraitCollection?
+  ) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    if traitCollection.hasDifferentColorAppearance(
+      comparedTo: previousTraitCollection) {
+      refreshColorUI()
+    }
+  }
+
+  // MARK: - 关于 (偏好底部)
+
+  private func makeAboutRow() -> UIView {
+    let row = UIControl()
+    row.accessibilityLabel = "关于栖字"
+    row.accessibilityTraits = .button
+    let label = makeTitleLabel("关于栖字")
+    let chevron = UIImageView(image: UIImage(
+      systemName: "chevron.right",
+      withConfiguration: UIImage.SymbolConfiguration(
+        pointSize: 13, weight: .semibold)))
+    chevron.tintColor = SettingsAppearance.ink4
+    chevron.contentMode = .scaleAspectFit
+    let stack = UIStackView(arrangedSubviews: [label, UIView(), chevron])
+    stack.axis = .horizontal
+    stack.alignment = .center
     stack.isUserInteractionEnabled = false
     stack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(stack)
+    row.addSubview(stack)
     NSLayoutConstraint.activate([
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+      stack.topAnchor.constraint(equalTo: row.topAnchor, constant: 18),
+      stack.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -18),
+      stack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 20),
+      stack.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -20),
     ])
-
-    // 勾徽: 选中才显, 固定右上角不占布局。
-    checkBadge.layer.cornerRadius = 11
-    checkBadge.clipsToBounds = true
-    checkBadge.isUserInteractionEnabled = false
-    checkBadge.translatesAutoresizingMaskIntoConstraints = false
-    checkImage.contentMode = .scaleAspectFit
-    checkImage.translatesAutoresizingMaskIntoConstraints = false
-    checkBadge.addSubview(checkImage)
-    addSubview(checkBadge)
-    NSLayoutConstraint.activate([
-      checkBadge.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-      checkBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-      checkBadge.widthAnchor.constraint(equalToConstant: 22),
-      checkBadge.heightAnchor.constraint(equalToConstant: 22),
-      checkImage.centerXAnchor.constraint(equalTo: checkBadge.centerXAnchor),
-      checkImage.centerYAnchor.constraint(equalTo: checkBadge.centerYAnchor),
-    ])
-
-    accessibilityLabel = "键盘配色 \(theme.displayName)"
-    accessibilityTraits = .button
-    addTarget(self, action: #selector(tapped), for: .touchUpInside)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) {
-    fatalError("init(coder:) has not been implemented")
-  }
-
-  private func makeMiniKey(text: String, fontSize: CGFloat, weight: UIFont.Weight) -> UILabel {
-    let label = UILabel()
-    label.text = text
-    label.font = .systemFont(ofSize: fontSize, weight: weight)
-    label.textAlignment = .center
-    label.layer.cornerRadius = 8
-    label.layer.cornerCurve = .continuous
-    label.clipsToBounds = true
-    return label
-  }
-
-  /// 按当前深浅 + 选中态刷全部色值 (静态色, trait 变化时重刷)。
-  func apply(dark: Bool, selected: Bool) {
-    isDark = dark
-    isSelectedCard = selected
-    let accent = theme.accentColor(dark: dark)
-    backgroundColor = QiziTheme.canvas(dark: dark)
-    candidateCapsule.backgroundColor = QiziTheme.firstCandidateCapsule(dark: dark)
-    candidateCapsule.textColor = accent
-    candidateSecondary.textColor = QiziTheme.ink2(dark: dark)
-    for key in keyLabels {
-      key.backgroundColor = QiziTheme.key(dark: dark)
-      key.textColor = QiziTheme.ink(dark: dark)
-    }
-    spaceLabel.backgroundColor = QiziTheme.key(dark: dark)
-    spaceLabel.textColor = QiziTheme.ink3(dark: dark)
-    sendLabel.backgroundColor = accent
-    sendLabel.textColor = theme.sendKeyTextColor(dark: dark)
-    nameLabel.textColor = QiziTheme.ink(dark: dark)
-    nameLabel.font = SettingsAppearance.scaledFont(
-      ofSize: 15, weight: selected ? .semibold : .medium)
-    checkBadge.backgroundColor = accent
-    checkImage.tintColor = theme.sendKeyTextColor(dark: dark)
-    checkBadge.isHidden = !selected
-    layer.borderWidth = selected ? 2.5 : 1
-    layer.borderColor = (selected ? accent : QiziTheme.hairline(dark: dark)).cgColor
-    accessibilityTraits = selected ? [.button, .selected] : .button
-    accessibilityValue = selected ? "已选" : nil
-  }
-
-  @objc private func tapped() {
-    QiziMotion.pressBounce(self)
-    onTap?()
-  }
-
-  override var isHighlighted: Bool {
-    didSet {
-      alpha = isHighlighted ? 0.85 : 1
-    }
+    row.addAction(UIAction { [weak self] _ in
+      self?.onOpenAbout?()
+    }, for: .touchUpInside)
+    return row
   }
 }
 
-/// 触感详细设置行 (栖字自有排版): 标题行 (触感 + 当前
-/// 档位词 + 低调的「恢复档位」), 预设分段 (弱/适中/强/
-/// 自定义), 2D 盘 (横轴柔和→清脆 = 锐度, 纵轴轻→重 =
-/// 强度, 圆点可拖可点), 测试按钮。选预设/拖动落定即
-/// 保存档案并震一下预览; 未保存过时圆点停在「适中」
-/// 落点但不生效, 键盘仍用上方强度档位。
-private class HapticDetailRowView: UIView {
+/// 色板圆钮: 实心色圆, 选中加墨色描边 + 白勾 (不只靠颜色)。
+private class ColorSwatchButton: UIControl {
+  let hex: String
+  private let check = UIImageView(image: UIImage(
+    systemName: "checkmark",
+    withConfiguration: UIImage.SymbolConfiguration(
+      pointSize: 12, weight: .bold)))
+
+  init(hex: String) {
+    self.hex = hex
+    super.init(frame: .zero)
+    backgroundColor = QiziTheme.color(fromHex: hex)
+    layer.cornerRadius = 18
+    layer.cornerCurve = .continuous
+    check.tintColor = .white
+    check.contentMode = .scaleAspectFit
+    check.isHidden = true
+    check.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(check)
+    NSLayoutConstraint.activate([
+      check.centerXAnchor.constraint(equalTo: centerXAnchor),
+      check.centerYAnchor.constraint(equalTo: centerYAnchor),
+    ])
+    accessibilityTraits = .button
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func setSelected(_ selected: Bool) {
+    check.isHidden = !selected
+    layer.borderWidth = selected ? 2.5 : 0
+    layer.borderColor = SettingsAppearance.ink.cgColor
+    accessibilityTraits = selected ? [.button, .selected] : .button
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    layer.cornerRadius = min(bounds.width, bounds.height) / 2
+  }
+}
+
+/// 光谱钮: 彩虹渐变圆 + 「光谱」字, 打开系统选色器。
+private class SpectrumButton: UIControl {
+  private let gradient = CAGradientLayer()
+  private let label = UILabel()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    gradient.colors = [
+      UIColor.systemRed.cgColor, UIColor.systemOrange.cgColor,
+      UIColor.systemYellow.cgColor, UIColor.systemGreen.cgColor,
+      UIColor.systemTeal.cgColor, UIColor.systemBlue.cgColor,
+      UIColor.systemPurple.cgColor,
+    ]
+    gradient.startPoint = CGPoint(x: 0, y: 0.5)
+    gradient.endPoint = CGPoint(x: 1, y: 0.5)
+    layer.addSublayer(gradient)
+    clipsToBounds = true
+    label.text = "光谱"
+    label.font = .systemFont(ofSize: 11, weight: .semibold)
+    label.textColor = .white
+    label.textAlignment = .center
+    label.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(label)
+    NSLayoutConstraint.activate([
+      label.centerXAnchor.constraint(equalTo: centerXAnchor),
+      label.centerYAnchor.constraint(equalTo: centerYAnchor),
+    ])
+    accessibilityTraits = .button
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    gradient.frame = bounds
+    layer.cornerRadius = min(bounds.width, bounds.height) / 2
+  }
+}
+
+/// 触感行: 默认折叠, 只显示「触感 + 当前值 + chevron」;
+/// 点标题行展开预设分段 + 2D 盘 (横轴柔和→清脆 = 锐度,
+/// 纵轴轻→重 = 强度)。选预设/拖动落定即保存并震一下
+/// 预览; 未保存过时圆点停在「适中」落点但不生效。
+private class HapticDetailRowView: UIView, UIGestureRecognizerDelegate {
   private var profile: QiziHapticProfile
   private var isSaved: Bool
 
   private let valueLabel = UILabel()
   private let resetButton = UIButton(type: .system)
-  private let hintLabel = UILabel()
+  private let detailStack = UIStackView()
+  private let chevron = UIImageView(image: UIImage(
+    systemName: "chevron.down",
+    withConfiguration: UIImage.SymbolConfiguration(
+      pointSize: 13, weight: .semibold)))
+  private var isExpanded = false
   private var presetButtons: [QiziHapticPreset: UIButton] = [:]
   private let padView = UIView()
   private let dotView = UIView()
@@ -762,11 +906,22 @@ private class HapticDetailRowView: UIView {
     resetButton.accessibilityLabel = "清除触感档案, 恢复使用震动强度档位"
     resetButton.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
 
-    let titleRow = UIStackView(arrangedSubviews: [titleLabel, valueLabel, resetButton])
+    chevron.tintColor = SettingsAppearance.ink4
+    chevron.contentMode = .scaleAspectFit
+    let titleRow = UIStackView(
+      arrangedSubviews: [titleLabel, valueLabel, resetButton, chevron])
     titleRow.axis = .horizontal
     titleRow.alignment = .center
     titleRow.spacing = 8
     valueLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    // 整行标题可点展开/折叠 (恢复档位按钮自己吃触摸)。
+    let headerTap = UITapGestureRecognizer(
+      target: self, action: #selector(headerTapped))
+    headerTap.delegate = self
+    titleRow.addGestureRecognizer(headerTap)
+    titleRow.isAccessibilityElement = true
+    titleRow.accessibilityLabel = "触感"
+    titleRow.accessibilityTraits = .button
 
     // 预设分段: 胶囊轨道 + 选中墨盘 (与全设置页同一语言)。
     let segmentTrack = UIView()
@@ -804,33 +959,13 @@ private class HapticDetailRowView: UIView {
 
     setupPad()
 
-    hintLabel.font = SettingsAppearance.sectionFont
-    hintLabel.adjustsFontForContentSizeCategory = true
-    hintLabel.textColor = SettingsAppearance.ink3
-    hintLabel.numberOfLines = 0
+    detailStack.axis = .vertical
+    detailStack.spacing = 12
+    detailStack.addArrangedSubview(segmentTrack)
+    detailStack.addArrangedSubview(padView)
+    detailStack.isHidden = true
 
-    var testConfiguration = UIButton.Configuration.plain()
-    testConfiguration.title = "点击测试震动"
-    testConfiguration.baseForegroundColor = SettingsAppearance.ink
-    testConfiguration.titleTextAttributesTransformer =
-      UIConfigurationTextAttributesTransformer { attributes in
-        var attributes = attributes
-        attributes.font = SettingsAppearance.rowTitleFont
-        return attributes
-      }
-    let testButton = UIButton(configuration: testConfiguration)
-    testButton.backgroundColor = SettingsAppearance.glassCapsuleColor
-    testButton.layer.borderWidth = 1
-    testButton.layer.borderColor = SettingsAppearance.glassBorderColor.cgColor
-    testButton.layer.cornerRadius = 14
-    testButton.layer.cornerCurve = .continuous
-    testButton.clipsToBounds = true
-    testButton.heightAnchor.constraint(equalToConstant: 46).isActive = true
-    testButton.addTarget(self, action: #selector(testTapped), for: .touchUpInside)
-
-    let stack = UIStackView(arrangedSubviews: [
-      titleRow, segmentTrack, padView, hintLabel, testButton,
-    ])
+    let stack = UIStackView(arrangedSubviews: [titleRow, detailStack])
     stack.axis = .vertical
     stack.spacing = 12
     stack.isLayoutMarginsRelativeArrangement = true
@@ -1006,15 +1141,26 @@ private class HapticDetailRowView: UIView {
     refresh()
   }
 
-  @objc private func testTapped() {
-    // 测试震当前圆点位置; 还没保存过时先落盘,
-    // 免得测完离开页面档案没生效。
-    if !isSaved {
-      profile.save()
-      isSaved = true
-      refresh()
+  /// 点「恢复档位」不顺带展开/折叠。
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldReceive touch: UITouch
+  ) -> Bool {
+    touch.view !== resetButton
+  }
+
+  @objc private func headerTapped() {
+    isExpanded.toggle()
+    if isExpanded { detailStack.isHidden = false }
+    UIView.animate(withDuration: 0.25) {
+      self.detailStack.alpha = self.isExpanded ? 1 : 0
+      self.chevron.transform = self.isExpanded
+        ? CGAffineTransform(rotationAngle: .pi) : .identity
+      self.superview?.layoutIfNeeded()
+    } completion: { _ in
+      if !self.isExpanded { self.detailStack.isHidden = true }
     }
-    profile.play()
+    if isExpanded { positionDot() }
   }
 
   @objc private func resetTapped() {
@@ -1030,9 +1176,6 @@ private class HapticDetailRowView: UIView {
   private func refresh() {
     valueLabel.text = isSaved ? profile.preset.title : "未设置"
     resetButton.isHidden = !isSaved
-    hintLabel.text = isSaved
-      ? "键盘按键按圆点位置震动: 越靠上越重, 越靠右越清脆。上方强度档位作回落。"
-      : "选预设或拖动圆点后生效; 未设置时键盘用上方震动强度档位。"
     for (preset, button) in presetButtons {
       let selected = isSaved && profile.preset == preset
       button.backgroundColor = selected

@@ -54,7 +54,12 @@ public enum SettingsAppearance {
     QiziTheme.selectedTintBadgeText(dark: $0)
   }
   /// 墨底上的反白字 (分段指示块/发送键同款, 深色随墨色翻转)。
-  public static let onInkTextColor = dynamic { QiziTheme.sendKeyText(dark: $0) }
+  public static let onInkTextColor = dynamic { QiziTheme.onInkText(dark: $0) }
+  /// 键盘主题色 / 其上字色 (首页预览发送键等)。
+  public static let themeColor = dynamic { QiziTheme.themeColor(dark: $0) }
+  public static let onThemeTextColor = dynamic {
+    QiziTheme.onColorText(QiziTheme.themeColor(dark: $0))
+  }
   /// 开关开启色: 浅色墨色; 深色改饱和蓝 (build-109 反馈: 深色
   /// ink2 浅灰轨道 + 白滑块一片惨白, 开/关分不清)。蓝轨道对
   /// 深色卡片与白滑块都有足够对比, 状态另靠滑块位置区分

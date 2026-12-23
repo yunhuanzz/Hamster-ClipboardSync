@@ -57,15 +57,43 @@ public struct QiziHapticProfile: Equatable {
   }
 
   /// 当前保存的档案; 从未设置过返回 nil (回落档位)。
+  /// 每键都读三次 App Group defaults (跨进程 cfprefsd)
+  /// 是触感设置后键盘发卡的嫌疑之一: 2 秒内复用缓存,
+  /// 设置页改完最多 2 秒后键盘跟上, 按键路径零 IPC。
+  /// save/clear 立即失效缓存 (同进程预览立刻生效)。
+  private static let cacheLock = NSLock()
+  private static var cached: (profile: QiziHapticProfile?, at: TimeInterval)?
+
   public static var current: QiziHapticProfile? {
+    let now = ProcessInfo.processInfo.systemUptime
+    cacheLock.lock()
+    if let cached, now - cached.at < 2 {
+      let profile = cached.profile
+      cacheLock.unlock()
+      return profile
+    }
+    cacheLock.unlock()
     let defaults = UserDefaults.hamster
-    guard let intensity = defaults.qiziHapticIntensity,
-          let sharpness = defaults.qiziHapticSharpness
-    else { return nil }
-    let preset = defaults.qiziHapticPreset
-      .flatMap(QiziHapticPreset.init(rawValue:)) ?? .custom
-    return QiziHapticProfile(
-      intensity: intensity, sharpness: sharpness, preset: preset)
+    let profile: QiziHapticProfile?
+    if let intensity = defaults.qiziHapticIntensity,
+       let sharpness = defaults.qiziHapticSharpness {
+      let preset = defaults.qiziHapticPreset
+        .flatMap(QiziHapticPreset.init(rawValue:)) ?? .custom
+      profile = QiziHapticProfile(
+        intensity: intensity, sharpness: sharpness, preset: preset)
+    } else {
+      profile = nil
+    }
+    cacheLock.lock()
+    cached = (profile, now)
+    cacheLock.unlock()
+    return profile
+  }
+
+  static func invalidateCache() {
+    cacheLock.lock()
+    cached = nil
+    cacheLock.unlock()
   }
 
   public func save() {
@@ -73,6 +101,7 @@ public struct QiziHapticProfile: Equatable {
     defaults.qiziHapticIntensity = intensity
     defaults.qiziHapticSharpness = sharpness
     defaults.qiziHapticPreset = preset.rawValue
+    Self.invalidateCache()
   }
 
   /// 清除档案, 回到震动强度档位。
@@ -81,6 +110,7 @@ public struct QiziHapticProfile: Equatable {
     defaults.qiziHapticIntensity = nil
     defaults.qiziHapticSharpness = nil
     defaults.qiziHapticPreset = nil
+    invalidateCache()
   }
 
   /// 按本档案震一下。CoreHaptics 不可用 (无完全访问/
@@ -92,15 +122,29 @@ public struct QiziHapticProfile: Equatable {
   }
 }
 
-/// CoreHaptics 播放器: 引擎懒创建并常驻 (键盘进程里
-/// 每键新建引擎会迟到), 每次按键只造一个 transient
-/// 事件的 pattern。引擎被系统停掉 (切后台/音频会话)
-/// 时下次播放自动重启; 任何一步失败都返回 false。
+/// CoreHaptics 播放器: 引擎懒创建并常驻。播放全部在
+/// 后台串行队列, 主线程只入队就走——旧实现每键在主线程
+/// 同步造 pattern/player, 引擎被系统停掉后每键还同步
+/// 重试 engine.start(), 这正是「在触感设置里点几下后
+/// 键盘卡得厉害」的根源: 一旦存了档案, 每键都走这条
+/// 同步路。现在: 入队即返回 true; 队列里合并积压 (只
+/// 播最新一发, 旧的丢弃, 不排队补震); 引擎启动/播放
+/// 失败后退避 5 秒, 退避期内 play() 直接返回 false,
+/// 调用方回落系统 generator, 不再每键重试堵主线程。
 final class QiziHapticPlayer {
   static let shared = QiziHapticPlayer()
 
+  private let queue = DispatchQueue(
+    label: "qizi.haptics", qos: .userInteractive)
   private var engine: CHHapticEngine?
   private var engineRunning = false
+  /// 失败退避截止 (systemUptime); 只在 queue 上写,
+  /// play() 入口读它决定回落, 用锁护一下。
+  private let stateLock = NSLock()
+  private var backoffUntil: TimeInterval = 0
+  /// 待播的最新一发 (合并积压); queue 上访问。
+  private var pending: (intensity: Double, sharpness: Double)?
+  private var drainScheduled = false
 
   private init() {}
 
@@ -108,6 +152,31 @@ final class QiziHapticPlayer {
     guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else {
       return false
     }
+    stateLock.lock()
+    let backingOff =
+      ProcessInfo.processInfo.systemUptime < backoffUntil
+    stateLock.unlock()
+    if backingOff { return false }
+    queue.async { [weak self] in
+      guard let self else { return }
+      pending = (intensity, sharpness)
+      guard !drainScheduled else { return }
+      drainScheduled = true
+      drain()
+    }
+    return true
+  }
+
+  /// 只在 queue 上跑: 取最新一发播, 播完若又有新的再播。
+  private func drain() {
+    while let next = pending {
+      pending = nil
+      playNow(intensity: next.intensity, sharpness: next.sharpness)
+    }
+    drainScheduled = false
+  }
+
+  private func playNow(intensity: Double, sharpness: Double) {
     do {
       let engine = try preparedEngine()
       let event = CHHapticEvent(
@@ -122,10 +191,11 @@ final class QiziHapticPlayer {
       let pattern = try CHHapticPattern(events: [event], parameters: [])
       let player = try engine.makePlayer(with: pattern)
       try player.start(atTime: CHHapticTimeImmediate)
-      return true
     } catch {
       engineRunning = false
-      return false
+      stateLock.lock()
+      backoffUntil = ProcessInfo.processInfo.systemUptime + 5
+      stateLock.unlock()
     }
   }
 
@@ -140,10 +210,10 @@ final class QiziHapticPlayer {
       engine = try CHHapticEngine()
       engine.playsHapticsOnly = true
       engine.stoppedHandler = { [weak self] _ in
-        self?.engineRunning = false
+        self?.queue.async { self?.engineRunning = false }
       }
       engine.resetHandler = { [weak self] in
-        self?.engineRunning = false
+        self?.queue.async { self?.engineRunning = false }
       }
       self.engine = engine
     }

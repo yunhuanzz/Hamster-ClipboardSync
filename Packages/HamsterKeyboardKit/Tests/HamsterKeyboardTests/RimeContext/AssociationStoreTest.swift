@@ -39,6 +39,16 @@ final class AssociationStoreTest: XCTestCase {
     XCTAssertEqual(AssociationStore.suggestions(after: "床前明月光").first, "厦门市")
   }
 
+  func testSingleCharSegmentPairLearnedAndShown() {
+    // 单字段也学也展示 (的->都); 两段都单字不记 (太泛)。
+    AssociationStore.recordLearnedPair(previous: "的", next: "都还")
+    XCTAssertEqual(AssociationStore.suggestions(after: "的").first, "都还")
+    XCTAssertEqual(AssociationStore.suggestions(after: "真的").first, "都还")
+    AssociationStore.recordLearnedPair(previous: "了", next: "吗")
+    XCTAssertFalse(
+      UserDefaults.hamster.learnedAssociations.contains { $0.prev == "了" })
+  }
+
   func testLongSentencePairNotRecorded() {
     AssociationStore.recordLearnedPair(
       previous: "这是一个很长的整句提交文字啊", next: "厦门市")
