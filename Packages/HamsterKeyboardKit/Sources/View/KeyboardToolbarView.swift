@@ -2868,6 +2868,11 @@ class KeyboardToolbarView: NibLessView {
   private weak var phraseEditingHeightView: UIView?
   private var toolbarHeightConstraintRef: NSLayoutConstraint?
   private var toolbarHeightBeforeEditing: CGFloat?
+  /// 进编辑态前的键盘布局快照: 编辑中切到数字/符号键盘
+  /// 后, 保存/取消/关闭/切段退出必须恢复原布局, 且面板
+  /// 重新置顶——否则新重建的数字键盘视图盖在面板上层,
+  /// 面板与按键混叠 (2026-12-24 真机 bug)。
+  private var keyboardTypeBeforePhraseEditing: KeyboardType?
 
   /// 常用语编辑态布局 (2026-12-24 用户定): 键盘高度
   /// 临时拉高 60pt (面板 108 - 工具栏 48), 工具栏区
@@ -2875,10 +2880,21 @@ class KeyboardToolbarView: NibLessView {
   /// 平时完全一致——不再纵向压缩按键。退出恢复原高。
   private func setTextListPanelEditingLayout(_ editing: Bool) {
     guard let panel = textListPanel, let container = superview else {
-      if !editing { restorePhraseEditingHeight() }
+      if !editing {
+        restorePhraseEditingHeight()
+        if let priorType = keyboardTypeBeforePhraseEditing {
+          keyboardTypeBeforePhraseEditing = nil
+          if keyboardContext.keyboardType != priorType {
+            keyboardContext.setKeyboardType(priorType)
+          }
+        }
+      }
       return
     }
     if editing {
+      if keyboardTypeBeforePhraseEditing == nil {
+        keyboardTypeBeforePhraseEditing = keyboardContext.keyboardType
+      }
       textListPanelBottomConstraint?.isActive = false
       textListPanelEditingHeightConstraint?.isActive = true
       container.bringSubviewToFront(panel)
@@ -2908,8 +2924,27 @@ class KeyboardToolbarView: NibLessView {
       restorePhraseEditingHeight()
       textListPanelEditingHeightConstraint?.isActive = false
       textListPanelBottomConstraint?.isActive = true
+      // 恢复进编辑前的布局 (编辑中切的数字/符号键盘不带
+      // 出编辑态), 并把面板重新置顶: 布局切换重建的
+      // 按键视图可能排在面板上层。
+      if let priorType = keyboardTypeBeforePhraseEditing {
+        keyboardTypeBeforePhraseEditing = nil
+        if keyboardContext.keyboardType != priorType {
+          keyboardContext.setKeyboardType(priorType)
+        }
+      }
+      container.bringSubviewToFront(panel)
     }
     container.layoutIfNeeded()
+    if !editing {
+      // 布局恢复是异步重建按键视图, 下一拍再置顶一次,
+      // 防重建后的按键视图又盖住面板。
+      DispatchQueue.main.async { [weak container, weak panel] in
+        guard let container, let panel,
+              panel.superview === container else { return }
+        container.bringSubviewToFront(panel)
+      }
+    }
   }
 
   private func restorePhraseEditingHeight() {
