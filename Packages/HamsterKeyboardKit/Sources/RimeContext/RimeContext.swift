@@ -3482,6 +3482,13 @@ public extension RimeContext {
         }
         if isParticleCompletion(candidate) {
           particleWords.append(candidate)
+        } else if code.isEmpty, segments.count >= 2,
+                  candidate.text.count == segments.count {
+          // 无注释全覆盖 (拼音兰 pin'yin'lan 整句组字常无
+          // 注释): 字数吃满段数即全覆盖精确, 必须压过
+          // 前缀词 (拼音 只吃两段)。旧口径 code 空进 rest,
+          // 前缀词靠引擎序占首位 (2026-12-24)。
+          exactWords.append(candidate)
         } else if code == digits, !code.isEmpty {
           if candidate.text.count == 1 {
             exactSingles.append(candidate)
@@ -3646,6 +3653,12 @@ public extension RimeContext {
             info.firstClass = best
             info.hasMismatch = best == 0
           }
+        } else if syllables.isEmpty, segments.count >= 2,
+                  candidate.text.count == segments.count {
+          // 无注释全覆盖同数字段口径: 进对齐组 coverage0,
+          // 排在已核验全覆盖之后、前缀词 (coverage1) 之前。
+          info.group = 0
+          info.coverageRank = 0
         } else if syllables.count == candidate.text.count,
                   !syllables.isEmpty {
           let paired = min(syllables.count, segments.count)
@@ -6087,7 +6100,20 @@ public extension RimeContext {
       lastSidebarRemainder = (remainderOffset, remainderKeys)
     }
 
+    // 当前段读音置顶 (pin'yin'lan 边栏 kan/kao/lan
+    // 按字母序把 lan 压到最后是错的): preedit 末段
+    // 是字母读音且在列表里时排第一, 其余长度降序+字母序。
+    let currentReading = Self.remainingPreeditSegments(
+      preedit.lowercased()).segments.last
     return pinyinList.sorted(by: {
+      if let currentReading {
+        if $0 == currentReading, $1 != currentReading {
+          return true
+        }
+        if $1 == currentReading, $0 != currentReading {
+          return false
+        }
+      }
       if $0.count > $1.count {
         return true
       }

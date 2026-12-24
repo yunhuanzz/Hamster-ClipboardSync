@@ -2873,6 +2873,10 @@ class KeyboardToolbarView: NibLessView {
   /// 重新置顶——否则新重建的数字键盘视图盖在面板上层,
   /// 面板与按键混叠 (2026-12-24 真机 bug)。
   private var keyboardTypeBeforePhraseEditing: KeyboardType?
+  /// 进编辑态前的自动大写开关/覆盖快照: 编辑器内关自动
+  /// 大写 (宿主文档的句首大写会漏进编辑框, 首字母小写
+  /// 后又自动变大写), 只认手动 Shift; 退出恢复。
+  private var autoCapBeforePhraseEditing: (enabled: Bool, override: KeyboardAutocapitalizationType?)?
 
   /// 常用语编辑态布局 (2026-12-24 用户定): 键盘高度
   /// 临时拉高 60pt (面板 108 - 工具栏 48), 工具栏区
@@ -2894,6 +2898,17 @@ class KeyboardToolbarView: NibLessView {
     if editing {
       if keyboardTypeBeforePhraseEditing == nil {
         keyboardTypeBeforePhraseEditing = keyboardContext.keyboardType
+        autoCapBeforePhraseEditing = (
+          keyboardContext.isAutoCapitalizationEnabled,
+          keyboardContext.autocapitalizationTypeOverride)
+        keyboardContext.isAutoCapitalizationEnabled = false
+        keyboardContext.autocapitalizationTypeOverride =
+          KeyboardAutocapitalizationType.none
+        // 漏进来的 Shift 大写态先落回小写 (capsLock 是
+        // 用户手动锁定, 不动)。
+        if keyboardContext.keyboardType.isAlphabetic(.uppercased) {
+          keyboardContext.setKeyboardType(.alphabetic(.lowercased))
+        }
       }
       textListPanelBottomConstraint?.isActive = false
       textListPanelEditingHeightConstraint?.isActive = true
@@ -2948,6 +2963,11 @@ class KeyboardToolbarView: NibLessView {
   }
 
   private func restorePhraseEditingHeight() {
+    if let autoCap = autoCapBeforePhraseEditing {
+      autoCapBeforePhraseEditing = nil
+      keyboardContext.isAutoCapitalizationEnabled = autoCap.enabled
+      keyboardContext.autocapitalizationTypeOverride = autoCap.override
+    }
     phraseEditingHeightConstraint?.isActive = false
     phraseEditingHeightConstraint = nil
     phraseEditingHeightView = nil

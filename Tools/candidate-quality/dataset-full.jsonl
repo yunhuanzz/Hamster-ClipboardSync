@@ -4496,8 +4496,8 @@
 {"id": "ambiguity_forbidden-0396", "category": "ambiguity_forbidden", "input": "6364", "pinyin": "meng", "expected": "梦", "forbidden": ["㠓", "勐", "尨", "幪", "濛", "獴", "甍", "瞢", "礞", "艋", "艨", "虻", "蠓", "鹲", "𫑡"]}
 {"id": "ambiguity_forbidden-0397", "category": "ambiguity_forbidden", "input": "744936", "pinyin": "shi wen", "expected": "试问", "forbidden": ["筮问"]}
 {"id": "ambiguity_forbidden-0398", "category": "ambiguity_forbidden", "input": "9344826", "pinyin": "wei guan", "expected": "围观", "forbidden": ["卫瓘"]}
-{"id": "ambiguity_forbidden-0399", "category": "ambiguity_forbidden", "input": "2424", "pinyin": "chai", "expected": "差", "forbidden": ["侪", "瘥", "茝", "虿"]}
-{"id": "ambiguity_forbidden-0400", "category": "ambiguity_forbidden", "input": "37", "pinyin": "er", "expected": "而", "forbidden": ["佴", "咡", "珥", "耏", "铒", "陑", "鲕", "鸸"]}
+{"id": "ambiguity_forbidden-hand-pinyinlan", "category": "ambiguity_forbidden", "input": "746946526", "pinyin": "pin yin lan", "expected": "拼音兰", "forbidden": ["拼音"]}
+{"id": "ambiguity_forbidden-hand-dachangju", "category": "ambiguity_forbidden", "input": "322426458", "pinyin": "da chang ju", "expected": "打长句", "forbidden": ["大长裤"]}
 {"id": "user_stats-0001", "category": "user_stats", "input": "33", "pinyin": "de", "expected": "的", "forbidden": []}
 {"id": "user_stats-0002", "category": "user_stats", "input": "53", "pinyin": "le", "expected": "了", "forbidden": []}
 {"id": "user_stats-0003", "category": "user_stats", "input": "2", "pinyin": "a", "expected": "啊", "forbidden": []}

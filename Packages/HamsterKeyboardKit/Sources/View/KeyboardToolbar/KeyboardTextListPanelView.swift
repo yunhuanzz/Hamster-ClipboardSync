@@ -559,7 +559,17 @@ class KeyboardTextListPanelView: NibLessView {
   private let routerOwner = UUID()
   private var editorCancellables: [AnyCancellable] = []
   private var editorCursorTimer: Timer?
-  private var editorCursorVisible = true
+  /// 圆角主题色光标条 (不用 ▍ 字符): 位置随文字宽度走,
+  /// 呼吸式淡入淡出, 与系统光标同语言。
+  private lazy var editorCursorView: UIView = {
+    let view = UIView()
+    view.backgroundColor = QiziIcons.selectedTintIcon
+    view.layer.cornerRadius = 1.25
+    view.translatesAutoresizingMaskIntoConstraints = false
+    return view
+  }()
+  private var editorCursorLeadingConstraint: NSLayoutConstraint?
+  private weak var editorFieldBubble: UIView?
 
   private lazy var editorFieldLabel: UILabel = {
     let label = UILabel()
@@ -588,6 +598,8 @@ class KeyboardTextListPanelView: NibLessView {
     QiziGlass.styleBubbleCard(fieldBubble, cornerRadius: 19)
     fieldBubble.translatesAutoresizingMaskIntoConstraints = false
     fieldBubble.addSubview(editorFieldLabel)
+    fieldBubble.addSubview(editorCursorView)
+    editorFieldBubble = fieldBubble
     let cancelButton = Self.makePillButton(title: "取消")
     cancelButton.addTarget(self, action: #selector(editorCancelTapped), for: .touchUpInside)
     bar.addSubview(fieldBubble)
@@ -600,6 +612,9 @@ class KeyboardTextListPanelView: NibLessView {
       editorFieldLabel.leadingAnchor.constraint(equalTo: fieldBubble.leadingAnchor, constant: 14),
       editorFieldLabel.trailingAnchor.constraint(equalTo: fieldBubble.trailingAnchor, constant: -10),
       editorFieldLabel.centerYAnchor.constraint(equalTo: fieldBubble.centerYAnchor),
+      editorCursorView.widthAnchor.constraint(equalToConstant: 2.5),
+      editorCursorView.heightAnchor.constraint(equalToConstant: 20),
+      editorCursorView.centerYAnchor.constraint(equalTo: fieldBubble.centerYAnchor),
       editorSaveButton.leadingAnchor.constraint(equalTo: fieldBubble.trailingAnchor, constant: 8),
       editorSaveButton.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
       cancelButton.leadingAnchor.constraint(equalTo: editorSaveButton.trailingAnchor, constant: 8),
@@ -699,13 +714,21 @@ class KeyboardTextListPanelView: NibLessView {
         .sink { [weak self] _ in self?.updateEditorCandidates() }
         .store(in: &editorCancellables)
     }
-    editorCursorVisible = true
+    if editorCursorLeadingConstraint == nil,
+       let bubble = editorFieldBubble {
+      editorCursorLeadingConstraint = editorCursorView.leadingAnchor
+        .constraint(equalTo: bubble.leadingAnchor, constant: 14)
+      editorCursorLeadingConstraint?.isActive = true
+    }
+    editorCursorView.alpha = 1
     editorCursorTimer?.invalidate()
     editorCursorTimer = Timer.scheduledTimer(
       withTimeInterval: 0.53, repeats: true) { [weak self] _ in
       guard let self, self.isPhraseEditing else { return }
-      self.editorCursorVisible.toggle()
-      self.updateEditorField()
+      UIView.animate(withDuration: 0.25) {
+        self.editorCursorView.alpha =
+          self.editorCursorView.alpha > 0.5 ? 0 : 1
+      }
     }
     updateEditorField()
     updateEditorCandidates()
@@ -739,29 +762,15 @@ class KeyboardTextListPanelView: NibLessView {
   }
 
   private func updateEditorField() {
-    // 输入光标在框内闪烁 (0.53s), 空框时光标在占位字前。
-    let cursor = NSAttributedString(
-      string: "▍",
-      attributes: [
-        .foregroundColor: QiziIcons.selectedTintIcon
-          .withAlphaComponent(editorCursorVisible ? 1 : 0),
-        .font: UIFont.systemFont(ofSize: 16)])
-    let attributed = NSMutableAttributedString()
-    if editorText.isEmpty {
-      attributed.append(cursor)
-      attributed.append(NSAttributedString(
-        string: "用下面的键盘打字…",
-        attributes: [.foregroundColor: QiziIcons.ink3,
-                     .font: UIFont.systemFont(ofSize: 15)]))
-    } else {
-      let shown = editorText.replacingOccurrences(of: "\n", with: "↵")
-      attributed.append(NSAttributedString(
-        string: shown,
-        attributes: [.foregroundColor: QiziIcons.ink,
-                     .font: UIFont.systemFont(ofSize: 16)]))
-      attributed.append(cursor)
-    }
-    editorFieldLabel.attributedText = attributed
+    // 无占位字: 空框只有圆角主题色光标条呼吸闪烁。
+    let shown = editorText.replacingOccurrences(of: "\n", with: "↵")
+    editorFieldLabel.text = shown
+    let textWidth = (shown as NSString).size(
+      withAttributes: [.font: UIFont.systemFont(ofSize: 16)]).width
+    let bubbleWidth = editorFieldBubble?.bounds.width ?? 0
+    let maxX = bubbleWidth > 0 ? bubbleWidth - 16 : textWidth + 16
+    editorCursorLeadingConstraint?.constant =
+      min(14 + textWidth + 2, maxX)
     editorSaveButton.isEnabled =
       !editorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     editorSaveButton.alpha = editorSaveButton.isEnabled ? 1 : 0.45

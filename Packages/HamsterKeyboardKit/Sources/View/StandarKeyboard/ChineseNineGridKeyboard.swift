@@ -156,11 +156,22 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       }
       .store(in: &subscriptions)
 
-    // 屏蔽左侧候选拼音功能
+    // 左侧候选拼音边栏: 输入变化 + 候选应用后各刷一次。
+    // 只订输入变化不够: 引擎异步翻译没追上时
+    // getPinyinCandidates 为空, 边栏会留着上一串的音节
+    // (我试一下 后打 da'chang'ku, 边栏还是 wo/yo/w/x);
+    // suggestions 应用时再刷, 引擎追上即自愈。
     rimeContext.userInputKeyPublished
       .receive(on: DispatchQueue.main)
       .sink { [unowned self] in
         self.refreshSidebarSymbols(userInputKey: $0)
+      }
+      .store(in: &subscriptions)
+    rimeContext.$suggestions
+      .receive(on: DispatchQueue.main)
+      .sink { [unowned self] _ in
+        self.refreshSidebarSymbols(
+          userInputKey: rimeContext.userInputKey)
       }
       .store(in: &subscriptions)
   }
@@ -170,20 +181,31 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
   /// 点选被拒绝时也直接调它自愈: 列表可能是旧的 (快照过期), 同步重算
   /// 一次, 免得用户对着一个点不动的旧音节反复点 (Bug A: 点 天气 后
   /// 边栏仍显示 tian)。逻辑与原来 sink 里的一致, 只是抽出来复用。
+  /// 上次边栏对应的输入串: 判断还是不是同一串组字。
+  private var sidebarInputKey = ""
+
   private func refreshSidebarSymbols(userInputKey: String) {
+    // 同一串组字 = 新输入是旧输入的延伸或回退 (前缀关系)。
+    // 换了一串 (上串已提交/清空后新打, 中间空串通知可能
+    // 被合并掉) 时旧音节一律不许保留。
+    let sameComposition = !sidebarInputKey.isEmpty
+      && (userInputKey.hasPrefix(sidebarInputKey)
+        || sidebarInputKey.hasPrefix(userInputKey))
     var pinyinList = keyboardContext.symbolsOfChineseNineGridKeyboard
     if !userInputKey.isEmpty {
       let candidatePinyinList = rimeContext.getPinyinCandidates()
       if !candidatePinyinList.isEmpty {
         pinyinList = candidatePinyinList
-      } else {
-        // (2026-11-27 拼音栏变空) 组字中途列表为空时不要悄悄回落到标
-        // 点: 保留当前边栏 (上一次好的拼音列表), 让用户还能点选; 空
-        // 列表本身是数据问题, 不该用标点把它藏起来。组字结束
-        // (userInputKey 为空) 时仍走默认符号。
+      } else if sameComposition {
+        // (2026-11-27 拼音栏变空) 同一串组字中途列表为空
+        // (引擎异步没追上) 时保留当前边栏, 让用户还能点选;
+        // suggestions 应用后会再刷自愈。换串时不保留——
+        // 那是上一串的残留 (wo/yo/w/x 挂在新组字边上)。
         return
       }
+      // 换串且新列表还没算出来: 先回默认符号, 不挂旧音节。
     }
+    sidebarInputKey = userInputKey
     // 列表没变就不重刷: 点选后本类已同步刷新一次, Combine 的
     // receive(on: .main) 异步 sink 随后还会再来一次, 以及每键
     // 输入拼音列表不变时, 都在这里跳过 snapshot apply 的主线程

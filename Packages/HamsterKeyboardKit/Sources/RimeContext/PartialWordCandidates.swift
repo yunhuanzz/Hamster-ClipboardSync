@@ -628,8 +628,21 @@ extension RimeContext {
           expanded: expanded, exemptWords: learnedExemptWords())
       }
     }
+    // 全覆盖精确 > 前缀短词 (pin'yin'lan 的拼音兰 vs
+    // 拼音): exact 里有字数吃满剩余段的候选时整词
+    // 领衔, 短词随后; 学过短词已在 visible 组内加权,
+    // 不越过全覆盖首位。
+    let segmentCount = preedit.map {
+      Self.remainingPreeditSegments($0).segments.count
+    } ?? 0
+    let visibleTexts = Set(visible.map { $0.text })
+    let hasFullCoverage = segmentCount >= 2 && exact.contains {
+      $0.text.count >= segmentCount
+        && !visibleTexts.contains($0.text)
+    }
     return Self.mergePartialWords(
-      visible, into: exact, keepWholeFirst: shadow.keepWholeFirst)
+      visible, into: exact,
+      keepWholeFirst: shadow.keepWholeFirst || hasFullCoverage)
   }
 
   /// 同步路径 (选词后 syncContext 在主线程) 的短词
