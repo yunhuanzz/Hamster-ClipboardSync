@@ -385,7 +385,8 @@ extension RimeContext {
     exact: [CandidateSuggestion],
     prefixWords: [CandidateSuggestion],
     remainingSegments: Int,
-    segments: [String] = []
+    segments: [String] = [],
+    expanded: Bool = false
   ) -> [CandidateSuggestion] {
     guard isLongComposition(remainingSegments: remainingSegments)
     else { return exact }
@@ -507,10 +508,13 @@ extension RimeContext {
     // 微信规格分组: 整句 2-3 → 5/4/3/2 字前缀组 →
     // 单字 → emoji 绝对尾 (2026-12-24 截图规格)。
     // 每组封顶, 多的进展开续抓尾部不占首屏。
-    let fiveChar = groupedWords(5, cap: 4)
-    let fourChar = groupedWords(4, cap: 4)
-    let threeChar = groupedWords(3, cap: 4)
-    let twoChar = groupedWords(2, cap: 6)
+    // 展开态封顶放宽到填满约 48 (2026-12-24 长句展开
+    // 只有 9 个: 主条封顶 3+4+4+4+6+单字, 展开沿用
+    // 同封顶把续抓全滤掉)。主条封顶不变。
+    let fiveChar = groupedWords(5, cap: expanded ? 8 : 4)
+    let fourChar = groupedWords(4, cap: expanded ? 10 : 4)
+    let threeChar = groupedWords(3, cap: expanded ? 12 : 4)
+    let twoChar = groupedWords(2, cap: expanded ? 12 : 6)
     // 单字垫底: 影子单字在前, 引擎单字随后; emoji
     // 不进单字组, 单独绝对尾。
     var singles: [CandidateSuggestion] = []
@@ -528,8 +532,11 @@ extension RimeContext {
     // 行占满、2 字组沉底)。一组全拼词都没有时才留
     // 最多 6 个垫底, 免得候选只剩整句。
     let verified = fiveChar + fourChar + threeChar + twoChar
+    // 展开态未核验词排 verified 之后补量 (不占前排),
+    // 主条仍摘除防垃圾行。
     let unverifiedKept = verified.isEmpty
-      ? Array(unverified.prefix(6)) : []
+      ? Array(unverified.prefix(6))
+      : (expanded ? Array(unverified.prefix(12)) : [])
     // 相关 emoji 进第一行: 整句组之后、词组之前
     // (不在首位); 无关 emoji 摘除, 不进展开任何位置。
     let chineseTexts = (sentences + verified + singles).map { $0.text }
@@ -573,7 +580,8 @@ extension RimeContext {
     _ shadow: PartialWordShadow,
     into exact: [CandidateSuggestion],
     fullKeys: String,
-    preedit: String? = nil
+    preedit: String? = nil,
+    expanded: Bool = false
   ) -> [CandidateSuggestion] {
     let filtered = shadow.candidates.filter {
       !isPermanentlySuppressed(text: $0.text, code: shadow.prefixKeys)
@@ -599,7 +607,8 @@ extension RimeContext {
         let segmentList = Self.remainingPreeditSegments(preedit).segments
         return Self.weChatCandidateLayout(
           exact: exact, prefixWords: visible,
-          remainingSegments: segments, segments: segmentList)
+          remainingSegments: segments, segments: segmentList,
+          expanded: expanded)
       }
     }
     return Self.mergePartialWords(
@@ -700,7 +709,7 @@ extension RimeContext {
       // 方已跳过, 不拖下一键。
       let raw = candidateListLimit(
         index: 0, highlightIndex: -1,
-        count: forMainBar ? 8 : 20,
+        count: forMainBar ? 8 : 30,
         deadlineMs: forMainBar ? 8 : 16,
         minCount: 4, trackFetchEnd: false)
       let current = Rime.shared.getInputKeys()
@@ -712,7 +721,7 @@ extension RimeContext {
       }
       let takeLimit = forMainBar
         ? (syllableCount == 4 ? 4 : syllableCount == 3 ? 4 : syllableCount == 2 ? 6 : 3)
-        : (syllableCount == 4 ? 6 : syllableCount == 3 ? 6 : syllableCount == 2 ? 8 : 5)
+        : (syllableCount == 4 ? 10 : syllableCount == 3 ? 12 : syllableCount == 2 ? 12 : 8)
       var collected: [CandidateSuggestion] = []
       for candidate in raw where collected.count < takeLimit {
         // 全拼精确: 注释音节与段前缀逐个全等才收,
@@ -780,7 +789,8 @@ extension RimeContext {
         // 展开列表与主条同一微信式布局 (长句 <=3 +
         // 2-3 字词 + 单字); 非长组字保持短词填充混排。
         let merged = self.applyPartialWordShadow(
-          shadow, into: base, fullKeys: fullKeys, preedit: preedit)
+          shadow, into: base, fullKeys: fullKeys, preedit: preedit,
+          expanded: true)
         let segments = Self.remainingPreeditSegments(preedit)
           .segments.count
         // 同输入冻结: 展开填充只追加, 已显示项不重排

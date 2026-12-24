@@ -350,6 +350,19 @@ final class FullPinyinRankingTest: XCTestCase {
     XCTAssertEqual(ranked.last?.text, "湸")
   }
 
+  func testHouXuanCiExactBeatsDigitCollision() {
+    // hou'xuan'ci: 购物啊 (gou'wu'a) 九键撞码且尾字啊,
+    // 不许靠尾助词误判压过精确候选词, 更不许留残段。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("购物啊", "gou wu a", index: 0),
+       candidate("候选词", "hou xuan ci", index: 1),
+       candidate("后选词", "hou xuan ci", index: 2)],
+      remainingInput: "468982624", preedit: "hou'xuan'ci",
+      exemptWords: { [] })
+    XCTAssertEqual(ranked.first?.text, "候选词")
+    XCTAssertFalse(ranked.contains { $0.text == "购物啊" })
+  }
+
   func testAbbreviationSegmentInitialStrict() {
     // que'shi'k'y 不许出确实你要 (k 段 ni 声母对不上):
     // 声母段严格对齐, 有对齐候选时不对齐等字数词摘除。

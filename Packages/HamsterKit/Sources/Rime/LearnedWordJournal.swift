@@ -263,6 +263,33 @@ public enum LearnedWordJournal {
     }
     cachedEntries = merging(loadFileEntries(), loadFallbackEntries())
     cachedStamp = stamp
+    applySeedIfNeededLocked()
+  }
+
+  /// 个人种子记忆合并 (2026-12-24 记忆跨版本重置审计):
+  /// 记忆只存 App Group 容器文件+共享 defaults, LiveContainer
+  /// 重装/换签名容器即清空, 代码里没有任何恢复源——这是
+  /// 「下一版记忆重置」的根因。种子 (用户统计提取的选词)
+  /// 在标记缺失或日志为空时合并一次并落盘; 标记在且日志
+  /// 非空时不合并, 用户删掉的词不复活。次数取 max 幂等。
+  private static let seedAppliedKey =
+    "com.ihsiao.apps.Hamster.qiziSeedMemoryAppliedV1"
+  private static func applySeedIfNeededLocked() {
+    let applied = UserDefaults.hamster.bool(forKey: seedAppliedKey)
+    let current = cachedEntries ?? []
+    guard !applied || current.isEmpty else { return }
+    let seed = QiziSeedMemory.learned.map {
+      LearnedWordJournalEntry(
+        word: $0.word, code: $0.code, pinyin: $0.pinyin,
+        count: $0.count, lastUsedAt: Date(timeIntervalSince1970: 1766534400))
+    }
+    let merged = merging(current, seed)
+    UserDefaults.hamster.set(true, forKey: seedAppliedKey)
+    if merged.count != current.count
+      || zip(merged, current).contains(where: { $0.count != $1.count }) {
+      cachedEntries = merged
+      scheduleSaveLocked()
+    }
   }
 
   /// 读全部条目 (文件 + 兜底合并)。走队列同步: 排在未

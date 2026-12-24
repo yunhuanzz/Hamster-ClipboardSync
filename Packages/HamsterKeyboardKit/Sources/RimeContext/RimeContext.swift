@@ -3431,8 +3431,12 @@ public extension RimeContext {
         else { return false }
         let code = codeOf(candidate)
         if !code.isEmpty {
+          // 只认全等/补全 (码以输入为前缀)。旧口径还认
+          // 输入以码为前缀, hou'xuan'ci 的购物啊
+          // (gou'wu'a 码 468982 是输入 468982624 的前缀)
+          // 靠尾字啊被误判助词补全压过精确候选词, 点选
+          // 还吃掉半个音节留残段 na'g。
           return code == digits || code.hasPrefix(digits)
-            || digits.hasPrefix(code)
         }
         // 无注释整句: 末段须是声母段 (d/l/b...) 且与
         // 助词声母一致, 才算尾声母补全, 防乱提无关句。
@@ -3446,12 +3450,33 @@ public extension RimeContext {
       var completions: [CandidateSuggestion] = []
       var rest: [CandidateSuggestion] = []
       var emoji: [CandidateSuggestion] = []
+      // 音节边界集: 段长累积 (hou3+xuan4+ci2 -> 3/7/9)。
+      // 注释码是输入真前缀但切在音节中间的候选 (购物啊
+      // 码长 6 切在 xuan 中间) 是九键撞码垃圾: 点选会留
+      // 幻影残段。有精确全覆盖候选时直接摘除, 学过豁免。
+      var segmentBoundaries = Set<Int>()
+      var boundaryAcc = 0
+      for segment in segments {
+        boundaryAcc += segment.count
+        segmentBoundaries.insert(boundaryAcc)
+      }
+      let hasExactWord = candidates.contains {
+        $0.text.count >= 2 && codeOf($0) == digits
+      }
       for candidate in candidates {
         if Self.isEmojiOrSymbolCandidate(candidate.text) {
           emoji.append(candidate)
           continue
         }
         let code = codeOf(candidate)
+        if hasExactWord, !code.isEmpty, code.count < digits.count,
+           digits.hasPrefix(code),
+           !segmentBoundaries.contains(code.count) {
+          if exempt == nil { exempt = exemptWords() }
+          if exempt?.contains(candidate.text) != true {
+            continue
+          }
+        }
         if isParticleCompletion(candidate) {
           particleWords.append(candidate)
         } else if code == digits, !code.isEmpty {
@@ -3915,8 +3940,12 @@ public extension RimeContext {
     guard candidates.count > 2, remainingSegments >= 1,
           remainingSegments <= 4 else { return candidates }
     _ = learnedExemptWords()
+    // 码跨布局对齐: 记忆记九键数字码, 26 键剩余输入是
+    // 字母码, 旧实现直接比 normalizedCode 永远对不上——
+    // 换布局记忆等于失效。两边都折九键规范形再比 (与
+    // permanent 抑制同口径, 词面相等兜底误伤)。
     let codes = Set([code, remainingKeys].map {
-      LearnedWordJournal.normalizedCode($0)
+      UserDefaults.canonicalCandidateCode($0)
     }.filter { !$0.isEmpty })
     guard !codes.isEmpty else { return candidates }
     var counts: [String: Int] = [:]
@@ -3926,10 +3955,11 @@ public extension RimeContext {
     // 统计码 74424324364, 段码 744243)。
     var prefixCounts: [(word: String, count: Int)] = []
     for entry in learnedJournalCache {
-      if codes.contains(entry.code) {
+      let entryCode = UserDefaults.canonicalCandidateCode(entry.code)
+      if codes.contains(entryCode) {
         counts[entry.word] = max(counts[entry.word] ?? 0, entry.count)
-      } else if entry.word.count >= 2, entry.code.count >= 4,
-                codes.contains(where: { $0.hasPrefix(entry.code) }) {
+      } else if entry.word.count >= 2, entryCode.count >= 4,
+                codes.contains(where: { $0.hasPrefix(entryCode) }) {
         prefixCounts.append((entry.word, entry.count))
       }
     }
@@ -4761,7 +4791,7 @@ public extension RimeContext {
             Self.weChatCandidateLayout(
               exact: exact, prefixWords: prefixWords,
               remainingSegments: segmentList.count,
-              segments: segmentList))
+              segments: segmentList, expanded: true))
           self.suggestions = Self.normalizedHighlight(
             phraseHead + Self.stabilizedMerge(
               old: base, new: laidOut))
@@ -5415,6 +5445,7 @@ public extension RimeContext {
   private func suppressedEntries(
     matchCodes: [String]
   ) -> [UserDefaults.SuppressedCandidate] {
+    UserDefaults.hamster.applyQiziSeedSuppressionsIfNeeded()
     let all = UserDefaults.hamster.suppressedCandidates
     guard !all.isEmpty else { return [] }
     // 匹配码归一化/规范形只算一次, 不随表长逐条重算 (不跟手)。

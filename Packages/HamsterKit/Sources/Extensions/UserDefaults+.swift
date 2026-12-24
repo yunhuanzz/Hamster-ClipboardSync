@@ -974,6 +974,26 @@ public extension UserDefaults {
   /// 淘汰最旧的 demoted/hidden, permanent 最后才淘汰——
   /// 「永久」不能因为降权了几个词就被挤掉 (上限本身只是
   /// 防无限增长的兜底, 正常使用碰不到)。
+  /// 个人种子抑制合并: 与记忆种子同理, 容器清空后恢复
+  /// 用户永久忘记的词; 标记在且列表非空时不合并 (删掉
+  /// 的抑制不复活)。键盘侧抑制查询入口每键调用, 标记
+  /// 检查是一次 bool 读, 不进打字热路径成本。
+  public func applyQiziSeedSuppressionsIfNeeded() {
+    let key = "com.ihsiao.apps.Hamster.qiziSeedSuppressionsAppliedV1"
+    let current = suppressedCandidates
+    guard !bool(forKey: key) || current.isEmpty else { return }
+    set(true, forKey: key)
+    let existing = Set(current.map { "\($0.code)|\($0.text)" })
+    let additions = QiziSeedMemory.suppressed
+      .filter { !existing.contains("\($0.code)|\($0.word)") }
+      .map {
+        SuppressedCandidate(code: $0.code, text: $0.word, mode: .permanent)
+      }
+    if !additions.isEmpty {
+      suppressedCandidates = current + additions
+    }
+  }
+
   public var suppressedCandidates: [SuppressedCandidate] {
     get {
       JSONListDecodeCache.shared.decode(
