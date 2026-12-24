@@ -489,8 +489,24 @@ public extension ChineseNineGridKeyboard {
       startPos = selectCandidatePinyin.1
     }
 
-    Logger.statistics.warning("sidebar tap symbol=\(symbol) offset=\(offset) remaining='\(remainingKeys)' startPos=\(startPos) count=\(symbol.utf8.count)")
-    let handle = rimeContext.tryHandleReplaceRemainingInputTexts(symbol, startPos: startPos, count: symbol.utf8.count)
+    // 缩写补全 (c'd 点 ce): 被替换的是首段的 1 个
+    // 数字键, 不是 ce 的 2 个字母——按 symbol 长度
+    // 替换会把尾段 d 一起吃掉, 组字只剩 ce。替换
+    // 长度 = 当前首段长度 (每字母一键), 尾段保留
+    // 重新切分 (ce + d)。
+    let firstSegment = RimeContext.remainingPreeditSegments(
+      (rimeContext.rimeContext?.composition.preedit ?? "")
+        .lowercased()).segments.first
+    let replaceCount: Int
+    if let firstSegment, startPos == 0,
+       symbol.hasPrefix(firstSegment),
+       firstSegment.count < symbol.count {
+      replaceCount = firstSegment.count
+    } else {
+      replaceCount = symbol.utf8.count
+    }
+    Logger.statistics.warning("sidebar tap symbol=\(symbol) offset=\(offset) remaining='\(remainingKeys)' startPos=\(startPos) count=\(replaceCount)")
+    let handle = rimeContext.tryHandleReplaceRemainingInputTexts(symbol, startPos: startPos, count: replaceCount)
     Logger.statistics.warning("change input text handle = \(handle)")
     if !handle {
       // 点选被拒绝 (剩余输入已变 / 快照过期): 列表是旧的, 按当前 preedit

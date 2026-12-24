@@ -6272,8 +6272,11 @@ public extension RimeContext {
           pinyinList.append(contentsOf: pinyinToT9Mapping.keys
             .filter { $0.hasPrefix(abbrev) && $0 != abbrev }
             .sorted {
+              // 短补全先 (c -> ca/ce/ci/cu/cha...):
+              // ce 这类两字母全音节必须首屏可选, 长音节
+              // chang/chuang 排后面滚得到。
               $0.count != $1.count
-                ? $0.count > $1.count : $0 < $1
+                ? $0.count < $1.count : $0 < $1
             })
         }
       }
@@ -6319,7 +6322,20 @@ public extension RimeContext {
       !$0.allSatisfy { $0.isNumber }
         && seenPinyin.insert($0).inserted
     }
-    return dedupedPinyinList.sorted(by: {
+    // 当前段是缩写 (c 不是整音节) 时边栏是补全列表:
+    // 只留以缩写开头的整音节、短的先 (ce 首屏可选),
+    // 单字母/数字垃圾不进; 整音节段 (qing) 保持同码
+    // 异读列表长音节先的旧口径。
+    let isAbbreviationSegment = currentReading.map {
+      pinyinToT9Mapping[$0] == nil
+    } ?? false
+    let sidebarList = isAbbreviationSegment
+      ? dedupedPinyinList.filter {
+          $0.count > (currentReading?.count ?? 0)
+            && $0.hasPrefix(currentReading ?? "")
+        }
+      : dedupedPinyinList
+    return sidebarList.sorted(by: {
       if let currentReading {
         if $0 == currentReading, $1 != currentReading {
           return true
@@ -6327,6 +6343,9 @@ public extension RimeContext {
         if $1 == currentReading, $0 != currentReading {
           return false
         }
+      }
+      if isAbbreviationSegment, $0.count != $1.count {
+        return $0.count < $1.count
       }
       if $0.count > $1.count {
         return true
