@@ -60,4 +60,52 @@ final class RareCharFilterTest: XCTestCase {
       level: { levels[$0] })
     XCTAssertEqual(demoted.map { $0.text }, ["蟑螂", "章狼"])
   }
+
+  // 分级门类内 (审计 4): 数字同码异读 sameCode 不与
+  // 精确同组; D 精确不直接摘除; 非汉字准入尾判
+  // rare 沉尾, B超不误伤。
+  func testTierExactnessSameCodeAndDExactKept() {
+    func c(_ t: String, _ sub: String, _ i: Int)
+      -> CandidateSuggestion {
+      CandidateSuggestion(
+        index: i, label: "", text: t, subtitle: sub)
+    }
+    let segments = ["mei", "rong", "de"]
+    XCTAssertEqual(
+      RimeContext.tierExactness(
+        c("内容的", "nei rong de", 0),
+        remainingInput: "634766433", segments: segments),
+      .sameCode)
+    XCTAssertEqual(
+      RimeContext.tierExactness(
+        c("美容的", "mei rong de", 1),
+        remainingInput: "634766433", segments: segments),
+      .exact)
+    let gated = RimeContext.applyDictTierGate(
+      [c("内容的", "nei rong de", 0),
+       c("美容的", "mei rong de", 1),
+       c("美容地", "mei rong de", 2)],
+      remainingInput: "634766433", expanded: false,
+      exemptWords: [],
+      tierOf: { $0 == "美容地" ? .d : .a },
+      segments: segments)
+    // D 精确美容地保留排 A 精确之后; A 同码异读
+    // 内容 的不算 A exact, 终局分区再沉 class3。
+    XCTAssertTrue(gated.map { $0.text }.contains("美容地"))
+    let partitioned = RimeContext
+      .enforceFullCoverageBeforePrefix(
+        gated, preedit: "mei'rong'de")
+    XCTAssertEqual(partitioned.map { $0.text },
+                   ["美容的", "美容地", "内容的"])
+    XCTAssertEqual(
+      RimeContext.admissionTier(
+        candidate("HCl", index: 0), exemptWords: [],
+        level: { _ in nil }),
+      .rare)
+    XCTAssertEqual(
+      RimeContext.admissionTier(
+        candidate("B超", index: 1), exemptWords: [],
+        level: { $0 == "超" ? 1 : nil }),
+      .common)
+  }
 }

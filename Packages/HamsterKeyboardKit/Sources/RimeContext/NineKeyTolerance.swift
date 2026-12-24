@@ -314,8 +314,16 @@ extension RimeContext {
                 self.toleranceSelections[candidate.id] = selection
               }
             }
+            // 容错追加过终局类分区: 容错候选 class3,
+            // 不越已核验精确, 也不被准入尾/异读压住;
+            // 常用语/置顶按终局规则安置。
             self.suggestions = Self.normalizedHighlight(
-              self.suggestions + toAppend)
+              Self.enforceFullCoverageBeforePrefix(
+                self.suggestions + toAppend,
+                preedit: self.rimeContext?.composition.preedit
+                  ?? "",
+                pinnedTexts: self.pinnedCandidateTexts(
+                  matchingCodes: [fullKeys])))
             self.alignEngineHighlightToDisplayFirst()
             TypingDiagnostics.noteToleranceShown(count: toAppend.count)
           }

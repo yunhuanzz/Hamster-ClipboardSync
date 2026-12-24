@@ -440,4 +440,473 @@ final class FullPinyinRankingTest: XCTestCase {
       preedit: "我zhi'you'jie'tu")
     XCTAssertEqual(segmented.map { $0.text }, ["只有", "只有截图"])
   }
+
+  // 终局类分区 (2026-12-25 审计): 非精确前缀的异读/
+  // 同码/准入尾压精确, 旧 enforce 只救精确前缀时
+  // 全部 no-op。class0 精确 > class1 简拼对齐 >
+  // class2 前缀/未核验 > class3 异读 > class4 准入尾。
+  func testFinalClassPartitionAuditExamples() {
+    let shiBuShi = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("是啊", "shi a", index: 0),
+       candidate("是", "shi", index: 1),
+       candidate("是不是", "shi bu shi", index: 2)],
+      preedit: "shi'bu'shi")
+    XCTAssertEqual(shiBuShi.map { $0.text },
+                   ["是不是", "是", "是啊"])
+    let meiRongDe = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("内容", "nei rong", index: 0),
+       candidate("内容的", "nei rong de", index: 1),
+       candidate("美容的", "mei rong de", index: 2)],
+      preedit: "mei'rong'de")
+    XCTAssertEqual(meiRongDe.first?.text, "美容的")
+    XCTAssertEqual(meiRongDe.last?.text, "内容的")
+    let digitTail = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("2", "", index: 0),
+       candidate("请单给我", "qing dan gei wo", index: 1)],
+      preedit: "qing'dan'gei'wo")
+    XCTAssertEqual(digitTail.map { $0.text }, ["请单给我", "2"])
+    let hcl = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("HCl", "", index: 0),
+       candidate("完全没", "wan quan mei", index: 1),
+       candidate("完全没有", "wan quan mei you", index: 2)],
+      preedit: "wan'quan'mei'y")
+    XCTAssertEqual(hcl.map { $0.text },
+                   ["完全没有", "完全没", "HCl"])
+    // B超/T恤含汉字不是准入尾, 精确时不沉。
+    XCTAssertFalse(RimeContext.isNonHanAdmissionTail("B超"))
+    XCTAssertFalse(RimeContext.isNonHanAdmissionTail("T恤"))
+    XCTAssertTrue(RimeContext.isNonHanAdmissionTail("CaSO₄"))
+    XCTAssertTrue(RimeContext.isNonHanAdmissionTail("α"))
+  }
+
+  func testFinalPartitionPhrasePinnedEmojiConstraints() {
+    func item(_ text: String, _ sub: String, _ index: Int)
+      -> CandidateSuggestion {
+      CandidateSuggestion(
+        index: index, label: "", text: text, subtitle: sub)
+    }
+    // 常用语 -1 有 class0 时排其组后, 不打头。
+    let phrase = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("美容的店", "常用语", -1),
+       item("美容", "mei rong", 0),
+       item("美容的", "mei rong de", 1)],
+      preedit: "mei'rong'de")
+    XCTAssertEqual(phrase.map { $0.text },
+                   ["美容的", "美容的店", "美容"])
+    // 无 class0 时常用语可打头 (原序不动)。
+    let phraseNoExact = RimeContext
+      .enforceFullCoverageBeforePrefix(
+        [item("美容的店", "常用语", -1),
+         item("美容", "mei rong", 0)],
+        preedit: "mei'rong'de")
+    XCTAssertEqual(phraseNoExact.first?.index, -1)
+    // 显式置顶可越级; 未置顶的异读词不越精确
+    // (学习/近期/上下文同理, 终局分区统一收口)。
+    let pinned = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("内容的", "nei rong de", 0),
+       item("美容的", "mei rong de", 1)],
+      preedit: "mei'rong'de", pinnedTexts: ["内容的"])
+    XCTAssertEqual(pinned.first?.text, "内容的")
+    let unpinned = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("内容的", "nei rong de", 0),
+       item("美容的", "mei rong de", 1)],
+      preedit: "mei'rong'de")
+    XCTAssertEqual(unpinned.first?.text, "美容的")
+    // emoji -2 至少在一个中文精确之后。
+    let emoji = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("😂", "Emoji", -2),
+       item("美容", "mei rong", 0),
+       item("美容的", "mei rong de", 1)],
+      preedit: "mei'rong'de")
+    XCTAssertEqual(emoji.map { $0.text },
+                   ["美容的", "😂", "美容"])
+  }
+
+  func testFinalPartitionSegmentedAndLongNarrow() {
+    func item(_ text: String, _ sub: String, _ index: Int)
+      -> CandidateSuggestion {
+      CandidateSuggestion(
+        index: index, label: "", text: text, subtitle: sub)
+    }
+    // 已分段: 短词优先保序 (桶0), class3/4 仍沉底。
+    let segmented = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("是啊", "shi a", 0), item("HCl", "", 1),
+       item("是", "shi", -4),
+       item("是不是", "shi bu shi", 2)],
+      preedit: "我shi'bu'shi")
+    XCTAssertEqual(segmented.map { $0.text },
+                   ["是", "是不是", "是啊", "HCl"])
+    // >=5 段窄分区: 微信分组序 (整句>4>3>2>单字)
+    // 不动, 未核验垃圾句排已核验+单字后封顶,
+    // class3/4 沉尾。
+    let long = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("打清单给我", "da qing dan gei wo", 0),
+       item("大清单给我", "", 1),
+       item("打清单给", "da qing dan gei", -4),
+       item("打清单", "da qing dan", -4),
+       item("打", "da", -4),
+       item("读清单给我", "du qing dan gei wo", 2),
+       item("2", "", 3)],
+      preedit: "da'qing'dan'gei'wo")
+    XCTAssertEqual(long.map { $0.text }, [
+      "打清单给我", "打清单给", "打清单", "打",
+      "大清单给我", "读清单给我", "2",
+    ])
+  }
+
+  func testTailParticleTightening() {
+    // 数字段逐段验读音: 内容 的同码异读不进助词组,
+    // 美容的精确助词领衔。
+    let digit = RimeContext.rankFullPinyinCandidates(
+      [candidate("内容的", "nei rong de", index: 0),
+       candidate("美容地", "mei rong di", index: 1),
+       candidate("美容的", "mei rong de", index: 2)],
+      remainingInput: "634766433", preedit: "mei'rong'de",
+      exemptWords: { [] })
+    XCTAssertEqual(digit.first?.text, "美容的")
+    XCTAssertEqual(digit.last?.text, "内容的")
+    // 字母段删异读 allowance: 注释 shi'pin'li'de 对
+    // shi'pin'jie'd 不再靠尾助词压过精确前缀食品街。
+    let letter = RimeContext.rankFullPinyinCandidates(
+      [candidate("视频里的", "shi pin li de", index: 0),
+       candidate("食品街", "shi pin jie", index: 1)],
+      remainingInput: "7447465433", preedit: "shi'pin'jie'd",
+      exemptWords: { [] })
+    XCTAssertEqual(letter.first?.text, "食品街")
+    // 无注释视频里的 (末段 d 声母补全) 仍领衔于
+    // 精确前缀, 但不越已核验精确视频解读类 class1
+    // 之外的 class0: 这里与 class1 视频解读同类内
+    // 尾助词领衔。
+    let unannotated = RimeContext
+      .enforceFullCoverageBeforePrefix(
+        [candidate("食品街", "shi pin jie", index: 0),
+         candidate("视频解读", "shi pin jie du", index: 1),
+         candidate("视频里的", "", index: 2)],
+        preedit: "shi'pin'jie'd")
+    XCTAssertEqual(unannotated.first?.text, "视频里的")
+    // 少吧精确助词类内领衔于勺把/烧包。
+    let shaoBa = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("勺把", "shao ba", index: 0),
+       candidate("烧包", "shao bao", index: 1),
+       candidate("少吧", "shao ba", index: 2)],
+      preedit: "shao'ba")
+    XCTAssertEqual(shaoBa.map { $0.text },
+                   ["少吧", "勺把", "烧包"])
+  }
+
+  // MARK: - 2026-12-25 手写例与终局不变量扩展
+  // 假设 (与并行实现对齐): enforceFullCoverageBeforePrefix
+  // 保持现名/现签名, 分类器扩展到 mismatch 前缀与 >=5 段;
+  // 若改名, 只需改下面调用点, 断言口径不变。是啊允许
+  // 摘除或沉底 (不断言必须保留), 内容只断言沉到全覆盖
+  // 之后 (合法词不许消失), HCl/'2' 断言摘除或绝对尾。
+
+  func testInvariantMismatchPrefixSinksBelowFullCoverage() {
+    // mei'rong'de: 内容 nei'rong 首段不对齐 (九键撞码
+    // 前缀长候选), 不是精确前缀, 旧不变量不触发它就
+    // 靠引擎序压住全覆盖美容的。扩展后必须沉下去。
+    let mei = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("内容", "nei rong", index: 0),
+       candidate("美容的", "mei rong de", index: 1),
+       candidate("美容", "mei rong", index: 2)],
+      preedit: "mei'rong'de")
+    XCTAssertEqual(mei.first?.text, "美容的")
+    XCTAssertTrue(mei.contains { $0.text == "内容" },
+                  "内容是合法词, 只沉不摘")
+    XCTAssertLessThan(
+      mei.firstIndex { $0.text == "美容的" } ?? .max,
+      mei.firstIndex { $0.text == "内容" } ?? .max)
+    // shi'bu'shi: 是啊 shi'a 尾段不对齐, 同类 mismatch。
+    let shi = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("是啊", "shi a", index: 0),
+       candidate("是不是", "shi bu shi", index: 1),
+       candidate("是不", "shi bu", index: 2)],
+      preedit: "shi'bu'shi")
+    XCTAssertEqual(shi.first?.text, "是不是")
+    if let aIndex = shi.firstIndex(where: { $0.text == "是啊" }) {
+      XCTAssertGreaterThan(aIndex, 0, "是啊摘除或沉底, 不许首位")
+    }
+  }
+
+  func testInvariantFivePlusSegments() {
+    // 5 段 da'qing'dan'gei'wo: 旧不变量只管 2-4 段,
+    // 精确前缀打清单压全覆盖打清单给我没人纠正。
+    let five = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("打清单", "da qing dan", index: 0),
+       candidate("打清单给我", "da qing dan gei wo", index: 1),
+       candidate("清单", "qing dan", index: 2)],
+      preedit: "da'qing'dan'gei'wo")
+    XCTAssertEqual(five.first?.text, "打清单给我")
+    // 6 段同理, 且 mismatch 的清单给我 (少首段) 不许
+    // 压全覆盖。
+    let six = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("清单给我", "qing dan gei wo", index: 0),
+       candidate("我打清单", "wo da qing dan", index: 1),
+       candidate("我打清单给我", "wo da qing dan gei wo", index: 2)],
+      preedit: "wo'da'qing'dan'gei'wo")
+    XCTAssertEqual(six.first?.text, "我打清单给我")
+  }
+
+  func testInvariantPhraseHeadAndPartialWordIndex() {
+    // 常用语补全 (index=-1) 保持首位是既有口径, 但它
+    // 后面的精确前缀仍须让全覆盖先行: -1 不许成为
+    // 前缀词压全覆盖的掩护。
+    let phrase = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("常用语词", "常用语", index: -1),
+       candidate("只有", "zhi you", index: 0),
+       candidate("只有截图", "", index: 1)],
+      preedit: "zhi'you'jie'tu")
+    XCTAssertEqual(
+      phrase.map { $0.text }, ["常用语词", "只有截图", "只有"])
+    // 分段短词 (index=-4) 是精确前缀时同样沉到全覆盖
+    // 之后; -4 本身全覆盖时算全覆盖领衔 (既有口径)。
+    let partialPrefix = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("只有", "zhi you", index: -4),
+       candidate("只有截图", "", index: 0)],
+      preedit: "zhi'you'jie'tu")
+    XCTAssertEqual(
+      partialPrefix.map { $0.text }, ["只有截图", "只有"])
+    XCTAssertEqual(partialPrefix.last?.index, -4)
+    let partialFull = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("只有", "zhi you", index: 0),
+       candidate("只有截图", "", index: -4)],
+      preedit: "zhi'you'jie'tu")
+    XCTAssertEqual(
+      partialFull.map { $0.text }, ["只有截图", "只有"])
+    XCTAssertEqual(partialFull.first?.index, -4)
+  }
+
+  func testRankHandCasesShiBuShiMeiRongDe() {
+    // 数据集手写例同码: 74428744 是不是, 是啊禁首位。
+    let shi = RimeContext.rankFullPinyinCandidates(
+      [candidate("是啊", "shi a", index: 0),
+       candidate("是不是", "shi bu shi", index: 1)],
+      remainingInput: "74428744", preedit: "shi'bu'shi",
+      exemptWords: { [] })
+    XCTAssertEqual(shi.first?.text, "是不是")
+    if let aIndex = shi.firstIndex(where: { $0.text == "是啊" }) {
+      XCTAssertGreaterThan(aIndex, 0)
+    }
+    // 634766433 美容的, 内容禁首位但保留 (沉底)。
+    let mei = RimeContext.rankFullPinyinCandidates(
+      [candidate("内容", "nei rong", index: 0),
+       candidate("美容的", "mei rong de", index: 1)],
+      remainingInput: "634766433", preedit: "mei'rong'de",
+      exemptWords: { [] })
+    XCTAssertEqual(mei.map { $0.text }, ["美容的", "内容"])
+  }
+
+  func testRankGarbageDestinationsDigitAndLatin() {
+    // 746432643496 清单给我: 纯数字 '2' 不许占位,
+    // 目的地只能是摘除或绝对尾。
+    let qing = RimeContext.rankFullPinyinCandidates(
+      [candidate("2", "", index: 0),
+       candidate("清单给我", "qing dan gei wo", index: 1),
+       candidate("清单", "qing dan", index: 2)],
+      remainingInput: "746432643496", preedit: "qing'dan'gei'wo",
+      exemptWords: { [] })
+    XCTAssertEqual(qing.first?.text, "清单给我")
+    if let digitIndex = qing.firstIndex(where: { $0.text == "2" }) {
+      XCTAssertEqual(digitIndex, qing.count - 1, "'2' 只能在绝对尾")
+    }
+    // 9267826634968 完全没有: 拉丁垃圾 HCl 同口径。
+    let wan = RimeContext.rankFullPinyinCandidates(
+      [candidate("HCl", "", index: 0),
+       candidate("完全没有", "wan quan mei you", index: 1),
+       candidate("完全", "wan quan", index: 2)],
+      remainingInput: "9267826634968", preedit: "wan'quan'mei'you",
+      exemptWords: { [] })
+    XCTAssertEqual(wan.first?.text, "完全没有")
+    if let hclIndex = wan.firstIndex(where: { $0.text == "HCl" }) {
+      XCTAssertEqual(hclIndex, wan.count - 1, "HCl 只能在绝对尾")
+    }
+  }
+
+  func testExpandedPrefixGroupsAndRetryMergeIdempotent() {
+    // 展开态 (expanded=true) 5 段: 整句领衔, 精确前缀
+    // 按 3 字组 -> 2 字组 -> 单字, mismatch 前缀清单
+    // (qing'dan 对 da'qing...) 进未核验尾, HCl/'2'
+    // 垃圾不进展开任何位置。
+    let segments = ["da", "qing", "dan", "gei", "wo"]
+    let laid = RimeContext.weChatCandidateLayout(
+      exact: [
+        candidate("HCl", "", index: 0),
+        candidate("2", "", index: 1),
+        candidate("打清单给我", "da qing dan gei wo", index: 2),
+        candidate("打", "da", index: 3),
+      ],
+      prefixWords: [
+        candidate("清单", "qing dan", index: -4),
+        candidate("打清", "da qing", index: -4),
+        candidate("打清单", "da qing dan", index: -4),
+      ],
+      remainingSegments: segments.count, segments: segments,
+      expanded: true)
+    let texts = laid.map { $0.text }
+    XCTAssertEqual(texts.first, "打清单给我")
+    XCTAssertFalse(texts.contains("HCl"))
+    XCTAssertFalse(texts.contains("2"))
+    func pos(_ text: String) -> Int {
+      texts.firstIndex(of: text) ?? .max
+    }
+    XCTAssertLessThan(pos("打清单"), pos("打清"))
+    XCTAssertLessThan(pos("打清"), pos("打"))
+    if texts.contains("清单") {
+      XCTAssertGreaterThan(pos("清单"), pos("打清"),
+                           "mismatch 前缀不许进精确前缀组")
+    }
+    // 失败重试口径: 展开续抓/影子失败后同表重合并
+    // (groupedInsertMerge) 必须幂等——不重复、不重排
+    // 已显示项。引擎影子失败清标记重试无纯函数入口,
+    // 这里钉合并层, 标记层由实现方自测补充。
+    let shown = [laid[0], candidate("打", "da", index: 3)]
+    let mergedOnce = RimeContext.groupedInsertMerge(
+      old: shown, new: laid)
+    let mergedTwice = RimeContext.groupedInsertMerge(
+      old: mergedOnce, new: laid)
+    XCTAssertEqual(mergedTwice.map { $0.text },
+                   mergedOnce.map { $0.text })
+    XCTAssertEqual(Set(mergedTwice.map { $0.text }).count,
+                   mergedTwice.count, "重试合并不许出重复候选")
+    XCTAssertEqual(mergedOnce.first?.text, "打清单给我")
+  }
+
+  func testRecencyAndContextLayersDoNotCrossExact() {
+    // 近期加权: 刚打过内容, mei'rong'de (3 段) 下内容
+    // 注释 2 音节与剩余段不对齐, 不许借近期压全覆盖
+    // 美容的 (boostSessionRecency 纯函数入口)。
+    let now = Date()
+    let boosted = RimeContext.boostSessionRecency(
+      [candidate("美容的", "mei rong de", index: 0),
+       candidate("内容", "nei rong", index: 1)],
+      recent: [RimeContext.SessionRecentCommit(
+        text: "内容", commitIndex: 10, at: now)],
+      currentCommitIndex: 11, now: now, remainingSegments: 3)
+    XCTAssertEqual(boosted.map { $0.text }, ["美容的", "内容"])
+    // 上下文重排 (applyContextRerank) 无纯函数入口
+    // (实例 + ContextFreqStore + 开关), 管线里它在
+    // 终局不变量之前跑; 这里以「上下文已把内容顶到
+    // 前面」的表过不变量, 钉最后一道纠正 + 常用语
+    // -1 首位保留但不掩护 mismatch。
+    let gated = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("常用语词", "常用语", index: -1),
+       candidate("内容", "nei rong", index: 0),
+       candidate("美容的", "mei rong de", index: 1)],
+      preedit: "mei'rong'de")
+    XCTAssertEqual(
+      gated.map { $0.text }, ["常用语词", "美容的", "内容"])
+  }
+
+  // MARK: - 数据集四份一致性 (quick/full 内嵌 + jsonl)
+  // 数据集在 HamsteriOS 包, 本测试包不能反向 import
+  // (循环依赖), 按 #filePath 回仓库根读源文件解码;
+  // CI checkout 里源文件恒在。镜像结构与
+  // CandidateQualityCase 同字段, forbiddenFirst 缺省。
+
+  private struct DatasetCaseMirror: Decodable, Equatable {
+    let id: String
+    let category: String
+    let input: String
+    let pinyin: String?
+    let inputType: String?
+    let expected: String
+    let forbidden: [String]
+    let forbiddenFirst: [String]?
+    enum CodingKeys: String, CodingKey {
+      case id, category, input, pinyin, expected
+      case forbidden, forbiddenFirst
+      case inputType = "input_type"
+    }
+  }
+
+  private struct DatasetMirror: Decodable {
+    let version: Int
+    let cases: [DatasetCaseMirror]
+  }
+
+  func testCandidateQualityDatasetCountsAndSync() throws {
+    // FullPinyinRankingTest.swift 上溯 5 层到仓库根:
+    // RimeContext/HamsterKeyboardTests/Tests/
+    // HamsterKeyboardKit/Packages。
+    var root = URL(fileURLWithPath: #filePath)
+    for _ in 0..<5 { root.deleteLastPathComponent() }
+    func embedded(_ name: String) throws -> [DatasetCaseMirror] {
+      let url = root.appendingPathComponent(
+        "Packages/HamsteriOS/Sources/Resources/\(name)")
+      return try JSONDecoder().decode(
+        DatasetMirror.self, from: Data(contentsOf: url)).cases
+    }
+    func jsonl(_ name: String) throws -> [DatasetCaseMirror] {
+      let url = root.appendingPathComponent(
+        "Tools/candidate-quality/\(name)")
+      let text = try String(contentsOf: url, encoding: .utf8)
+      return try text.split(separator: "\n").map {
+        try JSONDecoder().decode(
+          DatasetCaseMirror.self, from: Data($0.utf8))
+      }
+    }
+    let quick = try embedded("candidate_quality_dataset.json")
+    let full = try embedded("candidate_quality_dataset_full.json")
+    let quickJsonl = try jsonl("dataset.jsonl")
+    let fullJsonl = try jsonl("dataset-full.jsonl")
+    XCTAssertEqual(quick.count, 1000)
+    XCTAssertEqual(full.count, 5000)
+    XCTAssertEqual(Set(quick.map { $0.id }).count, 1000)
+    XCTAssertEqual(Set(full.map { $0.id }).count, 5000)
+    XCTAssertEqual(
+      quick.filter { $0.category == "ambiguity_forbidden" }.count, 100)
+    XCTAssertEqual(
+      full.filter { $0.category == "ambiguity_forbidden" }.count, 400)
+    // jsonl 与内嵌 id 集一致 (手写例同步不丢)。
+    XCTAssertEqual(Set(quickJsonl.map { $0.id }), Set(quick.map { $0.id }))
+    XCTAssertEqual(Set(fullJsonl.map { $0.id }), Set(full.map { $0.id }))
+    // quick 是 full 的逐例相等子集。
+    let fullByID = Dictionary(
+      full.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    for testCase in quick {
+      XCTAssertEqual(fullByID[testCase.id], testCase,
+                     "quick 例在 full 里缺失或不一致: \(testCase.id)")
+    }
+    // 手写例: 码/期望/forbidden/forbiddenFirst 钉死,
+    // quick 与 full 两份都查 (只有截图/拼音兰已存在)。
+    let hand: [(id: String, input: String, expected: String,
+                forbidden: [String], forbiddenFirst: [String])] = [
+      ("ambiguity_forbidden-hand-zhiyoujietu", "94496854388",
+       "只有截图", ["只有"], []),
+      ("ambiguity_forbidden-hand-shibushi", "74428744",
+       "是不是", [], ["是啊"]),
+      ("ambiguity_forbidden-hand-meirongde", "634766433",
+       "美容的", [], ["内容"]),
+      ("ambiguity_forbidden-hand-qingdangeiwo", "746432643496",
+       "清单给我", [], ["2"]),
+      ("ambiguity_forbidden-hand-daqingdangeiwo", "32746432643496",
+       "打清单给我", [], []),
+      ("ambiguity_forbidden-hand-wanquanmeiyou", "9267826634968",
+       "完全没有", [], ["HCl"]),
+      ("ambiguity_forbidden-hand-pinyinlan", "746946526",
+       "拼音兰", ["拼音"], []),
+      ("ambiguity_forbidden-hand-dachangju", "322426458",
+       "打长句", ["大长裤"], []),
+    ]
+    for dataset in [quick, full] {
+      let byID = Dictionary(
+        dataset.map { ($0.id, $0) },
+        uniquingKeysWith: { first, _ in first })
+      for expected in hand {
+        let found = try XCTUnwrap(
+          byID[expected.id], "手写例缺失: \(expected.id)")
+        XCTAssertEqual(found.input, expected.input)
+        XCTAssertEqual(found.expected, expected.expected)
+        XCTAssertEqual(found.forbidden, expected.forbidden)
+        XCTAssertEqual(found.forbiddenFirst ?? [],
+                       expected.forbiddenFirst)
+      }
+    }
+    // forbiddenFirst 只出现在四例禁首手写例上, 不许
+    // 生成例误带 (口径漂移报警)。
+    XCTAssertEqual(
+      Set(full.filter { !($0.forbiddenFirst ?? []).isEmpty }
+        .map { $0.id }),
+      Set(hand.filter { !$0.forbiddenFirst.isEmpty }.map { $0.id }))
+  }
 }

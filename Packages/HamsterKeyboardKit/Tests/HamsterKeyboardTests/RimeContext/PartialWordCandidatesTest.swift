@@ -266,8 +266,9 @@ extension PartialWordCandidatesTest {
               c("稍", "shao", 4)],
       prefixWords: [], remainingSegments: 5, segments: segments)
     XCTAssertEqual(laid.first?.text, "稍微大了点")
-    XCTAssertFalse(laid.map { $0.text }.contains("CaSO4·2H2O"))
-    XCTAssertFalse(laid.map { $0.text }.contains("8"))
+    // 准入尾沉展开绝对尾不删 (审计 3)。
+    XCTAssertEqual(Array(laid.suffix(2)).map { $0.text },
+                   ["CaSO4·2H2O", "8"])
   }
 
   // 微信规格: 整句 -> 5/4/3/2 字组 -> 单字 -> emoji
@@ -413,5 +414,53 @@ extension PartialWordCandidatesTest {
       "我试一下大长裤", "我试一下发长裤", "我试一下打长裤",
       "我试一下", "我十一", "我是", "我试", "我",
     ])
+  }
+
+  // 影子合并全部 class0/1 先行 (旧 keepWholeFirst
+  // 只保一个整词); 冻结只保类内序, 迟到精确入组。
+  func testShadowMergeAllExactFirstAndFreezeIntraClass() {
+    func c(_ t: String, _ sub: String, _ i: Int)
+      -> CandidateSuggestion {
+      CandidateSuggestion(
+        index: i, label: "", text: t, subtitle: sub)
+    }
+    let merged = RimeContext.mergePartialWords(
+      [c("美容", "mei rong", -4)],
+      into: [c("内容的", "nei rong de", 0),
+             c("美容的", "mei rong de", 1),
+             c("美容地", "mei rong de", 2)],
+      keepWholeFirst: true,
+      segments: ["mei", "rong", "de"])
+    XCTAssertEqual(merged.map { $0.text },
+                   ["美容的", "美容地", "美容", "内容的"])
+    let frozen = RimeContext.stabilizedMerge(
+      old: [c("是啊", "shi a", 0), c("是", "shi", 1)],
+      new: [c("是啊", "shi a", 0), c("是", "shi", 1),
+            c("是不是", "shi bu shi", 2)],
+      preedit: "shi'bu'shi")
+    XCTAssertEqual(frozen.map { $0.text },
+                   ["是不是", "是", "是啊"])
+  }
+
+  // 展开影子收集放宽: 注释归一 (括号/声调)、无注释
+  // 按来源+字数接受起始段词, 异读仍拒。
+  func testShadowPrefixWordRelaxedCollection() {
+    func c(_ t: String, _ sub: String) -> CandidateSuggestion {
+      CandidateSuggestion(
+        index: 0, label: "", text: t, subtitle: sub)
+    }
+    let segments = ["da", "qing", "dan", "gei", "wo"]
+    XCTAssertTrue(RimeContext.isShadowPrefixWord(
+      c("打", ""), segments: segments, syllableCount: 1))
+    XCTAssertTrue(RimeContext.isShadowPrefixWord(
+      c("打清单", "［da］ qing1 dan"),
+      segments: segments, syllableCount: 3))
+    XCTAssertTrue(RimeContext.isShadowPrefixWord(
+      c("打清单给", ""), segments: segments, syllableCount: 4))
+    XCTAssertFalse(RimeContext.isShadowPrefixWord(
+      c("读清单", "du qing dan"),
+      segments: segments, syllableCount: 3))
+    XCTAssertFalse(RimeContext.isShadowPrefixWord(
+      c("2", ""), segments: segments, syllableCount: 1))
   }
 }

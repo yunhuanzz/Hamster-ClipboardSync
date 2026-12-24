@@ -153,9 +153,11 @@ extension RimeContext {
             candidate.text.count >= 2, candidate.text.count <= 3,
             !seenTexts.contains(candidate.text)
       else { continue }
-      // 注释音节数须与字数一致 (2-3 音节短词), 假完整
-      // 的整句残段不混进来。
-      guard Self.isExactPrefixWord(candidate, segments: segments)
+      // 影子来源+字数核验 (注释归一解析, 无注释按
+      // 前缀查询来源接受; 任一段注释异读仍拒)。
+      guard Self.isShadowPrefixWord(
+        candidate, segments: segments,
+        syllableCount: candidate.text.count)
       else { continue }
       seenTexts.insert(candidate.text)
       let suggestion = CandidateSuggestion(
@@ -222,81 +224,536 @@ extension RimeContext {
   static func mergePartialWords(
     _ partial: [CandidateSuggestion],
     into exact: [CandidateSuggestion],
-    keepWholeFirst: Bool = false
+    keepWholeFirst: Bool = false,
+    segments: [String] = []
   ) -> [CandidateSuggestion] {
     // 与短词重名的整句表项去掉, 短词版 (点选只选
     // 这一段) 占前位, 同名两项并存会选错段。
     let partialTexts = Set(partial.map { $0.text })
     let rest = exact.filter { !partialTexts.contains($0.text) }
     guard !partial.isEmpty else { return exact }
-    if keepWholeFirst, let whole = rest.first {
-      return [whole] + Array(partial.prefix(3))
-        + Array(rest.dropFirst()) + Array(partial.dropFirst(3))
+    if keepWholeFirst {
+      // 全部 class0/1 整词先行 (旧实现只保首位一个,
+      // 其余精确整词被短词压住); 无切分信息时退回
+      // 只保首位。分段选词后调用方不传 keepWholeFirst,
+      // 短词优先语义不变。
+      let wholeHead = segments.isEmpty
+        ? Array(rest.prefix(1))
+        : rest.filter {
+            let cls = candidateClass($0, segments: segments)
+            return cls == 0 || cls == 1
+          }
+      if !wholeHead.isEmpty {
+        let headTexts = Set(wholeHead.map { $0.text })
+        return wholeHead + Array(partial.prefix(3))
+          + rest.filter { !headTexts.contains($0.text) }
+          + Array(partial.dropFirst(3))
+      }
     }
     return Array(partial.prefix(3)) + rest
       + Array(partial.dropFirst(3))
   }
 
-  /// 全覆盖终局不变量 (2026-12-24 zhi'you'jie'tu:
-  /// 只有 压 只有截图; 同类 pin'yin'lan 拼音 压
-  /// 拼音兰): 分区/学习/近期/置顶/影子混排/续抓冻结
-  /// 每条路径都可能把前缀词顶到全覆盖候选前面, 单修
-  /// 一条路径治不完。所有路径末尾统一过这一道:
-  /// 无已选定前导、剩余 2-4 段时, 全覆盖候选 (注释
-  /// 音节与段逐个全等, 或无注释整句字数吃满段数)
-  /// 必须排在一切精确前缀词 (注释音节=段前缀) 之前。
-  /// 已分段选词 (有前导) 时短词优先是用户要的, 不动;
-  /// 常用语补全项 (index=-1) 保持首位。
-  static func enforceFullCoverageBeforePrefix(
-    _ candidates: [CandidateSuggestion], preedit: String
+  // MARK: - 统一候选分类与终局分区 (2026-12-25 审计)
+  //
+  // 旧 enforceFullCoverageBeforePrefix 只救"精确前缀压
+  // 全覆盖": 是啊 (shi'a) 压是不是 (shi'bu'shi)、内容
+  // (nei'rong) 压美容的 (mei'rong'de)、'2'/HCl 压精确
+  // 候选都不是精确前缀, 旧函数直接 no-op; 且常用语
+  // 前置、冻结合并、续抓追加都能在它之后再重排。
+  // 现统一分类, 所有输出路径 (主同步/异步影子/展开
+  // 影子/续抓/容错追加) 末尾都过这一道:
+  //   class0 精确全覆盖: 注释音节与切分段逐个全等
+  //   class1 简拼对齐全覆盖: 音节数吃满段数, 每段是
+  //     对应音节的前缀 (含无注释尾助词声母补全, 见下)
+  //   class2 精确前缀 / 未核验全长: 注释与段前缀对齐
+  //     但没吃满, 或无注释无法核验 (无注释整句从旧
+  //     "全覆盖"降到这里, 不再冒充已核验精确)
+  //   class3 异读/同码不对齐: 任一段与注释音节既不
+  //     全等也不是其前缀 (九键同键撞码、异读词)
+  //   class4 非汉字准入尾: 无汉字且含字母/数字/希腊
+  //     字母/上下标 (HCl/'2'/CaSO₄); B超/T恤含汉字不算
+  // 触发: 任一非精确排在精确之前 (广义类序倒置)。
+  // 2-4 段未分段走完整类分区; >=5 段/已分段/单段走
+  // 窄分区 (class0/1/2 内部序不动, 保微信分组与分段
+  // 短词优先, 只把 class3/4 与未核验全长句沉下去)。
+  // 类内相对序稳定: 学习/近期/上下文/触点/词库分级
+  // 只能在类内排, 永不越过已核验精确; 学过词豁免只
+  // 免摘除不免越级; 显式置顶 (pinnedTexts, 调用方按
+  // 码匹配后传入) 是声明优先级, 允许越级打头; 常用
+  // 语补全 (-1) 无逐段注释可核验对齐, 有 class0 时
+  // 只能排 class0 组之后, 无 class0 才打头; 相关
+  // emoji/-2 至少排在一个中文精确候选之后、第一行内。
+
+  /// 注释音节归一解析: 去括号 (［］[]【】())、声调
+  /// (带调字母归一基础字母、ü->v、声调数字作分隔)、
+  /// 大小写; 其余字符 (空格/'/汉字注释) 都是分隔符。
+  static func normalizedAnnotationSyllables(
+    _ subtitle: String?
+  ) -> [String] {
+    guard let subtitle else { return [] }
+    var syllables: [String] = []
+    var current = ""
+    func flush() {
+      if !current.isEmpty {
+        syllables.append(current)
+        current = ""
+      }
+    }
+    for scalar in subtitle.unicodeScalars {
+      switch scalar.value {
+      case 0x61...0x7A:
+        current.unicodeScalars.append(scalar)
+      case 0x41...0x5A:
+        current.unicodeScalars.append(
+          UnicodeScalar(scalar.value + 32)!)
+      case 0xE0...0xE5, 0xC0...0xC5, 0x101, 0x100,
+           0x1CE, 0x1CD:
+        current.append("a")
+      case 0xE8...0xEB, 0xC8...0xCB, 0x113, 0x112,
+           0x11B, 0x11A:
+        current.append("e")
+      case 0xEC...0xEF, 0xCC...0xCF, 0x12B, 0x12A,
+           0x1D0, 0x1CF:
+        current.append("i")
+      case 0xF2...0xF6, 0xD2...0xD6, 0x14D, 0x14C,
+           0x1D2, 0x1D1:
+        current.append("o")
+      case 0xF9...0xFB, 0xD9...0xDB, 0x16B, 0x16A,
+           0x1D4, 0x1D3:
+        current.append("u")
+      case 0xFC, 0xDC, 0x1D6, 0x1D8, 0x1DA, 0x1DC:
+        current.append("v")
+      default:
+        flush()
+      }
+    }
+    flush()
+    return syllables
+  }
+
+  static func hasHanCandidateText(_ text: String) -> Bool {
+    text.unicodeScalars.contains {
+      (0x4E00...0x9FFF).contains($0.value)
+        || (0x3400...0x4DBF).contains($0.value)
+        || (0xF900...0xFAFF).contains($0.value)
+        || $0.value >= 0x20000
+    }
+  }
+
+  /// 非汉字准入尾: 无汉字, 且含字母/数字/希腊字母/
+  /// 上下标。纯 emoji/标点不算 (emoji 语义不变, 见
+  /// isEmojiOrSymbolCandidate); 含汉字 (B超/T恤) 不算。
+  static func isNonHanAdmissionTail(_ text: String) -> Bool {
+    guard !hasHanCandidateText(text) else { return false }
+    return text.unicodeScalars.contains { scalar in
+      let ch = Character(scalar)
+      return ch.isLetter || ch.isNumber
+        || (0x370...0x3FF).contains(scalar.value)
+        || (0x1F00...0x1FFF).contains(scalar.value)
+        || (0x2070...0x209F).contains(scalar.value)
+        || scalar.value == 0xB2 || scalar.value == 0xB3
+        || scalar.value == 0xB9
+    }
+  }
+
+  /// 尾助词读音表 (助词补全判定共用口径)。
+  static let tailParticleReadings: [Character: String] = [
+    "的": "de", "了": "le", "吧": "ba", "吗": "ma",
+    "呢": "ne", "啊": "a", "呀": "ya", "嘛": "ma",
+    "么": "me", "啦": "la",
+  ]
+
+  /// 无注释尾助词声母补全: 字数吃满段数、尾字助词、
+  /// 末段是助词读音的真前缀 (d<de、b<ba; 末段已是
+  /// 全音节 de/ba 不算补全)。视频里的 (shi'pin'jie'd)
+  /// 靠这条进 class1; 无注释内容 的 (mei'rong'de 末段
+  /// de 全音节) 不进, 只算 class2 未核验, 不越精确。
+  static func isUnannotatedParticleAbbreviation(
+    _ candidate: CandidateSuggestion, segments: [String]
+  ) -> Bool {
+    guard segments.count >= 2,
+          candidate.text.count == segments.count,
+          hasHanCandidateText(candidate.text),
+          let last = candidate.text.last,
+          let reading = tailParticleReadings[last],
+          let lastSegment = segments.last
+    else { return false }
+    return lastSegment != reading
+      && reading.hasPrefix(lastSegment)
+  }
+
+  /// 统一候选分类 (见上)。nil = 特殊项 (常用语 -1 /
+  /// emoji 联想 -2 / emoji 符号候选), 由终局分区按
+  /// 各自规则安置, 不参与类序。
+  static func candidateClass(
+    _ candidate: CandidateSuggestion, segments: [String]
+  ) -> Int? {
+    if candidate.index == -1 || candidate.index == -2
+      || isEmojiOrSymbolCandidate(candidate.text) {
+      return nil
+    }
+    if isNonHanAdmissionTail(candidate.text) { return 4 }
+    // 容错变体候选: 对变体码精确、对当前切分不对齐,
+    // 沉到精确/前缀之后、准入尾之前。
+    if candidate.index == -3 { return 3 }
+    guard hasHanCandidateText(candidate.text) else {
+      return 3
+    }
+    let syllables = normalizedAnnotationSyllables(
+      candidate.subtitle)
+    if syllables.isEmpty {
+      return isUnannotatedParticleAbbreviation(
+        candidate, segments: segments) ? 1 : 2
+    }
+    // 单字多读音注释 (着 zhao zhe): 任一读音对齐即算。
+    if candidate.text.count == 1, syllables.count > 1,
+       let first = segments.first {
+      if segments.count == 1 {
+        if syllables.contains(first) { return 0 }
+        return syllables.contains { $0.hasPrefix(first) }
+          ? 1 : 3
+      }
+      return syllables.contains {
+        $0 == first || $0.hasPrefix(first)
+      } ? 2 : 3
+    }
+    let paired = min(syllables.count, segments.count)
+    for i in 0..<paired {
+      let syllable = syllables[i], segment = segments[i]
+      if syllable != segment, !syllable.hasPrefix(segment) {
+        return 3
+      }
+    }
+    if syllables.count == segments.count {
+      return syllables == segments ? 0 : 1
+    }
+    // 精确/简拼前缀词或补全词 (的都/妈妈): class2。
+    return 2
+  }
+
+  /// 尾助词类内领衔: 只在同类 (class0/1) 内排前,
+  /// 永不越类。条件收紧 (审计 2): 末段须是声母简拼
+  /// 对上助词 (视频里的 d->的), 或本身就是精确助词
+  /// 词 (少吧 shao'ba class0); 前段异读靠"恰好一段
+  /// 不对齐"混进来的 (注释 shi'pin'li'de 对
+  /// shi'pin'jie'd) 是 class3, 不在此列。
+  static func isTailParticleLead(
+    _ candidate: CandidateSuggestion, segments: [String],
+    candidateClass: Int?
+  ) -> Bool {
+    guard segments.count >= 2,
+          candidateClass == 0 || candidateClass == 1,
+          let last = candidate.text.last,
+          let reading = tailParticleReadings[last],
+          let lastSegment = segments.last,
+          lastSegment.first == reading.first
+    else { return false }
+    if candidateClass == 0 { return true }
+    if lastSegment != reading,
+       reading.hasPrefix(lastSegment) {
+      return true
+    }
+    let syllables = normalizedAnnotationSyllables(
+      candidate.subtitle)
+    guard let lastSyllable = syllables.last else {
+      return isUnannotatedParticleAbbreviation(
+        candidate, segments: segments)
+    }
+    return lastSyllable != lastSegment
+      && lastSyllable.hasPrefix(lastSegment)
+  }
+
+  /// 未核验全长句 (无注释、字数吃满/超过段数、引擎
+  /// 原生项): 窄分区里排在已核验词组+单字之后封顶,
+  /// 不许一排组字垃圾句占展开前部。影子短词 (-4) 是
+  /// 前缀查询来源核验过的, 不算未核验。
+  static func isUnverifiedFullLength(
+    _ candidate: CandidateSuggestion, segments: [String]
+  ) -> Bool {
+    candidate.index >= 0
+      && hasHanCandidateText(candidate.text)
+      && candidate.text.count >= segments.count
+      && normalizedAnnotationSyllables(candidate.subtitle)
+        .isEmpty
+      && !isUnannotatedParticleAbbreviation(
+        candidate, segments: segments)
+  }
+
+  /// 类内门 (生僻/准入/分级) 共用桶径: 与终局分区
+  /// 一致——2-4 段完整类序, 单段/长组字窄桶
+  /// (class0/1/2 同桶保既有组内序, 如 bu 精确单字
+  /// 前三+不同+布; class3/4 沉底)。
+  static func candidateClassBucket(
+    _ candidate: CandidateSuggestion, segments: [String]
+  ) -> Int {
+    guard let cls = candidateClass(candidate, segments: segments)
+    else { return 2 }
+    if (2...4).contains(segments.count) { return cls }
+    switch cls {
+    case 0, 1, 2: return 0
+    case 3: return 2
+    default: return 3
+    }
+  }
+
+  /// emoji/-2 至少排在一个汉字候选之后 (数字段等无
+  /// 字母切分时的兜底安置; 字母段走终局分区插入)。
+  static func ensureEmojiAfterChinese(
+    _ candidates: [CandidateSuggestion]
   ) -> [CandidateSuggestion] {
+    let emoji = candidates.filter {
+      $0.index == -2 || isEmojiOrSymbolCandidate($0.text)
+    }
+    guard !emoji.isEmpty,
+          let firstHan = candidates.firstIndex(where: {
+            hasHanCandidateText($0.text) && $0.index != -1
+          }),
+          candidates[..<firstHan].contains(where: {
+            $0.index == -2 || isEmojiOrSymbolCandidate($0.text)
+          })
+    else { return candidates }
+    var body = candidates.filter {
+      !($0.index == -2 || isEmojiOrSymbolCandidate($0.text))
+    }
+    guard let hanIndex = body.firstIndex(where: {
+      hasHanCandidateText($0.text) && $0.index != -1
+    }) else { return candidates }
+    body.insert(contentsOf: emoji, at: hanIndex + 1)
+    return body
+  }
+
+  /// 终局类分区 (所有输出路径最后一道, 见分类注释)。
+  /// 保留旧名供既有调用点/单测; pinnedTexts 为调用方
+  /// 按当前码匹配出的显式置顶词 (声明优先级可越级)。
+  static func enforceFullCoverageBeforePrefix(
+    _ candidates: [CandidateSuggestion], preedit: String,
+    pinnedTexts: Set<String> = []
+  ) -> [CandidateSuggestion] {
+    guard candidates.count > 1 else { return candidates }
     let (segments, hasCommittedPrefix) =
       remainingPreeditSegments(preedit.lowercased())
-    guard !hasCommittedPrefix,
-          (2...4).contains(segments.count),
-          segments.allSatisfy({ segment in
-            !segment.isEmpty && segment.allSatisfy {
-              $0 >= "a" && $0 <= "z"
+    let letterSegments = !segments.isEmpty
+      && segments.allSatisfy { segment in
+        !segment.isEmpty && segment.allSatisfy {
+          $0 >= "a" && $0 <= "z"
+        }
+      }
+    guard letterSegments else {
+      // 数字段/无切分: 类序判不出, 只做准入尾沉底
+      // (有汉字候选时 HCl/'2' 类沉绝对尾, 不删) 与
+      // emoji 不打头。无汉字候选时原样 (英文组字)。
+      guard candidates.contains(where: {
+        hasHanCandidateText($0.text) && $0.index >= 0
+      }) else { return candidates }
+      let tailOffsets = Set(candidates.enumerated().filter {
+        isNonHanAdmissionTail($0.element.text)
+          && !pinnedTexts.contains($0.element.text)
+      }.map { $0.offset })
+      let body = candidates.enumerated()
+        .filter { !tailOffsets.contains($0.offset) }
+        .map { $0.element }
+      let tail = candidates.enumerated()
+        .filter { tailOffsets.contains($0.offset) }
+        .map { $0.element }
+      let placed = ensureEmojiAfterChinese(body)
+      return placed == body && tail.isEmpty
+        ? candidates : placed + tail
+    }
+    let classes = candidates.map {
+      candidateClass($0, segments: segments)
+    }
+    let hasClass0 = classes.contains(0)
+    // 已核验中文 (class0 精确或 class1 简拼对齐全覆盖,
+    // 如 wan'quan'mei'y 的完全没有) 在场时准入尾沉底。
+    let hasVerifiedChinese = hasClass0 || classes.contains(1)
+    func effectiveClass(_ offset: Int) -> Int? {
+      guard let cls = classes[offset] else { return nil }
+      // 无已核验中文时准入尾不沉绝对尾 (可能是英文
+      // 组字本意), 只按未核验档参与分区。
+      return cls == 4 && !hasVerifiedChinese ? 2 : cls
+    }
+    let fullMode = !hasCommittedPrefix
+      && (2...4).contains(segments.count)
+    let unverifiedSink = segments.count >= 5
+      || (hasCommittedPrefix && segments.count >= 3)
+    func bucket(_ offset: Int) -> Int {
+      guard let cls = effectiveClass(offset) else { return 0 }
+      if fullMode { return cls }
+      switch cls {
+      case 0, 1, 2:
+        return unverifiedSink
+          && isUnverifiedFullLength(
+            candidates[offset], segments: segments) ? 1 : 0
+      case 3: return 2
+      default: return 3
+      }
+    }
+    func isPinned(_ offset: Int) -> Bool {
+      pinnedTexts.contains(candidates[offset].text)
+        && candidates[offset].index != -1
+        && candidates[offset].index != -2
+        && !isEmojiOrSymbolCandidate(candidates[offset].text)
+    }
+    func isEmoji(_ offset: Int) -> Bool {
+      candidates[offset].index == -2
+        || isEmojiOrSymbolCandidate(candidates[offset].text)
+    }
+    let pinnedOffsets = candidates.indices.filter(isPinned)
+    let phraseOffsets = candidates.indices.filter {
+      candidates[$0].index == -1 && !isPinned($0)
+    }
+    // 完整模式 emoji 抽出重插 (第一行非首位); 窄模式
+    // emoji 留在桶0保微信分组位, 只纠正打头。
+    let emojiOffsets = fullMode
+      ? candidates.indices.filter {
+          isEmoji($0) && !isPinned($0)
+        } : []
+    let specialOffsets = Set(
+      pinnedOffsets + phraseOffsets + emojiOffsets)
+    let bodyOffsets = candidates.indices.filter {
+      !specialOffsets.contains($0)
+    }
+    // 触发判定: 类序/桶序倒置、尾助词类内倒置、常用
+    // 语压 class0、emoji 压中文精确、置顶不在头。
+    var triggered = false
+    let bodyBuckets = bodyOffsets.map(bucket)
+    for i in bodyBuckets.indices where !triggered {
+      for j in (i + 1)..<bodyBuckets.count
+      where bodyBuckets[i] > bodyBuckets[j] {
+        triggered = true
+        break
+      }
+    }
+    if !triggered, fullMode {
+      // 类内子序倒置也触发: 尾助词领衔 (勺把在少吧
+      // 前), 以及 class2 内未核验全长句须在精确前缀
+      // 前 (只有截图>只有、拼音兰>拼音, 旧终局不变量;
+      // 未核验全长仍在 class0/1 已核验之后)。
+      var seenNonLeadClass: Set<Int> = []
+      var seenClass2Prefix = false
+      for offset in bodyOffsets {
+        guard let cls = effectiveClass(offset) else { continue }
+        if cls == 2 {
+          if isUnverifiedFullLength(
+            candidates[offset], segments: segments) {
+            if seenClass2Prefix {
+              triggered = true
+              break
             }
-          }),
-          candidates.count > 1
-    else { return candidates }
-    func syllables(_ candidate: CandidateSuggestion) -> [String] {
-      (candidate.subtitle ?? "")
-        .split(whereSeparator: {
-          $0 == " " || $0 == "'" || $0 == "［" || $0 == "］"
-        })
-        .map { String($0).lowercased().filter { $0.isLetter } }
-        .filter { !$0.isEmpty }
+          } else {
+            seenClass2Prefix = true
+          }
+          continue
+        }
+        guard cls == 0 || cls == 1 else { continue }
+        if isTailParticleLead(
+          candidates[offset], segments: segments,
+          candidateClass: cls) {
+          if seenNonLeadClass.contains(cls) {
+            triggered = true
+            break
+          }
+        } else {
+          seenNonLeadClass.insert(cls)
+        }
+      }
     }
-    func isFullCoverage(_ candidate: CandidateSuggestion) -> Bool {
-      guard candidate.index >= 0 || candidate.index == -4,
-            !isEmojiOrSymbolCandidate(candidate.text)
-      else { return false }
-      let syllables = syllables(candidate)
-      if syllables == segments { return true }
-      // 无注释整句组字 (只有截图/拼音兰): 字数吃满段数。
-      return syllables.isEmpty
-        && candidate.text.count == segments.count
+    if !triggered, hasClass0,
+       let firstClass0 = classes.firstIndex(of: 0) {
+      if phraseOffsets.contains(where: { $0 < firstClass0 })
+        || candidates.indices.contains(where: {
+          isEmoji($0) && $0 < firstClass0
+        }) {
+        triggered = true
+      }
     }
-    func isExactPrefix(_ candidate: CandidateSuggestion) -> Bool {
-      let syllables = syllables(candidate)
-      return !syllables.isEmpty
-        && syllables.count < segments.count
-        && syllables == Array(segments.prefix(syllables.count))
+    if !triggered, !pinnedOffsets.isEmpty,
+       pinnedOffsets.first != 0 {
+      triggered = true
     }
-    var head: [CandidateSuggestion] = []
-    var body = candidates
-    if let first = body.first, first.index == -1 {
-      head = [first]
-      body = Array(body.dropFirst())
+    if !triggered, !fullMode {
+      // 窄模式 emoji 打头 (在首个汉字候选之前) 纠正。
+      if let firstHan = candidates.firstIndex(where: {
+        hasHanCandidateText($0.text) && $0.index != -1
+      }), candidates[..<firstHan].contains(where: {
+        $0.index == -2 || isEmojiOrSymbolCandidate($0.text)
+      }) {
+        triggered = true
+      }
     }
-    guard let firstFull = body.firstIndex(where: isFullCoverage),
-          body[..<firstFull].contains(where: isExactPrefix)
-    else { return candidates }
-    let fulls = body.filter(isFullCoverage)
-    let rest = body.filter { !isFullCoverage($0) }
-    return head + fulls + rest
+    guard triggered else { return candidates }
+    let sortedBody = bodyOffsets.sorted {
+      let a = bucket($0), b = bucket($1)
+      if a != b { return a < b }
+      if fullMode {
+        // 类内子序: class0/1 尾助词领衔; class2 未核验
+        // 全长句在精确前缀前。其余类内稳定保原序
+        // (学习/分级等类内序不被终局打乱)。
+        func subrank(_ offset: Int) -> Int {
+          let cls = effectiveClass(offset) ?? 2
+          if cls <= 1 {
+            return isTailParticleLead(
+              candidates[offset], segments: segments,
+              candidateClass: cls) ? 0 : 1
+          }
+          if cls == 2 {
+            return isUnverifiedFullLength(
+              candidates[offset], segments: segments) ? 0 : 1
+          }
+          return 0
+        }
+        let subA = subrank($0), subB = subrank($1)
+        if subA != subB { return subA < subB }
+      }
+      return $0 < $1
+    }.map { candidates[$0] }
+    var result: [CandidateSuggestion] = []
+    result += pinnedOffsets.map { candidates[$0] }
+    let phrase = phraseOffsets.map { candidates[$0] }
+    if !hasClass0 { result += phrase }
+    var assembled = sortedBody
+    if fullMode, !emojiOffsets.isEmpty {
+      let class0Count = bodyOffsets.filter {
+        effectiveClass($0) == 0
+      }.count
+      // 相关 emoji 第一行非首位: class0 组内至多排在
+      // 第 3 个精确之后; 无 class0 时排在至多 3 个
+      // 最优中文候选之后, 永不首位 (有中文时)。
+      let insertAt = hasClass0
+        ? min(3, class0Count)
+        : min(3, assembled.count)
+      assembled.insert(
+        contentsOf: emojiOffsets.map { candidates[$0] },
+        at: min(max(insertAt, assembled.isEmpty ? 0 : 1),
+                assembled.count))
+    }
+    if hasClass0, !phrase.isEmpty {
+      // 常用语排 class0 组之后 (emoji 插在组内时跟在
+      // 最后一个 class0 之后)。
+      if let lastClass0 = assembled.lastIndex(where: {
+        candidateClass($0, segments: segments) == 0
+      }) {
+        assembled.insert(
+          contentsOf: phrase, at: lastClass0 + 1)
+      } else {
+        assembled = phrase + assembled
+      }
+    }
+    result += assembled
+    if !fullMode {
+      result = ensureEmojiAfterChinese(result)
+    }
+    return result
+  }
+
+  /// 终局类分区别名 (语义同上, 新调用点用此名)。
+  static func finalCandidateClassPartition(
+    _ candidates: [CandidateSuggestion], preedit: String,
+    pinnedTexts: Set<String> = []
+  ) -> [CandidateSuggestion] {
+    enforceFullCoverageBeforePrefix(
+      candidates, preedit: preedit, pinnedTexts: pinnedTexts)
   }
 
   // MARK: - 微信式长句候选布局 (2026-12-23 用户拍板)
@@ -322,13 +779,37 @@ extension RimeContext {
     _ candidate: CandidateSuggestion, segments: [String]
   ) -> Bool {
     guard candidate.text.count >= 1, candidate.text.count <= 5,
-          segments.count >= candidate.text.count,
-          let subtitle = candidate.subtitle, !subtitle.isEmpty
+          segments.count >= candidate.text.count
     else { return false }
-    let syllables = subtitle
-      .split(whereSeparator: { $0 == " " || $0 == "'" })
-      .map(String.init)
+    // 注释归一解析 (去括号/声调/大小写): ［da］qing1
+    // 与 da qing 同判; 无注释仍不算已核验全拼。
+    let syllables = normalizedAnnotationSyllables(
+      candidate.subtitle)
     return syllables == Array(segments.prefix(candidate.text.count))
+  }
+
+  /// 影子短词收集核验 (展开填充放宽, 审计 6): 候选
+  /// 来自"前 N 段前缀"的影子查询, 来源本身即核验;
+  /// 字数须等于查询音节数。注释归一后任一段异读仍
+  /// 拒 (我说 wo'shuo 不进 wo'shi); 注释缺失/只注
+  /// 部分音节时按来源+字数接受, 不再因无注释把
+  /// 打/打清单/打清单给这类起始段词全滤掉。
+  static func isShadowPrefixWord(
+    _ candidate: CandidateSuggestion, segments: [String],
+    syllableCount: Int
+  ) -> Bool {
+    guard candidate.text.count == syllableCount,
+          segments.count >= syllableCount,
+          hasHanCandidateText(candidate.text),
+          !isNonHanAdmissionTail(candidate.text)
+    else { return false }
+    let syllables = normalizedAnnotationSyllables(
+      candidate.subtitle)
+    let paired = min(syllables.count, syllableCount)
+    for i in 0..<paired where syllables[i] != segments[i] {
+      return false
+    }
+    return true
   }
 
   /// 简拼段对齐前缀词: 每段是对应注释音节的前缀
@@ -338,12 +819,10 @@ extension RimeContext {
     _ candidate: CandidateSuggestion, segments: [String]
   ) -> Bool {
     guard candidate.text.count >= 2, candidate.text.count <= 5,
-          segments.count >= candidate.text.count,
-          let subtitle = candidate.subtitle, !subtitle.isEmpty
+          segments.count >= candidate.text.count
     else { return false }
-    let syllables = subtitle
-      .split(whereSeparator: { $0 == " " || $0 == "'" })
-      .map { String($0).lowercased().filter { $0.isLetter } }
+    let syllables = normalizedAnnotationSyllables(
+      candidate.subtitle)
     guard syllables.count == candidate.text.count else { return false }
     return zip(segments, syllables).allSatisfy {
       $1.hasPrefix($0)
@@ -358,9 +837,16 @@ extension RimeContext {
   /// 新表中已消失的旧项随之移除 (抑制/布局封顶),
   /// 其余旧项相对位置不变。
   static func stabilizedMerge(
-    old: [CandidateSuggestion], new: [CandidateSuggestion]
+    old: [CandidateSuggestion], new: [CandidateSuggestion],
+    preedit: String? = nil,
+    pinnedTexts: Set<String> = []
   ) -> [CandidateSuggestion] {
-    guard !old.isEmpty else { return new }
+    guard !old.isEmpty else {
+      return preedit.map {
+        enforceFullCoverageBeforePrefix(
+          new, preedit: $0, pinnedTexts: pinnedTexts)
+      } ?? new
+    }
     let newByText = Dictionary(
       new.map { ($0.text, $0) }, uniquingKeysWith: { first, _ in first })
     var kept: [CandidateSuggestion] = []
@@ -372,7 +858,14 @@ extension RimeContext {
       }
     }
     let additions = new.filter { !keptTexts.contains($0.text) }
-    return kept + additions
+    let merged = kept + additions
+    // 冻结只保类内序: 迟到的精确候选经终局分区插回
+    // 精确组, 不许被旧表前缀词冻结压在尾部; 类内
+    // 相对序仍是已显示序, 不跳动。
+    return preedit.map {
+      enforceFullCoverageBeforePrefix(
+        merged, preedit: $0, pinnedTexts: pinnedTexts)
+    } ?? merged
   }
 
   /// 分组插入合并 (主条, 2026-12-24 微信规格): 已显示
@@ -381,9 +874,16 @@ extension RimeContext {
   /// 这种倒置; emoji 永远绝对尾。展开态另有快照冻结,
   /// 不受插入影响。
   static func groupedInsertMerge(
-    old: [CandidateSuggestion], new: [CandidateSuggestion]
+    old: [CandidateSuggestion], new: [CandidateSuggestion],
+    preedit: String? = nil,
+    pinnedTexts: Set<String> = []
   ) -> [CandidateSuggestion] {
-    guard !old.isEmpty else { return new }
+    guard !old.isEmpty else {
+      return preedit.map {
+        enforceFullCoverageBeforePrefix(
+          new, preedit: $0, pinnedTexts: pinnedTexts)
+      } ?? new
+    }
     let newByText = Dictionary(
       new.map { ($0.text, $0) }, uniquingKeysWith: { first, _ in first })
     var kept: [CandidateSuggestion] = []
@@ -412,18 +912,29 @@ extension RimeContext {
         return a != b ? a < b : $0.offset < $1.offset
       }.map { $0.element }
     let wordAdditions = additions.filter { groupRank($0) <= 4 }
-    let tailAdditions = additions.filter { groupRank($0) > 4 }
+    // 迟到单字 (主条长组字 1 音节起始段, 如打) 进
+    // 单字组尾、emoji 之前, 不沉绝对尾。
+    let singleAdditions = additions.filter { groupRank($0) == 5 }
+    let emojiAdditions = additions.filter { groupRank($0) > 5 }
     let insertAt = kept.firstIndex {
       $0.text.count == 1 || isEmojiOrSymbolCandidate($0.text)
     } ?? kept.count
-    return Array(kept[..<insertAt]) + wordAdditions
-      + Array(kept[insertAt...]) + tailAdditions
+    let keptTail = Array(kept[insertAt...])
+    let merged = Array(kept[..<insertAt]) + wordAdditions
+      + keptTail.filter { !isEmojiOrSymbolCandidate($0.text) }
+      + singleAdditions
+      + keptTail.filter { isEmojiOrSymbolCandidate($0.text) }
+      + emojiAdditions
+    // 分组插入后过终局窄分区: class3/4 新增词沉尾,
+    // 微信分组 (桶0) 内部序不动。
+    return preedit.map {
+      enforceFullCoverageBeforePrefix(
+        merged, preedit: $0, pinnedTexts: pinnedTexts)
+    } ?? merged
   }
 
   static func subtitleSyllableCount(_ subtitle: String?) -> Int? {
-    guard let subtitle, !subtitle.isEmpty else { return nil }
-    let count = subtitle
-      .split(whereSeparator: { $0 == " " || $0 == "'" }).count
+    let count = normalizedAnnotationSyllables(subtitle).count
     return count > 0 ? count : nil
   }
 
@@ -453,39 +964,36 @@ extension RimeContext {
   ) -> [CandidateSuggestion] {
     guard isLongComposition(remainingSegments: remainingSegments)
     else { return exact }
-    // 展开垃圾过滤 (2026-12-24 shao'wei'da'le'dian
-    // 展开混 CaSO4·2H2O/8/6/9): 有汉字候选时, 含
-    // 字母+数字混排 (化学式) 与纯数字/符号候选直接
-    // 摘掉, 不进整句/词组/单字任何一组。纯字母词
-    // (B超类单字母+汉字) 不误伤。
-    func isGarbageCandidate(_ text: String) -> Bool {
-      let hasLetter = text.contains { $0.isLetter && $0.isASCII }
-      let hasDigit = text.contains { $0.isNumber }
-      let hasHan = text.unicodeScalars.contains {
-        (0x4E00...0x9FFF).contains($0.value)
-          || (0x3400...0x4DBF).contains($0.value)
-      }
-      if hasLetter && hasDigit { return true }
-      if !hasHan && (hasDigit || hasLetter) { return true }
-      return false
-    }
+    // 准入尾沉底 (审计 3, 旧展开垃圾过滤改沉不删):
+    // 有汉字候选时非汉字准入尾 (CaSO₄·2H₂O/8/HCl)
+    // 不进整句/词组/单字任何一组, 沉展开绝对尾,
+    // 主条同样沉尾不删 (仍可达)。B超/T恤含汉字不沉。
     let hasHanCandidate = (exact + prefixWords).contains {
-      $0.text.unicodeScalars.contains {
-        (0x4E00...0x9FFF).contains($0.value)
+      hasHanCandidateText($0.text)
+    }
+    var admissionTail: [CandidateSuggestion] = []
+    if hasHanCandidate {
+      var tailSeen = Set<String>()
+      for candidate in exact + prefixWords
+      where isNonHanAdmissionTail(candidate.text)
+        && tailSeen.insert(candidate.text).inserted {
+        admissionTail.append(candidate)
       }
     }
     var exact = hasHanCandidate
-      ? exact.filter { !isGarbageCandidate($0.text) } : exact
+      ? exact.filter { !isNonHanAdmissionTail($0.text) } : exact
     var prefixWords = hasHanCandidate
-      ? prefixWords.filter { !isGarbageCandidate($0.text) }
+      ? prefixWords.filter { !isNonHanAdmissionTail($0.text) }
       : prefixWords
     // 词库分级分区 (2026-12-24): A/B -> C -> D 稳定
     // 分区后再进长度分组封顶, C 词组内沉底、D 主条
     // 摘除/展开沉尾; 学过词豁免, 组内相对序不变。
     exact = dictTierPartitionForLayout(
-      exact, expanded: expanded, exemptWords: exemptWords)
+      exact, expanded: expanded, exemptWords: exemptWords,
+      segments: segments)
     prefixWords = dictTierPartitionForLayout(
-      prefixWords, expanded: expanded, exemptWords: exemptWords)
+      prefixWords, expanded: expanded, exemptWords: exemptWords,
+      segments: segments)
     var seen = Set<String>()
     func claim(_ candidate: CandidateSuggestion) -> Bool {
       seen.insert(candidate.text).inserted
@@ -500,10 +1008,7 @@ extension RimeContext {
       isFullCoverageCandidate($0, remainingSegments: remainingSegments)
     }
     func annotationSyllables(_ candidate: CandidateSuggestion) -> [String] {
-      (candidate.subtitle ?? "")
-        .split(whereSeparator: { $0 == " " || $0 == "'" })
-        .map { String($0).lowercased().filter { $0.isLetter } }
-        .filter { !$0.isEmpty }
+      normalizedAnnotationSyllables(candidate.subtitle)
     }
     // 整句对齐评分 (通用类): 每段与注释音节全等记
     // 精确, 段是音节声母/前缀 (简拼段 s->shao) 记
@@ -643,13 +1148,20 @@ extension RimeContext {
         irrelevantEmoji.append(candidate)
       }
     }
+    // 未核验组字句封顶在已核验词组+单字之后
+    // (unverifiedKept, 展开至多 12); 准入尾绝对尾。
     let laid = sentences + relevantEmoji + verified + singles
       + unverifiedKept
       + (chineseTexts.isEmpty ? irrelevantEmoji : [])
+      + admissionTail.filter { !seen.contains($0.text) }
     // 兜底: 布局把候选摘空时 (全是长残段且无整句)
     // 退回原表, 不能让候选条空白; 仍过 emoji 过滤,
-    // 兜底不许把无关 emoji 带回来。
-    return laid.isEmpty ? sinkEmojiCandidates(exact) : laid
+    // 兜底不许把无关 emoji 带回来, 准入尾仍沉尾。
+    return laid.isEmpty
+      ? sinkEmojiCandidates(exact.filter {
+          !isNonHanAdmissionTail($0.text)
+        }) + admissionTail
+      : laid
   }
 
   /// 主线程合并短词影子结果: 过滤 permanent 忘记的
@@ -687,7 +1199,8 @@ extension RimeContext {
         return Self.weChatCandidateLayout(
           exact: exact, prefixWords: visible,
           remainingSegments: segments, segments: segmentList,
-          expanded: expanded, exemptWords: learnedExemptWords())
+          expanded: expanded,
+          exemptWords: learnedExemptWords(matchingCodes: [fullKeys]))
       }
     }
     // 全覆盖精确 > 前缀短词 (pin'yin'lan 的拼音兰 vs
@@ -704,9 +1217,15 @@ extension RimeContext {
     }
     let merged = Self.mergePartialWords(
       visible, into: exact,
-      keepWholeFirst: shadow.keepWholeFirst || hasFullCoverage)
+      keepWholeFirst: shadow.keepWholeFirst || hasFullCoverage,
+      segments: preedit.map {
+        Self.remainingPreeditSegments($0).segments
+      } ?? [])
     return preedit.map {
-      Self.enforceFullCoverageBeforePrefix(merged, preedit: $0)
+      Self.enforceFullCoverageBeforePrefix(
+        merged, preedit: $0,
+        pinnedTexts: pinnedCandidateTexts(
+          matchingCodes: [fullKeys]))
     } ?? merged
   }
 
@@ -750,7 +1269,8 @@ extension RimeContext {
               self.externalSuggestionsKind == .none,
               !self.suggestions.isEmpty
         else { return }
-        // 常用语补全项 (index=-1) 保持首位, 短词插其后。
+        // 常用语补全项 (-1) 不再无条件打头: 留在表里
+        // 由终局分区安置 (有 class0 时排其组后)。
         var base = self.suggestions
         var phraseHead: [CandidateSuggestion] = []
         if let first = base.first, first.index == -1 {
@@ -759,16 +1279,20 @@ extension RimeContext {
         }
         let merged = self.applyPartialWordShadow(
           shadow, into: base, fullKeys: fullKeys, preedit: preedit)
-        // 同输入冻结: 已显示项位置不动, 影子短词只
-        // 追加 (2026-12-24 候选跳动; 分组序只管首表)。
+        // 同输入冻结只保类内序: 已显示项类内位置不动,
+        // 迟到精确插回精确组 (终局分区)。
+        let pinned = self.pinnedCandidateTexts(
+          matchingCodes: [fullKeys])
         self.suggestions = Self.normalizedHighlight(
           Self.enforceFullCoverageBeforePrefix(
             phraseHead + (isLong
               ? Self.groupedInsertMerge(
-                  old: base, new: Self.sinkEmojiCandidates(merged))
+                  old: base, new: Self.sinkEmojiCandidates(merged),
+                  preedit: preedit, pinnedTexts: pinned)
               : Self.stabilizedMerge(
-                  old: base, new: Self.sinkEmojiCandidates(merged))),
-            preedit: preedit))
+                  old: base, new: Self.sinkEmojiCandidates(merged),
+                  preedit: preedit, pinnedTexts: pinned)),
+            preedit: preedit, pinnedTexts: pinned))
         self.alignEngineHighlightToDisplayFirst()
       }
     }, main: {})
@@ -790,7 +1314,10 @@ extension RimeContext {
     var byLength: [Int: [CandidateSuggestion]] = [:]
     var selections: [UUID: PartialWordSelection] = [:]
     var seenTexts = Set<String>()
-    for syllableCount in (forMainBar ? [4, 3, 2] : [4, 3, 2, 1]) where segments.count > syllableCount {
+    // 主条长组字也含 1 音节起始段 (da'qing'dan'gei'wo
+    // 的打与打清单/打清单给同批影子查, 起始段可达;
+    // 内部段清单/给我不在此保证, 部分回放只有前缀+尾)。
+    for syllableCount in [4, 3, 2, 1] where segments.count > syllableCount {
       guard let prefixLength = Self.partialWordPrefixLength(
         segments: segments, remainingKeys: remainingKeys,
         syllableCount: syllableCount) else { continue }
@@ -821,10 +1348,11 @@ extension RimeContext {
         : (syllableCount == 4 ? 10 : syllableCount == 3 ? 12 : syllableCount == 2 ? 12 : 8)
       var collected: [CandidateSuggestion] = []
       for candidate in raw where collected.count < takeLimit {
-        // 全拼精确: 注释音节与段前缀逐个全等才收,
-        // 简拼/异读/无注释一律不进短词组。
-        guard candidate.text.count == syllableCount,
-              Self.isExactPrefixWord(candidate, segments: segments),
+        // 来源+字数核验, 注释归一解析; 无注释按来源
+        // 接受, 注释异读仍拒 (见 isShadowPrefixWord)。
+        guard Self.isShadowPrefixWord(
+                candidate, segments: segments,
+                syllableCount: syllableCount),
               !seenTexts.contains(candidate.text) else { continue }
         seenTexts.insert(candidate.text)
         let suggestion = CandidateSuggestion(
@@ -857,21 +1385,34 @@ extension RimeContext {
   func scheduleExpandedShortWords(
     fullKeys: String, remainingKeys: String, preedit: String
   ) {
-    expandedShortWordsInput = fullKeys
+    // 已成功填充同输入不重复; 失败不标记完成, 重开
+    // 展开可重试 (旧实现调度即标记, 影子失败/过期后
+    // 同输入永远只有垃圾整句, da'qing'dan'gei'wo)。
+    guard expandedShortWordsInput != fullKeys,
+          expandedShortWordsInFlightInput != fullKeys
+    else { return }
+    expandedShortWordsInFlightInput = fullKeys
     partialWordGeneration += 1
     enginePipeline.setPartialGeneration(partialWordGeneration)
     let generation = partialWordGeneration
     enqueueEngineOperation(background: { [weak self] in
-      guard let self,
-            self.enginePipeline.currentPartialGeneration == generation,
-            self.enginePipeline.pendingKeyCount == 0,
-            Rime.shared.getInputKeys() == fullKeys,
-            let shadow = self.captureExpandedShortWordShadow(
-              preedit: preedit, fullKeys: fullKeys,
-              remainingKeys: remainingKeys)
-      else { return }
+      guard let self else { return }
+      var shadow: PartialWordShadow?
+      if self.enginePipeline.currentPartialGeneration == generation,
+         self.enginePipeline.pendingKeyCount == 0,
+         Rime.shared.getInputKeys() == fullKeys {
+        shadow = self.captureExpandedShortWordShadow(
+          preedit: preedit, fullKeys: fullKeys,
+          remainingKeys: remainingKeys)
+      }
+      // 成败都回主线程清 in-flight; 只有成功合并才记
+      // expandedShortWordsInput (完成), 失败留待重开重试。
       self.dispatchMainAndWait { [weak self] in
-        guard let self,
+        guard let self else { return }
+        if self.expandedShortWordsInFlightInput == fullKeys {
+          self.expandedShortWordsInFlightInput = ""
+        }
+        guard let shadow,
               self.partialWordGeneration == generation,
               self.enginePipeline.appliedInputKeys == fullKeys,
               self.externalSuggestionsKind == .none,
@@ -890,16 +1431,26 @@ extension RimeContext {
           expanded: true)
         let segments = Self.remainingPreeditSegments(preedit)
           .segments.count
-        // 同输入冻结: 展开填充只追加, 已显示项不重排
-        // (2026-12-24 候选跳动)。
+        // 冻结只保类内序, 终局分区沉 class3/4。
+        let pinned = self.pinnedCandidateTexts(
+          matchingCodes: [fullKeys])
         self.suggestions = Self.normalizedHighlight(
           Self.enforceFullCoverageBeforePrefix(
             phraseHead + (Self.isLongComposition(remainingSegments: segments)
               ? Self.groupedInsertMerge(
-                  old: base, new: Self.sinkEmojiCandidates(merged))
+                  old: base, new: Self.sinkEmojiCandidates(merged),
+                  preedit: preedit, pinnedTexts: pinned)
               : Self.stabilizedMerge(
-                  old: base, new: Self.sinkEmojiCandidates(merged))),
-            preedit: preedit))
+                  old: base, new: Self.sinkEmojiCandidates(merged),
+                  preedit: preedit, pinnedTexts: pinned)),
+            preedit: preedit, pinnedTexts: pinned))
+        self.expandedShortWordsInput = fullKeys
+        // 短词补齐后若续抓已耗尽/已满 48, 展开表才算
+        // 完整 (预取未含短词时不提前标记, 见续抓)。
+        if self.candidateFetchExhausted
+          || self.suggestions.count >= 48 {
+          self.expandedListCompleteInput = fullKeys
+        }
         self.alignEngineHighlightToDisplayFirst()
       }
     }, main: {})

@@ -327,9 +327,19 @@ public enum QiziIcons {
     // SF 无同形符号, 自绘 24 网格与预览同路径。
     if name == dismissKeyboard { return chevronLineImage(down: true, size: size) }
     if name == collapseUp { return chevronLineImage(down: false, size: size) }
+    // 2026-12-25 预览定版四枚走自绘线描, 不再借 SF 近似形
+    // (list.bullet.clipboard/doc.on.doc/photo/
+    // arrow.uturn.backward 与定版几何都不同): 剪贴板 #2
+    // 夹板线描 (工具菜单/工具栏/设置/定制/设置预览全表面
+    // 都经 symbolImage 或 image 取同一枚), 复制内容 #1
+    // 双页叠影, 跨设备图片 #1 山景相框, 撤回回转箭头。
+    // template 单色, tint 决定黑/灰/深色反白。
+    if [clipboard, clipboardLine, tempCopy, tempImage, undoDelete]
+      .contains(name) {
+      return image(name, size: size)
+    }
     let symbol: String?
     switch name {
-    case clipboard: symbol = "list.bullet.clipboard"
     case phrases: symbol = "book"
     case switchLayout: symbol = "keyboard"
     case customize: symbol = "slider.horizontal.3"
@@ -338,9 +348,6 @@ public enum QiziIcons {
     case candidateFont: symbol = "textformat.size"
     case keySound: symbol = "speaker.wave.2"
     case keySoundOff: symbol = "speaker.slash"
-    case tempCopy: symbol = "doc.on.doc"
-    case tempImage: symbol = "photo"
-    case undoDelete: symbol = "arrow.uturn.backward"
     case xmark: symbol = "xmark"
     case vibration: symbol = "waveform"
     case swipeUp: symbol = "arrow.up.to.line"

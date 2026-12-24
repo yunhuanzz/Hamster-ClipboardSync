@@ -55,7 +55,8 @@ extension RimeContext {
   static func demoteRareCandidates(
     _ candidates: [CandidateSuggestion],
     exemptWords: Set<String>,
-    level: (Character) -> Int?
+    level: (Character) -> Int?,
+    segments: [String] = []
   ) -> [CandidateSuggestion] {
     guard candidates.count > 1 else { return candidates }
     func tier(_ candidate: CandidateSuggestion) -> Int {
@@ -70,21 +71,40 @@ extension RimeContext {
     }
     let tiers = candidates.map(tier)
     guard tiers.contains(where: { $0 > 0 }) else { return candidates }
-    return [0, 1, 2].flatMap { group in
-      candidates.enumerated()
-        .filter { tiers[$0.offset] == group }
-        .map { $0.element }
+    if segments.isEmpty {
+      return [0, 1, 2].flatMap { group in
+        candidates.enumerated()
+          .filter { tiers[$0.offset] == group }
+          .map { $0.element }
+      }
     }
+    // 类内降权 (审计 4): 生僻只在同类内沉底, 不许把
+    // 精确生僻字压到异读/垃圾 (class3/4) 之下, 也不
+    // 许常用异读词借生僻门越过精确。特殊项保原位桶。
+    return candidates.enumerated().sorted {
+      let classA = candidateClassBucket(
+        $0.element, segments: segments)
+      let classB = candidateClassBucket(
+        $1.element, segments: segments)
+      if classA != classB { return classA < classB }
+      let tierA = tiers[$0.offset], tierB = tiers[$1.offset]
+      return tierA != tierB ? tierA < tierB : $0.offset < $1.offset
+    }.map { $0.element }
   }
 
   /// 当前候选生僻降权 (主线程): 学过词豁免。
   @MainActor
   func applyRareCharDemotion(
-    _ candidates: [CandidateSuggestion]
+    _ candidates: [CandidateSuggestion],
+    matchingCodes: [String] = [],
+    segments: [String] = []
   ) -> [CandidateSuggestion] {
     Self.demoteRareCandidates(
-      candidates, exemptWords: learnedExemptWords(),
-      level: { Self.gb2312Level($0) })
+      candidates,
+      exemptWords: matchingCodes.isEmpty
+        ? learnedExemptWords()
+        : learnedExemptWords(matchingCodes: matchingCodes),
+      level: { Self.gb2312Level($0) }, segments: segments)
   }
 }
 
@@ -116,6 +136,11 @@ extension RimeContext {
   ) -> AdmissionTier {
     guard candidate.index >= 0 || candidate.index == -4,
           !exemptWords.contains(candidate.text) else { return .common }
+    // 非汉字准入尾不再判 common (审计 3 已知洞):
+    // HCl/'2'/CaSO₄ 无汉字等级, 旧口径 levels 空
+    // 直接 common 进前排; 现判 rare 沉尾 (不删)。
+    // B超/T恤含汉字走下面字集分级, 不误伤。
+    if isNonHanAdmissionTail(candidate.text) { return .rare }
     let levels = candidate.text.compactMap { level($0) }
     guard !levels.isEmpty else { return .common }
     if candidate.text.count == 1 {
@@ -132,7 +157,8 @@ extension RimeContext {
   static func applyAdmissionGate(
     _ candidates: [CandidateSuggestion],
     exemptWords: Set<String>,
-    level: (Character) -> Int?
+    level: (Character) -> Int?,
+    segments: [String] = []
   ) -> [CandidateSuggestion] {
     guard candidates.count > 1 else { return candidates }
     let tiers = candidates.map {
@@ -142,19 +168,39 @@ extension RimeContext {
           tiers.contains(where: { $0 != .rare }) else {
       return candidates
     }
-    return candidates.enumerated()
-      .filter { tiers[$0.offset] != .rare }.map { $0.element }
-      + candidates.enumerated()
-        .filter { tiers[$0.offset] == .rare }.map { $0.element }
+    if segments.isEmpty {
+      return candidates.enumerated()
+        .filter { tiers[$0.offset] != .rare }.map { $0.element }
+        + candidates.enumerated()
+          .filter { tiers[$0.offset] == .rare }.map { $0.element }
+    }
+    // 类内准入 (审计 4): rare 只在同类内沉底。C/生僻
+    // 精确不被 A 异读/垃圾压过; 非汉字准入尾 class4
+    // 沉绝对尾。类内相对序稳定。
+    return candidates.enumerated().sorted {
+      let classA = candidateClassBucket(
+        $0.element, segments: segments)
+      let classB = candidateClassBucket(
+        $1.element, segments: segments)
+      if classA != classB { return classA < classB }
+      let rareA = tiers[$0.offset] == .rare
+      let rareB = tiers[$1.offset] == .rare
+      return rareA != rareB ? !rareA : $0.offset < $1.offset
+    }.map { $0.element }
   }
 
   @MainActor
   func applyAdmissionGate(
-    _ candidates: [CandidateSuggestion]
+    _ candidates: [CandidateSuggestion],
+    matchingCodes: [String] = [],
+    segments: [String] = []
   ) -> [CandidateSuggestion] {
     Self.applyAdmissionGate(
-      candidates, exemptWords: learnedExemptWords(),
-      level: { Self.gb2312Level($0) })
+      candidates,
+      exemptWords: matchingCodes.isEmpty
+        ? learnedExemptWords()
+        : learnedExemptWords(matchingCodes: matchingCodes),
+      level: { Self.gb2312Level($0) }, segments: segments)
   }
 
   /// 候选质量指标 (自动化测试集口径): 前 N 位生僻
@@ -432,6 +478,10 @@ extension RimeContext {
 
   enum TierExactness {
     case exact
+    /// 九键数字码全等但注释音节与切分段不对齐
+    /// (内容 的 nei'rong'de 对 mei'rong'de): 同码
+    /// 异读, 排在已核验精确之下, 不与精确同组。
+    case sameCode
     case nonExact
     case unknown
   }
@@ -440,22 +490,40 @@ extension RimeContext {
   /// 字数一致才判 (整句无逐字注释判不出 -> unknown
   /// fail-open)。九键比数字码, 26 键比字母串。
   static func tierExactness(
-    _ candidate: CandidateSuggestion, remainingInput: String
+    _ candidate: CandidateSuggestion, remainingInput: String,
+    segments: [String] = []
   ) -> TierExactness {
     let input = remainingInput.lowercased().filter {
       ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9")
     }
-    guard !input.isEmpty, let subtitle = candidate.subtitle,
+    guard !input.isEmpty,
           !isEmojiOrSymbolCandidate(candidate.text)
     else { return .unknown }
-    let syllables = subtitle
-      .split(whereSeparator: {
-        $0 == " " || $0 == "'" || $0 == "［" || $0 == "］"
-      })
-      .map { String($0).lowercased().filter { $0 >= "a" && $0 <= "z" } }
-      .filter { !$0.isEmpty }
-    guard syllables.count == candidate.text.count else {
+    let syllables = normalizedAnnotationSyllables(
+      candidate.subtitle)
+    guard syllables.count == candidate.text.count,
+          !syllables.isEmpty else {
       return .unknown
+    }
+    // 逐段对齐才算精确 (审计 4): 有切分段时注释音节
+    // 须与段逐个全等; 简拼对齐全覆盖 (class1) 同样
+    // 按精确档保护 (不被分级门沉到前缀/异读之下)。
+    let letterSegments = !segments.isEmpty
+      && segments.allSatisfy { segment in
+        segment.allSatisfy { $0 >= "a" && $0 <= "z" }
+      }
+    var segmentMismatch = false
+    if letterSegments, syllables.count == segments.count {
+      if syllables == segments { return .exact }
+      if zip(segments, syllables).allSatisfy({
+        $1.hasPrefix($0)
+      }) { return .exact }
+      // 段不对齐: 落到下面数字码判定分 sameCode/
+      // nonExact, 字母输入直接 nonExact。
+      segmentMismatch = true
+      if !input.allSatisfy({ $0 >= "2" && $0 <= "9" }) {
+        return .nonExact
+      }
     }
     let isDigits = input.allSatisfy { $0 >= "2" && $0 <= "9" }
     let code: String
@@ -469,6 +537,11 @@ extension RimeContext {
         "z": "9",
       ]
       code = String(syllables.joined().compactMap { digitMap[$0] })
+      // 有切分段且段不对齐时数字码全等只是同码
+      // (sameCode, 排已核验精确之下); 无切分段可核
+      // 时数字码全等是唯一证据, 按精确档 (旧口径)。
+      return code == input
+        ? (segmentMismatch ? .sameCode : .exact) : .nonExact
     } else {
       code = syllables.joined()
     }
@@ -483,7 +556,8 @@ extension RimeContext {
     remainingInput: String,
     expanded: Bool,
     exemptWords: Set<String>,
-    tierOf: (String) -> DictTier
+    tierOf: (String) -> DictTier,
+    segments: [String] = []
   ) -> [CandidateSuggestion] {
     guard candidates.count > 1 else { return candidates }
     enum Action {
@@ -505,20 +579,30 @@ extension RimeContext {
         isAExact.append(false)
         continue
       }
+      // 非汉字准入尾: 词库未知判 A 的洞堵上 (审计 3),
+      // 不论 tier 一律沉尾不删 (展开绝对尾由终局分区)。
+      if isNonHanAdmissionTail(candidate.text) {
+        actions.append(.dTail)
+        isAExact.append(false)
+        hasAction = true
+        continue
+      }
+      let exactness = tierExactness(
+        candidate, remainingInput: remainingInput,
+        segments: segments)
       switch tierOf(candidate.text) {
       case .a:
         actions.append(.keep)
-        isAExact.append(
-          tierExactness(candidate, remainingInput: remainingInput)
-            == .exact)
+        // A 同码异读 (sameCode) 不算 A exact, C 精确
+        // 不许被它压住 (审计 4)。
+        isAExact.append(exactness == .exact)
       case .c:
         isAExact.append(false)
-        switch tierExactness(
-          candidate, remainingInput: remainingInput) {
+        switch exactness {
         case .exact:
           actions.append(.cExact)
           hasAction = true
-        case .nonExact:
+        case .sameCode, .nonExact:
           actions.append(.cTail)
           hasAction = true
         case .unknown:
@@ -526,7 +610,14 @@ extension RimeContext {
         }
       case .d:
         isAExact.append(false)
-        actions.append(expanded ? .dTail : .drop)
+        // D 精确不直接摘除 (审计 4): 进 cExact 档排
+        // A 精确之后、类内沉底; D 非精确主条摘除、
+        // 展开沉尾 (旧口径)。
+        if exactness == .exact {
+          actions.append(.cExact)
+        } else {
+          actions.append(expanded ? .dTail : .drop)
+        }
         hasAction = true
       }
     }
@@ -581,12 +672,18 @@ extension RimeContext {
   func applyDictTierGate(
     _ candidates: [CandidateSuggestion],
     remainingInput: String,
-    expanded: Bool = false
+    expanded: Bool = false,
+    matchingCodes: [String] = [],
+    segments: [String] = []
   ) -> [CandidateSuggestion] {
     Self.applyDictTierGate(
       candidates, remainingInput: remainingInput,
-      expanded: expanded, exemptWords: learnedExemptWords(),
-      tierOf: { DictTierStore.shared.tier(of: $0) })
+      expanded: expanded,
+      exemptWords: matchingCodes.isEmpty
+        ? learnedExemptWords()
+        : learnedExemptWords(matchingCodes: matchingCodes),
+      tierOf: { DictTierStore.shared.tier(of: $0) },
+      segments: segments)
   }
 
   /// 长组字布局前的分级分区: exact/prefixWords 各自
@@ -597,7 +694,8 @@ extension RimeContext {
   static func dictTierPartitionForLayout(
     _ candidates: [CandidateSuggestion],
     expanded: Bool,
-    exemptWords: Set<String>
+    exemptWords: Set<String>,
+    segments: [String] = []
   ) -> [CandidateSuggestion] {
     guard candidates.count > 1 else { return candidates }
     func rank(_ candidate: CandidateSuggestion) -> Int {
@@ -605,6 +703,7 @@ extension RimeContext {
             !exemptWords.contains(candidate.text),
             !isEmojiOrSymbolCandidate(candidate.text)
       else { return 0 }
+      if isNonHanAdmissionTail(candidate.text) { return 3 }
       switch DictTierStore.shared.tier(of: candidate.text) {
       case .a: return 0
       case .c: return 1
@@ -613,15 +712,41 @@ extension RimeContext {
     }
     let ranks = candidates.map(rank)
     guard ranks.contains(where: { $0 > 0 }) else { return candidates }
-    let partitioned = [0, 1, 2].flatMap { group in
-      candidates.enumerated()
-        .filter { ranks[$0.offset] == group }
-        .map { $0.element }
+    // 类内分级 (审计 4): 先按候选类、再按 tier 稳定
+    // 分区, C/D 精确不被 A 异读/前缀压过, tier 只在
+    // 同类内分序供布局封顶先取 A。无切分段时退回
+    // 纯 tier 分区 (旧口径)。
+    let partitioned: [CandidateSuggestion]
+    if segments.isEmpty {
+      partitioned = [0, 1, 2, 3].flatMap { group in
+        candidates.enumerated()
+          .filter { ranks[$0.offset] == group }
+          .map { $0.element }
+      }
+    } else {
+      partitioned = candidates.enumerated().sorted {
+        let classA = candidateClassBucket(
+          $0.element, segments: segments)
+        let classB = candidateClassBucket(
+          $1.element, segments: segments)
+        if classA != classB { return classA < classB }
+        let rankA = ranks[$0.offset], rankB = ranks[$1.offset]
+        return rankA != rankB ? rankA < rankB : $0.offset < $1.offset
+      }.map { $0.element }
     }
     if expanded { return partitioned }
-    let withoutD = partitioned.filter { rank($0) < 2 }
+    // 主条摘 D 非精确; D 精确 (class0/1) 不直接摘除,
+    // 准入尾沉尾不删 (rank3 保留在尾)。
+    let withoutD = partitioned.filter { candidate in
+      guard rank(candidate) == 2 else { return true }
+      guard !segments.isEmpty,
+            let cls = candidateClass(
+              candidate, segments: segments)
+      else { return false }
+      return cls <= 1
+    }
     // 摘 D 后只剩 C 或全空时保留分区表沉尾, 不空白;
-    // 有 A/B 时 D 不进主条任何一组。
+    // 有 A/B 时 D 非精确不进主条任何一组。
     return withoutD.contains(where: {
       rank($0) == 0 && !isEmojiOrSymbolCandidate($0.text)
     }) ? withoutD : partitioned

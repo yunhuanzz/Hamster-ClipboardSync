@@ -75,13 +75,26 @@ public enum QiziIconSet {
   }
 
   private static let glyphs: [String: [El]] = [
-    "clipboard": [.fillRect(6.2, 4.6, 11.6, 15.8, 2.6), .knockPath([.move(9.2, 11.2), .line(14.8, 11.2)], 1.9), .knockPath([.move(9.2, 15), .line(13.4, 15)], 1.9), .knockRect(9.2, 2.6, 5.6, 3.8, 1.9), .greyRect(9.2, 2.6, 5.6, 3.8, 1.9)],
+    // 剪贴板工具图标 (2026-12-25 预览 #2 夹板线描, 全表面
+    // 同一枚): 板身顶边在夹子 (x 9.2...14.8) 处断开, 夹子
+    // 圆角矩形 9.2,2.8,5.6x4 r2, 两条横线 y12/15.5。
+    // clipboard 与 clipboardLine 必须逐字同几何 (工具栏/
+    // 菜单/设置走前者, 面板空态/卡片走后者), 改一处同步另一处。
+    "clipboard": [.path([.move(9.2, 5), .line(8, 5), .quad(5.5, 5, 5.5, 7.5), .line(5.5, 18), .quad(5.5, 20.5, 8, 20.5), .line(16, 20.5), .quad(18.5, 20.5, 18.5, 18), .line(18.5, 7.5), .quad(18.5, 5, 16, 5), .line(14.8, 5)]), .rect(9.2, 2.8, 5.6, 4, 2), .path([.move(8.8, 12), .line(15.2, 12)]), .path([.move(8.8, 15.5), .line(13, 15.5)])],
     "phrases": [.fillPath([.move(6.4, 4.8), .line(17.6, 4.8), .quad(20, 4.8, 20, 7.2), .line(20, 13.4), .quad(20, 15.8, 17.6, 15.8), .line(11.2, 15.8), .line(6.4, 19.6), .line(6.4, 15.8), .quad(4, 15.8, 4, 13.4), .line(4, 7.2), .quad(4, 4.8, 6.4, 4.8), .close], 0), .knockPath([.move(7.2, 8.8), .line(16.8, 8.8)], 1.9), .knockPath([.move(7.2, 12.2), .line(13.6, 12.2)], 1.9)],
     "keyboard": [.fillRect(3.2, 6.4, 17.6, 11.2, 3), .knockDot(6.6, 10.1, 1.05), .knockDot(10.2, 10.1, 1.05), .knockDot(13.8, 10.1, 1.05), .knockDot(17.4, 10.1, 1.05), .knockPath([.move(7.6, 14.3), .line(16.4, 14.3)], 1.9)],
     "customize": [.thickPath([.move(4.2, 7), .line(19.8, 7)], 2.4), .thickPath([.move(4.2, 12), .line(19.8, 12)], 2.4), .thickPath([.move(4.2, 17), .line(19.8, 17)], 2.4), .knockDot(16.2, 7, 2.2), .greyDot(16.2, 7, 1.95), .knockDot(8.2, 12, 2.2), .greyDot(8.2, 12, 1.95), .knockDot(16.2, 17, 2.2), .greyDot(16.2, 17, 1.95)],
     "syncNow": [.thickArc(12, 12, 6.8, -168, -38, 2.5), .fillPath([.move(19.8, 4.4), .line(20.1, 9.8), .line(15, 7.4), .close], 1.2), .thickArc(12, 12, 6.8, 12, 142, 2.5), .fillPath([.move(4.2, 19.6), .line(3.9, 14.2), .line(9, 16.6), .close], 1.2)],
     "settings": [.gear(12, 12, 7.7), .knockDot(12, 12, 2.35)],
-    "tempCopy": [.rect(8.6, 8.6, 11.4, 11.4, 2.2), .path([.move(15.4, 5.4), .line(6.2, 5.4), .quad(4, 5.4, 4, 7.6), .line(4, 15.4)])],
+    // 复制内容小图标 (2026-12-25 预览 #1 双页叠影): 后页
+    // 只露上/右轮廓 (8.5,8 起至 15.5,16.5), 前页矩形
+    // 4,8,11.5x12 r2.2 + 两条横线。粘贴提示行文字图标与
+    // 折叠临时复制钮共用这一枚, 与剪贴板工具图标 (#2) 区分。
+    "tempCopy": [.path([.move(8.5, 8), .line(8.5, 6.2), .quad(8.5, 4, 10.7, 4), .line(16.8, 4), .quad(19, 4, 19, 6.2), .line(19, 14.3), .quad(19, 16.5, 16.8, 16.5), .line(15.5, 16.5)]), .rect(4, 8, 11.5, 12, 2.2), .path([.move(7.3, 12.4), .line(12.3, 12.4)]), .path([.move(7.3, 15.7), .line(10.7, 15.7)])],
+    // 跨设备图片 (2026-12-25 预览 #1 山景相框): 相框
+    // 3.4,5,17.2x14 r2.4 + 太阳圆 (8.6,10,r1.9) + 山形折线。
+    // 工具栏圆形气泡与左侧「拷贝的图片」提示行共用此几何
+    // (提示行不改); 预览绿圈只是标注, 不进图标。
     "tempImage": [.rect(3.4, 5, 17.2, 14, 2.4), .circle(8.6, 10, 1.9), .path([.move(4.6, 17.6), .line(10, 12.4), .line(13.4, 15.4), .line(16, 13), .line(19.4, 16.2)])],
     "undoDelete": [.path([.move(8.6, 5.4), .line(4.6, 9.4), .line(8.6, 13.4)]), .path([.move(4.6, 9.4), .line(14, 9.4), .quad(19.4, 9.4, 19.4, 14.8), .quad(19.4, 19.6, 14.6, 19.6), .line(10, 19.6)])],
     "dismissKeyboard": [.thickPath([.move(5.6, 8), .line(12, 14.4), .line(18.4, 8)], 2.6), .thickPath([.move(7.4, 18.8), .line(16.6, 18.8)], 2.4)],
@@ -126,7 +139,7 @@ public enum QiziIconSet {
     // 不是实心): clipboard-list / book / keyboard / sliders /
     // gear / unfold-vertical / AA / volume / vibration / swipe。
     // 与实心版同 id 加 Line 后缀, 工具栏仍用实心版。
-    "clipboardLine": [.rect(5.6, 4.6, 12.8, 15.8, 2.4), .rect(9, 2.8, 6, 3.6, 1.6), .path([.move(8.8, 11), .line(15.2, 11)]), .path([.move(8.8, 14.8), .line(13.4, 14.8)])],
+    "clipboardLine": [.path([.move(9.2, 5), .line(8, 5), .quad(5.5, 5, 5.5, 7.5), .line(5.5, 18), .quad(5.5, 20.5, 8, 20.5), .line(16, 20.5), .quad(18.5, 20.5, 18.5, 18), .line(18.5, 7.5), .quad(18.5, 5, 16, 5), .line(14.8, 5)]), .rect(9.2, 2.8, 5.6, 4, 2), .path([.move(8.8, 12), .line(15.2, 12)]), .path([.move(8.8, 15.5), .line(13, 15.5)])],
     "phrasesLine": [.path([.move(6.4, 3.8), .line(17.8, 3.8), .quad(19.6, 3.8, 19.6, 5.6), .line(19.6, 18.6), .quad(19.6, 20.2, 18, 20.2), .line(6.4, 20.2), .close]), .path([.move(6.4, 3.8), .line(6.4, 20.2)]), .path([.move(9.6, 8.2), .line(16.4, 8.2)]), .path([.move(9.6, 11.8), .line(14.6, 11.8)])],
     "keyboardLine": [.rect(3.2, 6.2, 17.6, 11.6, 2.8), .dot(6.8, 10, 0.95), .dot(10.4, 10, 0.95), .dot(14, 10, 0.95), .dot(17.4, 10, 0.95), .path([.move(7.8, 14.4), .line(16.2, 14.4)])],
     "customizeLine": [.path([.move(4, 7), .line(20, 7)]), .path([.move(4, 12), .line(20, 12)]), .path([.move(4, 17), .line(20, 17)]), .circle(16, 7, 2.1), .circle(8, 12, 2.1), .circle(16, 17, 2.1)],

@@ -6,9 +6,23 @@
 
 ## 文件
 
-- `candidate_quality.py` 评测工具 (gen-dataset / eval):
-  exact 全拼池 + T9 数字池的 dict-layer 模拟, 指标
-  Top1/5/10、Junk@3/5/10、MRR、forbidden 违规。
+- `candidate_quality.py` 评测工具 (gen-dataset / eval /
+  sync-embedded): exact 全拼池 + T9 数字池的 dict-layer
+  模拟, 指标 Top1/5/10、Junk@3/5/10、MRR、forbidden
+  (不许进前十) 与 forbiddenFirst (只不许排第 1, 合法词/
+  前缀词沉下去合格) 违规。手写真机例在 HAND_REPLACEMENTS
+  注册表 (只有截图/是不是/美容的/清单给我/打清单给我/
+  完全没有/拼音兰/打长句), 按槽位替换低价值 ambiguity
+  例 (003 我们、004-008 今天学习工作手机电脑、099 na、
+  100 bi; full 集拼音兰/打长句已在扩增段尾部, 099/100
+  保留原例不重复), 总数不变。gen-dataset 与
+  sync-embedded 都过替换, 重新生成/同步不会覆盖手写例;
+  四份数据 (dataset.jsonl / dataset-full.jsonl / 内嵌
+  quick / 内嵌 full) id 集一致, quick 是 full 子集。
+  同步内嵌: `candidate_quality.py sync-embedded --jsonl
+  dataset.jsonl --embedded ../../Packages/HamsteriOS/
+  Sources/Resources/candidate_quality_dataset.json`
+  (full 同理换 dataset-full.jsonl / _full.json)。
   **不是 librime**: 无句子 LM/学习/简拼, 测词典层召回
   与垃圾尾巴; 真机数字看 App 内「候选质量」页。
 - `dataset.jsonl` 1000 例冻结数据集 (seed=20261224):

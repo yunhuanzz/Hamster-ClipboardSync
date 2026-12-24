@@ -132,7 +132,7 @@ public class SettingsViewModel: ObservableObject {
           navigationAction: { [unowned self] in navigate(to: .commonPhrases) }
         ),
         .init(
-          icon: UIImage(systemName: "list.bullet.clipboard"),
+          icon: QiziIcons.image(QiziIcons.clipboard, size: 20),
           text: "剪贴板历史",
           accessoryType: .disclosureIndicator,
           navigationLinkLabel: { "\(UserDefaults.hamster.clipboardHistory.count) 条" },
@@ -236,7 +236,7 @@ public class SettingsViewModel: ObservableObject {
             navigationAction: { [unowned self] in navigate(to: .commonPhrases) }
           ),
           .init(
-            icon: UIImage(systemName: "list.bullet.clipboard"),
+            icon: QiziIcons.image(QiziIcons.clipboard, size: 20),
             text: "剪贴板历史",
             accessoryType: .disclosureIndicator,
             navigationLinkLabel: { "\(UserDefaults.hamster.clipboardHistory.count) 条" },

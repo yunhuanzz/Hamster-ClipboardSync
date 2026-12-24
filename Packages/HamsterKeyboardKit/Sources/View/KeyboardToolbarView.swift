@@ -205,13 +205,14 @@ class KeyboardToolbarView: NibLessView {
   /// 文字截断让位, 图标不压字 (见 updatePasteRowTrailingInset)。
   private var pasteRowTrailingConstraint: NSLayoutConstraint?
 
-  /// 粘贴提示行左侧标识图标: 小剪贴板 (list.bullet.clipboard, 与工具栏
-  /// 其他图标一致的黑色 .label, build #51 反馈: 全栏图标统一黑色),
-  /// 一眼看出这行是剪贴板来的内容, 不是 RIME 候选词。纯展示, 不接收触摸。
+  /// 粘贴提示行左侧标识图标: 复制内容 #1 双页叠影
+  /// (2026-12-25 预览定版; 与剪贴板工具图标 #2 夹板线描
+  /// 区分), 黑色 .label。图片行换山景相框 (不改)。
+  /// 一眼看出这行是复制来的内容, 不是 RIME 候选词。纯展示, 不接收触摸。
   private lazy var pasteRowIconView: UIImageView = {
     let imageView = UIImageView()
     imageView.translatesAutoresizingMaskIntoConstraints = false
-    imageView.image = QiziIcons.image(QiziIcons.clipboard, size: QiziIcons.bottomBarIconSize)
+    imageView.image = QiziIcons.image(QiziIcons.tempCopy, size: QiziIcons.bottomBarIconSize)
     imageView.tintColor = .label
     imageView.contentMode = .scaleAspectFit
     imageView.isUserInteractionEnabled = false
@@ -365,20 +366,17 @@ class KeyboardToolbarView: NibLessView {
   private var expandedClipboardView: KeyboardClipboardExpandedView?
 
   /// 临时复制工具图标 (第 17 轮第 5 项, 反馈修): 粘贴提示行正在展示时用户开始打字,
-  /// 临时复制图标: 裸图标, 与其他工具栏工具一致 (无背景, 无边框)。
-  /// 微信的白圆按钮成立, 是因为它的工具都有白色背景; 我们的工具没有背景色,
-  /// 照搬白圆反而破坏统一, 所以这里只靠图标本身区分:
-  /// SF `doc.on.doc` (两页纸) vs 剪贴板的 `list.bullet.clipboard`
-  /// (带圆点横线的剪贴板)。第 17 轮反馈的手画图标 (文档 + 带横线剪贴板)
-  /// 在真机上显臃肿、与美术不统一, 已删掉, 改回系统图标。
+  /// 折叠为工具栏临时图标: 自绘 #1 双页叠影 (2026-12-25 预览
+  /// 定版, 与粘贴提示行文字图标同一枚) vs 剪贴板工具的
+  /// #2 夹板线描; 与相邻临时图片/撤回同款 35pt 圆形气泡
+  /// (applyQiziToolCircleStyle 同一套底色/玻璃)。
   /// 点按打开复制内容 (分段面板), 打开后无论粘贴与否图标都收掉 (一次性)。
-  private lazy var tempCopyButton: UIButton = {
-    let button = UIButton(type: .custom)
+  private lazy var tempCopyButton: QiziToolCircleButton = {
+    let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.symbolImage(QiziIcons.tempCopy, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.tempCopy, size: 19), for: .normal)
     button.accessibilityLabel = "打开复制内容"
-    button.tintColor = .label
-    button.backgroundColor = .clear
+    button.tintColor = style.toolbarButtonFrontColor
     button.isHidden = true
     button.addTarget(self, action: #selector(tempCopyButtonTapped), for: .touchUpInside)
     return button
@@ -394,16 +392,18 @@ class KeyboardToolbarView: NibLessView {
 
   /// 临时撤回图标 (上滑回退整段删除后出现, 防误删): 与临时复制图标
   /// 同一套瞬态模式——不在 toolbarToolDefinitions、不进菜单、不进定制池;
-  /// SF `arrow.uturn.backward`, .label、裸图标。位置在右侧固定工具组左侧,
-  /// 临时复制图标同时在时排在它左边 (见 updateTransientButtonsLayout)。
+  /// 自绘回转箭头 + 与工具栏一致的 35pt 圆形气泡
+  /// (2026-12-25 预览: 原裸图标补气泡, 样式走
+  /// applyQiziToolCircleStyle 与工具钮同一套底色/玻璃)。
+  /// 位置在右侧固定工具组左侧, 临时复制图标同时在时排在
+  /// 它左边 (见 updateTransientButtonsLayout)。
   /// 点按把快照文本原样插回光标处 (走 insertPastedText, 不经过 RIME)。
-  private lazy var undoDeleteButton: UIButton = {
-    let button = UIButton(type: .custom)
+  private lazy var undoDeleteButton: QiziToolCircleButton = {
+    let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.symbolImage(QiziIcons.undoDelete, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.undoDelete, size: 18), for: .normal)
     button.accessibilityLabel = "撤回删除"
-    button.tintColor = .label
-    button.backgroundColor = .clear
+    button.tintColor = style.toolbarButtonFrontColor
     button.isHidden = true
     button.addTarget(self, action: #selector(undoDeleteButtonTapped), for: .touchUpInside)
     return button
@@ -418,25 +418,27 @@ class KeyboardToolbarView: NibLessView {
   /// 以控制器的通知为准; 只在图标展示时有值)。
   private var undoDeleteText: String?
 
-  // 临时复制图标: SF `doc.on.doc` (见 tempCopyButton)。
-  // 不用 `doc.on.clipboard`: 它的剪贴板底是实心黑块, 用户觉得太黑
-  // (第 17 轮反馈); 手画版 (文档 + 带横线剪贴板) 在真机上显臃肿、
-  // 与美术不统一, 已删掉。
+  // 临时复制图标: 自绘 #1 双页叠影 (见 tempCopyButton /
+  // QiziIconSet.tempCopy), 不借 SF doc.on.doc 近似形。
 
   /// 折叠进临时图标的那条复制内容 (nil 表示没有折叠态)。
   private var tempCopyText: String?
 
-  /// 临时图片图标: 剪贴板里有图片时在工具栏提示 (仿微信输入法)。
-  /// SF `photo` (山水照片), 与临时复制图标同一套瞬态模式——不在
-  /// toolbarToolDefinitions、不进菜单、不进定制池; .label、裸图标。
+  /// 临时图片图标: 跨设备图片同步过来、提示行收起后在
+  /// 工具栏右侧工具组左侧暂存 (仿微信输入法)。
+  /// 自绘 #1 山景相框 (2026-12-25 预览定版) 放在与工具栏
+  /// 一致的 35pt 圆形气泡里 (样式走 applyQiziToolCircleStyle;
+  /// 预览绿圈只是标注, 不画)。左侧「拷贝的图片」提示行
+  /// 图标不改。与临时复制图标同一套瞬态模式——不在
+  /// toolbarToolDefinitions、不进菜单、不进定制池。
   /// 位置在临时复制图标左侧 (见 updateTransientButtonsLayout)。
   /// 点按打开"拷贝的图片"面板; 打开后图标收掉 (一次性, 与临时复制同款)。
-  private lazy var tempImageButton: UIButton = {
-    let button = UIButton(type: .custom)
+  private lazy var tempImageButton: QiziToolCircleButton = {
+    let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.symbolImage(QiziIcons.tempImage, size: QiziIcons.toolbarIconSize), for: .normal)
-    button.tintColor = .label
-    button.backgroundColor = .clear
+    button.setImage(QiziIcons.symbolImage(QiziIcons.tempImage, size: 19), for: .normal)
+    button.accessibilityLabel = "拷贝的图片"
+    button.tintColor = style.toolbarButtonFrontColor
     button.isHidden = true
     button.addTarget(self, action: #selector(tempImageButtonTapped), for: .touchUpInside)
     return button
@@ -596,7 +598,7 @@ class KeyboardToolbarView: NibLessView {
   /// 临时复制图标: 钉在右侧固定工具组的左侧
   /// (2026-11-26 用户要求: 临时复制排在固定工具左侧, 右端不再贴边;
   /// 横向锚点挂在 setupToolsStackLayoutIfNeeded 里, 右侧工具组建好之后才有共同祖先)。
-  /// 高 24pt。纵向锚点分两种状态 (见 updateTempCopyVerticalAnchor):
+  /// 35pt 圆形气泡。纵向锚点分两种状态 (见 updateTempCopyVerticalAnchor):
   /// 候选栏在展示时钉在拼音行内 (top+12: 拼音行默认高 15pt, 图标上下各探出几 pt,
   /// 只盖住候选字行顶缘与展开 chevron 的顶端空白, 不盖候选字本身);
   /// 工具栏在展示时与工具行垂直居中 (commonFunctionBar.centerY)。
@@ -605,10 +607,9 @@ class KeyboardToolbarView: NibLessView {
     addSubview(tempCopyButton)
     tempCopyCenterYPhoneticConstraint = tempCopyButton.centerYAnchor.constraint(equalTo: topAnchor, constant: 12)
     tempCopyCenterYToolbarConstraint = tempCopyButton.centerYAnchor.constraint(equalTo: commonFunctionBar.centerYAnchor)
+    // 35pt 圆形气泡尺寸由 applyQiziToolCircleStyle 给出。
     NSLayoutConstraint.activate([
       tempCopyCenterYPhoneticConstraint,
-      tempCopyButton.heightAnchor.constraint(equalToConstant: 24),
-      tempCopyButton.widthAnchor.constraint(equalToConstant: 24),
     ].compactMap { $0 })
     updateTempCopyVerticalAnchor()
   }
@@ -619,11 +620,10 @@ class KeyboardToolbarView: NibLessView {
   /// (见 updateTransientButtonsLayout)。
   private func setupTempImageButton() {
     addSubview(tempImageButton)
-    NSLayoutConstraint.activate([
-      tempImageButton.centerYAnchor.constraint(equalTo: tempCopyButton.centerYAnchor),
-      tempImageButton.heightAnchor.constraint(equalToConstant: 24),
-      tempImageButton.widthAnchor.constraint(equalToConstant: 24),
-    ])
+    // 35pt 圆形气泡尺寸由 applyQiziToolCircleStyle 与工具钮
+    // 同一套约束给出, 这里只钉纵向锚点。
+    tempImageButton.centerYAnchor.constraint(
+      equalTo: tempCopyButton.centerYAnchor).isActive = true
   }
 
   /// 临时撤回图标: 钉在右侧固定工具组的左侧 (或临时复制图标左侧,
@@ -631,11 +631,9 @@ class KeyboardToolbarView: NibLessView {
   /// (centerY == tempCopyButton.centerY, 所以跟它一样随状态切换锚点)。
   private func setupUndoDeleteButton() {
     addSubview(undoDeleteButton)
-    NSLayoutConstraint.activate([
-      undoDeleteButton.centerYAnchor.constraint(equalTo: tempCopyButton.centerYAnchor),
-      undoDeleteButton.heightAnchor.constraint(equalToConstant: 24),
-      undoDeleteButton.widthAnchor.constraint(equalToConstant: 24),
-    ])
+    // 35pt 圆形气泡尺寸同 tempImageButton, 见上。
+    undoDeleteButton.centerYAnchor.constraint(
+      equalTo: tempCopyButton.centerYAnchor).isActive = true
   }
 
   /// 粘贴提示行: 加入工具栏并定好内部布局 (默认隐藏)。
@@ -718,14 +716,19 @@ class KeyboardToolbarView: NibLessView {
   private var qiziGlassInstalledButtons = Set<ObjectIdentifier>()
   private func applyQiziToolCircleStyle() {
     let buttons = [iconButton, dismissKeyboardButton, clipboardButton, phrasesButton,
-                   switchLayoutButton, syncNowButton, settingsButton]
+                   switchLayoutButton, syncNowButton, settingsButton,
+                   tempCopyButton, tempImageButton, undoDeleteButton]
     // 纯图标按钮必须有 VoiceOver 标签 (accessibility.md › Vision)。
     let labels = ["工具菜单", "收起键盘", "剪贴板", "常用语",
-                  "切换键盘布局", "立即同步剪贴板", "打开栖字设置"]
+                  "切换键盘布局", "立即同步剪贴板", "打开栖字设置",
+                  "打开复制内容", "拷贝的图片", "撤回删除"]
     for (button, label) in zip(buttons, labels) {
       button.accessibilityLabel = label
     }
     for button in buttons {
+      // 深浅切换时 setupAppearance 重跑到这里, tint 跟着
+      // 新 style 刷新 (临时气泡钮只在这里统一刷)。
+      button.tintColor = style.toolbarButtonFrontColor
       button.backgroundColor = style.toolbarButtonBackgroundColor
       // 正圆: 半径恒为直径一半, 不随工具栏高度变椭圆。
       button.layer.cornerRadius = QiziToolCircleButton.diameter / 2
@@ -2281,12 +2284,12 @@ class KeyboardToolbarView: NibLessView {
   }
 
   /// 显示微信式粘贴提示行 (文字 + ⌄ 展开 + X), 并暂时隐藏工具栏其他按钮。
-  /// 文字行: 左侧恢复剪贴板图标, 右侧 ⌄ 显示 (图片行会把图标换成 photo
+  /// 文字行: 左侧恢复双页叠影图标, 右侧 ⌄ 显示 (图片行会把图标换成山景相框
   /// 并藏起 ⌄, 这里要恢复, 否则下一条文字行会沿用图片行的样子)。
   private func displayPasteRow(text: String) {
     // 单行显示, 换行符转空格, 超长由 label 截断
     let singleLine = text.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
-    pasteRowIconView.image = QiziIcons.image(QiziIcons.clipboard, size: QiziIcons.bottomBarIconSize)
+    pasteRowIconView.image = QiziIcons.image(QiziIcons.tempCopy, size: QiziIcons.bottomBarIconSize)
     pasteRowExpandButton.isHidden = false
     isPasteRowShowingImage = false
     pasteRowTextButton.setTitle(singleLine, for: .normal)
@@ -2375,14 +2378,16 @@ class KeyboardToolbarView: NibLessView {
     }
   }
 
-  /// 按当前可见的临时图标数给粘贴行右侧留位 (每个 36 = 图标
-  /// 24 + 间距 12): 图标钉在右侧工具组左侧, 粘贴行不让位
-  /// 就会被图标压住尾部文字。
+  /// 按当前可见的临时图标给粘贴行右侧留位: 临时复制裸图标
+  /// 临时复制/图片/撤回圆形气泡各 47 (35 + 间距 12)。
+  /// 图标钉在右侧工具组左侧, 粘贴行不让位就会被压住尾部文字。
   private func updatePasteRowTrailingInset() {
-    let transientCount = [tempCopyButton, tempImageButton, undoDeleteButton]
-      .filter { !$0.isHidden }.count
+    var inset: CGFloat = 0
+    if !tempCopyButton.isHidden { inset += 47 }
+    if !tempImageButton.isHidden { inset += 47 }
+    if !undoDeleteButton.isHidden { inset += 47 }
     pasteRowTrailingConstraint?.constant = isPasteRowVisible
-      ? -CGFloat(transientCount) * 36 : 0
+      ? -inset : 0
   }
 
   /// 点粘贴提示行右侧 ⌄: 展开复制内容、分段粘贴 (仿微信)。

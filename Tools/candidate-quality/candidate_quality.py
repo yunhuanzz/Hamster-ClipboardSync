@@ -62,6 +62,144 @@ HAND_AMBIGUITY = [
     ("xie xie", "谢谢", []), ("zai jian", "再见", []),
 ]
 
+# Hand replacements (真机回归例, 单一事实来源): slot id ->
+# case. 生成/同步时按槽位替换低价值 ambiguity 例
+# (003 我们 / 004-008 今天学习工作手机电脑 / 099 na /
+# 100 bi), 总数不变 (quick 1000 / full 5000, ambiguity
+# 100/400)。旧流程手写例只改内嵌 JSON, gen-dataset 一跑
+# 就被生成的 003/099/100 覆盖、jsonl 与内嵌长期不一致;
+# 现在 gen 与 sync-embedded 都过 apply_hand_replacements。
+# forbidden = 不许进前 10; forbiddenFirst = 只不许排第 1
+# (合法词/前缀词应沉下去而不是消失: 是啊/内容; 垃圾
+# HCl/'2' 同口径只禁首位, 目的地由排序测试钉死)。
+# forbiddenFirst 为空时不写字段 (旧数据兼容, 读侧默认 [])。
+HAND_REPLACEMENTS = {
+    "ambiguity_forbidden-003": dict(
+        id="ambiguity_forbidden-hand-zhiyoujietu",
+        pinyin="zhi you jie tu", expected="只有截图",
+        forbidden=["只有"], forbiddenFirst=[]),
+    "ambiguity_forbidden-004": dict(
+        id="ambiguity_forbidden-hand-shibushi",
+        pinyin="shi bu shi", expected="是不是",
+        forbidden=[], forbiddenFirst=["是啊"]),
+    "ambiguity_forbidden-005": dict(
+        id="ambiguity_forbidden-hand-meirongde",
+        pinyin="mei rong de", expected="美容的",
+        forbidden=[], forbiddenFirst=["内容"]),
+    "ambiguity_forbidden-006": dict(
+        id="ambiguity_forbidden-hand-qingdangeiwo",
+        pinyin="qing dan gei wo", expected="清单给我",
+        forbidden=[], forbiddenFirst=["2"]),
+    "ambiguity_forbidden-007": dict(
+        id="ambiguity_forbidden-hand-daqingdangeiwo",
+        pinyin="da qing dan gei wo", expected="打清单给我",
+        forbidden=[], forbiddenFirst=[]),
+    "ambiguity_forbidden-008": dict(
+        id="ambiguity_forbidden-hand-wanquanmeiyou",
+        pinyin="wan quan mei you", expected="完全没有",
+        forbidden=[], forbiddenFirst=["HCl"]),
+    "ambiguity_forbidden-099": dict(
+        id="ambiguity_forbidden-hand-pinyinlan",
+        pinyin="pin yin lan", expected="拼音兰",
+        forbidden=["拼音"], forbiddenFirst=[]),
+    "ambiguity_forbidden-100": dict(
+        id="ambiguity_forbidden-hand-dachangju",
+        pinyin="da chang ju", expected="打长句",
+        forbidden=["大长裤"], forbiddenFirst=[]),
+}
+
+
+def t9_digits(pinyin):
+    return "".join(T9MAP.get(c, "") for c in pinyin.replace(" ", ""))
+
+
+def apply_hand_replacements(cases, fmt):
+    """fmt='exact' (dataset.jsonl) 或 't9' (内嵌/full jsonl)。
+    按槽位 id 替换; 已是手写 id 时原样保留 (幂等, 对已
+    同步文件重跑不翻倍)。槽位缺失直接报错, 不静默丢例。"""
+    hand_ids = {c["id"] for c in HAND_REPLACEMENTS.values()}
+    # full 集的拼音兰/打长句已在扩增段尾部, 099/100 槽位
+    # (na/bi) 保留原例, 不再替换出重复 id; quick 集无手写
+    # 例时才按槽位替换。已存在的手写例视为槽位已满足。
+    present_hand = {c["id"] for c in cases} & hand_ids
+    seen_slots = set(present_hand)
+    out = []
+    for case in cases:
+        slot = case["id"]
+        if slot in hand_ids:
+            seen_slots.add(slot)
+            out.append(case)
+            continue
+        repl = HAND_REPLACEMENTS.get(slot)
+        if repl is None or repl["id"] in present_hand:
+            out.append(case)
+            continue
+        seen_slots.add(repl["id"])
+        if fmt == "exact":
+            new = dict(id=repl["id"], category="ambiguity_forbidden",
+                       input_type="exact", input=repl["pinyin"],
+                       expected=repl["expected"],
+                       forbidden=list(repl["forbidden"]),
+                       named_forbidden=[],
+                       note="hand replacement (HAND_REPLACEMENTS)")
+        else:
+            new = dict(id=repl["id"], category="ambiguity_forbidden",
+                       input=t9_digits(repl["pinyin"]),
+                       pinyin=repl["pinyin"],
+                       expected=repl["expected"],
+                       forbidden=list(repl["forbidden"]))
+        if repl["forbiddenFirst"]:
+            new["forbiddenFirst"] = list(repl["forbiddenFirst"])
+        out.append(new)
+    missing = hand_ids - seen_slots
+    if missing:
+        raise ValueError(f"hand replacement slots missing: {sorted(missing)}")
+    return out
+
+
+def embedded_case(case):
+    """dataset.jsonl (exact/t9 混合) -> 内嵌格式 (九键数字
+    串 + pinyin; t9 例 pinyin 为空串, 与现内嵌集一致)。
+    forbidden 与 named_forbidden 合并去重保序。"""
+    if case.get("input_type") == "exact":
+        inp, pinyin = t9_digits(case["input"]), case["input"]
+    else:
+        inp, pinyin = case["input"], case.get("pinyin", "")
+    forbidden = list(dict.fromkeys(
+        list(case.get("forbidden", []))
+        + list(case.get("named_forbidden", []))))
+    new = dict(id=case["id"], category=case["category"],
+               input=inp, pinyin=pinyin,
+               expected=case["expected"], forbidden=forbidden)
+    if case.get("forbiddenFirst"):
+        new["forbiddenFirst"] = list(case["forbiddenFirst"])
+    return new
+
+
+def sync_embedded(jsonl_path, embedded_path):
+    """jsonl -> 内嵌 JSON 同步 (quick/full 共用): 先过手写
+    替换再转格式; wrapper 的 version/seed/note 沿用现有
+    内嵌文件, 没有则用默认值。写回前校验例数不变。"""
+    with open(jsonl_path, encoding="utf-8") as f:
+        cases = [json.loads(line) for line in f if line.strip()]
+    # full jsonl 已是内嵌格式 (无 input_type), quick 是
+    # exact/t9 混合; 替换的 fmt 按文件形态判。
+    fmt = "exact" if any("input_type" in c for c in cases) else "t9"
+    cases = apply_hand_replacements(cases, fmt)
+    embedded = [embedded_case(c) for c in cases]
+    wrapper = dict(version=2, seed=SEED, note="", cases=embedded)
+    if os.path.exists(embedded_path):
+        with open(embedded_path, encoding="utf-8") as f:
+            old = json.load(f)
+        for key in ("version", "seed", "note"):
+            if key in old:
+                wrapper[key] = old[key]
+    with open(embedded_path, "w", encoding="utf-8") as f:
+        json.dump(wrapper, f, ensure_ascii=False)
+    print(f"sync-embedded {jsonl_path} -> {embedded_path}: "
+          f"{len(embedded)} cases")
+    return embedded
+
 
 def load_dict(dict_dir, name):
     """Rows: dict(word, py, wt, src, sec). py None when absent."""
@@ -162,7 +300,8 @@ class Pools:
         self._t9_dedup = {}
 
     def pool(self, case):
-        if case["input_type"] == "t9":
+        # full/内嵌格式无 input_type, input 恒为九键数字串。
+        if case.get("input_type", "t9") == "t9":
             key, index, cache = case["input"], self.t9, self._t9_dedup
         else:
             key, index, cache = case["input"], self.exact, self._exact_dedup
@@ -317,6 +456,9 @@ def gen_dataset(dict_dir, out_path):
         add("ambiguity_forbidden", "exact", py, word, forbidden=forb,
             note="generated homophone group pool>=12 junk>=2")
 
+    # 手写回归例按槽位替换低价值 ambiguity 例 (总数不变);
+    # 不过这一道, 重新生成会把真机例覆盖回 我们/今天/na/bi。
+    cases = apply_hand_replacements(cases, "exact")
     with open(out_path, "w", encoding="utf-8") as f:
         for c in cases:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
@@ -364,6 +506,9 @@ def evaluate(dict_dir, dataset_path, tiers_path, label, out_path, suspects_path)
         forb = set(case.get("forbidden", [])) | set(case.get("named_forbidden", []))
         forb_hits = [w for w in words[:10] if w in forb]
         named_hits = [w for w in words[:10] if w in set(case.get("named_forbidden", []))]
+        # forbiddenFirst 只禁首位 (沉下去即可, 进前十不违规)。
+        forb_first_hits = [w for w in words[:1]
+                           if w in set(case.get("forbiddenFirst", []))]
         for r in junk10:
             key = (r["word"], r["src"], junk_signal(r, common))
             suspect_counter[key] += 1
@@ -373,7 +518,7 @@ def evaluate(dict_dir, dataset_path, tiers_path, label, out_path, suspects_path)
                 wt=r["wt"], tier=(tiers or {}).get(r["word"])))
         # supplementary prefix pool (sentence/short only, exact input)
         prefix_rank = None
-        if case["input_type"] == "exact" and case["category"] in ("sentence_proxy", "short_exact"):
+        if case.get("input_type") == "exact" and case["category"] in ("sentence_proxy", "short_exact"):
             pranked = rank_pool(pools.prefix_pool(case), tiers)
             pwords = [r["word"] for r in pranked]
             prefix_rank = pwords.index(case["expected"]) + 1 if case["expected"] in pwords else None
@@ -387,6 +532,7 @@ def evaluate(dict_dir, dataset_path, tiers_path, label, out_path, suspects_path)
                                     if rank is not None and i < rank),
             tier_junk10=(len(tier_junk10) if tier_junk10 is not None else None),
             forbidden_hits=forb_hits, named_forbidden_hits=named_hits,
+            forbidden_first_hits=forb_first_hits,
             expected_tier=(tiers or {}).get(case["expected"]),
             top10=words[:10], prefix_rank=prefix_rank))
 
@@ -410,6 +556,10 @@ def evaluate(dict_dir, dataset_path, tiers_path, label, out_path, suspects_path)
             forbidden_violation_cases=sum(1 for r in rows if r["forbidden_hits"]),
             forbidden_hits_total=sum(len(r["forbidden_hits"]) for r in rows),
             named_forbidden_hits=sum(len(r["named_forbidden_hits"]) for r in rows),
+            forbidden_first_violation_cases=sum(
+                1 for r in rows if r.get("forbidden_first_hits")),
+            forbidden_first_hits_total=sum(
+                len(r.get("forbidden_first_hits", [])) for r in rows),
             missing_expected=sum(1 for x in ranks if x is None),
             mean_pool_size=sum(r["pool_size"] for r in rows) / n,
             median_rank=sorted(x for x in ranks if x)[len([x for x in ranks if x]) // 2]
@@ -421,11 +571,13 @@ def evaluate(dict_dir, dataset_path, tiers_path, label, out_path, suspects_path)
                    by_category={c: agg([r for r in per_case if r["category"] == c])
                                 for c in cats},
                    prefix_supplementary={
+                       # full/内嵌格式无 exact 例时 rows 为空,
+                       # 指标记 0 不除零崩 (旧版 eval full 必崩)。
                        c: (lambda rows: dict(
                            n=len(rows),
-                           top1=sum(1 for r in rows if r["prefix_rank"] == 1) / len(rows),
-                           top10=sum(1 for r in rows if r["prefix_rank"] and r["prefix_rank"] <= 10) / len(rows),
-                           mrr=sum(1.0 / r["prefix_rank"] for r in rows if r["prefix_rank"]) / len(rows))
+                           top1=(sum(1 for r in rows if r["prefix_rank"] == 1) / len(rows)) if rows else 0,
+                           top10=(sum(1 for r in rows if r["prefix_rank"] and r["prefix_rank"] <= 10) / len(rows)) if rows else 0,
+                           mrr=(sum(1.0 / r["prefix_rank"] for r in rows if r["prefix_rank"]) / len(rows)) if rows else 0)
                        )([r for r in per_case if r["category"] == c and r["prefix_rank"] is not None])
                        for c in ("short_exact", "sentence_proxy")},
                    per_case=per_case)
@@ -457,9 +609,14 @@ def main():
     e.add_argument("--label", required=True)
     e.add_argument("--out", required=True)
     e.add_argument("--suspects", required=True)
+    sy = sub.add_parser("sync-embedded")
+    sy.add_argument("--jsonl", required=True)
+    sy.add_argument("--embedded", required=True)
     args = ap.parse_args()
     if args.cmd == "gen-dataset":
         gen_dataset(args.dict_dir, args.out)
+    elif args.cmd == "sync-embedded":
+        sync_embedded(args.jsonl, args.embedded)
     else:
         evaluate(args.dict_dir, args.dataset, args.tiers, args.label,
                  args.out, args.suspects)

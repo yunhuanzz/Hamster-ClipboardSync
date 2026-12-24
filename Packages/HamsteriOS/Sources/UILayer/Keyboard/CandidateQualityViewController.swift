@@ -26,7 +26,29 @@ struct CandidateQualityCase: Codable {
   let input: String
   let pinyin: String
   let expected: String
+  /// 不许进前十 (垃圾名单)。
   let forbidden: [String]
+  /// 只不许排第 1 (合法词/前缀词沉下去即可, 如
+  /// 美容的 的内容、是不是 的是啊)。数据集里为空时
+  /// 不写字段, 解码默认 [] 兼容旧集。
+  let forbiddenFirst: [String]
+
+  private enum CodingKeys: String, CodingKey {
+    case id, category, input, pinyin, expected
+    case forbidden, forbiddenFirst
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(String.self, forKey: .id)
+    category = try container.decode(String.self, forKey: .category)
+    input = try container.decode(String.self, forKey: .input)
+    pinyin = try container.decode(String.self, forKey: .pinyin)
+    expected = try container.decode(String.self, forKey: .expected)
+    forbidden = try container.decode([String].self, forKey: .forbidden)
+    forbiddenFirst = try container.decodeIfPresent(
+      [String].self, forKey: .forbiddenFirst) ?? []
+  }
 }
 
 private struct CandidateQualityDataset: Codable {
@@ -45,10 +67,15 @@ struct CandidateQualityCaseResult: Codable {
   let topCandidates: [String]
   /// 前十里命中的 forbidden 词 (按出现序)。
   let forbiddenHits: [String]
-  /// 通过 = 名次 <= 5 且前十无 forbidden。
+  /// 首位命中的 forbiddenFirst 词 (至多一个)。
+  /// Optional 兼容旧版已存结果的解码 (无此字段)。
+  var forbiddenFirstHits: [String]?
+  /// 通过 = 名次 <= 5 且前十无 forbidden 且首位无
+  /// forbiddenFirst。
   var passed: Bool {
     guard let rank else { return false }
     return rank <= 5 && forbiddenHits.isEmpty
+      && (forbiddenFirstHits ?? []).isEmpty
   }
 }
 
@@ -436,6 +463,11 @@ final class CandidateQualityRunner {
       let hits = candidates.prefix(10).filter {
         forbiddenSet.contains($0)
       }
+      // forbiddenFirst 只查首位: 沉到第 2 位起即合格,
+      // 不计入 Junk@10 (那是前十黑名单口径)。
+      let firstHits = candidates.prefix(1).filter {
+        testCase.forbiddenFirst.contains($0)
+      }
       forbiddenHitTotal += hits.count
       top10SlotTotal += min(10, candidates.count)
       results.append(CandidateQualityCaseResult(
@@ -446,7 +478,8 @@ final class CandidateQualityRunner {
         expected: testCase.expected,
         rank: rank,
         topCandidates: Array(candidates.prefix(3)),
-        forbiddenHits: hits))
+        forbiddenHits: hits,
+        forbiddenFirstHits: firstHits))
       if index % 10 == 9 || index == cases.count - 1 {
         let done = index + 1
         let total = cases.count
@@ -721,6 +754,7 @@ final class CandidateQualityViewController: NibLessViewController {
     guard let lastRun else { return }
     let failures = lastRun.results.filter {
       $0.rank != 1 || !$0.forbiddenHits.isEmpty
+        || !($0.forbiddenFirstHits ?? []).isEmpty
     }
     let report = CandidateQualityExportReport(
       exportedAt: Date(),
@@ -1101,11 +1135,13 @@ final class CandidateQualityViewController: NibLessViewController {
   private func makeJunkCard(
     _ run: CandidateQualityLastRun
   ) -> UIView {
-    // 本次前十命中的 forbidden 聚合: 词 -> 次数 + 一例。
+    // 本次命中的 forbidden (前十) + forbiddenFirst (首位)
+    // 聚合: 词 -> 次数 + 一例。
     var counts: [String: Int] = [:]
     var examples: [String: CandidateQualityCaseResult] = [:]
     for result in run.results {
-      for hit in result.forbiddenHits {
+      for hit in result.forbiddenHits
+        + (result.forbiddenFirstHits ?? []) {
         counts[hit, default: 0] += 1
         if examples[hit] == nil { examples[hit] = result }
       }
@@ -1241,10 +1277,12 @@ final class CandidateQualityViewController: NibLessViewController {
       chips.addArrangedSubview(makeLabel(
         "实际前三", font: SettingsAppearance.sectionFont,
         color: SettingsAppearance.ink3))
-      for candidate in result.topCandidates {
+      for (offset, candidate) in result.topCandidates.enumerated() {
         chips.addArrangedSubview(makeChip(
           candidate,
-          danger: result.forbiddenHits.contains(candidate)))
+          danger: result.forbiddenHits.contains(candidate)
+            || (offset == 0
+              && (result.forbiddenFirstHits ?? []).contains(candidate))))
       }
       // 尾部弹性占位, chips 靠左不被拉伸。
       let spacer = UIView()
@@ -1255,6 +1293,12 @@ final class CandidateQualityViewController: NibLessViewController {
     if !result.forbiddenHits.isEmpty {
       stack.addArrangedSubview(makeLabel(
         "前十混入垃圾词: \(result.forbiddenHits.joined(separator: "、"))",
+        font: SettingsAppearance.sectionFont,
+        color: .systemRed))
+    }
+    if let firstHits = result.forbiddenFirstHits, !firstHits.isEmpty {
+      stack.addArrangedSubview(makeLabel(
+        "首位混入禁首词: \(firstHits.joined(separator: "、")) (应沉到期望词之后)",
         font: SettingsAppearance.sectionFont,
         color: .systemRed))
     }
@@ -1276,7 +1320,7 @@ final class CandidateQualityViewController: NibLessViewController {
 
   private func makeFooterNote() -> UIView {
     makeLabel(
-      "口径: 直接问 librime 原始候选——九键方案逐键输入数字串 (exact 拼音已转数字), 读前 40 个, 不选词不上屏; 不含键盘显示层的全拼分区、学习加权与词库分级门, 所以这里的数字和真机打字看到的顺序会有差别, 它测的是引擎与词典本身。Junk@10 = 前十里 forbidden 命中数 / 前十槽位总数; 通过 = 名次≤5 且前十无 forbidden。结果只存本机, 历史保留最近 50 次。",
+      "口径: 直接问 librime 原始候选——九键方案逐键输入数字串 (exact 拼音已转数字), 读前 40 个, 不选词不上屏; 不含键盘显示层的全拼分区、学习加权与词库分级门, 所以这里的数字和真机打字看到的顺序会有差别, 它测的是引擎与词典本身。Junk@10 = 前十里 forbidden 命中数 / 前十槽位总数; forbiddenFirst 只禁首位 (沉下去合格, 不计 Junk@10); 通过 = 名次≤5 且前十无 forbidden 且首位无 forbiddenFirst。结果只存本机, 历史保留最近 50 次。",
       font: SettingsAppearance.sectionFont,
       color: SettingsAppearance.ink3)
   }
