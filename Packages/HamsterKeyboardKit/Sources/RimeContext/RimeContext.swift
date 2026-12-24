@@ -319,6 +319,31 @@ public class RimeContext {
   @MainActor
   var pendingCommitCode = ""
 
+  /// 本次点选开始时组字里已选定的前段 (如先选「添加」再选
+  /// 「常用语」时的「添加」)。只活在 preedit 里、还没进文档:
+  /// 直上屏/补全/emoji 等 reset+只插段文字的旁路必须把它
+  /// 前置, 引擎提交若没带它必须落盘补回, 否则前段消失
+  /// (2026-12-24: 添加常用语分两段选, 只剩常用语)。
+  @MainActor
+  var selectionCommittedPrefix = ""
+
+  /// 引擎选词后核对: commitText 非空却不以已选前段开头 =
+  /// 前段被提交链丢了, 同步落盘补回 (VC 的 commit 插入在
+  /// userInputKey sink 里异步排队, 这里同步插必在它之前,
+  /// 顺序为前段 -> 本段)。commitText 已带前段则什么都不做,
+  /// 不重复。commitText 空 = 还在组字, 前段仍在 preedit,
+  /// 下次点选重新捕获, 这里不动。
+  @MainActor
+  func flushSelectionPrefixIfCommitDroppedIt() {
+    let prefix = selectionCommittedPrefix
+    guard !prefix.isEmpty, !commitText.isEmpty,
+          !commitText.hasPrefix(prefix) else { return }
+    Logger.statistics.warning(
+      "partial chain: commit '\(self.commitText)' dropped prefix '\(prefix)', flushing prefix first")
+    selectionCommittedPrefix = ""
+    onFlushCommittedTextBeforeSidebarReplace?(prefix)
+  }
+
   /// 本次组字里已逐段记进记忆词日志的选词 (码, 词), 按选中
   /// 顺序。build-109 根因修复: 记忆词以前只在整段提交时记,
   /// 分段选词不产生 commit、整句提交又 >8 字被拒, 正常打字
@@ -1584,6 +1609,7 @@ public extension RimeContext {
 
   @MainActor
   private func selectCandidateNow(index: Int) {
+    selectionCommittedPrefix = committedPrefixText()
     // 输入统计段名次只认本次点选, 先清掉上次残留。
     statsPendingSegmentRank = nil
     // 外部建议 (第 15 轮: 联想词 / 英文纠错) 不在引擎菜单里, 不能按引擎
@@ -1626,9 +1652,13 @@ public extension RimeContext {
       recordStatsEvent(
         word: word, code: Rime.shared.getInputKeys(), pinyin: nil,
         rank: nil, source: "emoji")
+      let prefix = selectionCommittedPrefix
+      let finalText = (!prefix.isEmpty && !word.hasPrefix(prefix))
+        ? prefix + word + emoji : word + emoji
+      selectionCommittedPrefix = ""
       reset()
-      previousCommitText = word + emoji
-      onApplyAssociationText?(word + emoji)
+      previousCommitText = finalText
+      onApplyAssociationText?(finalText)
       return
     }
     // 分段短词候选 (index == -4, 不在当前引擎菜单里):
@@ -1686,6 +1716,7 @@ public extension RimeContext {
         let selected = Rime.shared.selectCandidate(index: engineIndex)
         syncContext()
         commitFinishedCompositionIfNeeded()
+        flushSelectionPrefixIfCommitDroppedIt()
         enqueueTailKeysAndRecordSegment(
           tailKeys: replay.tailKeys,
           segment: selected ? segment : nil)
@@ -1745,6 +1776,7 @@ public extension RimeContext {
         let selected = Rime.shared.selectCandidate(index: engineIndex)
         syncContext()
         commitFinishedCompositionIfNeeded()
+        flushSelectionPrefixIfCommitDroppedIt()
         if selected {
           recordSegmentSelection(segment)
         }
@@ -1775,15 +1807,21 @@ public extension RimeContext {
       // 输入统计: 常用语上屏不进名次统计 (rank=nil)。
       recordStatsEvent(
         word: phrase, code: typedInput, pinyin: nil, rank: nil, source: "phrase")
+      // 组字里已有选定前段时整条短语只覆盖剩余段, 前段
+      // 必须前置一起上屏, reset 不能把它吞掉。
+      let prefix = selectionCommittedPrefix
+      let finalPhrase = (!prefix.isEmpty && deleteCount == 0
+        && !phrase.hasPrefix(prefix)) ? prefix + phrase : phrase
+      selectionCommittedPrefix = ""
       reset()
       // 常用语上屏也接联想链: 下一段与它成对学习, 并立刻
       // 给它的下文联想 (与普通提交同一待遇)。
       if let prev = previousCommitText, prev != phrase {
         AssociationStore.recordLearnedPair(previous: prev, next: phrase)
       }
-      previousCommitText = phrase
+      previousCommitText = finalPhrase
       previousCommitAt = Date()
-      onApplyPhraseCompletion?(phrase, deleteCount, typedInput)
+      onApplyPhraseCompletion?(finalPhrase, deleteCount, typedInput)
       showAssociationSuggestions(afterCommit: phrase)
       return
     }
@@ -1857,6 +1895,7 @@ public extension RimeContext {
           let selected = Rime.shared.selectCandidate(index: verifiedIndex)
           syncContext()
           commitFinishedCompositionIfNeeded()
+          flushSelectionPrefixIfCommitDroppedIt()
           enqueueTailKeysAndRecordSegment(
             tailKeys: tail, segment: selected ? segment : nil)
           return
@@ -1876,6 +1915,7 @@ public extension RimeContext {
       // 历史记下前缀, 后面尾巴组字才有上文、整句才学得回来),
       // 再敲尾巴。自动提交的方案下这是无操作。
       commitFinishedCompositionIfNeeded()
+      flushSelectionPrefixIfCommitDroppedIt()
       // 尾巴入队后台重敲 (与短词点选同款), 不在主
       // 线程逐键重翻译; 段学习在尾巴排空后记。
       enqueueTailKeysAndRecordSegment(
@@ -1912,6 +1952,7 @@ public extension RimeContext {
     // (Round 20) 组字已全部选定但引擎未自动提交时兜底提交,
     // 让用户词典学到整句 (自动提交的方案下恒为无操作)。
     commitFinishedCompositionIfNeeded()
+    flushSelectionPrefixIfCommitDroppedIt()
     if selected, let segment {
       recordSegmentSelection(segment)
     }
@@ -2535,6 +2576,7 @@ public extension RimeContext {
     // 学习闸①; 高亮被置顶/上下文重排移过时名次仍是显示序)。
     if text == " " || text == "\n" || text == "\r" {
       recordHighlightedSelectionRank()
+      selectionCommittedPrefix = committedPrefixText()
     }
     // 由rime处理全部符号 (诊断分段: 引擎本体耗时 +
     // 按组字长度分桶; 同步耗时超阈值则本段余下按键
@@ -2553,6 +2595,9 @@ public extension RimeContext {
     guard handled else { return false }
 
     self.syncContext()
+    if text == " " || text == "\n" || text == "\r" {
+      flushSelectionPrefixIfCommitDroppedIt()
+    }
 
     return true
   }
@@ -2804,6 +2849,7 @@ public extension RimeContext {
     lastCommit = nil
     if code == XK_space || code == XK_Return {
       recordHighlightedSelectionRank()
+      selectionCommittedPrefix = committedPrefixText()
     }
     // 由rime处理全部符号 (诊断分段同 tryHandleInputText)
     let engineStart = ProcessInfo.processInfo.systemUptime
@@ -2819,6 +2865,9 @@ public extension RimeContext {
     guard handled else { return false }
 
     self.syncContext()
+    if code == XK_space || code == XK_Return {
+      flushSelectionPrefixIfCommitDroppedIt()
+    }
 
     return true
   }
@@ -4932,7 +4981,16 @@ public extension RimeContext {
   func directCommitDisplayedCandidate(
     _ suggestion: CandidateSuggestion, rank: Int?
   ) {
-    let text = suggestion.text
+    // 已选前段只在 preedit 里, reset 会吞掉: 直上屏文字
+    // 必须前置前段 (点选捕获的与当前 preedit 的取较长者,
+    // 回放路径换过输入后当前 preedit 可能已没前段)。
+    let currentPrefix = committedPrefixText()
+    let capturedPrefix = selectionCommittedPrefix
+    let prefix = currentPrefix.count >= capturedPrefix.count
+      ? currentPrefix : capturedPrefix
+    selectionCommittedPrefix = ""
+    let text = (!prefix.isEmpty && !suggestion.text.hasPrefix(prefix))
+      ? prefix + suggestion.text : suggestion.text
     let code = pendingCommitCode.isEmpty
       ? Rime.shared.getInputKeys() : pendingCommitCode
     recordStatsEvent(
