@@ -62,11 +62,28 @@ struct CandidateQualityMetrics: Codable {
   /// forbidden 命中数 / 前十槽位总数, 越低越好。
   let junkAt10: Double
   let mrr: Double
+  /// quick (1000) / full (5000), 旧记录为 nil。
+  var mode: String?
+}
+
+/// 引擎诊断: 全零时先看这里, 不许静默显示 0.0%。
+struct CandidateQualityDiagnostic: Codable {
+  /// 引擎数据目录来源: AppGroup (与键盘全访问一致) / 沙盒 / 已运行会话。
+  let directorySource: String
+  let schemaId: String
+  let prismFound: Bool
+  /// 首例探针: 输入数字串 / 引擎回显输入 / 原始前三候选。
+  let probeInput: String
+  let probeEcho: String
+  let probeTopCandidates: [String]
+  /// 全程零候选的例数。
+  let emptyCandidateCases: Int
 }
 
 struct CandidateQualityLastRun: Codable {
   let metrics: CandidateQualityMetrics
   let results: [CandidateQualityCaseResult]
+  var diagnostic: CandidateQualityDiagnostic?
 }
 
 struct CandidateQualityChangelog: Codable {
@@ -124,9 +141,13 @@ enum CandidateQualityStore {
         subdirectory: "Resources")
   }
 
-  static func loadDataset() -> [CandidateQualityCase]? {
+  static func loadDataset(full: Bool = false)
+    -> [CandidateQualityCase]?
+  {
     guard let url = bundledResource(
-      "candidate_quality_dataset", extension: "json"),
+      full
+        ? "candidate_quality_dataset_full"
+        : "candidate_quality_dataset", extension: "json"),
       let data = try? Data(contentsOf: url),
       let dataset = try? JSONDecoder().decode(
         CandidateQualityDataset.self, from: data),
@@ -153,6 +174,7 @@ enum CandidateQualityRunError: LocalizedError {
   case deployRunning
   case schemaFailed
   case cancelled
+  case engineNoCandidates(String)
 
   var errorDescription: String? {
     switch self {
@@ -166,6 +188,8 @@ enum CandidateQualityRunError: LocalizedError {
       return "切换到九键方案 (t9) 失败, 引擎状态异常, 重开 App 再试。"
     case .cancelled:
       return "已取消, 本次不保存。"
+    case .engineNoCandidates(let detail):
+      return "引擎没出候选, 本次不显示指标 (全零不是成绩, 是故障)。\(detail)"
     }
   }
 }
@@ -210,6 +234,7 @@ final class CandidateQualityRunner {
   }
 
   func run(
+    full: Bool = false,
     progress: @escaping (Int, Int) -> Void,
     completion: @escaping (Result<CandidateQualityLastRun, Error>) -> Void
   ) {
@@ -231,33 +256,47 @@ final class CandidateQualityRunner {
         Self.setRunning(false)
         return
       }
-      let result = self.runSynchronously(progress: progress)
+      let result = self.runSynchronously(full: full, progress: progress)
       Self.setRunning(false)
       DispatchQueue.main.async { completion(result) }
     }
   }
 
   private func runSynchronously(
+    full: Bool,
     progress: @escaping (Int, Int) -> Void
   ) -> Result<CandidateQualityLastRun, Error> {
-    // 预检: t9 prism 不存在说明词库未部署, 直接空状态,
-    // 不编造指标。sandbox 与 App Group 两处都查。
-    let prismCandidates = [
-      FileManager.sandboxUserDataDirectory
-        .appendingPathComponent("build/t9.prism.bin"),
-      FileManager.sandboxUserDataDirectory
-        .appendingPathComponent("t9.prism.bin"),
-      FileManager.appGroupUserDataDirectoryURL
-        .appendingPathComponent("build/t9.prism.bin"),
-      FileManager.appGroupUserDataDirectoryURL
-        .appendingPathComponent("t9.prism.bin"),
-    ]
-    guard prismCandidates.contains(where: {
-      FileManager.default.fileExists(atPath: $0.path)
-    }) else {
+    // 目录必须与键盘扩展全访问时一致: AppGroup 的
+    // SharedSupport + userData (RimeContext.startNow)。
+    // build-222 全零根因: 这里用了主 App 沙盒目录的临时
+    // 副本, 编译产物 (prism/table.bin) 只在 AppGroup 里
+    // (键盘部署的), 沙盒副本缺产物且 maintenance:false
+    // 不编译, 方案能切、候选全空、还不报错。
+    // 选目录对: 哪对有 t9 prism 就用哪对, AppGroup 优先。
+    func prismExists(in userDir: URL) -> Bool {
+      ["build/t9.prism.bin", "t9.prism.bin"].contains {
+        FileManager.default.fileExists(
+          atPath: userDir.appendingPathComponent($0).path)
+      }
+    }
+    let appGroupPair = (
+      shared: FileManager.appGroupSharedSupportDirectoryURL,
+      user: FileManager.appGroupUserDataDirectoryURL,
+      source: "AppGroup (与键盘一致)")
+    let sandboxPair = (
+      shared: FileManager.sandboxSharedSupportDirectory,
+      user: FileManager.sandboxUserDataDirectory,
+      source: "沙盒")
+    let pair = prismExists(in: appGroupPair.user)
+      ? appGroupPair
+      : (prismExists(in: sandboxPair.user)
+        ? sandboxPair : appGroupPair)
+    let prismFound = prismExists(in: pair.user)
+    guard prismFound || Rime.shared.isRunning() else {
       return .failure(CandidateQualityRunError.prismMissing)
     }
-    guard let cases = CandidateQualityStore.loadDataset() else {
+    guard let cases = CandidateQualityStore.loadDataset(full: full)
+    else {
       return .failure(CandidateQualityRunError.datasetMissing)
     }
 
@@ -269,12 +308,14 @@ final class CandidateQualityRunner {
       previousSchemaId = Rime.shared.currentSchema()?.schemaId
       previousAsciiMode = Rime.shared.isAsciiMode()
     } else {
-      temporaryUserDirectory = Self.makeTemporaryUserDirectory()
+      temporaryUserDirectory = Self.makeTemporaryUserDirectory(
+        source: pair.user)
+      // maintenance:true 只在产物缺失/过期时编译 (临时副本
+      // 里跑, 不动真实目录); fullCheck:false 不强制全编。
       Rime.shared.start(Rime.createTraits(
-        sharedSupportDir: FileManager.sandboxSharedSupportDirectory.path,
-        userDataDir: (temporaryUserDirectory
-          ?? FileManager.sandboxUserDataDirectory).path
-      ), maintenance: false, fullCheck: false)
+        sharedSupportDir: pair.shared.path,
+        userDataDir: (temporaryUserDirectory ?? pair.user).path
+      ), maintenance: true, fullCheck: false)
     }
 
     func cleanup() {
@@ -301,10 +342,46 @@ final class CandidateQualityRunner {
     }
     Rime.shared.asciiMode(false)
 
+    // 探针: 先喂首例, 零候选直接报故障带诊断, 不跑
+    // 1000 例全零再装作有成绩。回显输入能区分
+    // "按键没进引擎" 与 "进了但词典没召回"。
+    func probe(_ input: String) -> (echo: String, top: [String]) {
+      Rime.shared.cleanComposition()
+      for digit in input {
+        _ = Rime.shared.inputKey(String(digit))
+      }
+      let echo = Rime.shared.getInputKeys()
+      let top = Rime.shared.candidateListWithIndex(
+        index: 0, andCount: 3, deadlineMs: 0
+      ).map { $0.text }
+      Rime.shared.cleanComposition()
+      return (echo, top)
+    }
+    let probeCase = cases[0]
+    var probeResult = probe(probeCase.input)
+    if probeResult.top.isEmpty {
+      // 兜底探针 de: 任何正常部署都该出 的/地/得。
+      let fallback = probe("33")
+      if !fallback.top.isEmpty {
+        probeResult = fallback
+      }
+    }
+    let schemaId = Rime.shared.currentSchema()?.schemaId ?? "?"
+    guard !probeResult.top.isEmpty else {
+      cleanup()
+      return .failure(CandidateQualityRunError.engineNoCandidates(
+        "诊断: 目录=\(wasRunning ? "已运行会话" : pair.source), "
+          + "方案=\(schemaId), prism=\(prismFound ? "有" : "无"), "
+          + "探针输入 \(probeCase.input) 回显 '\(probeResult.echo)' "
+          + "候选为空。先打开键盘打几个字确认能出词, "
+          + "再回来跑; 还不行把这行发我。"))
+    }
+
     var results: [CandidateQualityCaseResult] = []
     results.reserveCapacity(cases.count)
     var forbiddenHitTotal = 0
     var top10SlotTotal = 0
+    var emptyCandidateCases = 0
     for (index, testCase) in cases.enumerated() {
       if isCancelled {
         cleanup()
@@ -319,6 +396,7 @@ final class CandidateQualityRunner {
       ).map { $0.text }
       Rime.shared.cleanComposition()
 
+      if candidates.isEmpty { emptyCandidateCases += 1 }
       let rank = candidates.firstIndex(of: testCase.expected)
         .map { $0 + 1 }
       let forbiddenSet = Set(testCase.forbidden)
@@ -364,16 +442,26 @@ final class CandidateQualityRunner {
         : Double(forbiddenHitTotal) / Double(top10SlotTotal),
       mrr: count == 0 ? 0 : results.reduce(0.0) { sum, result in
         sum + (result.rank.map { 1.0 / Double($0) } ?? 0)
-      } / count)
+      } / count,
+      mode: full ? "full" : "quick")
     return .success(CandidateQualityLastRun(
-      metrics: metrics, results: results))
+      metrics: metrics, results: results,
+      diagnostic: CandidateQualityDiagnostic(
+        directorySource: wasRunning ? "已运行会话" : pair.source,
+        schemaId: schemaId,
+        prismFound: prismFound,
+        probeInput: probeCase.input,
+        probeEcho: probeResult.echo,
+        probeTopCandidates: probeResult.top,
+        emptyCandidateCases: emptyCandidateCases)))
   }
 
   /// 临时用户目录: 复制 sandbox 用户数据, 排除
   /// *.userdb* (学习数据) 与 installation.yaml。
   /// 复制失败返回 nil, 调用方回退真实目录 (仍不选词)。
-  private static func makeTemporaryUserDirectory() -> URL? {
-    let source = FileManager.sandboxUserDataDirectory
+  private static func makeTemporaryUserDirectory(
+    source: URL
+  ) -> URL? {
     let destination = FileManager.default.temporaryDirectory
       .appendingPathComponent(
         "qizi-candidate-quality-\(UUID().uuidString)",
@@ -481,12 +569,14 @@ final class CandidateQualityViewController: NibLessViewController {
   private var errorText: String?
   /// nil = 还没手动展开/收起过, 用默认 (有失败的组展开)。
   private var expandedGroups: Set<String>?
+  private var fullMode = false
+  private var datasetCounts: [String: Int] = [:]
   private weak var progressView: UIProgressView?
   private weak var progressLabel: UILabel?
 
   private static let categoryOrder = [
     "short_exact", "sentence_proxy", "t9",
-    "professional", "ambiguity_forbidden",
+    "professional", "ambiguity_forbidden", "user_stats",
   ]
   private static let categoryTitles = [
     "short_exact": "短词",
@@ -494,6 +584,7 @@ final class CandidateQualityViewController: NibLessViewController {
     "t9": "T9 数字",
     "professional": "专业词",
     "ambiguity_forbidden": "歧义与垃圾名单",
+    "user_stats": "你的选词",
   ]
 
   override func loadView() {
@@ -535,19 +626,34 @@ final class CandidateQualityViewController: NibLessViewController {
     super.viewWillAppear(animated)
     history = CandidateQualityStore.loadHistory()
     lastRun = CandidateQualityStore.loadLastRun()
+    refreshDatasetCounts()
     render()
   }
 
   // MARK: 动作
+
+  private func refreshDatasetCounts() {
+    let cases = CandidateQualityStore.loadDataset(full: fullMode)
+      ?? []
+    datasetCounts = Dictionary(
+      grouping: cases, by: { $0.category }
+    ).mapValues { $0.count }
+  }
+
+  @objc private func modeChanged(_ sender: UISegmentedControl) {
+    fullMode = sender.selectedSegmentIndex == 1
+    refreshDatasetCounts()
+    render()
+  }
 
   @objc private func runTapped() {
     guard !isRunning else { return }
     isRunning = true
     errorText = nil
     progressDone = 0
-    progressTotal = 1000
+    progressTotal = fullMode ? 5000 : 1000
     render()
-    runner.run(progress: { [weak self] done, total in
+    runner.run(full: fullMode, progress: { [weak self] done, total in
       guard let self, self.isRunning else { return }
       self.progressDone = done
       self.progressTotal = total
@@ -555,7 +661,7 @@ final class CandidateQualityViewController: NibLessViewController {
       self.progressView?.progress = total > 0
         ? Float(done) / Float(total) : 0
       self.progressLabel?.text =
-        "正在跑 \(done)/\(total) 例…1000 例逐键喂引擎, 可能要一会儿, 可以取消。"
+        "正在跑 \(done)/\(total) 例…逐键喂引擎, 可能要一会儿, 可以取消。"
     }, completion: { [weak self] result in
       guard let self else { return }
       self.isRunning = false
@@ -602,6 +708,10 @@ final class CandidateQualityViewController: NibLessViewController {
       subview.removeFromSuperview()
     }
     contentStack.addArrangedSubview(makeSummaryCard())
+    if let diagnostic = lastRun?.diagnostic {
+      contentStack.addArrangedSubview(
+        makeDiagnosticCard(diagnostic))
+    }
     if let metrics = lastRun?.metrics {
       contentStack.addArrangedSubview(makeMetricGrid(metrics))
     }
@@ -613,6 +723,26 @@ final class CandidateQualityViewController: NibLessViewController {
       contentStack.addArrangedSubview(makeCasesCard(lastRun))
     }
     contentStack.addArrangedSubview(makeFooterNote())
+  }
+
+  private func makeDiagnosticCard(
+    _ diagnostic: CandidateQualityDiagnostic
+  ) -> UIView {
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.spacing = 6
+    stack.addArrangedSubview(makeLabel(
+      "引擎诊断", font: SettingsAppearance.sectionFont,
+      color: SettingsAppearance.ink3))
+    stack.addArrangedSubview(makeLabel(
+      "目录 \(diagnostic.directorySource) · 方案 \(diagnostic.schemaId) · prism \(diagnostic.prismFound ? "有" : "无") · 空候选 \(diagnostic.emptyCandidateCases) 例",
+      font: SettingsAppearance.rowSecondaryFont,
+      color: SettingsAppearance.ink2))
+    stack.addArrangedSubview(makeLabel(
+      "探针输入 \(diagnostic.probeInput), 引擎回显 '\(diagnostic.probeEcho)', 原始前三: \(diagnostic.probeTopCandidates.joined(separator: " / "))",
+      font: SettingsAppearance.rowSecondaryFont,
+      color: SettingsAppearance.ink2))
+    return makeCard(stack, padding: 16)
   }
 
   private var previousMetrics: CandidateQualityMetrics? {
@@ -648,7 +778,7 @@ final class CandidateQualityViewController: NibLessViewController {
           ofSize: 28, textStyle: .title1),
         color: SettingsAppearance.ink))
       stack.addArrangedSubview(makeLabel(
-        "点下面按钮, 用 1000 例在本机引擎上实测一遍: 短词、长句、T9 数字、专业词和垃圾名单各占一部分。跑的过程中不选词、不上屏, 不影响你的学习数据。",
+        "点下面按钮, 在本机引擎上实测一遍。快速 1000 例日常看, 完整 5000 例含你统计里选过的词。跑的过程中不选词、不上屏, 不影响你的学习数据。",
         font: SettingsAppearance.rowSecondaryFont,
         color: SettingsAppearance.ink2))
     }
@@ -657,6 +787,27 @@ final class CandidateQualityViewController: NibLessViewController {
       stack.addArrangedSubview(makeLabel(
         errorText, font: SettingsAppearance.rowSecondaryFont,
         color: .systemRed))
+    }
+
+    if !isRunning {
+      let segmented = UISegmentedControl(items: [
+        "快速 1000 例", "完整 5000 例",
+      ])
+      segmented.selectedSegmentIndex = fullMode ? 1 : 0
+      segmented.addTarget(
+        self, action: #selector(modeChanged(_:)),
+        for: .valueChanged)
+      stack.addArrangedSubview(segmented)
+      let countsText = Self.categoryOrder.compactMap { category in
+        datasetCounts[category].map {
+          "\(Self.categoryTitles[category] ?? category) \($0)"
+        }
+      }.joined(separator: " · ")
+      if !countsText.isEmpty {
+        stack.addArrangedSubview(makeLabel(
+          countsText, font: SettingsAppearance.sectionFont,
+          color: SettingsAppearance.ink3))
+      }
     }
 
     if isRunning {
@@ -669,7 +820,7 @@ final class CandidateQualityViewController: NibLessViewController {
       stack.addArrangedSubview(progressView)
       self.progressView = progressView
       let progressLabel = makeLabel(
-        "正在跑 \(progressDone)/\(progressTotal) 例…1000 例逐键喂引擎, 可能要一会儿, 可以取消。",
+        "正在跑 \(progressDone)/\(progressTotal) 例…逐键喂引擎, 可能要一会儿, 可以取消。",
         font: SettingsAppearance.sectionFont,
         color: SettingsAppearance.ink3)
       stack.addArrangedSubview(progressLabel)
@@ -679,7 +830,9 @@ final class CandidateQualityViewController: NibLessViewController {
         action: #selector(cancelTapped)))
     } else {
       stack.addArrangedSubview(makeActionButton(
-        title: lastRun == nil ? "开始评测 (1000 例)" : "再跑一次",
+        title: lastRun == nil
+          ? "开始评测 (\(fullMode ? 5000 : 1000) 例)"
+          : "再跑一次 (\(fullMode ? 5000 : 1000) 例)",
         filled: true, action: #selector(runTapped)))
     }
     return makeCard(stack, padding: 20)
