@@ -270,7 +270,6 @@ public enum QiziIcons {
   public static let customize = "customize"
   public static let syncNow = "syncNow"
   public static let settings = "settings"
-  public static let managePhrases = "managePhrases"
   public static let dismissKeyboard = "dismissKeyboard"
   public static let collapseUp = "collapseUp"
   public static let back = "back"
@@ -331,7 +330,7 @@ public enum QiziIcons {
     let symbol: String?
     switch name {
     case clipboard: symbol = "list.bullet.clipboard"
-    case phrases, managePhrases: symbol = "book"
+    case phrases: symbol = "book"
     case switchLayout: symbol = "keyboard"
     case customize: symbol = "slider.horizontal.3"
     case settings: symbol = "gearshape"

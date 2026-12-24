@@ -446,7 +446,9 @@ class EmojisKeyboard: NibLessView {
   private func insertEmojiNow(_ emoji: Emoji) {
     if !rimeContext.userInputKey.isEmpty {
       if let first = rimeContext.firstEngineSuggestion {
-        keyboardContext.textDocumentProxy.insertText(first.text)
+        if !QiziPhraseEditorRouter.routeInsert(first.text) {
+          keyboardContext.textDocumentProxy.insertText(first.text)
+        }
         // 坏候选标记: 顶字上屏算选中首选, reset 前先定稿。
         rimeContext.noteFlaggedCandidateCommitted(word: first.text)
       }

@@ -10,7 +10,8 @@
 //  同步每秒一拍的 reloadData() 杀掉, 点开就自动关闭, 见 showMoreMenu)。
 //  点卡片把文本输入到当前输入框 (并关闭面板); 剪贴板页保留同步状态行
 //  ("11:03 同步成功" + "立即同步"药丸按钮, 不再是两行裸链接); 常用语页
-//  的操作行是"管理常用语"药丸按钮 (打开键盘内常用语管理面板)。
+//  的操作行是"+ 新增"药丸; 新增/编辑就在面板内打字 (路由见
+//  QiziPhraseEditorRouter), 不再有独立管理面板。
 //  第 15 轮删掉了常用语页底部的添加行 (输入框 + 粘贴 + 添加):
 //  面板是盖住按键区的全屏覆盖层, 键盘按键够不着面板内的输入框
 //  (按键输入只会写到宿主 App 的输入框), 输入框里根本打不出字,
@@ -24,6 +25,7 @@
 //  由 KeyboardToolbarView 以覆盖层方式展示在键盘根视图上。
 //
 
+import Combine
 import HamsterKit
 import HamsterUIKit
 import UIKit
@@ -52,10 +54,16 @@ class KeyboardTextListPanelView: NibLessView {
   var onSelectPhrase: ((String) -> Void)?
   /// 常用语页删一条时的回调 (由调用方从存储中删除并刷新列表, 面板保持打开)。
   var onDeletePhrase: ((Int) -> Void)?
-  /// 常用语页 ⋮→编辑时的回调 (由调用方打开常用语管理面板并载入该条)。
-  var onEditPhrase: ((Int) -> Void)?
-  /// 常用语页点"管理常用语"时的回调 (由调用方打开常用语管理面板)。
-  var onManagePhrases: (() -> Void)?
+  /// 常用语页内联编辑保存 (下标 nil = 新增): 由调用方写
+  /// App Group commonPhrases 并刷新列表。编辑就在本面板里,
+  /// 不再有「管理常用语」入口/独立面板 (2026-12-24 用户定)。
+  var onSavePhrase: ((Int?, String) -> Void)?
+  /// 进/出编辑态: 调用方据此把面板缩成顶部编辑条并露出按键区
+  /// (面板全屏盖住按键就没法打字, 这是旧版只能粘贴的根因)。
+  var onEditingChanged: ((Bool) -> Void)?
+  /// 候选镜像行的数据源 (调用方注入): 编辑态面板盖住工具栏
+  /// 候选栏, 这里订阅同一份 suggestions 镜像显示、点选同路。
+  weak var rimeContext: RimeContext?
   /// 关闭按钮回调
   var onClose: (() -> Void)?
   /// 点"立即同步"时的回调 (仅剪贴板页使用)
@@ -140,21 +148,21 @@ class KeyboardTextListPanelView: NibLessView {
   /// 常用语页的操作行提示 (仅常用语页使用)。
   private lazy var phrasesHintLabel: UILabel = {
     let label = UILabel()
-    label.text = "点 ⋮ 可编辑、删除"
+    label.text = "点 + 新增, ⋮ 可编辑、删除"
     label.font = .systemFont(ofSize: 12)
     label.textColor = QiziIcons.ink3
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
   }()
 
-  /// 管理常用语药丸按钮 (仅常用语页使用): 打开键盘内常用语管理面板。
-  private lazy var manageButton: UIButton = {
-    let button = Self.makePillButton(title: "管理常用语")
-    button.addTarget(self, action: #selector(manageTapped), for: .touchUpInside)
+  /// 新增常用语药丸按钮 (仅常用语页): 面板内直接进编辑态打字。
+  private lazy var addButton: UIButton = {
+    let button = Self.makePillButton(title: "+ 新增")
+    button.addTarget(self, action: #selector(addTapped), for: .touchUpInside)
     return button
   }()
 
-  /// 操作行容器: 剪贴板页放同步状态 + 立即同步, 常用语页放提示 + 管理常用语。
+  /// 操作行容器: 剪贴板页放同步状态 + 立即同步, 常用语页放提示 + 新增。
   /// 剪贴板页未启用同步行时高度为 0, 不占位置。
   private lazy var actionRowView: UIView = {
     let view = UIView()
@@ -269,6 +277,7 @@ class KeyboardTextListPanelView: NibLessView {
   }
 
   deinit {
+    QiziPhraseEditorRouter.end(owner: routerOwner)
     NotificationCenter.default.removeObserver(self)
   }
 
@@ -283,10 +292,12 @@ class KeyboardTextListPanelView: NibLessView {
     actionRowView.addSubview(statusLabel)
     actionRowView.addSubview(syncNowButton)
     actionRowView.addSubview(phrasesHintLabel)
-    actionRowView.addSubview(manageButton)
+    actionRowView.addSubview(addButton)
     addSubview(actionRowView)
     addSubview(tableView)
     addSubview(emptyStackView)
+    addSubview(editorBarView)
+    addSubview(editorCandidateRowView)
   }
 
   override func activateViewConstraints() {
@@ -318,15 +329,25 @@ class KeyboardTextListPanelView: NibLessView {
 
       phrasesHintLabel.leadingAnchor.constraint(equalTo: actionRowView.leadingAnchor),
       phrasesHintLabel.centerYAnchor.constraint(equalTo: actionRowView.centerYAnchor),
-      phrasesHintLabel.trailingAnchor.constraint(lessThanOrEqualTo: manageButton.leadingAnchor, constant: -8),
+      phrasesHintLabel.trailingAnchor.constraint(lessThanOrEqualTo: addButton.leadingAnchor, constant: -8),
 
-      manageButton.trailingAnchor.constraint(equalTo: actionRowView.trailingAnchor),
-      manageButton.centerYAnchor.constraint(equalTo: actionRowView.centerYAnchor),
+      addButton.trailingAnchor.constraint(equalTo: actionRowView.trailingAnchor),
+      addButton.centerYAnchor.constraint(equalTo: actionRowView.centerYAnchor),
 
       tableView.topAnchor.constraint(equalTo: actionRowView.bottomAnchor, constant: 8),
       tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
       tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
       tableView.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -8),
+
+      editorBarView.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 8),
+      editorBarView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+      editorBarView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+      editorBarView.heightAnchor.constraint(equalToConstant: 48),
+
+      editorCandidateRowView.topAnchor.constraint(equalTo: editorBarView.bottomAnchor, constant: 4),
+      editorCandidateRowView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+      editorCandidateRowView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+      editorCandidateRowView.heightAnchor.constraint(equalToConstant: 44),
 
       emptyStackView.centerXAnchor.constraint(equalTo: centerXAnchor),
       emptyStackView.centerYAnchor.constraint(equalTo: tableView.centerYAnchor),
@@ -353,7 +374,7 @@ class KeyboardTextListPanelView: NibLessView {
   private func reloadCurrentPage() {
     emptyLabel.text = currentPage == .clipboard ? "暂无剪贴板内容" : "暂无常用语"
     emptyHintLabel.text = currentPage == .clipboard
-      ? "复制内容后会出现在这里" : "点「管理常用语」添加"
+      ? "复制内容后会出现在这里" : "点「+ 新增」添加, 直接用键盘打字"
     emptyIconView.image = QiziIcons.image(
       currentPage == .clipboard ? QiziIcons.clipboardLine : QiziIcons.phrasesLine, size: 26)
     emptyStackView.isHidden = !currentItems.isEmpty
@@ -362,21 +383,21 @@ class KeyboardTextListPanelView: NibLessView {
 
   /// 按当前页配置操作行:
   /// 剪贴板页显示同步状态 + 立即同步 (未启用同步行时整行隐藏);
-  /// 常用语页显示提示 + 管理常用语。
+  /// 常用语页显示提示 + 新增。
   private func updateActionRow() {
     switch currentPage {
     case .clipboard:
       statusLabel.isHidden = false
       syncNowButton.isHidden = false
       phrasesHintLabel.isHidden = true
-      manageButton.isHidden = true
+      addButton.isHidden = true
       actionRowView.isHidden = !isSyncRowEnabled
       actionRowHeightConstraint?.constant = isSyncRowEnabled ? 28 : 0
     case .phrases:
       statusLabel.isHidden = true
       syncNowButton.isHidden = true
       phrasesHintLabel.isHidden = false
-      manageButton.isHidden = false
+      addButton.isHidden = false
       actionRowView.isHidden = false
       actionRowHeightConstraint?.constant = 28
     }
@@ -395,6 +416,7 @@ class KeyboardTextListPanelView: NibLessView {
   }
 
   @objc private func closeTapped() {
+    endPhraseEditing(save: false)
     onClose?()
   }
 
@@ -402,11 +424,12 @@ class KeyboardTextListPanelView: NibLessView {
     onSyncNow?()
   }
 
-  @objc private func manageTapped() {
-    onManagePhrases?()
+  @objc private func addTapped() {
+    beginPhraseEditing(index: nil)
   }
 
   @objc private func segmentChanged() {
+    endPhraseEditing(save: false)
     dismissMoreMenu()
     currentPage = segmentedControl.selectedSegmentIndex == 0 ? .clipboard : .phrases
     updateActionRow()
@@ -470,7 +493,7 @@ class KeyboardTextListPanelView: NibLessView {
         .init(title: "编辑", systemImageName: QiziIcons.pencil, isDestructive: false) { [weak self, weak cell] in
           guard let self, let cell, let row = self.resolveRow(for: cell, expectedText: text) else { return }
           self.dismissMoreMenu()
-          self.onEditPhrase?(row)
+          self.beginPhraseEditing(index: row)
         },
         .init(title: "删除", systemImageName: QiziIcons.trash, isDestructive: true) { [weak self, weak cell] in
           guard let self, let cell, let row = self.resolveRow(for: cell, expectedText: text) else { return }
@@ -524,6 +547,248 @@ class KeyboardTextListPanelView: NibLessView {
   @objc private func syncDidFinish() {
     setStatusText(UserDefaults.hamster.clipboardSyncLastStatusText)
     onSyncFinished?()
+  }
+
+
+  // MARK: - 常用语内联编辑 (面板内新增/编辑, 键盘打字路由进来)
+
+  /// 编辑态: editingTarget nil = 新增, 非 nil = 改该条。
+  private(set) var isPhraseEditing = false
+  private var editingTarget: Int?
+  private var editorText = ""
+  private let routerOwner = UUID()
+  private var editorCancellables: [AnyCancellable] = []
+
+  private lazy var editorFieldLabel: UILabel = {
+    let label = UILabel()
+    label.font = .systemFont(ofSize: 16)
+    label.textColor = QiziIcons.ink
+    label.numberOfLines = 1
+    label.lineBreakMode = .byTruncatingHead
+    label.translatesAutoresizingMaskIntoConstraints = false
+    return label
+  }()
+
+  private lazy var editorSaveButton: UIButton = {
+    let button = Self.makePillButton(title: "保存")
+    button.addTarget(self, action: #selector(editorSaveTapped), for: .touchUpInside)
+    return button
+  }()
+
+  /// 编辑条: 输入框气泡 (自绘文字+光标, 不用 UITextField——
+  /// 键盘扩展里它抢不到本键盘按键, 还会招系统键盘) + 粘贴/保存/取消。
+  private lazy var editorBarView: UIView = {
+    let bar = UIView()
+    bar.isHidden = true
+    bar.translatesAutoresizingMaskIntoConstraints = false
+    let fieldBubble = UIView()
+    QiziGlass.styleBubbleCard(fieldBubble, cornerRadius: 19)
+    fieldBubble.translatesAutoresizingMaskIntoConstraints = false
+    fieldBubble.addSubview(editorFieldLabel)
+    let pasteButton = Self.makePillButton(title: "粘贴")
+    pasteButton.addTarget(self, action: #selector(editorPasteTapped), for: .touchUpInside)
+    let cancelButton = Self.makePillButton(title: "取消")
+    cancelButton.addTarget(self, action: #selector(editorCancelTapped), for: .touchUpInside)
+    bar.addSubview(fieldBubble)
+    bar.addSubview(pasteButton)
+    bar.addSubview(editorSaveButton)
+    bar.addSubview(cancelButton)
+    NSLayoutConstraint.activate([
+      fieldBubble.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+      fieldBubble.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+      fieldBubble.heightAnchor.constraint(equalToConstant: 40),
+      editorFieldLabel.leadingAnchor.constraint(equalTo: fieldBubble.leadingAnchor, constant: 14),
+      editorFieldLabel.trailingAnchor.constraint(equalTo: fieldBubble.trailingAnchor, constant: -10),
+      editorFieldLabel.centerYAnchor.constraint(equalTo: fieldBubble.centerYAnchor),
+      pasteButton.leadingAnchor.constraint(equalTo: fieldBubble.trailingAnchor, constant: 8),
+      pasteButton.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+      editorSaveButton.leadingAnchor.constraint(equalTo: pasteButton.trailingAnchor, constant: 8),
+      editorSaveButton.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+      cancelButton.leadingAnchor.constraint(equalTo: editorSaveButton.trailingAnchor, constant: 8),
+      cancelButton.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+      cancelButton.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+    ])
+    return bar
+  }()
+
+  private lazy var editorPinyinLabel: UILabel = {
+    let label = UILabel()
+    label.font = .systemFont(ofSize: 13, weight: .medium)
+    label.textColor = QiziIcons.ink3
+    label.translatesAutoresizingMaskIntoConstraints = false
+    return label
+  }()
+
+  private lazy var editorCandidateStack: UIStackView = {
+    let stack = UIStackView()
+    stack.axis = .horizontal
+    stack.spacing = 6
+    stack.alignment = .center
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    return stack
+  }()
+
+  /// 候选镜像行: 拼音 + 候选气泡横滑, 点选走 selectCandidate
+  /// 同一路 (提交经路由进编辑框)。无组字时显示打字提示。
+  private lazy var editorCandidateRowView: UIView = {
+    let row = UIView()
+    row.isHidden = true
+    row.translatesAutoresizingMaskIntoConstraints = false
+    let scroll = UIScrollView()
+    scroll.showsHorizontalScrollIndicator = false
+    scroll.translatesAutoresizingMaskIntoConstraints = false
+    scroll.addSubview(editorCandidateStack)
+    row.addSubview(editorPinyinLabel)
+    row.addSubview(scroll)
+    NSLayoutConstraint.activate([
+      editorPinyinLabel.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 4),
+      editorPinyinLabel.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+      editorPinyinLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 110),
+      scroll.leadingAnchor.constraint(equalTo: editorPinyinLabel.trailingAnchor, constant: 8),
+      scroll.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+      scroll.topAnchor.constraint(equalTo: row.topAnchor),
+      scroll.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+      editorCandidateStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+      editorCandidateStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+      editorCandidateStack.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+      editorCandidateStack.heightAnchor.constraint(equalTo: scroll.heightAnchor),
+    ])
+    return row
+  }()
+
+  /// 进编辑态 (+ 新增 / ⋮ 编辑共用): 路由开启后本键盘上屏
+  /// 全进编辑框; 面板缩高露按键由调用方 onEditingChanged 做。
+  func beginPhraseEditing(index: Int?) {
+    if let index, !phraseItems.indices.contains(index) { return }
+    editingTarget = index
+    editorText = index.map { phraseItems[$0] } ?? ""
+    isPhraseEditing = true
+    dismissMoreMenu()
+    closeButton.isHidden = true
+    segmentedControl.isHidden = true
+    actionRowView.isHidden = true
+    tableView.isHidden = true
+    emptyStackView.isHidden = true
+    editorBarView.isHidden = false
+    editorCandidateRowView.isHidden = false
+    QiziPhraseEditorRouter.begin(owner: routerOwner, insert: { [weak self] text in
+      guard let self, self.isPhraseEditing else { return }
+      self.editorText += text
+      self.updateEditorField()
+    }, delete: { [weak self] in
+      guard let self, self.isPhraseEditing, !self.editorText.isEmpty else { return }
+      self.editorText.removeLast()
+      self.updateEditorField()
+    }, replaceWord: { [weak self] text in
+      guard let self, self.isPhraseEditing else { return }
+      while let last = self.editorText.last, last.isLetter || last == "'" {
+        self.editorText.removeLast()
+      }
+      self.editorText += text
+      self.updateEditorField()
+    })
+    editorCancellables.removeAll()
+    if let rimeContext {
+      rimeContext.$suggestions
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.updateEditorCandidates() }
+        .store(in: &editorCancellables)
+      rimeContext.userInputKeyPublished
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.updateEditorCandidates() }
+        .store(in: &editorCancellables)
+    }
+    updateEditorField()
+    updateEditorCandidates()
+    onEditingChanged?(true)
+  }
+
+  /// 出编辑态 (保存/取消/关面板/切段共用): 先关路由再恢复
+  /// 界面, 保存回调最后发 (调用方写存储+刷新列表)。
+  func endPhraseEditing(save: Bool) {
+    guard isPhraseEditing else { return }
+    let target = editingTarget
+    let text = editorText.trimmingCharacters(in: .whitespacesAndNewlines)
+    isPhraseEditing = false
+    editingTarget = nil
+    editorText = ""
+    QiziPhraseEditorRouter.end(owner: routerOwner)
+    editorCancellables.removeAll()
+    editorBarView.isHidden = true
+    editorCandidateRowView.isHidden = true
+    closeButton.isHidden = false
+    segmentedControl.isHidden = false
+    tableView.isHidden = false
+    updateActionRow()
+    reloadCurrentPage()
+    onEditingChanged?(false)
+    if save, !text.isEmpty {
+      onSavePhrase?(target, text)
+    }
+  }
+
+  private func updateEditorField() {
+    if editorText.isEmpty {
+      editorFieldLabel.attributedText = NSAttributedString(
+        string: "用下面的键盘打字…",
+        attributes: [.foregroundColor: QiziIcons.ink3,
+                     .font: UIFont.systemFont(ofSize: 15)])
+    } else {
+      let shown = editorText.replacingOccurrences(of: "\n", with: "↵")
+      let attributed = NSMutableAttributedString(
+        string: shown,
+        attributes: [.foregroundColor: QiziIcons.ink,
+                     .font: UIFont.systemFont(ofSize: 16)])
+      attributed.append(NSAttributedString(
+        string: "▍",
+        attributes: [.foregroundColor: QiziIcons.selectedTintIcon,
+                     .font: UIFont.systemFont(ofSize: 16)]))
+      editorFieldLabel.attributedText = attributed
+    }
+    editorSaveButton.isEnabled =
+      !editorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    editorSaveButton.alpha = editorSaveButton.isEnabled ? 1 : 0.45
+  }
+
+  private func updateEditorCandidates() {
+    guard isPhraseEditing else { return }
+    let input = rimeContext?.userInputKey ?? ""
+    editorPinyinLabel.text = input.isEmpty ? "候选" : input
+    editorCandidateStack.arrangedSubviews.forEach {
+      editorCandidateStack.removeArrangedSubview($0)
+      $0.removeFromSuperview()
+    }
+    let suggestions = Array((rimeContext?.suggestions ?? []).prefix(12))
+    if suggestions.isEmpty {
+      let hint = UILabel()
+      hint.text = input.isEmpty ? "打拼音选词, 或直接打英文/数字/符号" : "…"
+      hint.font = .systemFont(ofSize: 13)
+      hint.textColor = QiziIcons.ink3
+      editorCandidateStack.addArrangedSubview(hint)
+      return
+    }
+    for (index, suggestion) in suggestions.enumerated() {
+      let button = Self.makePillButton(title: suggestion.text)
+      button.titleLabel?.font = .systemFont(ofSize: 16)
+      button.tag = index
+      button.addTarget(self, action: #selector(editorCandidateTapped(_:)), for: .touchUpInside)
+      editorCandidateStack.addArrangedSubview(button)
+    }
+  }
+
+  @objc private func editorCandidateTapped(_ sender: UIButton) {
+    rimeContext?.selectCandidate(index: sender.tag)
+  }
+
+  @objc private func editorSaveTapped() { endPhraseEditing(save: true) }
+  @objc private func editorCancelTapped() { endPhraseEditing(save: false) }
+
+  @objc private func editorPasteTapped() {
+    if let text = ClipboardSyncService.cachedPasteboardText(),
+       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      editorText += text
+      updateEditorField()
+    }
   }
 
   /// 长按滑选浮层 (剪贴板/常用语同类): 长按条目自动

@@ -32,7 +32,9 @@ public extension KeyboardInputViewController {
     // self.appSettings.keyboardStatus = .switchInputSchema
 //      break
     case .newLine:
-      self.textDocumentProxy.insertText("\r")
+      if !QiziPhraseEditorRouter.routeInsert("\n") {
+        self.textDocumentProxy.insertText("\r")
+      }
     case .clearSpellingArea:
       self.rimeContext.reset()
 //    case .selectColorSchema:
@@ -102,7 +104,9 @@ public extension KeyboardInputViewController {
     var userInputKey = self.rimeContext.userInputKey
     if !userInputKey.isEmpty {
       userInputKey.removeAll(where: { $0 == " " })
-      self.textDocumentProxy.insertText(userInputKey)
+      if !QiziPhraseEditorRouter.routeInsert(userInputKey) {
+        self.textDocumentProxy.insertText(userInputKey)
+      }
     }
     //    情况3. 首选候选字上屏, 并开启英文输入
     //    _ = self.candidateTextOnScreen()
@@ -179,7 +183,8 @@ public extension KeyboardInputViewController {
   /// 粘贴命令 (第 17 轮第 7 项: 经统一门读剪贴板——内容没变时用持久化缓存,
   /// 不读 UIPasteboard、不弹"粘贴自xxx"横幅; 只有内容真的变了才读一次)。
   func pasteCommand() {
-    if let text = ClipboardSyncService.cachedPasteboardText() {
+    if let text = ClipboardSyncService.cachedPasteboardText(),
+       !QiziPhraseEditorRouter.routeInsert(text) {
       textDocumentProxy.insertText(text)
     }
   }
@@ -206,7 +211,9 @@ public extension KeyboardInputViewController {
   func tryHandleSpecificCode(_ code: Int32) {
     switch code {
     case XK_Return:
-      self.textDocumentProxy.insertText(.newline)
+      if !QiziPhraseEditorRouter.routeInsert(.newline) {
+        self.textDocumentProxy.insertText(.newline)
+      }
     case XK_BackSpace:
       let beforeInput = self.textDocumentProxy.documentContextBeforeInput ?? ""
       let afterInput = self.textDocumentProxy.documentContextAfterInput ?? ""
@@ -219,9 +226,13 @@ public extension KeyboardInputViewController {
         self.textDocumentProxy.deleteBackward()
       }
     case XK_Tab:
-      self.textDocumentProxy.insertText(.tab)
+      if !QiziPhraseEditorRouter.routeInsert(.tab) {
+        self.textDocumentProxy.insertText(.tab)
+      }
     case XK_space:
-      self.textDocumentProxy.insertText(.space)
+      if !QiziPhraseEditorRouter.routeInsert(.space) {
+        self.textDocumentProxy.insertText(.space)
+      }
     default:
       break
     }

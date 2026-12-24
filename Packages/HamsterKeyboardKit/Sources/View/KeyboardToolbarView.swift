@@ -188,19 +188,6 @@ class KeyboardToolbarView: NibLessView {
     return button
   }()
 
-  /// 常用语管理 Button (键盘内编辑常用语)。
-  lazy var managePhrasesButton: UIButton = {
-    let button = QiziToolCircleButton(type: .custom)
-    button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.symbolImage(QiziIcons.managePhrases, size: QiziIcons.toolbarIconSize), for: .normal)
-    button.tintColor = style.toolbarButtonFrontColor
-    button.backgroundColor = style.toolbarButtonBackgroundColor
-    button.addTarget(self, action: #selector(managePhrasesButtonTouchDownAction), for: .touchDown)
-    button.addTarget(self, action: #selector(managePhrasesButtonTouchUpAction), for: .touchUpInside)
-    button.addTarget(self, action: #selector(touchCancel), for: .touchCancel)
-    button.addTarget(self, action: #selector(touchCancel), for: .touchUpOutside)
-    return button
-  }()
 
   /// 微信式粘贴提示行: 剪贴板文字在左 (点按粘贴), 右侧 ⌄ 展开 + X 关闭并排。
   /// 展示时工具栏其他按钮暂时隐藏。只在未输入时显示。
@@ -366,9 +353,6 @@ class KeyboardToolbarView: NibLessView {
 
   /// 菜单内正在调节的档位项 id (键盘高度/候选字号/震动反馈)。
   private var adjustingTileID: String?
-
-  /// 当前展示的常用语管理面板, 覆盖在键盘根视图上
-  private var phrasesEditorPanel: KeyboardCommonPhrasesEditorPanelView?
 
   /// 当前展示的粘贴内容分段展开面板, 覆盖在键盘根视图上
   private var segmentsPanel: KeyboardPasteSegmentsPanelView?
@@ -734,10 +718,10 @@ class KeyboardToolbarView: NibLessView {
   private var qiziGlassInstalledButtons = Set<ObjectIdentifier>()
   private func applyQiziToolCircleStyle() {
     let buttons = [iconButton, dismissKeyboardButton, clipboardButton, phrasesButton,
-                   switchLayoutButton, syncNowButton, settingsButton, managePhrasesButton]
+                   switchLayoutButton, syncNowButton, settingsButton]
     // 纯图标按钮必须有 VoiceOver 标签 (accessibility.md › Vision)。
     let labels = ["工具菜单", "收起键盘", "剪贴板", "常用语",
-                  "切换键盘布局", "立即同步剪贴板", "打开栖字设置", "管理常用语"]
+                  "切换键盘布局", "立即同步剪贴板", "打开栖字设置"]
     for (button, label) in zip(buttons, labels) {
       button.accessibilityLabel = label
     }
@@ -993,16 +977,6 @@ class KeyboardToolbarView: NibLessView {
     handleMenuSelection("settings")
   }
 
-  @objc func managePhrasesButtonTouchDownAction() {
-    managePhrasesButton.backgroundColor = style.toolbarButtonPressedBackgroundColor
-  }
-
-  @objc func managePhrasesButtonTouchUpAction() {
-    managePhrasesButton.backgroundColor = style.toolbarButtonBackgroundColor
-    guard shouldFireToolbarTool("managePhrases") else { return }
-    handleMenuSelection("managePhrases")
-  }
-
   @objc func touchCancel() {
     dismissKeyboardButton.backgroundColor = style.toolbarButtonBackgroundColor
     iconButton.backgroundColor = style.toolbarButtonBackgroundColor
@@ -1011,7 +985,6 @@ class KeyboardToolbarView: NibLessView {
     switchLayoutButton.backgroundColor = style.toolbarButtonBackgroundColor
     syncNowButton.backgroundColor = style.toolbarButtonBackgroundColor
     settingsButton.backgroundColor = style.toolbarButtonBackgroundColor
-    managePhrasesButton.backgroundColor = style.toolbarButtonBackgroundColor
   }
 
   // MARK: - 左上角菜单 (宫格面板, 仿微信输入法)
@@ -1335,13 +1308,12 @@ class KeyboardToolbarView: NibLessView {
     view is KeyboardToolbarMenuPanelView
       || view is KeyboardTextListPanelView
       || view is KeyboardToolbarCustomizePanelView
-      || view is KeyboardCommonPhrasesEditorPanelView
       || view is KeyboardPasteSegmentsPanelView
   }
 
   /// 点宫格后的动作。
-  /// "syncNow" / "managePhrases" 不在菜单宫格里了 (第 14 轮),
-  /// 但仍是工具栏按钮的 id, 点工具栏上的同步/常用语管理按钮还走这里。
+  /// "syncNow" 不在菜单宫格里, 但仍是工具栏按钮的 id。
+  /// 「管理常用语」已删: 新增/编辑就在常用语面板内 (2026-12-24)。
   /// 没有 "dismiss": 收起键盘不在菜单里, 只在工具栏最右的固定 ⌄ 按钮上。
   private func handleMenuSelection(_ tileID: String) {
     switch tileID {
@@ -1360,8 +1332,6 @@ class KeyboardToolbarView: NibLessView {
       // 里注册的 hamster scheme 一致 (不要手写 scheme 字符串);
       // /main 由 SceneDelegate 接住后 navigation(.main) 回到设置首页。
       actionHandler.handle(.release, on: .url(URL(string: HamsterConstants.appURL + "/main"), id: "openHamster"))
-    case "managePhrases":
-      showCommonPhrasesEditorPanel()
     default:
       break
     }
@@ -1373,37 +1343,9 @@ class KeyboardToolbarView: NibLessView {
     dismissTextListPanel()
     dismissCustomizePanel()
     dismissMenuPanel()
-    dismissPhrasesEditorPanel()
     dismissSegmentsPanel()
     dismissImagePastePanel()
     dismissExpandedClipboardView()
-  }
-
-  // MARK: - 常用语管理面板 (键盘内编辑, 不离开键盘)
-
-  /// 打开常用语管理面板 (覆盖在键盘根视图上): 增删改常用语,
-  /// 读写与主 App 设置页同一个共享 UserDefaults commonPhrases。
-  private func showCommonPhrasesEditorPanel() {
-    dismissAllPanels()
-    guard let container = superview else { return }
-    let panel = KeyboardCommonPhrasesEditorPanelView()
-    panel.panelBackgroundColor = opaquePanelBackgroundColor
-    panel.onClose = { [weak self] in self?.dismissPhrasesEditorPanel() }
-    panel.onOpenApp = { [weak self] in
-      guard let self else { return }
-      self.dismissPhrasesEditorPanel()
-      self.actionHandler.handle(.release, on: .url(URL(string: HamsterConstants.appURL + "/main"), id: "openHamster"))
-    }
-    panel.translatesAutoresizingMaskIntoConstraints = false
-    container.addSubview(panel)
-    panel.fillSuperview()
-    panel.reload()
-    phrasesEditorPanel = panel
-  }
-
-  private func dismissPhrasesEditorPanel() {
-    phrasesEditorPanel?.removeFromSuperview()
-    phrasesEditorPanel = nil
   }
 
   // MARK: - 切换 26 键 / 九宫格
@@ -1560,7 +1502,6 @@ class KeyboardToolbarView: NibLessView {
       case "switchLayout": return switchLayoutButton
       case "syncNow": return syncNowButton
       case "settings": return settingsButton
-      case "managePhrases": return managePhrasesButton
       default: return nil
       }
     }
@@ -1675,7 +1616,6 @@ class KeyboardToolbarView: NibLessView {
     if button === switchLayoutButton { return "switchLayout" }
     if button === syncNowButton { return "syncNow" }
     if button === settingsButton { return "settings" }
-    if button === managePhrasesButton { return "managePhrases" }
     return nil
   }
 
@@ -2426,7 +2366,7 @@ class KeyboardToolbarView: NibLessView {
     defer { updatePasteRowTrailingInset() }
     if hidden {
       [iconButton, dismissKeyboardButton, clipboardButton, phrasesButton,
-       switchLayoutButton, syncNowButton, settingsButton, managePhrasesButton]
+       switchLayoutButton, syncNowButton, settingsButton]
         .forEach { $0.isHidden = true }
     } else {
       toolbarToolButtons.forEach { $0.isHidden = false }
@@ -2862,16 +2802,19 @@ class KeyboardToolbarView: NibLessView {
       UserDefaults.hamster.commonPhrases = phrases
       self?.refreshClipboardPhrasesPanel()
     }
-    panel.onEditPhrase = { [weak self] index in
-      guard let self else { return }
-      self.dismissTextListPanel()
-      self.showCommonPhrasesEditorPanel()
-      self.phrasesEditorPanel?.beginEditingPhrase(at: index)
+    panel.rimeContext = rimeContext
+    panel.onSavePhrase = { [weak self] index, text in
+      var phrases = UserDefaults.hamster.commonPhrases
+      if let index, phrases.indices.contains(index) {
+        phrases[index] = text
+      } else if !phrases.contains(text) {
+        phrases.append(text)
+      }
+      UserDefaults.hamster.commonPhrases = phrases
+      self?.refreshClipboardPhrasesPanel()
     }
-    panel.onManagePhrases = { [weak self] in
-      guard let self else { return }
-      self.dismissTextListPanel()
-      self.showCommonPhrasesEditorPanel()
+    panel.onEditingChanged = { [weak self] editing in
+      self?.setTextListPanelEditingLayout(editing)
     }
     panel.onClose = { [weak self] in self?.dismissTextListPanel() }
     panel.onSyncNow = {
@@ -2889,7 +2832,16 @@ class KeyboardToolbarView: NibLessView {
     }
     panel.translatesAutoresizingMaskIntoConstraints = false
     container.addSubview(panel)
-    panel.fillSuperview()
+    let bottom = panel.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+    let editingHeight = panel.heightAnchor.constraint(equalToConstant: 108)
+    NSLayoutConstraint.activate([
+      panel.topAnchor.constraint(equalTo: container.topAnchor),
+      panel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      panel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      bottom,
+    ])
+    textListPanelBottomConstraint = bottom
+    textListPanelEditingHeightConstraint = editingHeight
     panel.reload(clipboardItems: UserDefaults.hamster.clipboardHistory, phrases: UserDefaults.hamster.commonPhrases)
     textListPanel = panel
   }
@@ -2900,8 +2852,88 @@ class KeyboardToolbarView: NibLessView {
   }
 
   private func dismissTextListPanel() {
+    textListPanel?.endPhraseEditing(save: false)
+    setTextListPanelEditingLayout(false)
     textListPanel?.removeFromSuperview()
     textListPanel = nil
+    textListPanelBottomConstraint = nil
+    textListPanelEditingHeightConstraint = nil
+  }
+
+  private var textListPanelBottomConstraint: NSLayoutConstraint?
+  private var textListPanelEditingHeightConstraint: NSLayoutConstraint?
+  private var phraseEditingDisplayLink: CADisplayLink?
+  private weak var compressedKeysView: UIView?
+
+  /// 常用语编辑态布局: 面板缩成顶部 108pt 编辑条 (编辑行+
+  /// 候选镜像行), 按键区纵向压缩锚底露出全部按键 (不压缩
+  /// 首行键会被编辑条盖住; 键盘总高由系统定, 临时改高不可控)。
+  /// displayLink 每帧校正: 编辑中切中/英会换按键视图, 新视图
+  /// 也要压缩; 退出恢复 identity。transform 命中测试随之缩放,
+  /// 按键仍可点 (只是变矮, 编辑期间临时态)。
+  private func setTextListPanelEditingLayout(_ editing: Bool) {
+    guard let panel = textListPanel, let container = superview else {
+      if !editing { stopCompressingKeys() }
+      return
+    }
+    if editing {
+      textListPanelBottomConstraint?.isActive = false
+      textListPanelEditingHeightConstraint?.isActive = true
+      container.bringSubviewToFront(panel)
+      if phraseEditingDisplayLink == nil {
+        let link = CADisplayLink(
+          target: self, selector: #selector(compressKeysForPhraseEditing))
+        link.add(to: .main, forMode: .common)
+        phraseEditingDisplayLink = link
+      }
+      compressKeysForPhraseEditing()
+    } else {
+      stopCompressingKeys()
+      textListPanelEditingHeightConstraint?.isActive = false
+      textListPanelBottomConstraint?.isActive = true
+    }
+    container.layoutIfNeeded()
+  }
+
+  @objc private func compressKeysForPhraseEditing() {
+    guard let container = superview, let panel = textListPanel else { return }
+    let totalHeight = container.bounds.height
+    guard totalHeight > 160 else { return }
+    // 按键区 = 容器里最高的子视图 (工具栏 48/高光 28/面板 108 都更矮)。
+    let keys = container.subviews
+      .filter { $0 !== panel && $0 !== self && $0.bounds.height > 120 }
+      .max { $0.bounds.height < $1.bounds.height }
+    guard let keys else { return }
+    if compressedKeysView !== keys {
+      compressedKeysView?.transform = .identity
+      compressedKeysView = keys
+    }
+    let panelHeight: CGFloat = 108
+    // 原顶不能读 frame: transform 后 frame 已是压缩后的,
+    // 再读会误判已到位而复位 identity, 每帧抖动。按键区底
+    // 锚容器底, 原顶 = 总高 - 原高。
+    let originalHeight = keys.bounds.height
+    let originalTop = totalHeight - originalHeight
+    guard originalHeight > 0, originalTop < panelHeight else {
+      keys.transform = .identity
+      return
+    }
+    let scale = (totalHeight - panelHeight) / originalHeight
+    guard scale > 0.5, scale < 1 else { return }
+    let centerY = originalTop + originalHeight / 2
+    let ty = (totalHeight - centerY) * (1 - scale)
+    let transform = CGAffineTransform(translationX: 0, y: ty)
+      .scaledBy(x: 1, y: scale)
+    if keys.transform != transform {
+      keys.transform = transform
+    }
+  }
+
+  private func stopCompressingKeys() {
+    phraseEditingDisplayLink?.invalidate()
+    phraseEditingDisplayLink = nil
+    compressedKeysView?.transform = .identity
+    compressedKeysView = nil
   }
 
   // MARK: - 剪贴板全文展开视图 (长按剪贴板条目, 第 17 轮第 6 项)
@@ -2955,7 +2987,7 @@ class KeyboardToolbarView: NibLessView {
   }
 
   /// 常用语: 打开在常用语分段页 (与剪贴板同一个面板)。
-  /// 点一条粘贴上屏; ⋮ 菜单可编辑 / 删除; 操作行有"管理常用语"入口。
+  /// 点一条粘贴上屏; 操作行 + 新增, ⋮ 菜单可编辑 / 删除 (面板内打字)。
   private func showCommonPhrasesPanel() {
     showClipboardPhrasesPanel(initialPage: .phrases)
   }

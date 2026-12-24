@@ -417,18 +417,24 @@ public extension ChineseNineGridKeyboard {
     // 当 symbol 非字母数字，顶码上屏 (只顶引擎候选的首选; 常用语补全项只能点选, 不顶)
     if !symbol.isMatch(regex: "\\w.*") {
       if let first = rimeContext.firstEngineSuggestion {
-        keyboardContext.textDocumentProxy.insertText(first.title)
+        if !QiziPhraseEditorRouter.routeInsert(first.title) {
+          keyboardContext.textDocumentProxy.insertText(first.title)
+        }
         // 坏候选标记: 顶字上屏算选中首选, reset 前先定稿。
         rimeContext.noteFlaggedCandidateCommitted(word: first.title)
         rimeContext.reset()
       }
-      keyboardContext.textDocumentProxy.insertText(symbol)
+      if !QiziPhraseEditorRouter.routeInsert(symbol) {
+        keyboardContext.textDocumentProxy.insertText(symbol)
+      }
       return
     }
 
     // 数字候选字直接上屏
     if Int(symbol) != nil {
-      keyboardContext.textDocumentProxy.insertText(symbol)
+      if !QiziPhraseEditorRouter.routeInsert(symbol) {
+        keyboardContext.textDocumentProxy.insertText(symbol)
+      }
       rimeContext.reset()
       return
     }

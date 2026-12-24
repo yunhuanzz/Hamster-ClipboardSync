@@ -11,6 +11,45 @@ import HamsterKit
 import OSLog
 import UIKit
 
+/// 常用语面板内编辑的输入路由 (2026-12-24): 编辑态开启时,
+/// 本键盘全部上屏汇合点 (候选提交 insertTextPatch / 英文直输 /
+/// 符号顶字 / 空格回车 / emoji / 语音 / 粘贴) 与无组字退格
+/// 改写进编辑框, 不写宿主文档; 关闭即恢复。owner 令牌防
+/// 面板已关、路由残留把正常打字写错地方: 只有持有令牌的
+/// 面板能关自己的路由, 面板 deinit/关闭/切段都必须关。
+enum QiziPhraseEditorRouter {
+  private(set) static var owner: UUID?
+  private static var insertSink: ((String) -> Void)?
+  private static var deleteSink: (() -> Void)?
+  private static var replaceWordSink: ((String) -> Void)?
+  static var isActive: Bool { insertSink != nil }
+  static func begin(owner: UUID, insert: @escaping (String) -> Void,
+                    delete: @escaping () -> Void,
+                    replaceWord: ((String) -> Void)? = nil) {
+    self.owner = owner; insertSink = insert; deleteSink = delete
+    replaceWordSink = replaceWord
+  }
+  static func end(owner: UUID) {
+    guard self.owner == owner else { return }
+    self.owner = nil; insertSink = nil; deleteSink = nil
+    replaceWordSink = nil
+  }
+  /// true = 已路由进编辑框, 调用方不要再写文档。
+  static func routeInsert(_ text: String) -> Bool {
+    guard let insertSink, !text.isEmpty else { return false }
+    insertSink(text); return true
+  }
+  /// 英文纠错点选: 替换编辑框尾部当前词 (已打前缀在编辑框里)。
+  static func routeReplaceWord(_ text: String) -> Bool {
+    guard let replaceWordSink else { return false }
+    replaceWordSink(text); return true
+  }
+  static func routeDelete() -> Bool {
+    guard let deleteSink else { return false }
+    deleteSink(); return true
+  }
+}
+
 /**
  This class extends `UIInputViewController` with KeyboardKit
  specific functionality.
@@ -135,10 +174,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
         : rimeContext.rimeContext?.commitTextPreview
       if let toppedText {
         rimeContext.recordDirectCommit(text: toppedText)
-        textDocumentProxy.insertText(toppedText)
+        if !QiziPhraseEditorRouter.routeInsert(toppedText) {
+          textDocumentProxy.insertText(toppedText)
+        }
       }
       rimeContext.reset()
     }
+    if QiziPhraseEditorRouter.routeInsert(text) { return }
     textDocumentProxy.insertText(text)
     performTextContextSync()
   }
@@ -664,6 +706,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 这里只清文档层快照。
     invalidateUndoDeleteSnapshot()
     guard !rimeContext.userInputKey.isEmpty else {
+      // 常用语编辑态且无组字: 退格删编辑框尾字, 不删宿主文档。
+      // (有组字时走下面引擎退格删拼音, 与正常打字一致。)
+      if QiziPhraseEditorRouter.routeDelete() { return }
       // 获取光标前后上下文，用于删除需要光标居中的符号
       let beforeInput = self.textDocumentProxy.documentContextBeforeInput ?? ""
       // 输入统计: 上屏后短时间内退格删掉刚上屏的文字记纠错
@@ -1023,7 +1068,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
         : self.rimeContext.rimeContext?.commitTextPreview
       if let toppedText {
         self.rimeContext.recordDirectCommit(text: toppedText)
-        self.textDocumentProxy.insertText(toppedText)
+        if !QiziPhraseEditorRouter.routeInsert(toppedText) {
+          self.textDocumentProxy.insertText(toppedText)
+        }
       }
       self.rimeContext.reset()
       self.insertTextPatch(symbol.char)
@@ -1042,6 +1089,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 放在分支前: 英文/数字直输与中文 RIME 路都覆盖。
     invalidateUndoDeleteSnapshot()
     if keyboardContext.keyboardType.isAlphabetic {
+      if QiziPhraseEditorRouter.routeInsert(text) { return }
       // 中英文/中文数字自动空格 (栖字设置): 英文直输不走
       // insertTextPatch, 这里单独补一次 (粘贴路径不走这里)。
       maybeInsertAutoSpace(beforeInserting: text)
@@ -1102,6 +1150,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
       rimeContext.reset()
     }
+    if QiziPhraseEditorRouter.routeInsert(text) { return }
     textDocumentProxy.insertText(text)
   }
 
@@ -1255,6 +1304,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
    然后在键盘操作 handler 中触发 .release 操作。
    */
   open func insertAutocompleteSuggestion(_ suggestion: AutocompleteSuggestion) {
+    if QiziPhraseEditorRouter.routeReplaceWord(suggestion.text + " ") { return }
     textDocumentProxy.insertAutocompleteSuggestion(suggestion)
     keyboardActionHandler.handle(.release, on: .character(""))
   }
@@ -1512,6 +1562,12 @@ private extension KeyboardInputViewController {
     // 否则放弃上屏 (只清补全, 不插错地方)。
     rimeContext.onApplyPhraseCompletion = { [weak self] phrase, deleteCount, typedInput in
       guard let self = self else { return }
+      // 编辑态补全点选整条进编辑框 (已打前缀也在编辑框里,
+      // 不能按文档 deleteCount 删宿主文字)。
+      if QiziPhraseEditorRouter.isActive {
+        _ = QiziPhraseEditorRouter.routeInsert(phrase)
+        return
+      }
       self.phraseCompletionSuppressNextTextChange = true
       if deleteCount > 0 {
         let before = self.textDocumentProxy.documentContextBeforeInput ?? ""
@@ -1538,7 +1594,9 @@ private extension KeyboardInputViewController {
     rimeContext.onFlushCommittedTextBeforeSidebarReplace = { [weak self] text in
       guard let self = self else { return }
       self.textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
-      self.textDocumentProxy.insertText(text)
+      if !QiziPhraseEditorRouter.routeInsert(text) {
+        self.textDocumentProxy.insertText(text)
+      }
     }
 
     // 切出直输键盘 (英文/数字, 含 asciiMode 英文与 123 页
@@ -1738,6 +1796,8 @@ private extension KeyboardInputViewController {
 
   /// 上屏补丁：增加了成对符号/光标回退/返回主键盘的支持
   func insertTextPatch(_ insertText: String) {
+    // 常用语编辑态: 候选提交/符号/空格类上屏进编辑框, 不写文档。
+    if QiziPhraseEditorRouter.routeInsert(insertText) { return }
     // 输入任何字符 (成对符号、选词上屏都走这里), 撤回快照作废。
     invalidateUndoDeleteSnapshot()
     // 中英文/中文数字自动空格 (栖字设置): 选词上屏、符号/数字
