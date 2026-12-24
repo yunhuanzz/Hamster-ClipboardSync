@@ -98,6 +98,10 @@ HAND_REPLACEMENTS = {
         id="ambiguity_forbidden-hand-wanquanmeiyou",
         pinyin="wan quan mei you", expected="完全没有",
         forbidden=[], forbiddenFirst=["HCl"]),
+    "ambiguity_forbidden-009": dict(
+        id="ambiguity_forbidden-hand-meicigengxin",
+        pinyin="mei ci geng xin", expected="每次更新",
+        forbidden=[], forbiddenFirst=["每次"]),
     "ambiguity_forbidden-099": dict(
         id="ambiguity_forbidden-hand-pinyinlan",
         pinyin="pin yin lan", expected="拼音兰",

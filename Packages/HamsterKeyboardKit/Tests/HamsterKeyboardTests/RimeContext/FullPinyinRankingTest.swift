@@ -479,6 +479,77 @@ final class FullPinyinRankingTest: XCTestCase {
     XCTAssertTrue(RimeContext.isNonHanAdmissionTail("α"))
   }
 
+  // build-230 真机: mei'ci'geng'xin 每次第一、每次
+  // 更新第二、没逼格第三。同类 (class2) 内旧子序只认
+  // index>=0 无注释全长, 注释只标前段/影子来源的全长
+  // 与精确前缀同子序保原序, 触发判定也看不见倒置。
+  // 修: 同类覆盖长者先 + 覆盖倒置触发, 三种注释形态
+  // (全注释/前段注释/无注释影子) 都须每次更新领衔。
+  func testCoverageMonotonicWithinClassMeiCiGengXin() {
+    for full in [
+      candidate("每次更新", "mei ci geng xin", index: 1),
+      candidate("每次更新", "mei ci", index: 1),
+      candidate("每次更新", "", index: -4),
+    ] {
+      let ranked = RimeContext.enforceFullCoverageBeforePrefix(
+        [candidate("每次", "mei ci", index: 0), full,
+         candidate("没逼格", "mei bi ge", index: 2)],
+        preedit: "mei'ci'geng'xin")
+      XCTAssertEqual(ranked.first?.text, "每次更新")
+      XCTAssertEqual(ranked.last?.text, "没逼格")
+    }
+    // 同类覆盖梯度: 4>3>2 段覆盖依次, 不靠原序。
+    let ladder = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("每次", "mei ci", index: 0),
+       candidate("每次更", "mei ci geng", index: 1),
+       candidate("每次更新", "mei ci", index: 2)],
+      preedit: "mei'ci'geng'xin")
+    XCTAssertEqual(ladder.map { $0.text },
+                   ["每次更新", "每次更", "每次"])
+    // 旧例回归: 是不是/美容的/只有截图/拼音兰/
+    // 清单给我/完全没有/视频里的/少吧 同表口径不变。
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        [candidate("是啊", "shi a", index: 0),
+         candidate("是不是", "shi bu shi", index: 1)],
+        preedit: "shi'bu'shi").first?.text, "是不是")
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        [candidate("内容", "nei rong", index: 0),
+         candidate("美容的", "mei rong de", index: 1)],
+        preedit: "mei'rong'de").first?.text, "美容的")
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        [candidate("只有", "zhi you", index: 0),
+         candidate("只有截图", "", index: 1)],
+        preedit: "zhi'you'jie'tu").first?.text, "只有截图")
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        [candidate("拼音", "pin yin", index: 0),
+         candidate("拼音兰", "", index: 1)],
+        preedit: "pin'yin'lan").first?.text, "拼音兰")
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        [candidate("2", "", index: 0),
+         candidate("清单给我", "qing dan gei wo", index: 1)],
+        preedit: "qing'dan'gei'wo").first?.text, "清单给我")
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        [candidate("HCl", "", index: 0),
+         candidate("完全没有", "wan quan mei you", index: 1)],
+        preedit: "wan'quan'mei'y").first?.text, "完全没有")
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        [candidate("食品街", "shi pin jie", index: 0),
+         candidate("视频里的", "", index: 1)],
+        preedit: "shi'pin'jie'd").first?.text, "视频里的")
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        [candidate("勺把", "shao ba", index: 0),
+         candidate("少吧", "shao ba", index: 1)],
+        preedit: "shao'ba").first?.text, "少吧")
+  }
+
   func testFinalPartitionPhrasePinnedEmojiConstraints() {
     func item(_ text: String, _ sub: String, _ index: Int)
       -> CandidateSuggestion {

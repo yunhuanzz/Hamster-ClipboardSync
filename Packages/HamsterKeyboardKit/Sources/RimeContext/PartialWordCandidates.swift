@@ -480,6 +480,21 @@ extension RimeContext {
         candidate, segments: segments)
   }
 
+  /// 覆盖长度 (2026-12-25 build-230 真机 mei'ci'geng'xin
+  /// 每次压每次更新): 同类内覆盖更多段者先。每次更新
+  /// 注释可能只标前段 (mei ci) 或无注释/影子来源, 与
+  /// 精确前缀每次同落 class2, 旧子序只认 index>=0 的
+  /// 无注释全长, 其余同类保原序 -> 学习/引擎序把短
+  /// 前缀钉首位且触发判定看不见倒置。覆盖按候选字数
+  /// 封顶段数计 (注释音节多于段数是补全词, 不多算);
+  /// 非汉字准入尾恒 0, 类内保原序不靠长度抢位。
+  static func candidateCoverageLength(
+    _ candidate: CandidateSuggestion, segments: [String]
+  ) -> Int {
+    guard hasHanCandidateText(candidate.text) else { return 0 }
+    return min(candidate.text.count, segments.count)
+  }
+
   /// 类内门 (生僻/准入/分级) 共用桶径: 与终局分区
   /// 一致——2-4 段完整类序, 单段/长组字窄桶
   /// (class0/1/2 同桶保既有组内序, 如 bu 精确单字
@@ -626,6 +641,23 @@ extension RimeContext {
       }
     }
     if !triggered, fullMode {
+      // 同桶覆盖倒置也触发 (每次 2 段压每次更新 4 段):
+      // 前面出现短覆盖、后面有同桶长覆盖即倒置。尾助词
+      // 领衔项覆盖吃满段数, 不会被这条误触发打乱。
+      var minCoverageByBucket: [Int: Int] = [:]
+      for offset in bodyOffsets {
+        let b = bucket(offset)
+        let coverage = candidateCoverageLength(
+          candidates[offset], segments: segments)
+        if let seen = minCoverageByBucket[b], coverage > seen {
+          triggered = true
+          break
+        }
+        minCoverageByBucket[b] = min(
+          minCoverageByBucket[b] ?? coverage, coverage)
+      }
+    }
+    if !triggered, fullMode {
       // 类内子序倒置也触发: 尾助词领衔 (勺把在少吧
       // 前), 以及 class2 内未核验全长句须在精确前缀
       // 前 (只有截图>只有、拼音兰>拼音, 旧终局不变量;
@@ -687,9 +719,16 @@ extension RimeContext {
       let a = bucket($0), b = bucket($1)
       if a != b { return a < b }
       if fullMode {
-        // 类内子序: class0/1 尾助词领衔; class2 未核验
-        // 全长句在精确前缀前。其余类内稳定保原序
-        // (学习/分级等类内序不被终局打乱)。
+        // 类内先比覆盖长度 (长覆盖先, 覆盖单调: 任一类
+        // 内短前缀不许压长全长, 学习/近期/上下文只能在
+        // 同覆盖内排), 再比子序: class0/1 尾助词领衔;
+        // class2 未核验全长句在精确前缀前。其余类内稳定
+        // 保原序 (学习/分级等同覆盖序不被终局打乱)。
+        let coverageA = candidateCoverageLength(
+          candidates[$0], segments: segments)
+        let coverageB = candidateCoverageLength(
+          candidates[$1], segments: segments)
+        if coverageA != coverageB { return coverageA > coverageB }
         func subrank(_ offset: Int) -> Int {
           let cls = effectiveClass(offset) ?? 2
           if cls <= 1 {

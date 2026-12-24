@@ -906,7 +906,7 @@
 {"id": "ambiguity_forbidden-hand-qingdangeiwo", "category": "ambiguity_forbidden", "input": "746432643496", "pinyin": "qing dan gei wo", "expected": "清单给我", "forbidden": [], "forbiddenFirst": ["2"]}
 {"id": "ambiguity_forbidden-hand-daqingdangeiwo", "category": "ambiguity_forbidden", "input": "32746432643496", "pinyin": "da qing dan gei wo", "expected": "打清单给我", "forbidden": []}
 {"id": "ambiguity_forbidden-hand-wanquanmeiyou", "category": "ambiguity_forbidden", "input": "9267826634968", "pinyin": "wan quan mei you", "expected": "完全没有", "forbidden": [], "forbiddenFirst": ["HCl"]}
-{"id": "ambiguity_forbidden-009", "category": "ambiguity_forbidden", "input": "7487832", "pinyin": "shu ru fa", "expected": "输入法", "forbidden": []}
+{"id": "ambiguity_forbidden-hand-meicigengxin", "category": "ambiguity_forbidden", "input": "63424436946", "pinyin": "mei ci geng xin", "expected": "每次更新", "forbidden": [], "forbiddenFirst": ["每次"]}
 {"id": "ambiguity_forbidden-010", "category": "ambiguity_forbidden", "input": "9426924", "pinyin": "xian zai", "expected": "现在", "forbidden": []}
 {"id": "ambiguity_forbidden-011", "category": "ambiguity_forbidden", "input": "64648426", "pinyin": "ming tian", "expected": "明天", "forbidden": []}
 {"id": "ambiguity_forbidden-012", "category": "ambiguity_forbidden", "input": "7364968", "pinyin": "peng you", "expected": "朋友", "forbidden": []}

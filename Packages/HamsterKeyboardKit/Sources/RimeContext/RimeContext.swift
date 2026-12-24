@@ -4070,17 +4070,35 @@ public extension RimeContext {
   ) -> Set<String> {
     let codes = matchingCodes.filter { !$0.isEmpty }
     guard !codes.isEmpty else { return [] }
+    // 置顶越级只认码相等或置顶词比当前输入长 (打前缀
+    // 时提前露出); 输入已长过置顶码 (每次 mei'ci 置顶,
+    // 继续打 geng'xin) 时置顶只是前缀词, 不许靠置顶
+    // 豁免劫持全覆盖每次更新 (build-230 真机同类)。
+    func pinCodeMatches(_ storedCode: String) -> Bool {
+      codes.contains {
+        storedCode == $0 || storedCode.hasPrefix($0)
+      }
+    }
     var texts = Set(
       UserDefaults.hamster.pinnedCandidates
-        .filter {
-          displayStateCodeMatches(
-            storedCode: $0.code, matchCodes: codes)
-        }
+        .filter { pinCodeMatches($0.code) }
         .map { $0.text })
     for overlay in PersonalDictionaryStore.loadOverlays()
-    where overlay.level == .pinned
-      && overlayMatches(overlay, matchCodes: codes) {
-      texts.insert(overlay.word)
+    where overlay.level == .pinned {
+      // 全码同上口径; 首字母简拼只认与当前码全等
+      // (打 nh 露出你好), 输入长过简拼码不再劫持。
+      let initials = overlay.pinyin.split(separator: " ")
+        .compactMap { $0.first }
+      let letterInitials = String(initials)
+      let digitInitials = String(
+        initials.compactMap { Self.pinyinInitialDigitMap[$0] })
+      if PersonalDictionaryStore.rawCodes(pinyin: overlay.pinyin)
+          .contains(where: pinCodeMatches)
+        || (initials.count >= 2
+          && (codes.contains(letterInitials)
+            || codes.contains(digitInitials))) {
+        texts.insert(overlay.word)
+      }
     }
     return texts
   }
