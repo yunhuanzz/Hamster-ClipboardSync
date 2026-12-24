@@ -1656,15 +1656,29 @@ public extension RimeContext {
       lastCommit = nil
       selectCandidatePinyin = nil
       pendingSegmentSelection = segment
-      let engineIndex = suggestions.first {
+      // 验证门: 前缀菜单里核对显示文字, 找不到绝不按
+      // 回放下标乱选 (旧 fallback 正是选错词的来源),
+      // 改直上屏显示短词 + 尾巴重敲, 上屏文字恒等于
+      // 用户点选的文字。
+      let claimed = suggestions.first {
         $0.index >= 0 && $0.text == suggestion.text
       }?.index ?? replay.engineIndex
-      let selected = Rime.shared.selectCandidate(index: engineIndex)
-      syncContext()
-      commitFinishedCompositionIfNeeded()
-      enqueueTailKeysAndRecordSegment(
-        tailKeys: replay.tailKeys,
-        segment: selected ? segment : nil)
+      switch Self.resolveSelectGate(
+        displayedText: suggestion.text, claimedIndex: claimed,
+        engineMenuTexts: currentEngineMenuTexts(),
+        isFullCoverage: true) {
+      case .selectEngineIndex(let engineIndex):
+        let selected = Rime.shared.selectCandidate(index: engineIndex)
+        syncContext()
+        commitFinishedCompositionIfNeeded()
+        enqueueTailKeysAndRecordSegment(
+          tailKeys: replay.tailKeys,
+          segment: selected ? segment : nil)
+      case .directCommitDisplayed, .abortAndRefresh:
+        directCommitDisplayedCandidate(suggestion, rank: rank)
+        enqueueTailKeysAndRecordSegment(
+          tailKeys: replay.tailKeys, segment: segment)
+      }
       return
     }
     // 九键容错候选 (index == -3, 不在当前引擎菜单里): 把引擎
@@ -1702,18 +1716,28 @@ public extension RimeContext {
       lastCommit = nil
       selectCandidatePinyin = nil
       pendingSegmentSelection = segment
-      // 变体菜单可能与影子查询时不同序 (userdb 变化): 按文字
-      // 在当前显示里核对下标, 对不上就不选, 防选错词。
-      let engineIndex = suggestions.first {
+      // 验证门: 变体菜单可能与影子查询时不同序/不同
+      // 分段, 按文字核对当前菜单; 找不到绝不按回放
+      // 下标乱选, 直上屏用户点选的显示文字。
+      let claimed = suggestions.first {
         $0.index >= 0 && $0.text == suggestion.text
       }?.index ?? replay.engineIndex
-      let selected = Rime.shared.selectCandidate(index: engineIndex)
-      syncContext()
-      commitFinishedCompositionIfNeeded()
-      if selected {
-        recordSegmentSelection(segment)
+      switch Self.resolveSelectGate(
+        displayedText: suggestion.text, claimedIndex: claimed,
+        engineMenuTexts: currentEngineMenuTexts(),
+        isFullCoverage: true) {
+      case .selectEngineIndex(let engineIndex):
+        let selected = Rime.shared.selectCandidate(index: engineIndex)
+        syncContext()
+        commitFinishedCompositionIfNeeded()
+        if selected {
+          recordSegmentSelection(segment)
+        }
+        pendingSegmentSelection = nil
+      case .directCommitDisplayed, .abortAndRefresh:
+        pendingSegmentSelection = nil
+        directCommitDisplayedCandidate(suggestion, rank: index + 1)
       }
-      pendingSegmentSelection = nil
       return
     }
     // 记选中名次 (上下文学习闸①): 显示序里引擎候选的序位
@@ -1799,6 +1823,37 @@ public extension RimeContext {
       // syncContext 刚刷新过 suggestions, 但 pendingSegmentSelection
       // 还在 (reset 才清); 提交分支靠它防重复记, 这里补回保险。
       pendingSegmentSelection = segment
+      // 验证门: 换回前缀后菜单可能重新分段, 显示文字
+      // 在菜单里核对不到就直上屏显示词 + 尾巴重敲,
+      // 绝不按旧下标选到另一个词。
+      if let segment {
+        let gate = Self.resolveSelectGate(
+          displayedText: segment.text, claimedIndex: engineIndex,
+          engineMenuTexts: currentEngineMenuTexts(),
+          isFullCoverage: true)
+        if case .selectEngineIndex = gate {
+          // 落到下面正常选词 (下标已核对/修正)。
+          let verifiedIndex: Int
+          if case .selectEngineIndex(let found) = gate {
+            verifiedIndex = found
+          } else {
+            verifiedIndex = engineIndex
+          }
+          let selected = Rime.shared.selectCandidate(index: verifiedIndex)
+          syncContext()
+          commitFinishedCompositionIfNeeded()
+          enqueueTailKeysAndRecordSegment(
+            tailKeys: tail, segment: selected ? segment : nil)
+          return
+        }
+        let displayed = CandidateSuggestion(
+          index: engineIndex, label: "", text: segment.text,
+          subtitle: segment.subtitle)
+        directCommitDisplayedCandidate(displayed, rank: index + 1)
+        enqueueTailKeysAndRecordSegment(
+          tailKeys: tail, segment: segment)
+        return
+      }
       let selected = Rime.shared.selectCandidate(index: engineIndex)
       syncContext()
       // (Round 20) 不自动提交的方案下前缀选词只关闭段不提交:
@@ -1812,7 +1867,32 @@ public extension RimeContext {
         tailKeys: tail, segment: selected ? segment : nil)
       return
     }
-    let selected = Rime.shared.selectCandidate(index: engineIndex)
+    // 验证门 (普通引擎候选): 显示文字与当前菜单核对
+    // 后才按下标选; 菜单已换分段时按文字找真实下标,
+    // 找不到则全覆盖直上屏显示文字、部分候选中止刷新,
+    // 任何情况不选到用户没点过的词。
+    var verifiedEngineIndex = engineIndex
+    if index >= 0, index < suggestions.count,
+       suggestions[index].index >= 0 {
+      let displayed = suggestions[index]
+      switch Self.resolveSelectGate(
+        displayedText: displayed.text, claimedIndex: engineIndex,
+        engineMenuTexts: currentEngineMenuTexts(),
+        isFullCoverage: isFullCoverageDisplayed(displayed)) {
+      case .selectEngineIndex(let found):
+        verifiedEngineIndex = found
+      case .directCommitDisplayed:
+        pendingSegmentSelection = nil
+        directCommitDisplayedCandidate(displayed, rank: index + 1)
+        return
+      case .abortAndRefresh:
+        pendingSegmentSelection = nil
+        Logger.statistics.info("select gate: displayed '\(displayed.text)' not in engine menu, abort tap and refresh")
+        syncContext()
+        return
+      }
+    }
+    let selected = Rime.shared.selectCandidate(index: verifiedEngineIndex)
     syncContext()
     // (Round 20) 组字已全部选定但引擎未自动提交时兜底提交,
     // 让用户词典学到整句 (自动提交的方案下恒为无操作)。
@@ -2420,6 +2500,11 @@ public extension RimeContext {
       selectCandidate(index: partialIndex)
       return true
     }
+    // 空格验证门 (无积压时主线程可摸引擎): 高亮文字
+    // 与显示首位核对后再放行空格入队/同步提交。
+    if text == " ", !hasPendingEngineWork, spaceGateHandled() {
+      return true
+    }
     // 长组字/有积压: 入队后台翻译, 主线程立刻返回
     // (未处理时经 onUnhandledInputText 按序回退)。
     // 返回 true 表示已接管, 不是已处理完。
@@ -2679,6 +2764,9 @@ public extension RimeContext {
          .firstIndex(where: { $0.index == -4 }),
        partialIndex == 0 || suggestions.first?.index == -1 {
       selectCandidate(index: partialIndex)
+      return true
+    }
+    if code == XK_space, !hasPendingEngineWork, spaceGateHandled() {
       return true
     }
     // 长组字/有积压入队后台 (空格吞判定在后台段按
@@ -4054,14 +4142,32 @@ public extension RimeContext {
   /// 如果上, 首位却是说过)。胶囊标志随后归一到空格
   /// 目标, 移高亮失败也归一并记日志, 不让胶囊游荡。
   @MainActor
-  private func alignEngineHighlightToDisplayFirst() {
+  func alignEngineHighlightToDisplayFirst() {
     // 有后台积压且不在流水线主段内时绝不摸引擎
     // (2026-12-23 闪退: 与后台影子查询并发 SIGSEGV)。
     guard externalSuggestionsKind == .none,
           enginePipeline.isExecutingMainPhase
             || !enginePipeline.hasPendingWork,
-          let first = suggestions.first(where: { $0.index >= 0 })
+          let firstPos = suggestions.firstIndex(where: { $0.index >= 0 })
     else { return }
+    var first = suggestions[firstPos]
+    // 验证门 (空格路径): 显示首位的 engine index 可能
+    // 已被影子恢复的重新分段作废, 先核对菜单该下标
+    // 的文字; 不对就按文字找真实下标并修正显示表,
+    // 找不到则不动高亮 (空格当刻还有 spaceGate 兜底
+    // 直上屏/吞键, 不会提交没显示过的词)。
+    let atClaimed = Rime.shared.candidateListWithIndex(
+      index: first.index, andCount: 1).first?.text
+    if atClaimed != first.text {
+      if let found = currentEngineMenuTexts().firstIndex(of: first.text) {
+        first.index = found
+        suggestions[firstPos] = first
+      } else {
+        Logger.statistics.info("align highlight: displayed first '\(first.text)' not in engine menu")
+        suggestions = Self.normalizedHighlight(suggestions)
+        return
+      }
+    }
     let menu = Rime.shared.context().menu
     let current = menu.map { Int($0.pageSize * $0.pageNo + $0.highlightedCandidateIndex) } ?? -1
     if current != first.index {
@@ -4263,6 +4369,10 @@ public extension RimeContext {
           self.enginePipeline.setAllCandidatesSuppressed(false)
         }
         self.pageIndex += 1
+        // 同输入冻结 (2026-12-24 候选跳动): 续抓回来
+        // 先算新表, 再与已显示表做 append-only 合并,
+        // 已显示项位置永不动, 新候选只追加尾部。
+        let displayedBeforeRefill = self.suggestions
         // 微信式布局续抓: 长组字展开/翻页续抓回来整表
         // 重新布局 (整句<=3→4/3/2 字全拼组封顶→单字),
         // 不许尾部无上限追加——旧做法把引擎 3 字垃圾
@@ -4319,6 +4429,10 @@ public extension RimeContext {
             Self.sinkEmojiCandidates(
               self.suggestions + candidates))
         }
+        self.suggestions = Self.normalizedHighlight(
+          Self.stabilizedMerge(
+            old: displayedBeforeRefill, new: self.suggestions))
+        self.alignEngineHighlightToDisplayFirst()
         self.noteCandidatePageFlip()
       }
       // 过滤后没补够且引擎还有: 自动续抓, 不等用户滚到底
@@ -4422,6 +4536,129 @@ public extension RimeContext {
   func engineIndexForDisplayIndex(_ displayIndex: Int) -> Int {
     guard displayIndex >= 0, displayIndex < suggestions.count else { return displayIndex }
     return suggestions[displayIndex].index
+  }
+
+  /// 选词验证门 (2026-12-24 真机: 选「杏林北二路」上屏
+  /// 「行李拿第二局」): 影子查询 (短词/容错/前缀) 把引擎
+  /// 输入换成前缀再按原始码恢复, 九键恢复时重新分段
+  /// (xing'lin'bei'er'lu 与 xing'li'na'di'er'ju 同码),
+  /// 引擎菜单已换了一套, 显示表里候选自带的 engine index
+  /// 指向另一个词。重排/合并/续抓/分页任何路径都可能让
+  /// 显示与菜单脱节, 所以不变量在选词当刻守: 按文字核对
+  /// 当前引擎菜单, 对得上才按下标选; 下标处文字不对就
+  /// 在菜单里按文字找真实下标; 菜单里根本没有这个词时
+  /// 绝不按旧下标乱选——全覆盖候选直接上屏显示文字,
+  /// 部分候选中止本次点选并刷新显示到真实菜单。
+  enum SelectGateAction: Equatable {
+    case selectEngineIndex(Int)
+    case directCommitDisplayed
+    case abortAndRefresh
+  }
+
+  static func resolveSelectGate(
+    displayedText: String, claimedIndex: Int,
+    engineMenuTexts: [String], isFullCoverage: Bool
+  ) -> SelectGateAction {
+    if claimedIndex >= 0, claimedIndex < engineMenuTexts.count,
+       engineMenuTexts[claimedIndex] == displayedText {
+      return .selectEngineIndex(claimedIndex)
+    }
+    if let found = engineMenuTexts.firstIndex(of: displayedText) {
+      return .selectEngineIndex(found)
+    }
+    return isFullCoverage ? .directCommitDisplayed : .abortAndRefresh
+  }
+
+  /// 当前引擎菜单前 80 个候选文字 (选词当刻核对用;
+  /// 点选是用户动作, 一次抓取成本可接受, 截止封顶)。
+  func currentEngineMenuTexts(limit: Int = 80) -> [String] {
+    Rime.shared.candidateListWithIndex(
+      index: 0, andCount: limit, deadlineMs: 24, minCount: 12
+    ).map { $0.text }
+  }
+
+  /// 显示候选是否吃满剩余组字 (直上屏不丢尾巴的判据):
+  /// 注释音节数 >= 剩余段数, 或字数 >= 剩余段数。
+  @MainActor
+  func isFullCoverageDisplayed(_ suggestion: CandidateSuggestion) -> Bool {
+    let segments = Self.remainingPreeditSegments(
+      rimeContext?.composition.preedit ?? "").segments.count
+    guard segments > 0 else { return true }
+    return Self.isFullCoverageCandidate(
+      suggestion, remainingSegments: segments)
+  }
+
+  /// 验证门判定菜单里没有显示词时的直上屏: 上屏的
+  /// 必须是用户看到并点选的文字本身。学习/统计/联想
+  /// 与普通整段提交同待遇 (不经引擎 userdb, 与常用语
+  /// 补全点选同理)。
+  @MainActor
+  func directCommitDisplayedCandidate(
+    _ suggestion: CandidateSuggestion, rank: Int?
+  ) {
+    let text = suggestion.text
+    let code = pendingCommitCode.isEmpty
+      ? Rime.shared.getInputKeys() : pendingCommitCode
+    recordStatsEvent(
+      word: text, code: code,
+      pinyin: suggestion.subtitle.flatMap {
+        PersonalDictionaryStore.normalizedPinyin($0)
+      },
+      rank: rank, source: "direct")
+    if !code.isEmpty {
+      LearnedWordJournal.record(
+        word: text, code: code,
+        pinyin: suggestion.subtitle.flatMap {
+          PersonalDictionaryStore.normalizedPinyin($0)
+        })
+    }
+    if let prev = freshPreviousCommitText(), prev != text {
+      AssociationStore.recordLearnedPair(previous: prev, next: text)
+    }
+    Logger.statistics.info("select gate: displayed '\(text)' not in engine menu, direct commit")
+    reset()
+    previousCommitText = text
+    previousCommitAt = Date()
+    onApplyAssociationText?(text)
+    showAssociationSuggestions(afterCommit: text)
+  }
+
+  /// 空格验证门: 空格提交的是引擎高亮, 高亮文字必须
+  /// 等于显示首位引擎候选。返回 true 表示已处理
+  /// (直上屏显示首位或吞键刷新), 调用方不要再把
+  /// 空格送进引擎; 返回 false 表示高亮已核对/修正,
+  /// 空格照常送引擎提交显示首位。
+  @MainActor
+  func spaceGateHandled() -> Bool {
+    guard externalSuggestionsKind == .none,
+          !isShowingPrefixCandidates,
+          !hasPendingEngineWork || enginePipeline.isExecutingMainPhase,
+          let first = suggestions.first(where: { $0.index >= 0 }),
+          !Rime.shared.getInputKeys().isEmpty,
+          let menu = Rime.shared.context().menu,
+          menu.numCandidates > 0
+    else { return false }
+    let highlighted = Int(
+      menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
+    let highlightedText = Rime.shared.candidateListWithIndex(
+      index: highlighted, andCount: 1).first?.text
+    if highlightedText == first.text { return false }
+    switch Self.resolveSelectGate(
+      displayedText: first.text, claimedIndex: first.index,
+      engineMenuTexts: currentEngineMenuTexts(),
+      isFullCoverage: isFullCoverageDisplayed(first)) {
+    case .selectEngineIndex(let found):
+      _ = moveEngineHighlightTo(found)
+      return false
+    case .directCommitDisplayed:
+      pendingCommitCode = Rime.shared.getInputKeys()
+      directCommitDisplayedCandidate(first, rank: 1)
+      return true
+    case .abortAndRefresh:
+      Logger.statistics.info("space gate: displayed first '\(first.text)' not in engine menu, swallow space and refresh")
+      syncContext()
+      return true
+    }
   }
 
   /// 长按候选词 -> 忘记记忆 (b): 永久抑制 + 删学习记录。

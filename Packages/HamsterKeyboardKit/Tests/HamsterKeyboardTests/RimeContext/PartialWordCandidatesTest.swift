@@ -163,7 +163,47 @@ extension PartialWordCandidatesTest {
                candidate("我试", index: -4), candidate("我", index: 2)]
     XCTAssertEqual(
       RimeContext.stabilizedMerge(old: old, new: new).map { $0.text },
-      ["整句", "我是", "我试", "我"])
+      ["整句", "我是", "我", "我试"])
+  }
+
+  // 选词验证门 (2026-12-24: 选杏林北二路出
+  // 行李拿第二局): 显示下标被影子恢复重新分段作废时
+  // 按文字找真实下标; 菜单没有显示词时全覆盖直
+  // 上屏、部分候选中止, 永不按旧下标选错词。
+  func testSelectGateClaimedIndexMatches() {
+    XCTAssertEqual(
+      RimeContext.resolveSelectGate(
+        displayedText: "杏林北二路", claimedIndex: 0,
+        engineMenuTexts: ["杏林北二路", "行李拿第二局"],
+        isFullCoverage: true),
+      .selectEngineIndex(0))
+  }
+
+  func testSelectGateResegmentedMenuFindsByText() {
+    XCTAssertEqual(
+      RimeContext.resolveSelectGate(
+        displayedText: "杏林北二路", claimedIndex: 0,
+        engineMenuTexts: ["行李拿第二局", "杏林北二路"],
+        isFullCoverage: true),
+      .selectEngineIndex(1))
+  }
+
+  func testSelectGateMissingFullCoverageDirectCommits() {
+    XCTAssertEqual(
+      RimeContext.resolveSelectGate(
+        displayedText: "杏林北二路", claimedIndex: 0,
+        engineMenuTexts: ["行李拿第二局"],
+        isFullCoverage: true),
+      .directCommitDisplayed)
+  }
+
+  func testSelectGateMissingPartialAborts() {
+    XCTAssertEqual(
+      RimeContext.resolveSelectGate(
+        displayedText: "杏林", claimedIndex: 0,
+        engineMenuTexts: ["行李拿第二局"],
+        isFullCoverage: false),
+      .abortAndRefresh)
   }
 
   func testWeChatLayoutNotForShortComposition() {

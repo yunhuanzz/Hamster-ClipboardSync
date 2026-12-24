@@ -195,12 +195,19 @@ public extension CandidateSuggestion {
     let textFont = isAutocomplete
       ? UIFont.systemFont(ofSize: style.candidateTextFont.pointSize, weight: .semibold)
       : style.candidateTextFont
-    let textAttributeString = NSAttributedString(string: (showIndex && !label.isEmpty) ? " \(title)" : title, attributes: [.foregroundColor: textColor, .font: textFont])
+    // 固定行高 = 候选字字体行高: 注释小字/emoji 混排
+    // 不改变行高, label 整行居中时主字基线恒定,
+    // 高亮加粗与注释有无都不上下漂 (2026-12-24 抖动)。
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.minimumLineHeight = style.candidateTextFont.lineHeight
+    paragraph.maximumLineHeight = style.candidateTextFont.lineHeight
+    paragraph.alignment = .center
+    let textAttributeString = NSAttributedString(string: (showIndex && !label.isEmpty) ? " \(title)" : title, attributes: [.foregroundColor: textColor, .font: textFont, .paragraphStyle: paragraph])
     result.append(textAttributeString)
 
     if showComment, let comment = subtitle {
       let commentColor = isAutocomplete ? style.preferredCandidateCommentTextColor : style.candidateCommentTextColor
-      let commentAttributeString = NSAttributedString(string: " \(comment)", attributes: [.foregroundColor: commentColor, .font: style.candidateCommentFont])
+      let commentAttributeString = NSAttributedString(string: " \(comment)", attributes: [.foregroundColor: commentColor, .font: style.candidateCommentFont, .paragraphStyle: paragraph])
       result.append(commentAttributeString)
     }
 

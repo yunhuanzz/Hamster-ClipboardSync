@@ -249,7 +249,11 @@ extension CandidatesPagingCollectionView: UICollectionViewDelegateFlowLayout {
 
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
     let isVerticalLayout: Bool = !self.candidatesViewState.isCollapse()
-    let heightOfCodingArea: CGFloat = keyboardContext.enableEmbeddedInputMode ? 0 : keyboardContext.heightOfCodingArea
+    // cell 高恒等于候选区高减 top inset 1: 候选区 =
+    // 工具栏 48 - 拼音顶留白 2 - 编码区 17 = 29, cell
+    // 须 28。旧公式 48-17-1=30, 内容比容器高 2pt,
+    // 布局在上下找平间漂移 = 候选条上下抖 (2026-12-24)。
+    let heightOfCodingArea: CGFloat = keyboardContext.enableEmbeddedInputMode ? 0 : keyboardContext.heightOfCodingArea + 2
     let heightOfToolbar: CGFloat = keyboardContext.heightOfToolbar - heightOfCodingArea - 1
 
     let candidate = diffableDataSource.snapshot(for: indexPath.section).items[indexPath.item]

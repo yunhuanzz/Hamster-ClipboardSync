@@ -269,9 +269,13 @@ extension RimeContext {
     return syllables == Array(segments.prefix(candidate.text.count))
   }
 
-  /// 异步合并保序 (候选跳动): 已显示候选保持相对
-  /// 顺序与位置, 新候选插到单字/尾部之前, 不因
-  /// 影子/续抓晚到把整表重排一遍。
+  /// 异步合并冻结 (2026-12-24 候选跳动): 同一输入下
+  /// 已显示候选位置冻结, 新结果只追加到尾部, 不因
+  /// 影子/续抓晚到把整表重排一遍。分组/精确序只在
+  /// 输入变化的首表 (syncContext) 生效; 同输入异步
+  /// 到达的新候选宁可排尾, 不许顶掉用户正看着的位置。
+  /// 新表中已消失的旧项随之移除 (抑制/布局封顶),
+  /// 其余旧项相对位置不变。
   static func stabilizedMerge(
     old: [CandidateSuggestion], new: [CandidateSuggestion]
   ) -> [CandidateSuggestion] {
@@ -287,10 +291,7 @@ extension RimeContext {
       }
     }
     let additions = new.filter { !keptTexts.contains($0.text) }
-    guard !additions.isEmpty else { return kept }
-    let insertAt = kept.firstIndex { $0.text.count == 1 } ?? kept.count
-    kept.insert(contentsOf: additions, at: insertAt)
-    return kept
+    return kept + additions
   }
 
   static func subtitleSyllableCount(_ subtitle: String?) -> Int? {
@@ -469,15 +470,12 @@ extension RimeContext {
         }
         let merged = self.applyPartialWordShadow(
           shadow, into: base, fullKeys: fullKeys, preedit: preedit)
-        // 长组字布局序是权威序 (整句→4/3/2 字组→单字):
-        // 不能再 stabilizedMerge 保旧序, 旧表是影子未到
-        // 时的占位表 (3 字垃圾行), 保序会把新分组全
-        // 追加到底部 (build-174 展开没变化的根因)。
+        // 同输入冻结: 已显示项位置不动, 影子短词只
+        // 追加 (2026-12-24 候选跳动; 分组序只管首表)。
         self.suggestions = Self.normalizedHighlight(
-          Self.sinkEmojiCandidates(
-            phraseHead + (isLong
-              ? merged
-              : Self.stabilizedMerge(old: base, new: merged))))
+          phraseHead + Self.stabilizedMerge(
+            old: base, new: Self.sinkEmojiCandidates(merged)))
+        self.alignEngineHighlightToDisplayFirst()
       }
     }, main: {})
   }
@@ -596,20 +594,13 @@ extension RimeContext {
           shadow, into: base, fullKeys: fullKeys, preedit: preedit)
         let segments = Self.remainingPreeditSegments(preedit)
           .segments.count
-        if Self.isLongComposition(remainingSegments: segments) {
-          // 同上: 展开列表直接用布局序, 不保旧表序,
-          // 否则续抓先到的 3 字垃圾行钉死在前面,
-          // 4/2 字组只能沉底 (build-174)。
-          self.suggestions = Self.normalizedHighlight(
-            Self.sinkEmojiCandidates(phraseHead + merged))
-        } else {
-          let shorts = merged.filter { $0.index == -4 }
-          let rest = merged.filter { $0.index != -4 }
-          self.suggestions = Self.normalizedHighlight(
-            Self.sinkEmojiCandidates(
-              phraseHead + Array(shorts.prefix(8))
-                + rest + Array(shorts.dropFirst(8))))
-        }
+        // 同输入冻结: 展开填充只追加, 已显示项不重排
+        // (2026-12-24 候选跳动)。
+        _ = segments
+        self.suggestions = Self.normalizedHighlight(
+          phraseHead + Self.stabilizedMerge(
+            old: base, new: Self.sinkEmojiCandidates(merged)))
+        self.alignEngineHighlightToDisplayFirst()
       }
     }, main: {})
   }

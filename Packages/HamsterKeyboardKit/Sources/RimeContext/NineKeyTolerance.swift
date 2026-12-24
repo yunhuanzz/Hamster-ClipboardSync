@@ -316,6 +316,7 @@ extension RimeContext {
             }
             self.suggestions = Self.normalizedHighlight(
               self.suggestions + toAppend)
+            self.alignEngineHighlightToDisplayFirst()
             TypingDiagnostics.noteToleranceShown(count: toAppend.count)
           }
         }

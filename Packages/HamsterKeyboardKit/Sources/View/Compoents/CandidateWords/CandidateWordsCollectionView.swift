@@ -208,9 +208,12 @@ public class CandidateWordsCollectionView: UICollectionView {
       -contentInset.left,
       contentSize.width - bounds.width + contentInset.right)
     offsetX = min(max(offsetX, -contentInset.left), maxOffsetX)
-    if abs(offsetX - contentOffset.x) > 0.5 {
+    // 纵向偏移恒钉 0: 收起态单行, 内容高与容器等高,
+    // 任何 y 漂移都是上下抖 (2026-12-24)。
+    if abs(offsetX - contentOffset.x) > 0.5
+      || abs(contentOffset.y) > 0.5 {
       setContentOffset(
-        CGPoint(x: offsetX, y: contentOffset.y), animated: false)
+        CGPoint(x: offsetX, y: 0), animated: false)
     }
   }
 
@@ -336,7 +339,11 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
 
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
     let isVerticalLayout: Bool = !self.candidatesViewState.isCollapse()
-    let heightOfCodingArea: CGFloat = keyboardContext.enableEmbeddedInputMode ? 0 : keyboardContext.heightOfCodingArea
+    // cell 高恒等于候选区高减 top inset 1: 候选区 =
+    // 工具栏 48 - 拼音顶留白 2 - 编码区 17 = 29, cell
+    // 须 28。旧公式 48-17-1=30, 内容比容器高 2pt,
+    // 布局在上下找平间漂移 = 候选条上下抖 (2026-12-24)。
+    let heightOfCodingArea: CGFloat = keyboardContext.enableEmbeddedInputMode ? 0 : keyboardContext.heightOfCodingArea + 2
     let heightOfToolbar: CGFloat = keyboardContext.heightOfToolbar - heightOfCodingArea - 1
 
     guard indexPath.item < rimeContext.suggestions.count else { return .zero }
