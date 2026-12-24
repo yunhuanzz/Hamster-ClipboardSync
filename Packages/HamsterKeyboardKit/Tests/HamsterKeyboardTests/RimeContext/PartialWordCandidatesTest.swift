@@ -244,6 +244,39 @@ extension PartialWordCandidatesTest {
     XCTAssertFalse(laid.map { $0.text }.contains("8"))
   }
 
+  // 微信规格: 整句 -> 5/4/3/2 字组 -> 单字 -> emoji
+  // 绝对尾, 不许单字在词组前、emoji 混排。
+  func testWeChatGroupingOrderAndEmojiTail() {
+    func c(_ t: String, _ sub: String, _ i: Int) -> CandidateSuggestion {
+      CandidateSuggestion(index: i, label: "", text: t, subtitle: sub)
+    }
+    let segments = ["wo", "xi", "wang", "ni", "neng", "lai"]
+    let laid = RimeContext.weChatCandidateLayout(
+      exact: [c("我希望你能来", "wo xi wang ni neng lai", 0),
+              c("我", "wo", 1), c("😀", "", 2),
+              c("我希望", "wo xi wang", 3),
+              c("我希望你能", "wo xi wang ni neng", 4),
+              c("我希望你", "wo xi wang ni", 5),
+              c("我希", "wo xi", 6)],
+      prefixWords: [], remainingSegments: 6, segments: segments)
+    XCTAssertEqual(laid.map { $0.text },
+      ["我希望你能来", "我希望你能", "我希望你", "我希望",
+       "我希", "我", "😀"])
+  }
+
+  // 影子词分组插入: 已显示相对序不动, 词组进单字前。
+  func testGroupedInsertMerge() {
+    func c(_ t: String, _ i: Int) -> CandidateSuggestion {
+      CandidateSuggestion(index: i, label: "", text: t)
+    }
+    let merged = RimeContext.groupedInsertMerge(
+      old: [c("我希望你能来", 0), c("我", 1), c("😀", 2)],
+      new: [c("我希望你能来", 0), c("我希望", -4),
+            c("我希望的", -4), c("我", 1), c("😀", 2)])
+    XCTAssertEqual(merged.map { $0.text },
+      ["我希望你能来", "我希望的", "我希望", "我", "😀"])
+  }
+
   func testWeChatLayoutNotForShortComposition() {
     let exact = [candidate("天气怎么样", index: 0),
                  candidate("天气", index: 1)]

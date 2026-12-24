@@ -44,6 +44,41 @@ public class CandidateWordsCollectionView: UICollectionView {
   private var cachedShowIndex: Bool?
   private var cachedShowComment: Bool?
 
+  /// 展开快照冻结 (2026-12-24): 打开展开时定格当前
+  /// 候选表, 续抓/影子回来只在下方追加新项, 已显示
+  /// 与上方行永不重排/消失——下滑找词时列表在变是
+  /// 旧病。输入变化 (新组字) 才重置快照。收起态不用。
+  private var expandedSnapshot: [CandidateSuggestion] = []
+  private var expandedSnapshotInput: String = ""
+
+  private func displayedCandidates() -> [CandidateSuggestion] {
+    guard !candidatesViewState.isCollapse() else {
+      return rimeContext.suggestions
+    }
+    if expandedSnapshotInput != rimeContext.userInputKey {
+      expandedSnapshotInput = rimeContext.userInputKey
+      expandedSnapshot = rimeContext.suggestions
+      return expandedSnapshot
+    }
+    let shownTexts = Set(expandedSnapshot.map { $0.text })
+    let additions = rimeContext.suggestions.filter {
+      !shownTexts.contains($0.text)
+    }
+    if !additions.isEmpty {
+      expandedSnapshot += additions
+    }
+    return expandedSnapshot
+  }
+
+  /// 显示项 -> suggestions 下标 (快照项可能已不在
+  /// suggestions 同位, 按文字映射, 点选验证门再兜底)。
+  private func suggestionIndex(forDisplayed item: Int) -> Int? {
+    let displayed = displayedCandidates()
+    guard item < displayed.count else { return nil }
+    let text = displayed[item].text
+    return rimeContext.suggestions.firstIndex { $0.text == text }
+  }
+
   private func refreshCachedToolbarFlags() {
     let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar
     cachedShowIndex = toolbarConfig?.displayIndexOfCandidateWord
@@ -244,6 +279,8 @@ public class CandidateWordsCollectionView: UICollectionView {
         self.contentOffset = .zero
       }
     } else {
+      expandedSnapshotInput = rimeContext.userInputKey
+      expandedSnapshot = rimeContext.suggestions
       setCollectionViewLayout(self.verticalLayout, animated: false) { [unowned self] _ in
         self.alwaysBounceHorizontal = false
         self.alwaysBounceVertical = true
@@ -259,13 +296,14 @@ public class CandidateWordsCollectionView: UICollectionView {
 
 extension CandidateWordsCollectionView: UICollectionViewDataSource {
   public func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-    rimeContext.suggestions.count
+    displayedCandidates().count
   }
 
   public func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
     let cell = collectionView.dequeueReusableCell(withReuseIdentifier: CandidateWordCell.identifier, for: indexPath)
-    if let cell = cell as? CandidateWordCell, indexPath.item < rimeContext.suggestions.count {
-      let candidate = rimeContext.suggestions[indexPath.item]
+    let displayed = displayedCandidates()
+    if let cell = cell as? CandidateWordCell, indexPath.item < displayed.count {
+      let candidate = displayed[indexPath.item]
       cell.updateWithCandidateSuggestion(candidate, style: style, showIndex: cachedShowIndex, showComment: cachedShowComment)
     }
     return cell
@@ -285,7 +323,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
 //    }
 //  }
   public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-    if indexPath.item + 8 >= rimeContext.suggestions.count {
+    if indexPath.item + 8 >= displayedCandidates().count {
       rimeContext.nextPage()
     }
   }
@@ -294,7 +332,9 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
     guard let _ = collectionView.cellForItem(at: indexPath) else { return }
     // 用于触发反馈
     actionHandler.handle(.press, on: .character(""))
-    self.rimeContext.selectCandidate(index: indexPath.item)
+    if let index = suggestionIndex(forDisplayed: indexPath.item) {
+      self.rimeContext.selectCandidate(index: index)
+    }
   }
 
   public func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
@@ -346,8 +386,9 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
     let heightOfCodingArea: CGFloat = keyboardContext.enableEmbeddedInputMode ? 0 : keyboardContext.heightOfCodingArea + 2
     let heightOfToolbar: CGFloat = keyboardContext.heightOfToolbar - heightOfCodingArea - 1
 
-    guard indexPath.item < rimeContext.suggestions.count else { return .zero }
-    let candidate = rimeContext.suggestions[indexPath.item]
+    let displayed = displayedCandidates()
+    guard indexPath.item < displayed.count else { return .zero }
+    let candidate = displayed[indexPath.item]
     let showComment = cachedShowComment ?? false
 
     // 为 cell 内容增加左右间距, 对应 cell 的 leading, trailing 的约束
@@ -439,8 +480,8 @@ extension CandidateWordsCollectionView {
     guard rimeContext.externalSuggestionsKind == .none else { return }
     let point = gesture.location(in: self)
     guard let indexPath = self.indexPathForItem(at: point),
-          indexPath.item < rimeContext.suggestions.count else { return }
-    let index = indexPath.item
+          let index = suggestionIndex(forDisplayed: indexPath.item)
+    else { return }
     // 常用语补全项不在引擎菜单里, 长按不提供忘词/置顶 (那是引擎候选的操作)。
     guard rimeContext.suggestions[index].index >= 0 else { return }
     let text = rimeContext.suggestions[index].text

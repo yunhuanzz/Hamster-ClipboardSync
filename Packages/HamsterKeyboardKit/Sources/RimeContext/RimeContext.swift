@@ -4385,12 +4385,19 @@ public extension RimeContext {
           }
           let prefixWords = base.filter { $0.index == -4 }
           let exact = base.filter { $0.index >= 0 } + candidates
+          // 续抓纯追加 (2026-12-24 展开下滑时列表在变):
+          // 新表先按微信分组布局, 再与已显示表 append-
+          // only 合并——已显示/上方行永不动, 新增按分组
+          // 序 (整句→5/4/3/2→单字→emoji) 追加在下方。
+          // emoji 沉底只作用于新表, 不挪已显示项。
+          let laidOut = Self.sinkEmojiCandidates(
+            Self.weChatCandidateLayout(
+              exact: exact, prefixWords: prefixWords,
+              remainingSegments: segmentList.count,
+              segments: segmentList))
           self.suggestions = Self.normalizedHighlight(
-            Self.sinkEmojiCandidates(
-              phraseHead + Self.weChatCandidateLayout(
-                exact: exact, prefixWords: prefixWords,
-                remainingSegments: segmentList.count,
-                segments: segmentList)))
+            phraseHead + Self.stabilizedMerge(
+              old: base, new: laidOut))
         } else if (1...4).contains(segmentList.count),
                   segmentList.allSatisfy({ segment in
                     !segment.isEmpty && segment.allSatisfy {

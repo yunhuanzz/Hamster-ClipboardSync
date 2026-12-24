@@ -259,7 +259,7 @@ extension RimeContext {
   static func isExactPrefixWord(
     _ candidate: CandidateSuggestion, segments: [String]
   ) -> Bool {
-    guard candidate.text.count >= 1, candidate.text.count <= 4,
+    guard candidate.text.count >= 1, candidate.text.count <= 5,
           segments.count >= candidate.text.count,
           let subtitle = candidate.subtitle, !subtitle.isEmpty
     else { return false }
@@ -292,6 +292,51 @@ extension RimeContext {
     }
     let additions = new.filter { !keptTexts.contains($0.text) }
     return kept + additions
+  }
+
+  /// 分组插入合并 (主条, 2026-12-24 微信规格): 已显示
+  /// 项相对序冻结, 异步影子词按组 (5/4/3/2 字) 插入
+  /// 单字/emoji 组之前, 不许整句→单字→我希望的/我希望
+  /// 这种倒置; emoji 永远绝对尾。展开态另有快照冻结,
+  /// 不受插入影响。
+  static func groupedInsertMerge(
+    old: [CandidateSuggestion], new: [CandidateSuggestion]
+  ) -> [CandidateSuggestion] {
+    guard !old.isEmpty else { return new }
+    let newByText = Dictionary(
+      new.map { ($0.text, $0) }, uniquingKeysWith: { first, _ in first })
+    var kept: [CandidateSuggestion] = []
+    var keptTexts = Set<String>()
+    for candidate in old {
+      if let fresh = newByText[candidate.text],
+         keptTexts.insert(candidate.text).inserted {
+        kept.append(fresh)
+      }
+    }
+    func groupRank(_ candidate: CandidateSuggestion) -> Int {
+      if isEmojiOrSymbolCandidate(candidate.text) { return 99 }
+      switch candidate.text.count {
+      case 6...: return 0
+      case 5: return 1
+      case 4: return 2
+      case 3: return 3
+      case 2: return 4
+      default: return 5
+      }
+    }
+    let additions = new.enumerated()
+      .filter { !keptTexts.contains($0.element.text) }
+      .sorted {
+        let a = groupRank($0.element), b = groupRank($1.element)
+        return a != b ? a < b : $0.offset < $1.offset
+      }.map { $0.element }
+    let wordAdditions = additions.filter { groupRank($0) <= 4 }
+    let tailAdditions = additions.filter { groupRank($0) > 4 }
+    let insertAt = kept.firstIndex {
+      $0.text.count == 1 || isEmojiOrSymbolCandidate($0.text)
+    } ?? kept.count
+    return Array(kept[..<insertAt]) + wordAdditions
+      + Array(kept[insertAt...]) + tailAdditions
   }
 
   static func subtitleSyllableCount(_ subtitle: String?) -> Int? {
@@ -390,7 +435,8 @@ extension RimeContext {
     var words: [CandidateSuggestion] = []
     var unverified: [CandidateSuggestion] = []
     for candidate in prefixWords + exact
-    where candidate.text.count >= 2 && candidate.text.count <= 4 {
+    where candidate.text.count >= 2 && candidate.text.count <= 5
+      && !isEmojiOrSymbolCandidate(candidate.text) {
       // 全拼核验: 注释音节须与剩余段前缀逐个全等;
       // 简拼/异读 (我说混进 wo'shi) 沉到词组尾部。
       if segments.isEmpty
@@ -400,25 +446,33 @@ extension RimeContext {
         unverified.append(candidate)
       }
     }
-    // 每组封顶 4 个常用词, 多的进展开续抓尾部不占首屏。
+    // 微信规格分组: 整句 2-3 → 5/4/3/2 字前缀组 →
+    // 单字 → emoji 绝对尾 (2026-12-24 截图规格)。
+    // 每组封顶, 多的进展开续抓尾部不占首屏。
+    let fiveChar = Array(words.filter { $0.text.count == 5 }.prefix(4))
     let fourChar = Array(words.filter { $0.text.count == 4 }.prefix(4))
     let threeChar = Array(words.filter { $0.text.count == 3 }.prefix(4))
     let twoChar = Array(words.filter { $0.text.count == 2 }.prefix(6))
-    // 单字垫底: 影子单字在前, 引擎单字随后。
+    // 单字垫底: 影子单字在前, 引擎单字随后; emoji
+    // 不进单字组, 单独绝对尾。
     var singles: [CandidateSuggestion] = []
-    for candidate in prefixWords + exact
-    where candidate.text.count == 1 {
-      if claim(candidate) { singles.append(candidate) }
+    var emojiTail: [CandidateSuggestion] = []
+    for candidate in prefixWords + exact {
+      if isEmojiOrSymbolCandidate(candidate.text) {
+        if claim(candidate) { emojiTail.append(candidate) }
+      } else if candidate.text.count == 1 {
+        if claim(candidate) { singles.append(candidate) }
+      }
     }
     // 未核验词 (简拼/异读, 如 wo'shi'yi 里的我是在
     // wo'shi'zai) 有全拼词组时直接摘除, 不许一排排
     // 垃圾 3 字词占展开列表 (build-174 真机: 3 字垃圾
     // 行占满、2 字组沉底)。一组全拼词都没有时才留
     // 最多 6 个垫底, 免得候选只剩整句。
-    let verified = fourChar + threeChar + twoChar
+    let verified = fiveChar + fourChar + threeChar + twoChar
     let unverifiedKept = verified.isEmpty
       ? Array(unverified.prefix(6)) : []
-    let laid = sentences + verified + singles + unverifiedKept
+    let laid = sentences + verified + singles + unverifiedKept + emojiTail
     // 兜底: 布局把候选摘空时 (全是长残段且无整句)
     // 退回原表, 不能让候选条空白。
     return laid.isEmpty ? exact : laid
@@ -516,8 +570,11 @@ extension RimeContext {
         // 同输入冻结: 已显示项位置不动, 影子短词只
         // 追加 (2026-12-24 候选跳动; 分组序只管首表)。
         self.suggestions = Self.normalizedHighlight(
-          phraseHead + Self.stabilizedMerge(
-            old: base, new: Self.sinkEmojiCandidates(merged)))
+          phraseHead + (isLong
+            ? Self.groupedInsertMerge(
+                old: base, new: Self.sinkEmojiCandidates(merged))
+            : Self.stabilizedMerge(
+                old: base, new: Self.sinkEmojiCandidates(merged))))
         self.alignEngineHighlightToDisplayFirst()
       }
     }, main: {})
@@ -641,8 +698,11 @@ extension RimeContext {
         // (2026-12-24 候选跳动)。
         _ = segments
         self.suggestions = Self.normalizedHighlight(
-          phraseHead + Self.stabilizedMerge(
-            old: base, new: Self.sinkEmojiCandidates(merged)))
+          phraseHead + (isLong
+            ? Self.groupedInsertMerge(
+                old: base, new: Self.sinkEmojiCandidates(merged))
+            : Self.stabilizedMerge(
+                old: base, new: Self.sinkEmojiCandidates(merged))))
         self.alignEngineHighlightToDisplayFirst()
       }
     }, main: {})
