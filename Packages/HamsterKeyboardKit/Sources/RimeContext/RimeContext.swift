@@ -3865,25 +3865,44 @@ public extension RimeContext {
     }.filter { !$0.isEmpty })
     guard !codes.isEmpty else { return candidates }
     var counts: [String: Int] = [:]
-    for entry in learnedJournalCache where codes.contains(entry.code) {
-      counts[entry.word] = max(counts[entry.word] ?? 0, entry.count)
+    // 分段选词只记段词 (识别+成): 整词候选 (识别成)
+    // 靠段词前缀命中——学过段词是候选前缀且段码是
+    // 输入码前缀时同等计入 (2026-12-24 识别 rank8,
+    // 统计码 74424324364, 段码 744243)。
+    var prefixCounts: [(word: String, count: Int)] = []
+    for entry in learnedJournalCache {
+      if codes.contains(entry.code) {
+        counts[entry.word] = max(counts[entry.word] ?? 0, entry.count)
+      } else if entry.word.count >= 2, entry.code.count >= 4,
+                codes.contains(where: { $0.hasPrefix(entry.code) }) {
+        prefixCounts.append((entry.word, entry.count))
+      }
     }
-    guard !counts.isEmpty else { return candidates }
+    func learnedCount(_ text: String) -> Int {
+      var best = counts[text] ?? 0
+      for prefix in prefixCounts where text.hasPrefix(prefix.word) {
+        best = max(best, prefix.count)
+      }
+      return best
+    }
+    guard !counts.isEmpty || !prefixCounts.isEmpty else {
+      return candidates
+    }
     // 反复选过 (>=2 次) 必须能升到首位 (2026-12-24
     // 识别成第三次仍 rank2: 旧实现 head 永远钉死,
     // 学过词最多 rank2, 选多少次都上不去)。选 1 次
     // 只升到第 2 位防误学劫持; >=2 次按次数领衔。
     // 后续全拼分区对等档候选保序, 不会把领衔打回去。
     let strong = candidates.filter {
-      (counts[$0.text] ?? 0) >= 2 && $0.text.count == remainingSegments
-    }.sorted { (counts[$0.text] ?? 0) > (counts[$1.text] ?? 0) }
+      learnedCount($0.text) >= 2 && $0.text.count == remainingSegments
+    }.sorted { learnedCount($0.text) > learnedCount($1.text) }
     let strongTexts = Set(strong.map { $0.text })
     let remaining = candidates.filter { !strongTexts.contains($0.text) }
     guard let head = remaining.first else { return strong }
     let rest = Array(remaining.dropFirst())
     let boosted = rest.filter {
-      counts[$0.text] != nil && $0.text.count == remainingSegments
-    }.sorted { (counts[$0.text] ?? 0) > (counts[$1.text] ?? 0) }
+      learnedCount($0.text) > 0 && $0.text.count == remainingSegments
+    }.sorted { learnedCount($0.text) > learnedCount($1.text) }
     let boostedTexts = Set(boosted.map { $0.text })
     return strong + [head] + boosted
       + rest.filter { !boostedTexts.contains($0.text) }
