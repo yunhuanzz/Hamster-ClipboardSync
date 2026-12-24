@@ -475,8 +475,14 @@ extension RimeContext {
        claim(highlighted) {
       sentences.append(highlighted)
     }
-    for candidate in fulls where sentences.count < 3 {
-      if claim(candidate) { sentences.append(candidate) }
+    // 未对齐整句 (不远的呢亲信: de/ne 与切分 di/ni
+    // 九键同键撞码组字垃圾) 不许补满整句组进前排;
+    // 只在无对齐整句时留 1 句兜底, 其余进展开尾部
+    // 未核验组。组字垃圾与词典生僻分开治 (审计 D)。
+    if sentences.isEmpty {
+      for candidate in fulls where sentences.count < 1 {
+        if claim(candidate) { sentences.append(candidate) }
+      }
     }
     // 前缀词组 (2026-12-23 用户: 按字数从多到少拆):
     // 4 字组、3 字组、2 字组依次, 每组 2-4 个常用
@@ -499,6 +505,9 @@ extension RimeContext {
       } else if claim(candidate) {
         unverified.append(candidate)
       }
+    }
+    for candidate in fulls where candidate.text.count > 5 {
+      if claim(candidate) { unverified.append(candidate) }
     }
     // 组内精确在前、简拼对齐在后 (长度分组不变)。
     func groupedWords(_ count: Int, cap: Int) -> [CandidateSuggestion] {

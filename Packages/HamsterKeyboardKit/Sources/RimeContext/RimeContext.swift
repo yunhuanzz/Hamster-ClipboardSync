@@ -3106,7 +3106,7 @@ public extension RimeContext {
     // 等于白做。常用精确单字 tier0 不受影响, 学过豁免。
     let boostedPinned = (1...4).contains(
       Self.remainingPreeditSegments(userInputText).segments.count)
-      ? applyRareCharDemotion(demoteNonFullPinyinAndEmoji(
+      ? applyAdmissionGate(demoteNonFullPinyinAndEmoji(
           learnedBoosted, remainingInput: remainingKeys,
           preedit: userInputText))
       : learnedBoosted

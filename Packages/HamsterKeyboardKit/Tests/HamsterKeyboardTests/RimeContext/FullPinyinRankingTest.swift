@@ -363,6 +363,48 @@ final class FullPinyinRankingTest: XCTestCase {
     XCTAssertFalse(ranked.contains { $0.text == "购物啊" })
   }
 
+  func testCandidateQualityMetrics() {
+    // 自动化候选测试集指标: top1 / 目标名次 / 前5垃圾率。
+    // 用例集固定, 改排序后指标退化即红。
+    let cases: [(input: String, preedit: String, target: String,
+                 candidates: [CandidateSuggestion])] = [
+      ("783744", "que'shi", "确实",
+       [candidate("湸", "que shi", index: 0),
+        candidate("确实", "que shi", index: 1)]),
+      ("468982624", "hou'xuan'ci", "候选词",
+       [candidate("购物啊", "gou wu a", index: 0),
+        candidate("候选词", "hou xuan ci", index: 1)]),
+      ("33", "de", "的",
+       [candidate("呵呵", "he he", index: 0),
+        candidate("的", "de", index: 1)]),
+      ("742622", "shao'ba", "少吧",
+       [candidate("烧包", "shao bao", index: 0),
+        candidate("少吧", "shao ba", index: 1)]),
+      ("28", "bu", "不",
+       [candidate("拜托", "bai tuo", index: 0),
+        candidate("不", "bu", index: 1),
+        candidate("步", "bu", index: 2)]),
+    ]
+    var top1 = 0
+    var rankSum = 0
+    for testCase in cases {
+      let ranked = RimeContext.rankFullPinyinCandidates(
+        testCase.candidates, remainingInput: testCase.input,
+        preedit: testCase.preedit, exemptWords: { [] })
+      let gated = RimeContext.applyAdmissionGate(
+        ranked, exemptWords: [],
+        level: { $0 == "湸" ? 0 : 1 })
+      if gated.first?.text == testCase.target { top1 += 1 }
+      rankSum += (gated.firstIndex { $0.text == testCase.target } ?? 9) + 1
+      XCTAssertEqual(
+        RimeContext.rareGarbageRate(
+          gated, frontCount: 5, level: { $0 == "湸" ? 0 : 1 }),
+        0, "前5不许有生僻垃圾: \(testCase.preedit)")
+    }
+    XCTAssertEqual(top1, cases.count, "top1 必须全中")
+    XCTAssertEqual(rankSum, cases.count, "目标词平均名次必须为1")
+  }
+
   func testAbbreviationSegmentInitialStrict() {
     // que'shi'k'y 不许出确实你要 (k 段 ni 声母对不上):
     // 声母段严格对齐, 有对齐候选时不对齐等字数词摘除。
