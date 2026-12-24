@@ -337,6 +337,19 @@ final class FullPinyinRankingTest: XCTestCase {
                    ["乐", "了", "勒"])
   }
 
+  func testQueShiFullWordBeforeRareSingle() {
+    // que'shi: 生僻单字湸 (注释吃满全码) 不许压在
+    // 全覆盖精确词确实前面; 多段精确词领衔、单字随后。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("湸", "que shi", index: 0),
+       candidate("确实", "que shi", index: 1),
+       candidate("却是", "que shi", index: 2)],
+      remainingInput: "783744", preedit: "que'shi",
+      exemptWords: { [] })
+    XCTAssertEqual(ranked.first?.text, "确实")
+    XCTAssertEqual(ranked.last?.text, "湸")
+  }
+
   func testAbbreviationSegmentInitialStrict() {
     // que'shi'k'y 不许出确实你要 (k 段 ni 声母对不上):
     // 声母段严格对齐, 有对齐候选时不对齐等字数词摘除。

@@ -3101,11 +3101,14 @@ public extension RimeContext {
     // 简拼词 (我们/说过) 顶到精确候选 (我/如果) 前面,
     // 末尾再过一遍全拼分区兜底。长组字 (>=5 段) 走
     // 微信式布局, 不在此重排。
+    // 末尾全拼分区后再过一遍生僻降权: 分区会把生僻
+    // 精确单字 (que'shi 的湸) 提回首位, 之前的降权
+    // 等于白做。常用精确单字 tier0 不受影响, 学过豁免。
     let boostedPinned = (1...4).contains(
       Self.remainingPreeditSegments(userInputText).segments.count)
-      ? demoteNonFullPinyinAndEmoji(
+      ? applyRareCharDemotion(demoteNonFullPinyinAndEmoji(
           learnedBoosted, remainingInput: remainingKeys,
-          preedit: userInputText)
+          preedit: userInputText))
       : learnedBoosted
     // 分段短词优先 (见 PartialWordCandidates): 后台
     // 快照已带影子结果就当场混排; 同步路径 (选词后)
@@ -3465,13 +3468,16 @@ public extension RimeContext {
       }
       if !exactSingles.isEmpty || !exactWords.isEmpty
         || !particleWords.isEmpty {
-        // 单音节精确单字仍占前 3; 多段时助词补全领衔。
-        if segments.count <= 1 {
+        // 单音节精确单字仍占前 3 (de/bu/shao); 多段或
+        // 长数字串时全覆盖精确词领衔, 部分覆盖单字随后
+        // (2026-12-24 que'shi: 生僻单字湸靠精确单字
+        // 身份压在确实前面)。助词补全仍最前。
+        if segments.count <= 1 && digits.count < 5 {
           return Array(exactSingles.prefix(3)) + particleWords
             + exactWords + completions
             + Array(exactSingles.dropFirst(3)) + rest + emoji
         }
-        return particleWords + exactSingles + exactWords
+        return particleWords + exactWords + exactSingles
           + completions + rest + emoji
       }
     }

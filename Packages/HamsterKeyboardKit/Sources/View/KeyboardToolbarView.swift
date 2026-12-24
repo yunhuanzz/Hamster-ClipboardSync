@@ -2862,78 +2862,66 @@ class KeyboardToolbarView: NibLessView {
 
   private var textListPanelBottomConstraint: NSLayoutConstraint?
   private var textListPanelEditingHeightConstraint: NSLayoutConstraint?
-  private var phraseEditingDisplayLink: CADisplayLink?
-  private weak var compressedKeysView: UIView?
+  /// 编辑态临时增高: 输入视图高度约束 + 工具栏高度约束
+  /// 原值, 退出恢复。按键区尺寸/比例全程不变。
+  private var phraseEditingHeightConstraint: NSLayoutConstraint?
+  private weak var phraseEditingHeightView: UIView?
+  private var toolbarHeightConstraintRef: NSLayoutConstraint?
+  private var toolbarHeightBeforeEditing: CGFloat?
 
-  /// 常用语编辑态布局: 面板缩成顶部 108pt 编辑条 (编辑行+
-  /// 候选镜像行), 按键区纵向压缩锚底露出全部按键 (不压缩
-  /// 首行键会被编辑条盖住; 键盘总高由系统定, 临时改高不可控)。
-  /// displayLink 每帧校正: 编辑中切中/英会换按键视图, 新视图
-  /// 也要压缩; 退出恢复 identity。transform 命中测试随之缩放,
-  /// 按键仍可点 (只是变矮, 编辑期间临时态)。
+  /// 常用语编辑态布局 (2026-12-24 用户定): 键盘高度
+  /// 临时拉高 60pt (面板 108 - 工具栏 48), 工具栏区
+  /// 同步撑到 108 让按键区整体下移, 按键尺寸/比例与
+  /// 平时完全一致——不再纵向压缩按键。退出恢复原高。
   private func setTextListPanelEditingLayout(_ editing: Bool) {
     guard let panel = textListPanel, let container = superview else {
-      if !editing { stopCompressingKeys() }
+      if !editing { restorePhraseEditingHeight() }
       return
     }
     if editing {
       textListPanelBottomConstraint?.isActive = false
       textListPanelEditingHeightConstraint?.isActive = true
       container.bringSubviewToFront(panel)
-      if phraseEditingDisplayLink == nil {
-        let link = CADisplayLink(
-          target: self, selector: #selector(compressKeysForPhraseEditing))
-        link.add(to: .main, forMode: .common)
-        phraseEditingDisplayLink = link
+      if phraseEditingHeightConstraint == nil {
+        // 工具栏高度约束 (根视图持有, 挂在本视图上):
+        // 48 -> 108, 按键区 top 随工具栏 bottom 下移。
+        if let heightConstraint = constraints.first(where: {
+          $0.firstAttribute == .height && $0.secondItem == nil
+        }) {
+          toolbarHeightConstraintRef = heightConstraint
+          toolbarHeightBeforeEditing = heightConstraint.constant
+          heightConstraint.constant = 108
+        }
+        // 输入视图 (容器祖先链顶端) 临时增高 60: 系统
+        // 按高度约束给键盘让位, 按键区高度不变。
+        var topView: UIView = container
+        while let parent = topView.superview { topView = parent }
+        let extra: CGFloat = 108 - (toolbarHeightBeforeEditing ?? 48)
+        let constraint = topView.heightAnchor.constraint(
+          equalToConstant: topView.bounds.height + extra)
+        constraint.priority = UILayoutPriority(999)
+        constraint.isActive = true
+        phraseEditingHeightConstraint = constraint
+        phraseEditingHeightView = topView
       }
-      compressKeysForPhraseEditing()
     } else {
-      stopCompressingKeys()
+      restorePhraseEditingHeight()
       textListPanelEditingHeightConstraint?.isActive = false
       textListPanelBottomConstraint?.isActive = true
     }
     container.layoutIfNeeded()
   }
 
-  @objc private func compressKeysForPhraseEditing() {
-    guard let container = superview, let panel = textListPanel else { return }
-    let totalHeight = container.bounds.height
-    guard totalHeight > 160 else { return }
-    // 按键区 = 容器里最高的子视图 (工具栏 48/高光 28/面板 108 都更矮)。
-    let keys = container.subviews
-      .filter { $0 !== panel && $0 !== self && $0.bounds.height > 120 }
-      .max { $0.bounds.height < $1.bounds.height }
-    guard let keys else { return }
-    if compressedKeysView !== keys {
-      compressedKeysView?.transform = .identity
-      compressedKeysView = keys
+  private func restorePhraseEditingHeight() {
+    phraseEditingHeightConstraint?.isActive = false
+    phraseEditingHeightConstraint = nil
+    phraseEditingHeightView = nil
+    if let constraint = toolbarHeightConstraintRef,
+       let original = toolbarHeightBeforeEditing {
+      constraint.constant = original
     }
-    let panelHeight: CGFloat = 108
-    // 原顶不能读 frame: transform 后 frame 已是压缩后的,
-    // 再读会误判已到位而复位 identity, 每帧抖动。按键区底
-    // 锚容器底, 原顶 = 总高 - 原高。
-    let originalHeight = keys.bounds.height
-    let originalTop = totalHeight - originalHeight
-    guard originalHeight > 0, originalTop < panelHeight else {
-      keys.transform = .identity
-      return
-    }
-    let scale = (totalHeight - panelHeight) / originalHeight
-    guard scale > 0.5, scale < 1 else { return }
-    let centerY = originalTop + originalHeight / 2
-    let ty = (totalHeight - centerY) * (1 - scale)
-    let transform = CGAffineTransform(translationX: 0, y: ty)
-      .scaledBy(x: 1, y: scale)
-    if keys.transform != transform {
-      keys.transform = transform
-    }
-  }
-
-  private func stopCompressingKeys() {
-    phraseEditingDisplayLink?.invalidate()
-    phraseEditingDisplayLink = nil
-    compressedKeysView?.transform = .identity
-    compressedKeysView = nil
+    toolbarHeightConstraintRef = nil
+    toolbarHeightBeforeEditing = nil
   }
 
   // MARK: - 剪贴板全文展开视图 (长按剪贴板条目, 第 17 轮第 6 项)

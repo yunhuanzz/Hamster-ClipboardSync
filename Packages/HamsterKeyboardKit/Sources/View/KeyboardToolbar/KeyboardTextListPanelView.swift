@@ -347,7 +347,7 @@ class KeyboardTextListPanelView: NibLessView {
       editorCandidateRowView.topAnchor.constraint(equalTo: editorBarView.bottomAnchor, constant: 4),
       editorCandidateRowView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
       editorCandidateRowView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-      editorCandidateRowView.heightAnchor.constraint(equalToConstant: 44),
+      editorCandidateRowView.heightAnchor.constraint(equalToConstant: 48),
 
       emptyStackView.centerXAnchor.constraint(equalTo: centerXAnchor),
       emptyStackView.centerYAnchor.constraint(equalTo: tableView.centerYAnchor),
@@ -558,6 +558,8 @@ class KeyboardTextListPanelView: NibLessView {
   private var editorText = ""
   private let routerOwner = UUID()
   private var editorCancellables: [AnyCancellable] = []
+  private var editorCursorTimer: Timer?
+  private var editorCursorVisible = true
 
   private lazy var editorFieldLabel: UILabel = {
     let label = UILabel()
@@ -575,8 +577,9 @@ class KeyboardTextListPanelView: NibLessView {
     return button
   }()
 
-  /// 编辑条: 输入框气泡 (自绘文字+光标, 不用 UITextField——
-  /// 键盘扩展里它抢不到本键盘按键, 还会招系统键盘) + 粘贴/保存/取消。
+  /// 编辑条: 输入框气泡 (自绘文字+闪烁光标, 不用
+  /// UITextField——键盘扩展里它抢不到本键盘按键, 还会
+  /// 招系统键盘) + 保存/取消 (粘贴键已删, 2026-12-24)。
   private lazy var editorBarView: UIView = {
     let bar = UIView()
     bar.isHidden = true
@@ -585,12 +588,9 @@ class KeyboardTextListPanelView: NibLessView {
     QiziGlass.styleBubbleCard(fieldBubble, cornerRadius: 19)
     fieldBubble.translatesAutoresizingMaskIntoConstraints = false
     fieldBubble.addSubview(editorFieldLabel)
-    let pasteButton = Self.makePillButton(title: "粘贴")
-    pasteButton.addTarget(self, action: #selector(editorPasteTapped), for: .touchUpInside)
     let cancelButton = Self.makePillButton(title: "取消")
     cancelButton.addTarget(self, action: #selector(editorCancelTapped), for: .touchUpInside)
     bar.addSubview(fieldBubble)
-    bar.addSubview(pasteButton)
     bar.addSubview(editorSaveButton)
     bar.addSubview(cancelButton)
     NSLayoutConstraint.activate([
@@ -600,9 +600,7 @@ class KeyboardTextListPanelView: NibLessView {
       editorFieldLabel.leadingAnchor.constraint(equalTo: fieldBubble.leadingAnchor, constant: 14),
       editorFieldLabel.trailingAnchor.constraint(equalTo: fieldBubble.trailingAnchor, constant: -10),
       editorFieldLabel.centerYAnchor.constraint(equalTo: fieldBubble.centerYAnchor),
-      pasteButton.leadingAnchor.constraint(equalTo: fieldBubble.trailingAnchor, constant: 8),
-      pasteButton.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-      editorSaveButton.leadingAnchor.constraint(equalTo: pasteButton.trailingAnchor, constant: 8),
+      editorSaveButton.leadingAnchor.constraint(equalTo: fieldBubble.trailingAnchor, constant: 8),
       editorSaveButton.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
       cancelButton.leadingAnchor.constraint(equalTo: editorSaveButton.trailingAnchor, constant: 8),
       cancelButton.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
@@ -613,7 +611,7 @@ class KeyboardTextListPanelView: NibLessView {
 
   private lazy var editorPinyinLabel: UILabel = {
     let label = UILabel()
-    label.font = .systemFont(ofSize: 13, weight: .medium)
+    label.font = .systemFont(ofSize: 14, weight: .medium)
     label.textColor = QiziIcons.ink3
     label.translatesAutoresizingMaskIntoConstraints = false
     return label
@@ -622,14 +620,16 @@ class KeyboardTextListPanelView: NibLessView {
   private lazy var editorCandidateStack: UIStackView = {
     let stack = UIStackView()
     stack.axis = .horizontal
-    stack.spacing = 6
+    stack.spacing = 2
     stack.alignment = .center
     stack.translatesAutoresizingMaskIntoConstraints = false
     return stack
   }()
 
-  /// 候选镜像行: 拼音 + 候选气泡横滑, 点选走 selectCandidate
-  /// 同一路 (提交经路由进编辑框)。无组字时显示打字提示。
+  /// 候选行与平时打字完全同款 (2026-12-24 用户定):
+  /// 上拼音行 (t9 还原拼音, 不是原始数字串), 下候选
+  /// 纯文字横滑, 首选胶囊+加粗, 其余无气泡。点选走
+  /// selectCandidate 同一路 (提交经路由进编辑框)。
   private lazy var editorCandidateRowView: UIView = {
     let row = UIView()
     row.isHidden = true
@@ -642,11 +642,12 @@ class KeyboardTextListPanelView: NibLessView {
     row.addSubview(scroll)
     NSLayoutConstraint.activate([
       editorPinyinLabel.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 4),
-      editorPinyinLabel.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-      editorPinyinLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 110),
-      scroll.leadingAnchor.constraint(equalTo: editorPinyinLabel.trailingAnchor, constant: 8),
+      editorPinyinLabel.topAnchor.constraint(equalTo: row.topAnchor),
+      editorPinyinLabel.heightAnchor.constraint(equalToConstant: 17),
+      editorPinyinLabel.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor),
+      scroll.leadingAnchor.constraint(equalTo: row.leadingAnchor),
       scroll.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-      scroll.topAnchor.constraint(equalTo: row.topAnchor),
+      scroll.topAnchor.constraint(equalTo: editorPinyinLabel.bottomAnchor),
       scroll.bottomAnchor.constraint(equalTo: row.bottomAnchor),
       editorCandidateStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
       editorCandidateStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
@@ -698,6 +699,14 @@ class KeyboardTextListPanelView: NibLessView {
         .sink { [weak self] _ in self?.updateEditorCandidates() }
         .store(in: &editorCancellables)
     }
+    editorCursorVisible = true
+    editorCursorTimer?.invalidate()
+    editorCursorTimer = Timer.scheduledTimer(
+      withTimeInterval: 0.53, repeats: true) { [weak self] _ in
+      guard let self, self.isPhraseEditing else { return }
+      self.editorCursorVisible.toggle()
+      self.updateEditorField()
+    }
     updateEditorField()
     updateEditorCandidates()
     onEditingChanged?(true)
@@ -713,6 +722,8 @@ class KeyboardTextListPanelView: NibLessView {
     editingTarget = nil
     editorText = ""
     QiziPhraseEditorRouter.end(owner: routerOwner)
+    editorCursorTimer?.invalidate()
+    editorCursorTimer = nil
     editorCancellables.removeAll()
     editorBarView.isHidden = true
     editorCandidateRowView.isHidden = true
@@ -728,23 +739,29 @@ class KeyboardTextListPanelView: NibLessView {
   }
 
   private func updateEditorField() {
+    // 输入光标在框内闪烁 (0.53s), 空框时光标在占位字前。
+    let cursor = NSAttributedString(
+      string: "▍",
+      attributes: [
+        .foregroundColor: QiziIcons.selectedTintIcon
+          .withAlphaComponent(editorCursorVisible ? 1 : 0),
+        .font: UIFont.systemFont(ofSize: 16)])
+    let attributed = NSMutableAttributedString()
     if editorText.isEmpty {
-      editorFieldLabel.attributedText = NSAttributedString(
+      attributed.append(cursor)
+      attributed.append(NSAttributedString(
         string: "用下面的键盘打字…",
         attributes: [.foregroundColor: QiziIcons.ink3,
-                     .font: UIFont.systemFont(ofSize: 15)])
+                     .font: UIFont.systemFont(ofSize: 15)]))
     } else {
       let shown = editorText.replacingOccurrences(of: "\n", with: "↵")
-      let attributed = NSMutableAttributedString(
+      attributed.append(NSAttributedString(
         string: shown,
         attributes: [.foregroundColor: QiziIcons.ink,
-                     .font: UIFont.systemFont(ofSize: 16)])
-      attributed.append(NSAttributedString(
-        string: "▍",
-        attributes: [.foregroundColor: QiziIcons.selectedTintIcon,
                      .font: UIFont.systemFont(ofSize: 16)]))
-      editorFieldLabel.attributedText = attributed
+      attributed.append(cursor)
     }
+    editorFieldLabel.attributedText = attributed
     editorSaveButton.isEnabled =
       !editorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     editorSaveButton.alpha = editorSaveButton.isEnabled ? 1 : 0.45
@@ -753,23 +770,44 @@ class KeyboardTextListPanelView: NibLessView {
   private func updateEditorCandidates() {
     guard isPhraseEditing else { return }
     let input = rimeContext?.userInputKey ?? ""
-    editorPinyinLabel.text = input.isEmpty ? "候选" : input
+    // 拼音行与正常栏同口径: 九键还原拼音 (que'shi),
+    // 不是原始数字串 (783744); 26 键即输入本身。
+    let phonetic = rimeContext?.t9UserInputKey ?? ""
+    editorPinyinLabel.text = input.isEmpty ? "" : phonetic
     editorCandidateStack.arrangedSubviews.forEach {
       editorCandidateStack.removeArrangedSubview($0)
       $0.removeFromSuperview()
     }
     let suggestions = Array((rimeContext?.suggestions ?? []).prefix(12))
     if suggestions.isEmpty {
-      let hint = UILabel()
-      hint.text = input.isEmpty ? "打拼音选词, 或直接打英文/数字/符号" : "…"
-      hint.font = .systemFont(ofSize: 13)
-      hint.textColor = QiziIcons.ink3
-      editorCandidateStack.addArrangedSubview(hint)
+      if !input.isEmpty {
+        let hint = UILabel()
+        hint.text = "…"
+        hint.font = .systemFont(ofSize: 13)
+        hint.textColor = QiziIcons.ink3
+        editorCandidateStack.addArrangedSubview(hint)
+      }
       return
     }
     for (index, suggestion) in suggestions.enumerated() {
-      let button = Self.makePillButton(title: suggestion.text)
-      button.titleLabel?.font = .systemFont(ofSize: 16)
+      // 与正常候选同款: 纯文字无气泡, 首选胶囊底+
+      // semibold+主题字色, 其余 regular 墨色, 字号 20。
+      let button = UIButton(type: .custom)
+      let isFirst = index == 0
+      button.setTitle(suggestion.text, for: .normal)
+      button.setTitleColor(
+        isFirst ? QiziIcons.selectedTintIcon : QiziIcons.ink,
+        for: .normal)
+      button.titleLabel?.font = .systemFont(
+        ofSize: 20, weight: isFirst ? .semibold : .regular)
+      button.contentEdgeInsets = UIEdgeInsets(
+        top: 2, left: 10, bottom: 2, right: 10)
+      if isFirst {
+        button.backgroundColor = QiziIcons.selectedTintBackground
+        button.layer.cornerRadius = 15
+        button.layer.cornerCurve = .continuous
+        button.clipsToBounds = true
+      }
       button.tag = index
       button.addTarget(self, action: #selector(editorCandidateTapped(_:)), for: .touchUpInside)
       editorCandidateStack.addArrangedSubview(button)
@@ -782,14 +820,6 @@ class KeyboardTextListPanelView: NibLessView {
 
   @objc private func editorSaveTapped() { endPhraseEditing(save: true) }
   @objc private func editorCancelTapped() { endPhraseEditing(save: false) }
-
-  @objc private func editorPasteTapped() {
-    if let text = ClipboardSyncService.cachedPasteboardText(),
-       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      editorText += text
-      updateEditorField()
-    }
-  }
 
   /// 长按滑选浮层 (剪贴板/常用语同类): 长按条目自动
   /// 拆逐字格, 滑动连选, 松手上屏选中文字 (视频同款)。
