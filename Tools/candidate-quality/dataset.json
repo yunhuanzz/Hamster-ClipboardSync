@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "note": "栖字候选质量数据集: 全部来自用户真机例子。forbidden=不许进前10, junk=垃圾嫌疑",
+  "cases": [
+    {"id":"short-de","category":"short","input":"33","preedit":"de","target":"的","forbidden":["呵呵","嗯嗯"]},
+    {"id":"short-bu","category":"short","input":"28","preedit":"bu","target":"不","forbidden":["拜托","白天"]},
+    {"id":"short-ma","category":"short","input":"62","preedit":"ma","target":"吗","forbidden":["没错"]},
+    {"id":"short-zhe","category":"short","input":"943","preedit":"zhe","target":"这","forbidden":["这个"]},
+    {"id":"short-shao","category":"short","input":"7426","preedit":"shao","target":"少","forbidden":[]},
+    {"id":"short-le","category":"short","input":"53","preedit":"le","target":"了","forbidden":[]},
+    {"id":"word-queshi","category":"t9","input":"783744","preedit":"que'shi","target":"确实","forbidden":["湸"]},
+    {"id":"word-houxuanci","category":"t9","input":"468982624","preedit":"hou'xuan'ci","target":"候选词","forbidden":["购物啊"]},
+    {"id":"word-shaoba","category":"t9","input":"742622","preedit":"shao'ba","target":"少吧","forbidden":["烧包","勺把"]},
+    {"id":"word-shibiecheng","category":"t9","input":"74424324364","preedit":"shi'bie'cheng","target":"识别成","forbidden":[]},
+    {"id":"word-tianjia","category":"t9","input":"8426542624966498","preedit":"tian'jia'chang'yong'yu","target":"添加常用语","forbidden":["跳加常用语"]},
+    {"id":"sent-shipin","category":"sentence","input":"7447465433","preedit":"shi'pin'jie'd","target":"视频里的","forbidden":["食品街","前卫队"]},
+    {"id":"sent-shaowei","category":"sentence","input":"7426943245353364","preedit":"shao'wei'da'le'dian","target":"稍微大了点","forbidden":["前卫队","CaSO4·2H2O"]},
+    {"id":"sent-buyuan","category":"sentence","input":"28982634469473264446","preedit":"bu'yuan'di'ni'qin'xin","target":"不远的你亲信","forbidden":["不远的呢亲信"]},
+    {"id":"sent-jincou","category":"sentence","input":"546268949438","preedit":"jin'cou'yi'dian","target":"紧凑一点","forbidden":["了木一点"]},
+    {"id":"abbr-yge","category":"t9","input":"943","preedit":"y'ge","target":"一个","forbidden":["这个","一点","知道"]},
+    {"id":"abbr-rguo","category":"t9","input":"7486","preedit":"r'guo","target":"如果","forbidden":["说过","求你"]},
+    {"id":"abbr-wm","category":"t9","input":"96","preedit":"w'm","target":"我们","forbidden":["这么","一年"]},
+    {"id":"pro-jianpanji","category":"professional","input":"54267264354","preedit":"jian'pan'ji","target":"键盘机","forbidden":[]},
+    {"id":"emoji-xiaoku","category":"short","input":"942658","preedit":"xiao'ku","target":"笑哭","forbidden":[],"expectInFront":["😂"]},
+    {"id":"emoji-zuqiu","category":"short","input":"98748","preedit":"zu'qiu","target":"足球","forbidden":[],"expectInFront":["⚽"]}
+  ]
+}
