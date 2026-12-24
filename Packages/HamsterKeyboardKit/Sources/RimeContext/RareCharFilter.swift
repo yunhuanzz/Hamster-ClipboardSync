@@ -210,6 +210,10 @@ extension RimeContext {
   /// Tools/candidate-quality/tier_format.md。
   struct DictTierIndex {
     let cHashes: [UInt32]
+    /// C 表 hash 右移截断位数 (打包 Rice 版为 4, 即
+    /// 28 位比对, 非 C 词约 0.38% 误判沉底, 学过豁免;
+    /// 文本版为 0 全精度)。D 表始终全精度。
+    let cShift: Int
     let dHashes: [UInt32]
     let exceptions: [String: DictTier]
 
@@ -217,7 +221,9 @@ extension RimeContext {
       if let tier = exceptions[word] { return tier }
       let hash = Self.fnv1a32(word)
       if Self.contains(dHashes, hash) { return .d }
-      if Self.contains(cHashes, hash) { return .c }
+      if Self.contains(cHashes, hash >> UInt32(cShift)) {
+        return .c
+      }
       return .a
     }
 
@@ -267,20 +273,25 @@ extension RimeContext {
     }
 
     /// Rice 编码解码 (打包时 slim_ipa_payload.py 把
-    /// C 表文本转成 .rice 省包体积: 头 count(u32le)+k,
-    /// 位流 MSB-first, delta = 商一元码 + k 位余数)。
-    static func decodeRiceHashes(_ data: Data) -> [UInt32] {
-      guard data.count > 5 else { return [] }
+    /// C 表文本转成 .rice 省包体积: 头 count(u32le)+k
+    /// +shift, 位流 MSB-first, delta = 商一元码 + k 位
+    /// 余数)。返回 (hash 表, 截断右移位数)。
+    static func decodeRiceHashes(
+      _ data: Data
+    ) -> (hashes: [UInt32], shift: Int) {
+      guard data.count > 6 else { return ([], 0) }
       let bytes = [UInt8](data)
       let count = Int(bytes[0]) | Int(bytes[1]) << 8
         | Int(bytes[2]) << 16 | Int(bytes[3]) << 24
       let k = Int(bytes[4])
-      guard count > 0, count <= 5_000_000, k >= 1, k <= 24
-      else { return [] }
+      let shift = Int(bytes[5])
+      guard count > 0, count <= 5_000_000, k >= 1, k <= 24,
+            shift >= 0, shift <= 16
+      else { return ([], 0) }
       var hashes: [UInt32] = []
       hashes.reserveCapacity(count)
       var current: UInt32 = 0
-      var byteIndex = 5
+      var byteIndex = 6
       var bitIndex = 0
       func nextBit() -> Int? {
         guard byteIndex < bytes.count else { return nil }
@@ -295,20 +306,20 @@ extension RimeContext {
       for _ in 0..<count {
         var quotient = 0
         while true {
-          guard let bit = nextBit() else { return [] }
+          guard let bit = nextBit() else { return ([], 0) }
           if bit == 0 { break }
           quotient += 1
-          guard quotient <= 100_000 else { return [] }
+          guard quotient <= 100_000 else { return ([], 0) }
         }
         var remainder = 0
         for _ in 0..<k {
-          guard let bit = nextBit() else { return [] }
+          guard let bit = nextBit() else { return ([], 0) }
           remainder = (remainder << 1) | bit
         }
         current &+= UInt32((quotient << k) | remainder)
         hashes.append(current)
       }
-      return hashes
+      return (hashes, shift)
     }
 
     static func loadFromBundle() -> DictTierIndex? {
@@ -329,7 +340,9 @@ extension RimeContext {
       }
       // 打包后 C 表是 .rice、D 表是 .bin (slim 脚本转换,
       // 只留键盘扩展一份); 未打包的开发构建回退 .txt。
-      func resourceHashes(_ name: String) -> [UInt32] {
+      func resourceHashes(
+        _ name: String
+      ) -> (hashes: [UInt32], shift: Int) {
         for ext in ["rice", "bin", "txt"] {
           let candidates = [
             Bundle.module.url(forResource: name, withExtension: ext),
@@ -343,11 +356,11 @@ extension RimeContext {
             else { continue }
             switch ext {
             case "rice":
-              let hashes = decodeRiceHashes(data)
-              if !hashes.isEmpty { return hashes }
+              let decoded = decodeRiceHashes(data)
+              if !decoded.hashes.isEmpty { return decoded }
             case "bin":
               let hashes = decodeVarintHashes(data)
-              if !hashes.isEmpty { return hashes }
+              if !hashes.isEmpty { return (hashes, 0) }
             default:
               guard let text = String(
                 data: data, encoding: .utf8) else { continue }
@@ -356,15 +369,16 @@ extension RimeContext {
                 .joined()
               if let raw = Data(base64Encoded: base64) {
                 let hashes = decodeVarintHashes(raw)
-                if !hashes.isEmpty { return hashes }
+                if !hashes.isEmpty { return (hashes, 0) }
               }
             }
           }
         }
-        return []
+        return ([], 0)
       }
-      let cHashes = resourceHashes("tier_c_hashes")
-      let dHashes = resourceHashes("tier_d_hashes")
+      let cDecoded = resourceHashes("tier_c_hashes")
+      let cHashes = cDecoded.hashes
+      let dHashes = resourceHashes("tier_d_hashes").hashes
       guard !cHashes.isEmpty, !dHashes.isEmpty else { return nil }
       var exceptions: [String: DictTier] = [:]
       if let text = resourceText("tier_exceptions") {
@@ -382,7 +396,8 @@ extension RimeContext {
         }
       }
       return DictTierIndex(
-        cHashes: cHashes, dHashes: dHashes, exceptions: exceptions)
+        cHashes: cHashes, cShift: cDecoded.shift,
+        dHashes: dHashes, exceptions: exceptions)
     }
   }
 

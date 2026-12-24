@@ -128,6 +128,15 @@ def keep_prebuilt(name):
     # 顶层 .bin 是 build/ 编译产物的副本, 引擎只读 build/。
     if "/" not in name and name.endswith(".bin"):
         return False
+    # 非主词典的 reverse.bin: 反查只用 rime_ice.reverse
+    # (必须留, 见文件头), melt_eng/radical/supplemental
+    # 的反查表运行时不用, 删掉省包体积 (build-217)。
+    if name in (
+        "build/melt_eng.reverse.bin",
+        "build/radical_pinyin.reverse.bin",
+        "build/hamster_supplemental.reverse.bin",
+    ):
+        return False
     return True
 
 
@@ -213,18 +222,23 @@ def decode_tier_hashes(text):
     return hashes
 
 
-def rice_encode(hashes):
-    """排序 hash 的 delta 做 Rice 编码: 头 count(u32le)+k(u8),
-    位流 MSB-first, 每 delta = 商一元码 (q 个 1 + 0) + k 位余数。
-    101.9 万 C hash: base64 文本 2.74MB -> Rice 约 1.73MB。
+def rice_encode(hashes, shift=0):
+    """排序 hash 的 delta 做 Rice 编码: 头 count(u32le)+k(u8)
+    +shift(u8), 位流 MSB-first, 每 delta = 商一元码 (q 个 1
+    + 0) + k 位余数。shift>0 时先把 hash 右移截断再去重
+    (C 表 shift=4 即 28 位: 1.73MB -> 1.22MB, 代价是非 C
+    词约 0.38% 误判 C 被沉底, 学过词豁免; 为守 80MB
+    上限的取舍, 见 build-216/217 体积记录)。
     Swift 解码见 RareCharFilter.DictTierIndex.decodeRice。"""
+    if shift:
+        hashes = sorted({h >> shift for h in hashes})
     deltas = []
     prev = 0
     for h in hashes:
         deltas.append(h - prev)
         prev = h
     best = None
-    for k in range(9, 15):
+    for k in range(5, 15):
         bits = sum((d >> k) + 1 + k for d in deltas)
         if best is None or bits < best[0]:
             best = (bits, k)
@@ -232,6 +246,7 @@ def rice_encode(hashes):
     out = bytearray()
     out += len(hashes).to_bytes(4, "little")
     out.append(k)
+    out.append(shift)
     acc = 0
     acc_bits = 0
 
@@ -266,13 +281,13 @@ def rice_decode(data):
     hashes = []
     current = 0
     bit_pos = 0
-    total_bits = (len(data) - 5) * 8
+    total_bits = (len(data) - 6) * 8
 
     def next_bit():
         nonlocal bit_pos
         if bit_pos >= total_bits:
             raise ValueError("rice stream truncated")
-        byte = data[5 + bit_pos // 8]
+        byte = data[6 + bit_pos // 8]
         bit = (byte >> (7 - bit_pos % 8)) & 1
         bit_pos += 1
         return bit
@@ -323,8 +338,9 @@ def slim_tier_resources(app):
         if name == "tier_c_hashes.txt":
             hashes = decode_tier_hashes(
                 target.read_text(encoding="utf-8"))
-            encoded = rice_encode(hashes)
-            if rice_decode(encoded) != hashes:
+            encoded = rice_encode(hashes, shift=4)
+            if rice_decode(encoded) != sorted(
+                    {h >> 4 for h in hashes}):
                 sys.exit("ERROR: tier rice roundtrip mismatch")
             out = target.with_suffix(".rice")
             out.write_bytes(encoded)
@@ -393,10 +409,49 @@ def main():
     # 3. 词库分级表: 只留键盘扩展一份 + Rice/二进制编码。
     slim_tier_resources(app)
 
-    # 4. SharedSupport.zip: 删没人读的 essay.txt。
+    # 4. SharedSupport.zip: 删没人读的 essay.txt 与
+    #    opencc 繁体变体转换表 (只留简转繁 s2t 的 ST*
+    #    与 emoji; t2s/TW/HK/JP 变体本机不用, build-217
+    #    为守 80MB 上限删, 切繁体变体将无转换表)。
     shared_zip = shared / "SharedSupport.zip"
     if shared_zip.exists():
-        rewrite_zip(shared_zip, lambda name: name != "essay.txt")
+        def keep_shared(name):
+            if name == "essay.txt":
+                return False
+            if name.startswith("opencc/"):
+                base = name.rsplit("/", 1)[-1]
+                if re.match(
+                        r"(t2s|t2tw|t2hk|t2jp|jp2t|hk2s|tw2s|"
+                        r"tw2sp|s2tw|s2hk|s2twp)(\.|$)", base):
+                    return False
+                if re.match(r"(TS|TW|HK|JP).*\.ocd2$", base):
+                    return False
+            return True
+        rewrite_zip(shared_zip, keep_shared)
+
+    # 5. 主 App 副本的键盘资源 Assets.car 删除 (键盘
+    #    appex 副本保留; 主 App 预览键盘颜色/图标回退
+    #    默认, bundle 本身保留防 Bundle.module 崩溃)。
+    for assets in sorted(app.rglob("Assets.car")):
+        if "PlugIns" in assets.parts:
+            continue
+        if any("HamsterKeyboardKit" in part
+               for part in assets.parts):
+            print(f"slim: remove {assets.relative_to(app)} "
+                  f"({assets.stat().st_size / 1e6:.2f}MB)")
+            assets.unlink()
+
+    # 最大文件 annotation: 超限时 run 页面直接能看到
+    # 包构成, 不用再猜下一刀砍哪。
+    largest = sorted(
+        (p for p in app.rglob("*") if p.is_file()),
+        key=lambda p: p.stat().st_size, reverse=True)[:20]
+    lines = [
+        f"{p.stat().st_size} {p.relative_to(app)}"
+        for p in largest]
+    print("::warning title=payload-top::"
+          + "%0A".join(
+              line.replace("%", "%25") for line in lines))
 
     print("slim: done")
 
