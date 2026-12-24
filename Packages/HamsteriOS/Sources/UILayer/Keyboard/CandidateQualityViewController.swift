@@ -5,13 +5,16 @@
 //  「候选质量」页 (打字与拼音 > 智能输入 > 候选质量):
 //  1000 例数据集在本机 librime 上实跑一遍, 给出
 //  Top1/5/10、Junk@10、MRR、逐例名次与垃圾嫌疑,
-//  并展示本版改动/已验证/未验证。口径是原始引擎候选
-//  (t9 方案逐键输数字, 不选词、不上屏), 不含键盘显示
-//  层重排/学习加权/词库分级门——测的是引擎+词典本身,
-//  显示层效果仍以真机打字为准。结果只存本机
+//  并展示本版改动/已验证/未验证。主口径是显示序:
+//  原始候选过与真机同序的确定性显示管线 (全拼分区/
+//  分级门/准入门/生僻/emoji/终局类分区, 共用
+//  RimeContext.displayOrderedCandidatesForEvaluation),
+//  原始引擎序作次指标并列。个人状态层 (学习/置顶/
+//  上下文/影子短词) 不含, 测冷启动显示序。结果只存本机
 //  UserDefaults.hamster, 历史保留最近 50 次指标。
 //
 
+import HamsterKeyboardKit
 import HamsterKit
 import HamsterUIKit
 import RimeKit
@@ -62,7 +65,7 @@ struct CandidateQualityCaseResult: Codable {
   let input: String
   let pinyin: String
   let expected: String
-  /// 期望词名次 (1 起), nil = 前 40 里没有。
+  /// 期望词名次 (1 起), nil = 前 48 里没有 (生成失败, 显示层救不回)。
   let rank: Int?
   let topCandidates: [String]
   /// 前十里命中的 forbidden 词 (按出现序)。
@@ -70,6 +73,10 @@ struct CandidateQualityCaseResult: Codable {
   /// 首位命中的 forbiddenFirst 词 (至多一个)。
   /// Optional 兼容旧版已存结果的解码 (无此字段)。
   var forbiddenFirstHits: [String]?
+  /// 原始引擎序名次/前三 (次指标; 主名次 rank 是
+  /// 显示序)。旧结果无此字段解码为 nil。
+  var rawRank: Int?
+  var rawTopCandidates: [String]?
   /// 通过 = 名次 <= 5 且前十无 forbidden 且首位无
   /// forbiddenFirst。
   var passed: Bool {
@@ -91,6 +98,15 @@ struct CandidateQualityMetrics: Codable {
   let mrr: Double
   /// quick (1000) / full (5000), 旧记录为 nil。
   var mode: String?
+  /// 评测管线版本: nil = 旧原始引擎口径,
+  /// "display-v1" = 显示序主口径。历史只比同管线,
+  /// 换口径不许装进步/退步。
+  var evalPipeline: String?
+  /// 原始引擎序次指标 (显示序为主指标 top1 等)。
+  var rawTop1: Double?
+  var rawTop5: Double?
+  var rawTop10: Double?
+  var rawMrr: Double?
 }
 
 /// 引擎诊断: 全零时先看这里, 不许静默显示 0.0%。
@@ -105,6 +121,9 @@ struct CandidateQualityDiagnostic: Codable {
   let probeTopCandidates: [String]
   /// 全程零候选的例数。
   let emptyCandidateCases: Int
+  /// 词库分级表在主 App 是否加载到 (瘦身剥资源时
+  /// false, 分级门在评测里 fail-open, 明示不装)。
+  var tierTableLoaded: Bool?
 }
 
 struct CandidateQualityLastRun: Codable {
@@ -442,6 +461,7 @@ final class CandidateQualityRunner {
     var forbiddenHitTotal = 0
     var top10SlotTotal = 0
     var emptyCandidateCases = 0
+    var tierTableLoaded = false
     for (index, testCase) in cases.enumerated() {
       if isCancelled {
         cleanup()
@@ -451,10 +471,24 @@ final class CandidateQualityRunner {
       for digit in testCase.input {
         _ = Rime.shared.inputKey(String(digit))
       }
-      let candidates = Rime.shared.candidateListWithIndex(
-        index: 0, andCount: 40, deadlineMs: 0
-      ).map { $0.text }
+      let rawWords = Rime.shared.candidateListWithIndex(
+        index: 0, andCount: 48, deadlineMs: 0)
       Rime.shared.cleanComposition()
+      // 显示序主口径: 注释 (comment) 必须保留喂分区,
+      // 旧版只取 text 把注释丢了, 分区无从判类。
+      let rawSuggestions = rawWords.enumerated().map {
+        CandidateSuggestion(
+          index: $0.offset, label: "\($0.offset + 1)",
+          text: $0.element.text, title: $0.element.text,
+          subtitle: $0.element.comment)
+      }
+      let display = RimeContext
+        .displayOrderedCandidatesForEvaluation(
+          rawSuggestions, inputDigits: testCase.input,
+          pinyin: testCase.pinyin)
+      tierTableLoaded = display.tierTableLoaded
+      let candidates = display.candidates.map { $0.text }
+      let rawCandidates = rawWords.map { $0.text }
 
       if candidates.isEmpty { emptyCandidateCases += 1 }
       let rank = candidates.firstIndex(of: testCase.expected)
@@ -479,7 +513,10 @@ final class CandidateQualityRunner {
         rank: rank,
         topCandidates: Array(candidates.prefix(3)),
         forbiddenHits: hits,
-        forbiddenFirstHits: firstHits))
+        forbiddenFirstHits: firstHits,
+        rawRank: rawCandidates.firstIndex(of: testCase.expected)
+          .map { $0 + 1 },
+        rawTopCandidates: Array(rawCandidates.prefix(3))))
       if index % 10 == 9 || index == cases.count - 1 {
         let done = index + 1
         let total = cases.count
@@ -509,7 +546,14 @@ final class CandidateQualityRunner {
       mrr: count == 0 ? 0 : results.reduce(0.0) { sum, result in
         sum + (result.rank.map { 1.0 / Double($0) } ?? 0)
       } / count,
-      mode: full ? "full" : "quick")
+      mode: full ? "full" : "quick",
+      evalPipeline: "display-v1",
+      rawTop1: rate { ($0.rawRank ?? Int.max) <= 1 },
+      rawTop5: rate { ($0.rawRank ?? Int.max) <= 5 },
+      rawTop10: rate { ($0.rawRank ?? Int.max) <= 10 },
+      rawMrr: count == 0 ? 0 : results.reduce(0.0) { sum, result in
+        sum + (result.rawRank.map { 1.0 / Double($0) } ?? 0)
+      } / count)
     return .success(CandidateQualityLastRun(
       metrics: metrics, results: results,
       diagnostic: CandidateQualityDiagnostic(
@@ -519,7 +563,8 @@ final class CandidateQualityRunner {
         probeInput: probeCase.input,
         probeEcho: probeResult.echo,
         probeTopCandidates: probeResult.top,
-        emptyCandidateCases: emptyCandidateCases)))
+        emptyCandidateCases: emptyCandidateCases,
+        tierTableLoaded: tierTableLoaded)))
   }
 
   /// 临时用户目录: 复制 sandbox 用户数据, 排除
@@ -850,7 +895,7 @@ final class CandidateQualityViewController: NibLessViewController {
       "引擎诊断", font: SettingsAppearance.sectionFont,
       color: SettingsAppearance.ink3))
     stack.addArrangedSubview(makeLabel(
-      "目录 \(diagnostic.directorySource) · 方案 \(diagnostic.schemaId) · prism \(diagnostic.prismFound ? "有" : "无") · 空候选 \(diagnostic.emptyCandidateCases) 例",
+      "目录 \(diagnostic.directorySource) · 方案 \(diagnostic.schemaId) · prism \(diagnostic.prismFound ? "有" : "无") · 空候选 \(diagnostic.emptyCandidateCases) 例 · 分级表 \(diagnostic.tierTableLoaded == true ? "已加载" : "未加载 (分级门未生效)") · 口径 显示序",
       font: SettingsAppearance.rowSecondaryFont,
       color: SettingsAppearance.ink2))
     stack.addArrangedSubview(makeLabel(
@@ -869,6 +914,7 @@ final class CandidateQualityViewController: NibLessViewController {
     let mode = Self.modeKey(current)
     return history.dropLast().last {
       Self.modeKey($0) == mode
+        && $0.evalPipeline == current.evalPipeline
     }
   }
 
@@ -876,7 +922,10 @@ final class CandidateQualityViewController: NibLessViewController {
   private var sameModeHistory: [CandidateQualityMetrics] {
     guard let current = lastRun?.metrics else { return history }
     let mode = Self.modeKey(current)
-    return history.filter { Self.modeKey($0) == mode }
+    return history.filter {
+      Self.modeKey($0) == mode
+        && $0.evalPipeline == current.evalPipeline
+    }
   }
 
   private func makeSummaryCard() -> UIView {
@@ -885,7 +934,7 @@ final class CandidateQualityViewController: NibLessViewController {
     stack.spacing = 10
 
     stack.addArrangedSubview(makeLabel(
-      "首选命中率 Top1", font: SettingsAppearance.sectionFont,
+      "显示序首选命中率 Top1", font: SettingsAppearance.sectionFont,
       color: SettingsAppearance.ink3))
     if let metrics = lastRun?.metrics {
       stack.addArrangedSubview(makeLabel(
@@ -976,7 +1025,11 @@ final class CandidateQualityViewController: NibLessViewController {
   private func verdictText(
     _ metrics: CandidateQualityMetrics
   ) -> String {
-    var text = "打出来第一个就是想要的词占 \(percentText(metrics.top1)); "
+    var text = "显示序 (真机看到的顺序) 第一个就是想要的词占 \(percentText(metrics.top1))"
+      + (metrics.rawTop1.map {
+        ", 原始引擎序 \(percentText($0))"
+      } ?? "")
+      + "; "
       + "前十里黑名单垃圾词占 \(percentText(metrics.junkAt10)) (只数标记黑名单, 0% 不代表没垃圾)。"
     if let previous = previousMetrics {
       let delta = (metrics.top1 - previous.top1) * 100
@@ -999,8 +1052,11 @@ final class CandidateQualityViewController: NibLessViewController {
   ) -> UIView {
     let previous = previousMetrics
     let cards: [(String, String, String, String?)] = [
-      ("Top1 首选", percentText(metrics.top1),
-       "第一个候选就是想要的词", previous.map {
+      ("Top1 首选 (显示序)", percentText(metrics.top1),
+       "真机候选栏第一个就是想要的词"
+         + (metrics.rawTop1.map {
+           "; 原始引擎序 \(percentText($0))"
+         } ?? ""), previous.map {
          percentTrend(metrics.top1, $0.top1, lowerIsBetter: false)
        }),
       ("Top5 前五", percentText(metrics.top5),
@@ -1320,7 +1376,7 @@ final class CandidateQualityViewController: NibLessViewController {
 
   private func makeFooterNote() -> UIView {
     makeLabel(
-      "口径: 直接问 librime 原始候选——九键方案逐键输入数字串 (exact 拼音已转数字), 读前 40 个, 不选词不上屏; 不含键盘显示层的全拼分区、学习加权与词库分级门, 所以这里的数字和真机打字看到的顺序会有差别, 它测的是引擎与词典本身。Junk@10 = 前十里 forbidden 命中数 / 前十槽位总数; forbiddenFirst 只禁首位 (沉下去合格, 不计 Junk@10); 通过 = 名次≤5 且前十无 forbidden 且首位无 forbiddenFirst。结果只存本机, 历史保留最近 50 次。",
+      "口径: 九键方案逐键输入数字串读前 48 个原始候选 (与真机首抓同深) (带注释), 再过与真机同序的确定性显示管线 (全拼分区/词库分级门/准入门/生僻降权/emoji/终局类分区) 得到显示序, 主指标按显示序算, 原始引擎序作次指标并列导出。个人状态层不含 (学习/置顶/上下文/近期/影子短词/常用语), 测的是冷启动显示序; 你打过学过的词真机名次可能更高。分级表在主 App 加载不到时诊断行会明示。Junk@10 = 前十里 forbidden 命中数 / 前十槽位总数; forbiddenFirst 只禁首位; 通过 = 显示序名次≤5 且前十无 forbidden 且首位无 forbiddenFirst。换管线口径的历史不互比。结果只存本机, 历史保留最近 50 次。",
       font: SettingsAppearance.sectionFont,
       color: SettingsAppearance.ink3)
   }

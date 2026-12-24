@@ -550,6 +550,58 @@ final class FullPinyinRankingTest: XCTestCase {
         preedit: "shao'ba").first?.text, "少吧")
   }
 
+  // build-230 真机三例锚点 + 显示序评测入口同函数:
+  // kan'bu'dao 凵生僻部首压看不到; c'd 别的/吃饭
+  // 简拼声母不对齐占前排; mei'you'biao'qian 没有
+  // 前缀压没有标签、没有啊好巧垃圾整句在前。
+  func testAnchorKanBuDaoCdMeiYouBiaoQian() {
+    let kan = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("凵", "kan", index: 0),
+       candidate("看不到", "kan bu dao", index: 1),
+       candidate("看不", "kan bu", index: 2)],
+      preedit: "kan'bu'dao")
+    XCTAssertEqual(kan.map { $0.text },
+                   ["看不到", "看不", "凵"])
+    let cd = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("吃的", "chi de", index: 0),
+       candidate("别的", "bie de", index: 1),
+       candidate("吃饭", "chi fan", index: 2),
+       candidate("变得", "bian de", index: 3),
+       candidate("吃到", "chi dao", index: 4)],
+      preedit: "c'd")
+    XCTAssertEqual(cd.map { $0.text },
+                   ["吃的", "吃到", "别的", "吃饭", "变得"])
+    let mei = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("没有", "mei you", index: 0),
+       candidate("没有啊好巧", "mei you a hao qiao", index: 1),
+       candidate("没有标签", "mei you biao qian", index: 2)],
+      preedit: "mei'you'biao'qian")
+    XCTAssertEqual(mei.first?.text, "没有标签")
+    XCTAssertEqual(mei.last?.text, "没有啊好巧")
+    // 显示序评测入口与真机分区同一函数: 原始序每次
+    // 第一, 显示序每次更新第一 (评测盲区回归钉)。
+    let display = RimeContext
+      .displayOrderedCandidatesForEvaluation(
+        [candidate("每次", "mei ci", index: 0),
+         candidate("每次更新", "mei ci", index: 1),
+         candidate("没逼格", "mei bi ge", index: 2)],
+        inputDigits: "63424436946",
+        pinyin: "mei ci geng xin")
+    XCTAssertEqual(display.candidates.first?.text, "每次更新")
+    let displayKan = RimeContext
+      .displayOrderedCandidatesForEvaluation(
+        [candidate("凵", "kan", index: 0),
+         candidate("看不到", "kan bu dao", index: 1)],
+        inputDigits: "52628326", pinyin: "kan bu dao")
+    XCTAssertEqual(displayKan.candidates.first?.text, "看不到")
+    let displayCd = RimeContext
+      .displayOrderedCandidatesForEvaluation(
+        [candidate("别的", "bie de", index: 0),
+         candidate("吃的", "chi de", index: 1)],
+        inputDigits: "23", pinyin: "c d")
+    XCTAssertEqual(displayCd.candidates.first?.text, "吃的")
+  }
+
   func testFinalPartitionPhrasePinnedEmojiConstraints() {
     func item(_ text: String, _ sub: String, _ index: Int)
       -> CandidateSuggestion {

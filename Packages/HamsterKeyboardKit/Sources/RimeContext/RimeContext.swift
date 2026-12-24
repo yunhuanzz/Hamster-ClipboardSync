@@ -6264,26 +6264,17 @@ public extension RimeContext {
             _ = firstT9Pinyin.popLast()
           }
         } else if !firstPinyin.isEmpty {
-          // 缩写 (如 zh) 不是整音节, 查不到码: 找所有以它开头的整音
-          // 节, 取它们 T9 码的最长公共前缀 (zh -> zha/zhe/zhi/zhu/…
-          // 的码都是 94 开头), 用这个前缀走 trie, 列出该前缀的拼音。
-          // 只在 preedit 与剩余输入码都已是全字母时才走到这里。
+          // 缩写 (如 c/zh) 不是整音节: 边栏只列以缩写
+          // 开头的整音节供选定首段 (c -> chi/cha/ce...),
+          // 旧实现走 T9 公共前缀 trie, 列出 2/a/b/ce
+          // 这种与首段无关的项 (c'd 真机边栏 2/ce/a/b)。
           let abbrev = firstPinyin
-          let codes = pinyinToT9Mapping.keys.filter { $0.hasPrefix(abbrev) }.compactMap { pinyinToT9Mapping[$0] }
-          if !codes.isEmpty {
-            var commonPrefix = codes[0]
-            for code in codes.dropFirst() {
-              commonPrefix = commonPrefix.commonPrefix(with: code)
-              if commonPrefix.isEmpty { break }
-            }
-            var prefixCode = commonPrefix
-            while !prefixCode.isEmpty {
-              if let list = t9ToPinyinMapping[prefixCode] {
-                pinyinList.append(contentsOf: list)
-              }
-              prefixCode = String(prefixCode.dropLast())
-            }
-          }
+          pinyinList.append(contentsOf: pinyinToT9Mapping.keys
+            .filter { $0.hasPrefix(abbrev) && $0 != abbrev }
+            .sorted {
+              $0.count != $1.count
+                ? $0.count > $1.count : $0 < $1
+            })
         }
       }
     } else {
@@ -6323,7 +6314,10 @@ public extension RimeContext {
       preedit.lowercased()).segments.first
     var seenPinyin = Set<String>()
     let dedupedPinyinList = pinyinList.filter {
-      seenPinyin.insert($0).inserted
+      // 纯数字不是拼音 (T9 映射表里数字项漏进边栏),
+      // 永不显示。
+      !$0.allSatisfy { $0.isNumber }
+        && seenPinyin.insert($0).inserted
     }
     return dedupedPinyinList.sorted(by: {
       if let currentReading {

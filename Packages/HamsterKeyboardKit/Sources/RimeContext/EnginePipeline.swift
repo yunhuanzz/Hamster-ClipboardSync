@@ -408,11 +408,13 @@ extension RimeContext {
         fetchDeadlineMs = 18
         fetchMinCount = 24
       case 9...14:
-        fetchCount = 32
+        // 48 与质量评测同深 (mei'you'biao'qian 没有
+        // 标签不在前 32 的生成盲区; 两边同口径可比)。
+        fetchCount = 48
         fetchDeadlineMs = 14
         fetchMinCount = 20
       case 15...24:
-        fetchCount = 24
+        fetchCount = 48
         fetchDeadlineMs = 14
         fetchMinCount = 10
       default:

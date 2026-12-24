@@ -400,6 +400,16 @@ extension RimeContext {
     guard hasHanCandidateText(candidate.text) else {
       return 3
     }
+    // 生僻单字/部首部件 (kan'bu'dao 的凵): 多段组字里
+    // 单字只是前缀, 非一级常用字再降一档到异读档,
+    // 不许靠注释对齐首段 (kan) 压全覆盖看不到; 与
+    // 非汉字准入尾同口径沉底不删。单段输入不适用
+    // (精确单字另有前三规则, 生僻靠准入门类内沉)。
+    if candidate.text.count == 1, segments.count >= 2,
+       let only = candidate.text.first,
+       gb2312Level(only) != 1 {
+      return 3
+    }
     let syllables = normalizedAnnotationSyllables(
       candidate.subtitle)
     if syllables.isEmpty {
@@ -417,6 +427,19 @@ extension RimeContext {
       return syllables.contains {
         $0 == first || $0.hasPrefix(first)
       } ? 2 : 3
+    }
+    // 纯简拼输入 (c'd): 每段都是单字母声母, 候选音节
+    // 声母须逐段对齐 (吃的 chi'de 对齐; 别的 bie'de
+    // 首段 b≠c、吃饭 chi'fan 尾段 f≠d 不对齐)。不对齐
+    // 沉绝对尾 class5 (展开尾仍可达), 不许只因同码
+    // 占主条前排; 全拼输入的异读仍是 class3 不受影响。
+    if segments.count >= 2,
+       segments.allSatisfy({ $0.count == 1 }),
+       syllables.count == segments.count,
+       zip(segments, syllables).contains(where: {
+         $1.first.map { String($0) } != $0
+       }) {
+      return 5
     }
     let paired = min(syllables.count, segments.count)
     for i in 0..<paired {
@@ -784,6 +807,50 @@ extension RimeContext {
       result = ensureEmojiAfterChinese(result)
     }
     return result
+  }
+
+  /// 显示序评测入口 (2026-12-25 评测盲区: 质量页只读
+  /// librime 原始序, 显示层分区修得再多指标纹丝不动,
+  /// 230 与 229 原始 Top1 只差数据集换例)。与真机
+  /// syncContext 同序的确定性层: 全拼分区 -> 词库
+  /// 分级门 -> 准入门 -> 生僻降权 -> emoji 沉底 ->
+  /// 终局类分区。个人状态层不含 (学习/置顶/上下文/
+  /// 近期/触点/常用语/影子短词/emoji 联想): 评测测
+  /// 冷启动显示序, 豁免名单为空, 与真机差异只剩
+  /// 个人状态, 锚点例 (每次更新/是不是/美容的等)
+  /// 必须与真机一致。设置 App 与键盘扩展共用此函数,
+  /// 不许评测侧另写一份分区逻辑。
+  /// 返回 (显示序候选, 分级表是否加载到)。
+  public static func displayOrderedCandidatesForEvaluation(
+    _ raw: [CandidateSuggestion], inputDigits: String,
+    pinyin: String
+  ) -> (candidates: [CandidateSuggestion], tierTableLoaded: Bool) {
+    let segments = pinyin.split(separator: " ")
+      .map { String($0) }.filter { !$0.isEmpty }
+    let preedit = segments.joined(separator: "'")
+    let tierLoaded = DictTierStore.shared
+      .preloadSynchronouslyForEvaluation()
+    var ordered = rankFullPinyinCandidates(
+      raw, remainingInput: inputDigits,
+      preedit: preedit.isEmpty ? nil : preedit,
+      exemptWords: { [] })
+    ordered = applyDictTierGate(
+      ordered, remainingInput: inputDigits, expanded: false,
+      exemptWords: [],
+      tierOf: { DictTierStore.shared.tier(of: $0) },
+      segments: segments)
+    ordered = applyAdmissionGate(
+      ordered, exemptWords: [],
+      level: { gb2312Level($0) }, segments: segments)
+    ordered = demoteRareCandidates(
+      ordered, exemptWords: [],
+      level: { gb2312Level($0) }, segments: segments)
+    ordered = sinkEmojiCandidates(ordered)
+    if !preedit.isEmpty {
+      ordered = enforceFullCoverageBeforePrefix(
+        ordered, preedit: preedit)
+    }
+    return (ordered, tierLoaded)
   }
 
   /// 终局类分区别名 (语义同上, 新调用点用此名)。

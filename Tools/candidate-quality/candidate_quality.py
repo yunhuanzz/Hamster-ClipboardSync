@@ -102,6 +102,18 @@ HAND_REPLACEMENTS = {
         id="ambiguity_forbidden-hand-meicigengxin",
         pinyin="mei ci geng xin", expected="每次更新",
         forbidden=[], forbiddenFirst=["每次"]),
+    "ambiguity_forbidden-010": dict(
+        id="ambiguity_forbidden-hand-kanbudao",
+        pinyin="kan bu dao", expected="看不到",
+        forbidden=[], forbiddenFirst=["凵"]),
+    "ambiguity_forbidden-011": dict(
+        id="ambiguity_forbidden-hand-cd",
+        pinyin="c d", expected="吃的",
+        forbidden=[], forbiddenFirst=["别的"]),
+    "ambiguity_forbidden-012": dict(
+        id="ambiguity_forbidden-hand-meiyoubiaoqian",
+        pinyin="mei you biao qian", expected="没有标签",
+        forbidden=[], forbiddenFirst=["没有"]),
     "ambiguity_forbidden-099": dict(
         id="ambiguity_forbidden-hand-pinyinlan",
         pinyin="pin yin lan", expected="拼音兰",

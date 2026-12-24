@@ -23,12 +23,11 @@ extension RimeContext {
     rawValue: CFStringConvertEncodingToNSStringEncoding(
       CFStringEncoding(CFStringEncodings.GB_2312_80.rawValue)))
 
-  @MainActor
   private static var gb2312LevelCache: [Character: Int] = [:]
+  private static let gb2312LevelCacheLock = NSLock()
 
   /// 汉字 GB2312 分级: 1=一级常用, 2=二级, 0=集外,
   /// nil=非汉字不判。区位码首字节 B0-D7 为一级。
-  @MainActor
   static func gb2312Level(_ character: Character) -> Int? {
     guard let scalar = character.unicodeScalars.first,
           character.unicodeScalars.count == 1,
@@ -36,7 +35,10 @@ extension RimeContext {
             || scalar.value >= 0x20000
             || (0xF900...0xFAFF).contains(scalar.value)
     else { return nil }
-    if let cached = gb2312LevelCache[character] { return cached }
+    gb2312LevelCacheLock.lock()
+    let cached = gb2312LevelCache[character]
+    gb2312LevelCacheLock.unlock()
+    if let cached { return cached }
     let level: Int
     if let data = String(character).data(
       using: gb2312Encoding, allowLossyConversion: false),
@@ -45,7 +47,9 @@ extension RimeContext {
     } else {
       level = 0
     }
+    gb2312LevelCacheLock.lock()
     gb2312LevelCache[character] = level
+    gb2312LevelCacheLock.unlock()
     return level
   }
 
@@ -262,6 +266,35 @@ extension RimeContext {
     let cShift: Int
     let dHashes: [UInt32]
     let exceptions: [String: DictTier]
+
+    /// 评测用同步预载: 键盘路径懒加载 fail-open, 评测
+    /// 若不等加载完, 前几百例分级门等于没开、指标随
+    /// 时序漂移。返回表是否真的加载到 (主 App 包里
+    /// 资源被瘦身剥掉时 false, 评测诊断里明示)。
+    @discardableResult
+    func preloadSynchronouslyForEvaluation() -> Bool {
+      lock.lock()
+      if index != nil { lock.unlock(); return true }
+      if loadStarted {
+        // 后台加载中: 等它落位 (评测队列, 不堵按键)。
+        lock.unlock()
+        for _ in 0..<200 {
+          Thread.sleep(forTimeInterval: 0.05)
+          lock.lock()
+          let ready = index != nil
+          lock.unlock()
+          if ready { return true }
+        }
+        return false
+      }
+      loadStarted = true
+      lock.unlock()
+      let decoded = DictTierIndex.loadFromBundle()
+      lock.lock()
+      index = decoded
+      lock.unlock()
+      return decoded != nil
+    }
 
     func tier(of word: String) -> DictTier {
       if let tier = exceptions[word] { return tier }
