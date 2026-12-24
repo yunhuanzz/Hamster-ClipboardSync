@@ -293,6 +293,41 @@ extension PartialWordCandidatesTest {
       ["足球", "足", "⚽", "😂"])
   }
 
+  // 类规则泛化 (非点名例子): 数字段 yi 精确单字领衔;
+  // na 精确单字压简拼词; 简拼段整句对齐领衔; 注释
+  // 汉字相关 emoji (不在内置表) 进第一行。
+  func testClassRulesBeyondNamedExamples() {
+    func c(_ t: String, _ sub: String, _ i: Int) -> CandidateSuggestion {
+      CandidateSuggestion(index: i, label: "", text: t, subtitle: sub)
+    }
+    let yi = RimeContext.rankFullPinyinCandidates(
+      [c("一套", "yi tao", 0), c("一样", "yi yang", 1),
+       c("一", "yi", 2), c("已", "yi", 3), c("以", "yi", 4),
+       c("医院", "yi yuan", 5)],
+      remainingInput: "94", preedit: "94", exemptWords: { [] })
+    XCTAssertEqual(Array(yi.prefix(3)).map { $0.text },
+                   ["一", "已", "以"])
+    let na = RimeContext.rankFullPinyinCandidates(
+      [c("哪里", "na li", 0), c("那么", "na me", 1),
+       c("拿", "na", 2), c("哪", "na", 3), c("那", "na", 4)],
+      remainingInput: "62", preedit: "na", exemptWords: { [] })
+    XCTAssertEqual(Array(na.prefix(3)).map { $0.text },
+                   ["拿", "哪", "那"])
+    let segments = ["s", "gao", "wei", "da", "le", "dian"]
+    let laid = RimeContext.weChatCandidateLayout(
+      exact: [c("前卫队到了店", "qian wei dui dao le dian", 0),
+              c("稍微大了点", "shao wei da le dian", 1)],
+      prefixWords: [], remainingSegments: 6, segments: segments)
+    XCTAssertEqual(laid.first?.text, "稍微大了点")
+    let kiwi = RimeContext.sinkEmojiCandidates(
+      [c("猕猴桃", "mi hou tao", 0), c("猕", "mi", 1),
+       CandidateSuggestion(index: 2, label: "", text: "🥝",
+                           subtitle: "猕猴桃"),
+       c("😂", "", 3)])
+    XCTAssertEqual(kiwi.map { $0.text },
+                   ["猕猴桃", "猕", "🥝", "😂"])
+  }
+
   func testWeChatLayoutNotForShortComposition() {
     let exact = [candidate("天气怎么样", index: 0),
                  candidate("天气", index: 1)]

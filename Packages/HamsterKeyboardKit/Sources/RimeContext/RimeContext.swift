@@ -3309,6 +3309,60 @@ public extension RimeContext {
         }
       }
     }
+    // 数字段切分 (九键未选定拼音段, preedit 是数字):
+    // 通用类规则——注释音节的 T9 码拼起来与输入数字
+    // 全等 = 精确全覆盖 (33 的 de=的/地/得), 精确单字
+    // 领衔、精确词随后; 码以输入为前缀的补全词再后;
+    // 其余 (只对声母键的简拼/异读) 沉后。字母段对齐
+    // 分区覆盖不到数字段时靠这条兜底, 不限某个音节。
+    if isDigits {
+      let digits = String(input)
+      func t9Code(_ syllable: String) -> String {
+        let map: [Character: Character] = [
+          "a": "2", "b": "2", "c": "2", "d": "3", "e": "3",
+          "f": "3", "g": "4", "h": "4", "i": "4", "j": "5",
+          "k": "5", "l": "5", "m": "6", "n": "6", "o": "6",
+          "p": "7", "q": "7", "r": "7", "s": "7", "t": "8",
+          "u": "8", "v": "8", "w": "9", "x": "9", "y": "9",
+          "z": "9",
+        ]
+        return String(syllable.compactMap { map[$0] })
+      }
+      func codeOf(_ candidate: CandidateSuggestion) -> String {
+        (candidate.subtitle ?? "")
+          .split(whereSeparator: { $0 == " " || $0 == "'" })
+          .map { t9Code(String($0).lowercased().filter { $0.isLetter }) }
+          .joined()
+      }
+      var exactSingles: [CandidateSuggestion] = []
+      var exactWords: [CandidateSuggestion] = []
+      var completions: [CandidateSuggestion] = []
+      var rest: [CandidateSuggestion] = []
+      var emoji: [CandidateSuggestion] = []
+      for candidate in candidates {
+        if Self.isEmojiOrSymbolCandidate(candidate.text) {
+          emoji.append(candidate)
+          continue
+        }
+        let code = codeOf(candidate)
+        if code == digits, !code.isEmpty {
+          if candidate.text.count == 1 {
+            exactSingles.append(candidate)
+          } else {
+            exactWords.append(candidate)
+          }
+        } else if !code.isEmpty, code.hasPrefix(digits) {
+          completions.append(candidate)
+        } else {
+          rest.append(candidate)
+        }
+      }
+      if !exactSingles.isEmpty || !exactWords.isEmpty {
+        return Array(exactSingles.prefix(3)) + exactWords
+          + completions + Array(exactSingles.dropFirst(3))
+          + rest + emoji
+      }
+    }
     // 逐段对齐分区 (1-4 段字母切分, 通用口径): 旧 tier
     // 只看剩余码的 DP 对齐, 不看切分段——ma 的没错
     // (mei'cuo 声母 m/c 对九键 62) 被判整串简拼合规、
@@ -3795,7 +3849,11 @@ public extension RimeContext {
     chineseTexts: [String]
   ) -> Bool {
     guard isEmojiOrSymbolCandidate(candidate.text) else { return false }
-    var keywords = emojiKeywords[candidate.text] ?? []
+    let normalizedEmoji = candidate.text
+      .replacingOccurrences(of: "\u{FE0F}", with: "")
+    var keywords = emojiKeywords[candidate.text]
+      ?? emojiKeywords[normalizedEmoji]
+      ?? emojiKeywords[normalizedEmoji + "\u{FE0F}"] ?? []
     if let subtitle = candidate.subtitle {
       let han = subtitle.filter {
         $0.unicodeScalars.contains {

@@ -186,9 +186,9 @@ public class SettingsRootView: NibLessView {
     let row = UIStackView(arrangedSubviews: [
       circleButton(icon: QiziMark.image(size: QiziIcons.toolbarIconSize, bold: true)),
       spacer,
-      circleButton(icon: QiziIcons.symbolImage(QiziIcons.clipboard, size: 21)),
-      circleButton(icon: QiziIcons.symbolImage(QiziIcons.phrases, size: 21)),
-      circleButton(icon: QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: 21)),
+      circleButton(icon: QiziIcons.symbolImage(QiziIcons.clipboard, size: 19)),
+      circleButton(icon: QiziIcons.symbolImage(QiziIcons.phrases, size: 19)),
+      circleButton(icon: QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: 19)),
     ])
     row.axis = .horizontal
     row.spacing = 8

@@ -269,6 +269,25 @@ extension RimeContext {
     return syllables == Array(segments.prefix(candidate.text.count))
   }
 
+  /// 简拼段对齐前缀词: 每段是对应注释音节的前缀
+  /// (声母或部分拼音), 且至少一段非全等 (全等走
+  /// isExactPrefixWord)。通用类, 不限某个切分。
+  static func isAbbreviationAlignedPrefixWord(
+    _ candidate: CandidateSuggestion, segments: [String]
+  ) -> Bool {
+    guard candidate.text.count >= 2, candidate.text.count <= 5,
+          segments.count >= candidate.text.count,
+          let subtitle = candidate.subtitle, !subtitle.isEmpty
+    else { return false }
+    let syllables = subtitle
+      .split(whereSeparator: { $0 == " " || $0 == "'" })
+      .map { String($0).lowercased().filter { $0.isLetter } }
+    guard syllables.count == candidate.text.count else { return false }
+    return zip(segments, syllables).allSatisfy {
+      $1.hasPrefix($0)
+    }
+  }
+
   /// 异步合并冻结 (2026-12-24 候选跳动): 同一输入下
   /// 已显示候选位置冻结, 新结果只追加到尾部, 不因
   /// 影子/续抓晚到把整表重排一遍。分组/精确序只在
@@ -415,10 +434,39 @@ extension RimeContext {
         .map { String($0).lowercased().filter { $0.isLetter } }
         .filter { !$0.isEmpty }
     }
-    let exactSentences = segments.isEmpty ? [] : fulls.filter {
-      annotationSyllables($0) == segments
+    // 整句对齐评分 (通用类): 每段与注释音节全等记
+    // 精确, 段是音节声母/前缀 (简拼段 s->shao) 记
+    // 对齐; 全段对齐的整句按精确段数降序领衔, 不限
+    // 全拼切分——s'gao'wei'da'le'dian 的稍微大了点
+    // 同样领衔, 残段/错分段整句沉后。
+    func sentenceScore(
+      _ candidate: CandidateSuggestion
+    ) -> (aligned: Bool, exact: Int) {
+      let syllables = annotationSyllables(candidate)
+      guard !segments.isEmpty,
+            syllables.count >= segments.count else {
+        return (false, 0)
+      }
+      var exact = 0
+      for (segment, syllable) in zip(segments, syllables) {
+        if syllable == segment {
+          exact += 1
+        } else if !syllable.hasPrefix(segment) {
+          return (false, exact)
+        }
+      }
+      return (true, exact)
     }
-    for candidate in exactSentences where sentences.count < 3 {
+    let alignedSentences = fulls.enumerated()
+      .map { (offset: $0.offset, candidate: $0.element,
+              score: sentenceScore($0.element)) }
+      .filter { $0.score.aligned }
+      .sorted {
+        $0.score.exact != $1.score.exact
+          ? $0.score.exact > $1.score.exact
+          : $0.offset < $1.offset
+      }.map { $0.candidate }
+    for candidate in alignedSentences where sentences.count < 3 {
       if claim(candidate) { sentences.append(candidate) }
     }
     if sentences.isEmpty,
@@ -433,26 +481,36 @@ extension RimeContext {
     // 4 字组、3 字组、2 字组依次, 每组 2-4 个常用
     // 全拼词 (影子已加权序), 单字垫底。
     var words: [CandidateSuggestion] = []
+    var abbrevWords: [CandidateSuggestion] = []
     var unverified: [CandidateSuggestion] = []
     for candidate in prefixWords + exact
     where candidate.text.count >= 2 && candidate.text.count <= 5
       && !isEmojiOrSymbolCandidate(candidate.text) {
       // 全拼核验: 注释音节须与剩余段前缀逐个全等;
-      // 简拼/异读 (我说混进 wo'shi) 沉到词组尾部。
+      // 简拼段对齐 (段是音节前缀, s'gao 的稍高) 进
+      // 同字数组的后半; 异读 (我说混进 wo'shi) 未核验。
       if segments.isEmpty
         || isExactPrefixWord(candidate, segments: segments) {
         if claim(candidate) { words.append(candidate) }
+      } else if isAbbreviationAlignedPrefixWord(
+                  candidate, segments: segments) {
+        if claim(candidate) { abbrevWords.append(candidate) }
       } else if claim(candidate) {
         unverified.append(candidate)
       }
     }
+    // 组内精确在前、简拼对齐在后 (长度分组不变)。
+    func groupedWords(_ count: Int, cap: Int) -> [CandidateSuggestion] {
+      Array((words.filter { $0.text.count == count }
+        + abbrevWords.filter { $0.text.count == count }).prefix(cap))
+    }
     // 微信规格分组: 整句 2-3 → 5/4/3/2 字前缀组 →
     // 单字 → emoji 绝对尾 (2026-12-24 截图规格)。
     // 每组封顶, 多的进展开续抓尾部不占首屏。
-    let fiveChar = Array(words.filter { $0.text.count == 5 }.prefix(4))
-    let fourChar = Array(words.filter { $0.text.count == 4 }.prefix(4))
-    let threeChar = Array(words.filter { $0.text.count == 3 }.prefix(4))
-    let twoChar = Array(words.filter { $0.text.count == 2 }.prefix(6))
+    let fiveChar = groupedWords(5, cap: 4)
+    let fourChar = groupedWords(4, cap: 4)
+    let threeChar = groupedWords(3, cap: 4)
+    let twoChar = groupedWords(2, cap: 6)
     // 单字垫底: 影子单字在前, 引擎单字随后; emoji
     // 不进单字组, 单独绝对尾。
     var singles: [CandidateSuggestion] = []
@@ -478,8 +536,18 @@ extension RimeContext {
     var relevantEmoji: [CandidateSuggestion] = []
     var irrelevantEmoji: [CandidateSuggestion] = []
     for candidate in emojiTail {
+      // 通用相关判定: 关键词/注释汉字命中中文候选,
+      // 或 emoji 注释音节与切分段前缀对齐 (引擎给
+      // emoji 挂拼音注释时), 都算相关进第一行。
+      let subtitleSyllables = annotationSyllables(candidate)
+      let syllableRelevant = !subtitleSyllables.isEmpty
+        && subtitleSyllables.count <= segments.count
+        && zip(segments, subtitleSyllables).allSatisfy {
+          $0 == $1 || $1.hasPrefix($0)
+        }
       if relevantEmoji.count < 2,
-         isRelevantEmoji(candidate, chineseTexts: chineseTexts) {
+         syllableRelevant
+          || isRelevantEmoji(candidate, chineseTexts: chineseTexts) {
         relevantEmoji.append(candidate)
       } else {
         irrelevantEmoji.append(candidate)

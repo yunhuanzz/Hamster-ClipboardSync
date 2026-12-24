@@ -528,7 +528,7 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
     previewToolBubble.clipsToBounds = true
     previewToolBubble.widthAnchor.constraint(equalToConstant: 40).isActive = true
     previewToolBubble.heightAnchor.constraint(equalToConstant: 40).isActive = true
-    previewToolIcon.image = QiziIcons.symbolImage(QiziIcons.keySound, size: 21)
+    previewToolIcon.image = QiziIcons.symbolImage(QiziIcons.keySound, size: 19)
     previewToolIcon.contentMode = .scaleAspectFit
     previewToolIcon.translatesAutoresizingMaskIntoConstraints = false
     previewToolBubble.addSubview(previewToolIcon)
