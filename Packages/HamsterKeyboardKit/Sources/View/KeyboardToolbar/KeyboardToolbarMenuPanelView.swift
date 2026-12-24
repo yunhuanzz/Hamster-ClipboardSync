@@ -179,6 +179,10 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
     }.cgColor
     addSubview(cardView)
 
+    // 2026-12-24: 网格态去掉左上「∧ 工具」标题行, 腾高给
+    // 更大格子; 标题/返回只在档位调节层出现。
+    collapseButton.isHidden = true
+    titleLabel.isHidden = true
     cardView.addSubview(collapseButton)
     cardView.addSubview(titleLabel)
     gridContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -204,11 +208,11 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
       titleLabel.leadingAnchor.constraint(equalTo: collapseButton.trailingAnchor, constant: 2),
 
       gridContainer.topAnchor.constraint(
-        equalTo: collapseButton.bottomAnchor, constant: 2),
+        equalTo: cardView.topAnchor, constant: 8),
       gridContainer.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
       gridContainer.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
       gridContainer.bottomAnchor.constraint(
-        equalTo: cardView.bottomAnchor, constant: -8),
+        equalTo: cardView.bottomAnchor, constant: -24),
 
       // 分页区贴卡全宽 (页内再内缩 12), 翻页滑动不露邻页格子边。
       pageScrollView.topAnchor.constraint(equalTo: gridContainer.topAnchor),
@@ -216,9 +220,9 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
       pageScrollView.trailingAnchor.constraint(equalTo: gridContainer.trailingAnchor),
       pageScrollView.bottomAnchor.constraint(equalTo: gridContainer.bottomAnchor),
 
-      pageControl.centerYAnchor.constraint(equalTo: collapseButton.centerYAnchor),
-      pageControl.trailingAnchor.constraint(
-        equalTo: cardView.trailingAnchor, constant: -14),
+      pageControl.centerXAnchor.constraint(equalTo: cardView.centerXAnchor),
+      pageControl.bottomAnchor.constraint(
+        equalTo: cardView.bottomAnchor, constant: -2),
       pageControl.heightAnchor.constraint(equalToConstant: 16),
 
       adjustmentView.topAnchor.constraint(equalTo: gridContainer.topAnchor),
@@ -292,7 +296,7 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
     page.translatesAutoresizingMaskIntoConstraints = false
     let stack = UIStackView()
     stack.axis = .vertical
-    stack.spacing = 6
+    stack.spacing = 4
     stack.distribution = .fillEqually
     stack.translatesAutoresizingMaskIntoConstraints = false
     page.addSubview(stack)
@@ -325,7 +329,7 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
     let row = UIStackView()
     row.axis = .horizontal
     row.distribution = .fillEqually
-    row.spacing = 6
+    row.spacing = 4
     for tile in tiles {
       let button = MenuTileButton()
       button.tileID = tile.id
@@ -370,6 +374,8 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
   /// 网格左移淡出、档位条右入 (减弱动态时只淡入淡出)。
   func showAdjustment(_ adjustment: QiziToolAdjustment) {
     self.adjustment = adjustment
+    titleLabel.isHidden = false
+    collapseButton.isHidden = false
     titleLabel.text = adjustment.title
     collapseButton.setImage(
       QiziIcons.image(QiziIcons.back, size: 18), for: .normal)
@@ -413,7 +419,8 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
   /// 返回格子网格 (档位已即时生效, 格子徽标由调用方刷新)。
   func hideAdjustment() {
     adjustment = nil
-    titleLabel.text = "工具"
+    titleLabel.isHidden = true
+    collapseButton.isHidden = true
     collapseButton.setImage(
       QiziIcons.image(QiziIcons.collapseUp, size: 18), for: .normal)
     gridContainer.isHidden = false
@@ -702,20 +709,20 @@ private class MenuTileButton: UIControl {
   /// 圆直径上限 (4 列大格); 行高不足时按行高收缩:
   /// 预留标题+间距约 30pt, 下限 32 不至于太小。
   /// 标准高度 (行高 56×4) 下行约 82pt, 圆到上限 48pt。
-  private static let maxCircleDiameter: CGFloat = 52
+  private static let maxCircleDiameter: CGFloat = 58
 
   override func layoutSubviews() {
     super.layoutSubviews()
     guard bounds.height > 0 else { return }
     let diameter = min(
-      Self.maxCircleDiameter, max(32, bounds.height - 30))
+      Self.maxCircleDiameter, max(32, bounds.height - 26))
     guard let circleSizeConstraint,
           abs(circleSizeConstraint.constant - diameter) > 0.5 else { return }
     circleSizeConstraint.constant = diameter
     // 图标与圆同比例 (上限时正好 tileIconSize), 不贴圆边。
     iconSizeConstraint?.constant =
       QiziIcons.tileIconSize * diameter / Self.maxCircleDiameter
-    circleView.layer.cornerRadius = min(14, diameter * 0.3)
+    circleView.layer.cornerRadius = min(16, diameter * 0.28)
   }
 
   required init?(coder: NSCoder) {
@@ -734,7 +741,7 @@ private class MenuTileButton: UIControl {
       badgeView.backgroundColor = QiziIcons.selectedTintBadgeBackground
       badgeLabel.textColor = QiziIcons.selectedTintBadgeText
     }
-    iconImageView.image = QiziIcons.symbolImage(tile.icon, size: 30)
+    iconImageView.image = QiziIcons.symbolImage(tile.icon, size: QiziIcons.tileIconSize)
     let apply = {
       if tile.isOn == true {
         // 开关开: 主题色浅调圆 + 主题色线图标。

@@ -440,6 +440,21 @@ public class RimeContext {
   var candidateFetchInFlightToken: Int? = nil
   var candidateFetchExhausted: Bool = false
 
+  /// 展开列表预取 (2026-12-24): 组字停顿后后台补满到
+  /// 展开量, 打开展开即完整分组表, 不再打开后才续抓、
+  /// 底部行延迟刷新。每键取消重排 (防抖), 按键路径零
+  /// 成本; expandedListCompleteInput 按 fullKeys 缓存
+  /// "已补满", 同输入重开展开不再重复续抓。
+  @MainActor
+  var expandedPrefetchWorkItem: DispatchWorkItem?
+  @MainActor
+  var expandedListCompleteInput: String = ""
+  /// 展开短词影子已为哪个输入调度过 (预取不跑短词
+  /// 影子, 免得停顿时主条被分组插入顶移; 打开展开
+  /// 时补跑一次, 结果尾部 insertItems 追加)。
+  @MainActor
+  var expandedShortWordsInput: String = ""
+
   /// switcher hotkeys
   /// 默认值为 F4，但 RIME 重新部署时会根据当前配置加载此值
   public lazy var hotKeys = UserDefaults.hamster.hotKeys {
@@ -3079,6 +3094,11 @@ public extension RimeContext {
     TypingDiagnostics.measure(TypingDiagnostics.noteAlignHighlight) {
       alignEngineHighlightToDisplayFirst()
     }
+    // 展开列表预取防抖 (停顿 220ms 才后台补满, 见
+    // scheduleExpandedCandidatePrefetch): 打开展开即
+    // 完整表, 不在展开态里延迟刷新底部行。
+    scheduleExpandedCandidatePrefetch(
+      fullKeys: sidebarFullKeys, preedit: userInputText)
   }
 
   /// 记高亮候选的显示名次 (空格/回车上屏用)。高亮标志是
@@ -3863,18 +3883,26 @@ public extension RimeContext {
       if han.count >= 2 { keywords.append(han) }
     }
     guard !keywords.isEmpty else { return false }
+    // 强证据才算相关 (2026-12-24 yi'yang'ye'ying'shi
+    // 展开一排随机 emoji): 单字关键词 (爱/笑/好/车…)
+    // 只认候选与之全等, 不许长候选"含这个字"就命中;
+    // 多字关键词 (笑哭/足球) 认全等或候选包含它
+    // (足球场); 反向包含 (关键词含候选) 一律不算。
     return chineseTexts.contains { text in
       keywords.contains { keyword in
-        text == keyword || text.contains(keyword)
-          || (text.count >= 2 && keyword.contains(text))
+        text == keyword
+          || (keyword.count >= 2 && text.contains(keyword))
       }
     }
   }
 
   /// emoji 位置规则 (2026-12-24): 相关 emoji 放在
   /// 精确中文候选之后的第一行内 (前 3 个中文之后,
-  /// 永不首位, 最多 2 个); 无关 emoji 绝对尾, 不进
-  /// 展开前部。单字母拉丁垃圾摘除口径不变。
+  /// 永不首位, 最多 2 个); 无关 emoji 直接摘除, 不再
+  /// 沉尾——展开列表会把尾部整排露出来, 沉尾等于
+  /// 展开里一排随机 emoji (yi'yang'ye'ying'shi 真机)。
+  /// 无中文候选可判相关时 (纯符号组字) 保留原表。
+  /// 单字母拉丁垃圾摘除口径不变。
   static func sinkEmojiCandidates(
     _ candidates: [CandidateSuggestion]
   ) -> [CandidateSuggestion] {
@@ -3894,22 +3922,24 @@ public extension RimeContext {
     let chinese = candidates.filter {
       !isEmojiOrSymbolCandidate($0.text)
     }
+    guard !chinese.isEmpty else { return candidates }
     let chineseTexts = chinese.map { $0.text }
     var relevant: [CandidateSuggestion] = []
-    var irrelevant: [CandidateSuggestion] = []
     for candidate in candidates
     where isEmojiOrSymbolCandidate(candidate.text) {
+      // index=-2 是 Emoji 联想按首选关键词生成的,
+      // 相关性由构造保证, 不受关键词表覆盖面影响。
       if relevant.count < 2,
-         isRelevantEmoji(candidate, chineseTexts: chineseTexts) {
+         candidate.index == -2
+          || isRelevantEmoji(candidate, chineseTexts: chineseTexts) {
         relevant.append(candidate)
-      } else {
-        irrelevant.append(candidate)
       }
+      // 无关 emoji 丢弃, 不进主条尾部/展开任何位置。
     }
-    guard !relevant.isEmpty else { return chinese + irrelevant }
+    guard !relevant.isEmpty else { return chinese }
     let insertAt = min(3, chinese.count)
     return Array(chinese[..<insertAt]) + relevant
-      + Array(chinese[insertAt...]) + irrelevant
+      + Array(chinese[insertAt...])
   }
 
   /// 全拼判定结果: kind 分全覆盖/合规/非末简拼/不判,
@@ -4404,22 +4434,63 @@ public extension RimeContext {
     loadMoreCandidates(targetAdditional: 20, autoRoundsLeft: 2)
   }
 
+  /// 组字停顿预取展开列表 (2026-12-24): syncContext
+  /// 每键调用, 只取消+重排一个 220ms 防抖任务, 打字
+  /// 中永不触发; 停顿后后台续抓补满到 48 (短词影子
+  /// 不预取, 见 loadMoreCandidatesForExpandedView),
+  /// 用户点展开时已是完整分组表。积压/输入已变/
+  /// 已补满同输入时直接跳过, 不抢按键帧。
+  @MainActor
+  func scheduleExpandedCandidatePrefetch(
+    fullKeys: String, preedit: String
+  ) {
+    expandedPrefetchWorkItem?.cancel()
+    guard !fullKeys.isEmpty,
+          externalSuggestionsKind == .none,
+          !isShowingPrefixCandidates,
+          expandedListCompleteInput != fullKeys,
+          Self.remainingPreeditSegments(preedit).segments.count >= 2,
+          suggestions.count < 48, !candidateFetchExhausted
+    else { return }
+    let workItem = DispatchWorkItem { [weak self] in
+      guard let self,
+            self.enginePipeline.appliedInputKeys == fullKeys,
+            self.enginePipeline.pendingKeyCount == 0,
+            self.externalSuggestionsKind == .none
+      else { return }
+      self.loadMoreCandidatesForExpandedView(prefetchOnly: true)
+    }
+    expandedPrefetchWorkItem = workItem
+    DispatchQueue.main.asyncAfter(
+      deadline: .now() + 0.22, execute: workItem)
+  }
+
   /// 展开候选网格时主动补满: 后台续抓到约 48 个可见
   /// 候选, 并补分段短词 (整句候选弱时短词打头填充)。
+  /// 预取已补满同输入时直接返回, 打开展开零续抓。
   @MainActor
-  func loadMoreCandidatesForExpandedView() {
+  func loadMoreCandidatesForExpandedView(
+    prefetchOnly: Bool = false
+  ) {
     guard externalSuggestionsKind == .none,
           !isShowingPrefixCandidates else { return }
     let fullKeys = enginePipeline.appliedInputKeys
-    if !fullKeys.isEmpty {
+    guard !fullKeys.isEmpty else { return }
+    // 预取只续抓候选 (append-only 合并, 主条可见项
+    // 不动); 短词影子分组插入会顶移主条, 只在真打开
+    // 展开时跑, 结果在展开里尾部追加。
+    if !prefetchOnly, expandedShortWordsInput != fullKeys {
       scheduleExpandedShortWords(
         fullKeys: fullKeys,
         remainingKeys: sidebarRemainder(fullKeys: fullKeys).remainingKeys,
         preedit: rimeContext?.composition.preedit ?? "")
     }
+    guard expandedListCompleteInput != fullKeys else { return }
     let missing = 48 - suggestions.count
     if missing > 0 {
       loadMoreCandidates(targetAdditional: missing, autoRoundsLeft: 3)
+    } else {
+      expandedListCompleteInput = fullKeys
     }
   }
 
@@ -4579,6 +4650,14 @@ public extension RimeContext {
         self.loadMoreCandidates(
           targetAdditional: targetAdditional - candidates.count,
           autoRoundsLeft: autoRoundsLeft - 1)
+      } else if self.suggestions.count >= 48
+        || self.candidateFetchExhausted
+        || autoRoundsLeft == 0 || box.raw.isEmpty {
+        // 续抓终局 (补满/引擎耗尽/轮次用完/无新候选):
+        // 记完整缓存, 同输入打开/重开展开不再续抓刷新。
+        // 分组封顶把新增全滤掉时 count<48 也算终局,
+        // 再抓只会重复被封顶丢弃。
+        self.expandedListCompleteInput = fullKeys
       }
     })
   }

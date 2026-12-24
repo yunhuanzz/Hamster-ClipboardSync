@@ -91,7 +91,7 @@ class KeyboardTextListPanelView: NibLessView {
   /// 透明底会让键盘按键从列表后面透出来。
   var panelBackgroundColor: UIColor = QiziIcons.canvas {
     didSet {
-      backgroundColor = panelBackgroundColor
+      backgroundColor = .clear  // 玻璃直接采样键盘, 不垫不透明底 (剪贴板 B)
       tableView.backgroundColor = .clear
     }
   }
@@ -335,7 +335,7 @@ class KeyboardTextListPanelView: NibLessView {
     // 不透明: 面板是盖在键盘根视图上的全屏覆盖层, 必须用与键盘本体一致的
     // 不透明底色, 否则按键会从列表后面透出来 (第 3 轮改成 .clear 是错的)。
     // 深色模式下底色是深灰 (#2C2C2C), 不是纯黑, 所以不会再出现黑斑。
-    backgroundColor = panelBackgroundColor
+    backgroundColor = .clear  // 玻璃直接采样键盘, 不垫不透明底 (剪贴板 B)
   }
 
   /// 刷新两页内容 (调用方从共享 UserDefaults 重读后传入)。

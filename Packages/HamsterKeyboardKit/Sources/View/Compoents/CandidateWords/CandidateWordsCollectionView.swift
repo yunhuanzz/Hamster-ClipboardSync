@@ -51,21 +51,14 @@ public class CandidateWordsCollectionView: UICollectionView {
   private var expandedSnapshot: [CandidateSuggestion] = []
   private var expandedSnapshotInput: String = ""
 
+  /// 纯读: 展开态只认快照, 不在数据源回调里偷偷
+  /// 追加 (旧实现 numberOfItems/cellForItem 调用中途
+  /// 改表, 布局轮次内 count 变化 = 底部行刷新跳动)。
+  /// 快照只在 changeLayout 打开时定格、applyReload
+  /// 输入变化时重置、续抓到达时 insertItems 纯追加。
   private func displayedCandidates() -> [CandidateSuggestion] {
     guard !candidatesViewState.isCollapse() else {
       return rimeContext.suggestions
-    }
-    if expandedSnapshotInput != rimeContext.userInputKey {
-      expandedSnapshotInput = rimeContext.userInputKey
-      expandedSnapshot = rimeContext.suggestions
-      return expandedSnapshot
-    }
-    let shownTexts = Set(expandedSnapshot.map { $0.text })
-    let additions = rimeContext.suggestions.filter {
-      !shownTexts.contains($0.text)
-    }
-    if !additions.isEmpty {
-      expandedSnapshot += additions
     }
     return expandedSnapshot
   }
@@ -183,11 +176,42 @@ public class CandidateWordsCollectionView: UICollectionView {
       keyboardContext.candidatesViewState = .collapse
       changeLayout(.collapse)
     }
-    reloadData()
     let inputChanged = currentUserInputKey != rimeContext.userInputKey
     if inputChanged {
       currentUserInputKey = rimeContext.userInputKey
     }
+    // 展开态同输入 (2026-12-24 底部行延迟刷新): 预取
+    // 已补满时打开即完整表, 这里通常无事发生; 续抓/
+    // 影子晚到只 insertItems 纯追加到尾部, 已显示行
+    // 不 reload、不重排、contentOffset 不动。无新增
+    // 直接返回, 连 reloadData 都不做。
+    if !candidatesViewState.isCollapse(), !inputChanged,
+       !suggestions.isEmpty,
+       expandedSnapshotInput == rimeContext.userInputKey {
+      let shownTexts = Set(expandedSnapshot.map { $0.text })
+      var seen = shownTexts
+      let additions = suggestions.filter {
+        seen.insert($0.text).inserted
+      }
+      guard !additions.isEmpty else { return }
+      let start = expandedSnapshot.count
+      expandedSnapshot += additions
+      let offset = contentOffset
+      performBatchUpdates {
+        insertItems(at: (start..<expandedSnapshot.count).map {
+          IndexPath(item: $0, section: 0)
+        })
+      }
+      if contentOffset != offset {
+        setContentOffset(offset, animated: false)
+      }
+      return
+    }
+    if !candidatesViewState.isCollapse(), inputChanged {
+      expandedSnapshotInput = rimeContext.userInputKey
+      expandedSnapshot = suggestions
+    }
+    reloadData()
     if !suggestions.isEmpty {
       if candidatesViewState.isCollapse() {
         ensureSelectedCandidateFullyVisible(resetToStart: inputChanged)
@@ -279,8 +303,11 @@ public class CandidateWordsCollectionView: UICollectionView {
         self.contentOffset = .zero
       }
     } else {
+      // 打开即定格: 预取补满的完整分组表 (或当前表),
+      // 之后续抓只尾部 insertItems, 可见行永不刷新。
       expandedSnapshotInput = rimeContext.userInputKey
       expandedSnapshot = rimeContext.suggestions
+      reloadData()
       setCollectionViewLayout(self.verticalLayout, animated: false) { [unowned self] _ in
         self.alwaysBounceHorizontal = false
         self.alwaysBounceVertical = true
@@ -323,7 +350,13 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
 //    }
 //  }
   public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-    if indexPath.item + 8 >= displayedCandidates().count {
+    // 只在用户真下滑接近底部时续抓下一页; 打开展开
+    // 首屏 willDisplay 到尾部项不触发 (补满靠预取/
+    // 打开时 loadMoreCandidatesForExpandedView), 免得
+    // 静止看着时底部自行长出新行。追加走 insertItems
+    // 纯尾部插入, 可见行与 offset 不动。
+    if contentOffset.y > 1,
+       indexPath.item + 8 >= displayedCandidates().count {
       rimeContext.nextPage()
     }
   }

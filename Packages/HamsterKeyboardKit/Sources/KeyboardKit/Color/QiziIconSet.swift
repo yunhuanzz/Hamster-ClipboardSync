@@ -86,7 +86,7 @@ public enum QiziIconSet {
     "tempImage": [.rect(3.4, 5, 17.2, 14, 2.4), .circle(8.6, 10, 1.9), .path([.move(4.6, 17.6), .line(10, 12.4), .line(13.4, 15.4), .line(16, 13), .line(19.4, 16.2)])],
     "undoDelete": [.path([.move(8.6, 5.4), .line(4.6, 9.4), .line(8.6, 13.4)]), .path([.move(4.6, 9.4), .line(14, 9.4), .quad(19.4, 9.4, 19.4, 14.8), .quad(19.4, 19.6, 14.6, 19.6), .line(10, 19.6)])],
     "dismissKeyboard": [.thickPath([.move(5.6, 8), .line(12, 14.4), .line(18.4, 8)], 2.6), .thickPath([.move(7.4, 18.8), .line(16.6, 18.8)], 2.4)],
-    "collapseUp": [.path([.move(5.5, 15), .line(12, 8.5), .line(18.5, 15)])],
+    "collapseUp": [.path([.move(6, 16), .line(12, 10), .line(18, 16)]), .path([.move(5, 5), .line(19, 5)])],
     "back": [.path([.move(15, 5.5), .line(8.5, 12), .line(15, 18.5)])],
     "delete": [.path([.move(20.4, 6.2), .line(9.6, 6.2), .line(3.8, 12), .line(9.6, 17.8), .line(20.4, 17.8), .quad(21.4, 17.8, 21.4, 16.8), .line(21.4, 7.2), .quad(21.4, 6.2, 20.4, 6.2), .close]), .path([.move(12.2, 9.8), .line(16.6, 14.2)]), .path([.move(16.6, 9.8), .line(12.2, 14.2)])],
     "lock": [.rect(5.4, 10.6, 13.2, 9.6, 2.2), .path([.move(8.4, 10.6), .line(8.4, 7.6), .quad(8.4, 4, 12, 4), .quad(15.6, 4, 15.6, 7.6), .line(15.6, 10.6)]), .dot(12, 15.4, 1.15)],

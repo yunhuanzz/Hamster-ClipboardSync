@@ -119,7 +119,7 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   fileprivate static let poolCellHeight: CGFloat = 76
   /// 工具池圆图标直径 (PoolToolView 也用这个值, 同文件共享)。
   /// 46 -> 36 (build #51 反馈: 池子改紧凑, 见 poolCellHeight)。
-  static let poolCircleDiameter: CGFloat = 46
+  static let poolCircleDiameter: CGFloat = 48
   /// 两行池高: 72*2+8=152pt (8 是列内两行间距, 见 makePoolColumn)。
   private static let poolHeight: CGFloat = poolCellHeight * 2 + 8
   /// 工具池容器圆角 (微信式白色大圆角容器)。
@@ -587,8 +587,8 @@ private class PoolToolView: UIView {
 
       iconImageView.centerXAnchor.constraint(equalTo: circleView.centerXAnchor),
       iconImageView.centerYAnchor.constraint(equalTo: circleView.centerYAnchor),
-      iconImageView.heightAnchor.constraint(equalToConstant: 26),
-      iconImageView.widthAnchor.constraint(equalToConstant: 26),
+      iconImageView.heightAnchor.constraint(equalToConstant: 28),
+      iconImageView.widthAnchor.constraint(equalToConstant: 28),
 
       // 间距 2pt + 两侧贴边 (列宽 84 全给名称): 给两行 11pt 名称
       // 留足 76−44−2−2=28pt 高、84pt 宽, 不再截断 (见 titleLabel)。
@@ -601,7 +601,7 @@ private class PoolToolView: UIView {
       titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
     ])
     titleLabel.text = tool.title
-    iconImageView.image = QiziIcons.symbolImage(tool.systemImage, size: 26)
+    iconImageView.image = QiziIcons.symbolImage(tool.systemImage, size: 28)
     let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
     addGestureRecognizer(tap)
   }

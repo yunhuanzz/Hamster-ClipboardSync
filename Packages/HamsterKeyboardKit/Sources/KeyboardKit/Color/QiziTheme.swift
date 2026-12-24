@@ -308,10 +308,10 @@ public enum QiziIcons {
 
   /// 工具栏圆钮内图标边长 (35pt 圆钮里 23pt, build-118 反馈
   /// 再加大; 图标 24 网格自带内边距, 字形不贴圆边不裁剪)。
-  public static let toolbarIconSize: CGFloat = 20
+  public static let toolbarIconSize: CGFloat = 17
   /// 菜单格子图标边长 (4 列大格圆直径上限 48 时的边长,
   /// 行高不足时格子内同比例缩小)。
-  public static let tileIconSize: CGFloat = 30
+  public static let tileIconSize: CGFloat = 34
   /// 底栏 (符号/表情分类) 图标边长。
   public static let bottomBarIconSize: CGFloat = 19
 
@@ -324,6 +324,10 @@ public enum QiziIcons {
   /// 填充版粗细光学尺寸不一致正是观感降级根源)。未知 id
   /// 回落自绘集, 不空白。
   public static func symbolImage(_ name: String, size: CGFloat = 22) -> UIImage? {
+    // 收起/展开候选改回旧版 chevron+横线 (2026-12-24 预览 B),
+    // SF 无同形符号, 自绘 24 网格与预览同路径。
+    if name == dismissKeyboard { return chevronLineImage(down: true, size: size) }
+    if name == collapseUp { return chevronLineImage(down: false, size: size) }
     let symbol: String?
     switch name {
     case clipboard: symbol = "list.bullet.clipboard"
@@ -355,6 +359,29 @@ public enum QiziIcons {
       .withRenderingMode(.alwaysTemplate)
   }
 
+  /// chevron + 横线 (旧版收起/展开图标): 下 = ∨ 上横线在下,
+  /// 上 = ∧ 横线在上, 与预览 B 路径一致 (m6 8 6 6 6-6 / M5 19h14)。
+  public static func chevronLineImage(down: Bool, size: CGFloat) -> UIImage {
+    let scale = size / 24
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+    let image = renderer.image { ctx in
+      let cg = ctx.cgContext
+      cg.setStrokeColor(UIColor.label.cgColor)
+      cg.setLineWidth(1.9 * scale)
+      cg.setLineCap(.round); cg.setLineJoin(.round)
+      func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x*scale, y: y*scale) }
+      if down {
+        cg.move(to: pt(6,8)); cg.addLine(to: pt(12,14)); cg.addLine(to: pt(18,8))
+        cg.move(to: pt(5,19)); cg.addLine(to: pt(19,19))
+      } else {
+        cg.move(to: pt(6,16)); cg.addLine(to: pt(12,10)); cg.addLine(to: pt(18,16))
+        cg.move(to: pt(5,5)); cg.addLine(to: pt(19,5))
+      }
+      cg.strokePath()
+    }
+    return image.withRenderingMode(.alwaysTemplate)
+  }
+
   /// 墨色动态色 (跟随 trait 深浅, 与 QiziTheme.ink 同值):
   /// 符号/表情底栏没有 keyboardContext 深浅时用。
   public static let ink = UIColor { QiziTheme.ink(dark: $0.userInterfaceStyle == .dark) }
@@ -372,7 +399,7 @@ public enum QiziIcons {
   public static let cardBackground = UIColor { trait in
     trait.userInterfaceStyle == .dark
       ? UIColor.white.withAlphaComponent(0.09)
-      : UIColor.white.withAlphaComponent(0.55)
+      : UIColor.white.withAlphaComponent(0.30)
   }
   /// 选中/已启用/已固定 tint 圆底 (动态色版, 见 QiziTheme)。
   public static let selectedTintBackground = UIColor {
@@ -573,7 +600,7 @@ public enum QiziGlass {
     container.layer.borderColor = UIColor { trait in
       trait.userInterfaceStyle == .dark
         ? UIColor.white.withAlphaComponent(0.22)
-        : UIColor.white.withAlphaComponent(0.55)
+        : UIColor.white.withAlphaComponent(0.30)
     }.cgColor
     return container
   }

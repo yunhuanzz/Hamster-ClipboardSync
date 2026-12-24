@@ -531,22 +531,26 @@ extension RimeContext {
     let unverifiedKept = verified.isEmpty
       ? Array(unverified.prefix(6)) : []
     // 相关 emoji 进第一行: 整句组之后、词组之前
-    // (不在首位); 无关 emoji 绝对尾不进展开前部。
+    // (不在首位); 无关 emoji 摘除, 不进展开任何位置。
     let chineseTexts = (sentences + verified + singles).map { $0.text }
     var relevantEmoji: [CandidateSuggestion] = []
     var irrelevantEmoji: [CandidateSuggestion] = []
     for candidate in emojiTail {
-      // 通用相关判定: 关键词/注释汉字命中中文候选,
-      // 或 emoji 注释音节与切分段前缀对齐 (引擎给
-      // emoji 挂拼音注释时), 都算相关进第一行。
+      // 相关判定强证据 (2026-12-24): 关键词/注释汉字
+      // 命中中文候选 (isRelevantEmoji), 或 emoji 注释
+      // 音节与全部切分段逐个全等且至少 2 段 (xiao'ku/
+      // zu'qiu 式整词对齐)。旧"音节数<=段数+前缀对齐"
+      // 下单音节注释 yi 就能对上 yi'yang'ye'ying'shi
+      // 首段, 随机 emoji 被判相关; 无关 emoji 不再
+      // 沉尾进展开, 直接摘除 (无中文可判时保留)。
       let subtitleSyllables = annotationSyllables(candidate)
-      let syllableRelevant = !subtitleSyllables.isEmpty
-        && subtitleSyllables.count <= segments.count
+      let syllableRelevant = segments.count >= 2
+        && subtitleSyllables.count == segments.count
         && zip(segments, subtitleSyllables).allSatisfy {
-          $0 == $1 || $1.hasPrefix($0)
+          $0 == $1
         }
       if relevantEmoji.count < 2,
-         syllableRelevant
+         candidate.index == -2 || syllableRelevant
           || isRelevantEmoji(candidate, chineseTexts: chineseTexts) {
         relevantEmoji.append(candidate)
       } else {
@@ -554,10 +558,12 @@ extension RimeContext {
       }
     }
     let laid = sentences + relevantEmoji + verified + singles
-      + unverifiedKept + irrelevantEmoji
+      + unverifiedKept
+      + (chineseTexts.isEmpty ? irrelevantEmoji : [])
     // 兜底: 布局把候选摘空时 (全是长残段且无整句)
-    // 退回原表, 不能让候选条空白。
-    return laid.isEmpty ? exact : laid
+    // 退回原表, 不能让候选条空白; 仍过 emoji 过滤,
+    // 兜底不许把无关 emoji 带回来。
+    return laid.isEmpty ? sinkEmojiCandidates(exact) : laid
   }
 
   /// 主线程合并短词影子结果: 过滤 permanent 忘记的
@@ -745,6 +751,7 @@ extension RimeContext {
   func scheduleExpandedShortWords(
     fullKeys: String, remainingKeys: String, preedit: String
   ) {
+    expandedShortWordsInput = fullKeys
     partialWordGeneration += 1
     enginePipeline.setPartialGeneration(partialWordGeneration)
     let generation = partialWordGeneration

@@ -381,10 +381,9 @@ public class CandidateBarView: NibLessView {
 
   // 状态图片
   func stateImage(_ state: State) -> UIImage? {
-    let config = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold, scale: .default)
-    return state == .collapse
-      ? UIImage(systemName: "chevron.down", withConfiguration: config)
-      : UIImage(systemName: "chevron.up", withConfiguration: config)
+    // 旧版 chevron+横线 (预览 B): 收起态显示 ∨+线 (点按展开),
+    // 展开态 ∧+线 (点按收起)。
+    return QiziIcons.chevronLineImage(down: state == .collapse, size: 16)
   }
 
   // MARK: - 坏候选标记

@@ -357,7 +357,7 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
     iconCircle.translatesAutoresizingMaskIntoConstraints = false
     iconCircle.widthAnchor.constraint(equalToConstant: 36).isActive = true
     iconCircle.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    let icon = UIImageView(image: QiziIcons.symbolImage(QiziIcons.customize, size: 19))
+    let icon = UIImageView(image: QiziIcons.symbolImage(QiziIcons.customize, size: QiziIcons.toolbarIconSize))
     icon.tintColor = SettingsAppearance.ink
     icon.contentMode = .scaleAspectFit
     icon.translatesAutoresizingMaskIntoConstraints = false
@@ -528,7 +528,7 @@ private class PreferencesRootView: NibLessView, UIColorPickerViewControllerDeleg
     previewToolBubble.clipsToBounds = true
     previewToolBubble.widthAnchor.constraint(equalToConstant: 40).isActive = true
     previewToolBubble.heightAnchor.constraint(equalToConstant: 40).isActive = true
-    previewToolIcon.image = QiziIcons.symbolImage(QiziIcons.keySound, size: 19)
+    previewToolIcon.image = QiziIcons.symbolImage(QiziIcons.keySound, size: QiziIcons.toolbarIconSize)
     previewToolIcon.contentMode = .scaleAspectFit
     previewToolIcon.translatesAutoresizingMaskIntoConstraints = false
     previewToolBubble.addSubview(previewToolIcon)

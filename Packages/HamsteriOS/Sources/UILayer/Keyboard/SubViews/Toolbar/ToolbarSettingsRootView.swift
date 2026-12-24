@@ -244,14 +244,14 @@ class ToolbarSettingsRootView: NibLessView {
       arranged.append(makeCircleButton(icon: QiziMark.image(size: QiziIcons.toolbarIconSize, bold: true), label: "菜单"))
     }
     arranged.append(contentsOf: leftTools.map {
-      makeCircleButton(icon: QiziIcons.symbolImage($0.systemImage, size: 19), label: $0.title)
+      makeCircleButton(icon: QiziIcons.symbolImage($0.systemImage, size: QiziIcons.toolbarIconSize), label: $0.title)
     })
     arranged.append(UIView()) // 中间留空, 左右分组
     arranged.append(contentsOf: rightTools.map {
-      makeCircleButton(icon: QiziIcons.symbolImage($0.systemImage, size: 19), label: $0.title)
+      makeCircleButton(icon: QiziIcons.symbolImage($0.systemImage, size: QiziIcons.toolbarIconSize), label: $0.title)
     })
     arranged.append(makeCircleButton(
-      icon: QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: 19), label: "收起键盘"))
+      icon: QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize), label: "收起键盘"))
 
     let row = UIStackView(arrangedSubviews: arranged)
     row.axis = .horizontal
@@ -386,7 +386,7 @@ class ToolbarSettingsRootView: NibLessView {
     iconCircle.translatesAutoresizingMaskIntoConstraints = false
     iconCircle.widthAnchor.constraint(equalToConstant: 36).isActive = true
     iconCircle.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    let icon = UIImageView(image: QiziIcons.symbolImage(tool.systemImage, size: 19))
+    let icon = UIImageView(image: QiziIcons.symbolImage(tool.systemImage, size: QiziIcons.toolbarIconSize))
     icon.tintColor = SettingsAppearance.selectedTintIconColor
     icon.contentMode = .scaleAspectFit
     icon.translatesAutoresizingMaskIntoConstraints = false
@@ -569,7 +569,7 @@ class ToolbarSettingsRootView: NibLessView {
     iconCircle.translatesAutoresizingMaskIntoConstraints = false
     iconCircle.widthAnchor.constraint(equalToConstant: 36).isActive = true
     iconCircle.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    let icon = UIImageView(image: QiziIcons.symbolImage(tool.systemImage, size: 19))
+    let icon = UIImageView(image: QiziIcons.symbolImage(tool.systemImage, size: QiziIcons.toolbarIconSize))
     icon.tintColor = SettingsAppearance.ink
     icon.contentMode = .scaleAspectFit
     icon.translatesAutoresizingMaskIntoConstraints = false

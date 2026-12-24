@@ -34,7 +34,7 @@ class KeyboardPasteSegmentsPanelView: NibLessView {
   /// 默认用系统键盘标准底色 (浅色 #D5D6DD / 深色 #2C2C2C, 不透明)。
   var panelBackgroundColor: UIColor = QiziIcons.canvas {
     didSet {
-      backgroundColor = panelBackgroundColor
+      backgroundColor = .clear  // 玻璃直接采样键盘, 不垫不透明底 (剪贴板 B)
       tableView.backgroundColor = .clear
     }
   }
@@ -191,7 +191,7 @@ class KeyboardPasteSegmentsPanelView: NibLessView {
   override func setupAppearance() {
     // 不透明: 面板是盖在键盘根视图上的全屏覆盖层, 必须用与键盘本体一致的
     // 不透明底色, 否则按键会从列表后面透出来。
-    backgroundColor = panelBackgroundColor
+    backgroundColor = .clear  // 玻璃直接采样键盘, 不垫不透明底 (剪贴板 B)
   }
 
   /// 刷新分段列表: 把剪贴板内容切成片段 (上限 20 段)。

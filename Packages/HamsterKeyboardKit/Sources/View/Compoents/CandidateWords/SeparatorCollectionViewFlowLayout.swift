@@ -31,60 +31,20 @@ public class SeparatorCollectionViewFlowLayout: UICollectionViewFlowLayout {
   override public func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
     guard let layoutAttributesArray = super.layoutAttributesForElements(in: rect) else { return nil }
 
-    var rows = [[UICollectionViewLayoutAttributes]]()
-    var row = [UICollectionViewLayoutAttributes]()
-    var rowIndex = 0
-    var colIndex = 0
-
     var decorationAttributes: [UICollectionViewLayoutAttributes] = []
-    for (index, layoutAttributes) in layoutAttributesArray.enumerated() {
+    for layoutAttributes in layoutAttributesArray {
       let indexPath = layoutAttributes.indexPath
       if let separatorAttributes = layoutAttributesForDecorationView(ofKind: CollectionSeparatorView.reusableIdentifier, at: indexPath) {
         if rect.intersects(separatorAttributes.frame) {
           decorationAttributes.append(separatorAttributes)
         }
       }
-
-      if index != 0, layoutAttributes.frame.origin.x == 0 {
-        rows.append(row)
-        row = [UICollectionViewLayoutAttributes]()
-        rowIndex += 1
-        colIndex = 0
-      }
-
-      row.append(layoutAttributes)
-      colIndex += 1
     }
 
-    // 添加最后一行
-    rows.append(row)
-
-    // 修改最后一行 cell 的位置，与上一行保持一致
-    // Round 19 fix (font overlap, #68 screenshot bottom-right cell):
-    // only align when the shifted x still clears the previous cell
-    // in the same row. Emoji-width cells earlier in the row can make
-    // previousRow[cellIndex].minX land inside the previous cell,
-    // stacking this cell on top of it (double-glyph overlap).
-    if rows.count > 1, let lastRow = rows.last {
-      let previousRow = rows[rowIndex - 1]
-      for (cellIndex, layoutAttributes) in lastRow.enumerated() {
-        guard cellIndex != 0 else { continue }
-        guard cellIndex < previousRow.count else { break }
-
-        let previousCell = previousRow[cellIndex - 1]
-        let width = layoutAttributes.frame.width
-        if width == previousCell.frame.width && width == previousRow[cellIndex].frame.width {
-          let alignedX = previousRow[cellIndex].frame.minX
-          let previousSiblingMaxX = lastRow[cellIndex - 1].frame.maxX
-          if alignedX >= previousSiblingMaxX + minimumInteritemSpacing {
-            layoutAttributes.frame = CGRect(
-              origin: CGPoint(x: alignedX, y: layoutAttributes.frame.minY),
-              size: layoutAttributes.size)
-          }
-        }
-      }
-    }
-
+    // 不做末行对齐 (2026-12-24): 旧逻辑把末行 cell
+    // x 对齐上一行同列, 续抓追加使末行变长时已显示
+    // 的末行 cell 横向跳位 = 展开底部行刷新跳动。
+    // 自然流式左排, 尾部追加永不移动已有 cell。
     let allAttributes = layoutAttributesArray + decorationAttributes
 
     return allAttributes
