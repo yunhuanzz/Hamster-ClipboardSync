@@ -369,6 +369,7 @@ def main():
     if not shared.is_dir():
         sys.exit(f"ERROR: {shared} not found, cannot slim")
 
+    print("::notice title=slim-stage::start")
     # 1. 散文件大词典 + rime-ice.zip 整包删除。
     for name in [
         "8105.dict.yaml",
@@ -406,8 +407,10 @@ def main():
     if leftovers:
         sys.exit(f"ERROR: source dict texts still in PrebuiltUserData.zip: {leftovers}")
 
+    print("::notice title=slim-stage::prebuilt-done")
     # 3. 词库分级表: 只留键盘扩展一份 + Rice/二进制编码。
     slim_tier_resources(app)
+    print("::notice title=slim-stage::tier-done")
 
     # 4. SharedSupport.zip: 删没人读的 essay.txt 与
     #    opencc 繁体变体转换表 (只留简转繁 s2t 的 ST*
@@ -429,6 +432,7 @@ def main():
             return True
         rewrite_zip(shared_zip, keep_shared)
 
+    print("::notice title=slim-stage::shared-done")
     # 5. 主 App 副本的键盘资源 Assets.car 删除 (键盘
     #    appex 副本保留; 主 App 预览键盘颜色/图标回退
     #    默认, bundle 本身保留防 Bundle.module 崩溃)。
@@ -459,7 +463,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
+    except BaseException:
         import traceback
         detail = traceback.format_exc()[-3000:]
         print("::error title=slim::"
