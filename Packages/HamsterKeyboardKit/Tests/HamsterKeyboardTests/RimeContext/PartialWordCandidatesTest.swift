@@ -206,6 +206,32 @@ extension PartialWordCandidatesTest {
       .abortAndRefresh)
   }
 
+  // 分段链 (2026-12-24 用户选词回归集): 先选前段再选
+  // 后段, 前段不能消失; 整句已带前段不重复。
+  // 添加常用语: 长按备选选「添加」-> 候选选「常用语」。
+  func testSegmentChainKeepsEarlierSegment() {
+    XCTAssertEqual(
+      RimeContext.mergedSegmentCommitText(
+        committedPrefix: "添加", displayedText: "常用语"),
+      "添加常用语")
+    XCTAssertEqual(
+      RimeContext.mergedSegmentCommitText(
+        committedPrefix: "识别", displayedText: "成"),
+      "识别成")
+    XCTAssertEqual(
+      RimeContext.mergedSegmentCommitText(
+        committedPrefix: "添加", displayedText: "添加常用语"),
+      "添加常用语")
+    XCTAssertEqual(
+      RimeContext.mergedSegmentCommitText(
+        committedPrefix: "", displayedText: "少吧"),
+      "少吧")
+    XCTAssertEqual(
+      RimeContext.mergedSegmentCommitText(
+        committedPrefix: "视频", displayedText: "里的"),
+      "视频里的")
+  }
+
   // de (2026-12-24): 精确单字 的/地/得 前 3,
   // 简拼词 的都/等等 随后, 无关 呵呵/嗯嗯 沉尾。
   func testDeExactSinglesFirst() {

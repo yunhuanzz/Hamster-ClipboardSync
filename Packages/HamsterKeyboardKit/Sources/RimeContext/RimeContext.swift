@@ -4940,6 +4940,20 @@ public extension RimeContext {
     case abortAndRefresh
   }
 
+  /// 分段链合并 (纯函数, 可单测): 已选前段 + 本段显示文字。
+  /// 本段已带前段 (整句候选) 不重复; 无前段原样。
+  /// 回归: tian'jia'chang'yong'yu 先选「添加」再选
+  /// 「常用语」(直上屏), 结果必须是「添加常用语」。
+  static func mergedSegmentCommitText(
+    committedPrefix: String, displayedText: String
+  ) -> String {
+    if committedPrefix.isEmpty
+      || displayedText.hasPrefix(committedPrefix) {
+      return displayedText
+    }
+    return committedPrefix + displayedText
+  }
+
   static func resolveSelectGate(
     displayedText: String, claimedIndex: Int,
     engineMenuTexts: [String], isFullCoverage: Bool
@@ -4989,8 +5003,8 @@ public extension RimeContext {
     let prefix = currentPrefix.count >= capturedPrefix.count
       ? currentPrefix : capturedPrefix
     selectionCommittedPrefix = ""
-    let text = (!prefix.isEmpty && !suggestion.text.hasPrefix(prefix))
-      ? prefix + suggestion.text : suggestion.text
+    let text = Self.mergedSegmentCommitText(
+      committedPrefix: prefix, displayedText: suggestion.text)
     let code = pendingCommitCode.isEmpty
       ? Rime.shared.getInputKeys() : pendingCommitCode
     recordStatsEvent(
