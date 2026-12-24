@@ -895,7 +895,7 @@ final class CandidateQualityViewController: NibLessViewController {
       "引擎诊断", font: SettingsAppearance.sectionFont,
       color: SettingsAppearance.ink3))
     stack.addArrangedSubview(makeLabel(
-      "目录 \(diagnostic.directorySource) · 方案 \(diagnostic.schemaId) · prism \(diagnostic.prismFound ? "有" : "无") · 空候选 \(diagnostic.emptyCandidateCases) 例 · 分级表 \(diagnostic.tierTableLoaded == true ? "已加载" : "未加载 (分级门未生效)") · 口径 显示序",
+      "目录 \(diagnostic.directorySource) · 方案 \(diagnostic.schemaId) · prism \(diagnostic.prismFound ? "有" : "无") · 空候选 \(diagnostic.emptyCandidateCases) 例 · 分级表 \(diagnostic.tierTableLoaded == true ? "已加载" : "未加载 (分级门未生效)") · 口径 显示序 · 版本 \(AppInfo.appVersion)",
       font: SettingsAppearance.rowSecondaryFont,
       color: SettingsAppearance.ink2))
     stack.addArrangedSubview(makeLabel(
@@ -1166,7 +1166,7 @@ final class CandidateQualityViewController: NibLessViewController {
     stack.axis = .vertical
     stack.spacing = 12
     stack.addArrangedSubview(makeLabel(
-      "本版改动 (build-\(changelog.build))",
+      "本版改动 (\(AppInfo.appVersion))",
       font: SettingsAppearance.rowTitleFont,
       color: SettingsAppearance.ink))
     let sections: [(String, [String])] = [

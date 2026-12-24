@@ -114,6 +114,14 @@ HAND_REPLACEMENTS = {
         id="ambiguity_forbidden-hand-meiyoubiaoqian",
         pinyin="mei you biao qian", expected="没有标签",
         forbidden=[], forbiddenFirst=["没有"]),
+    "ambiguity_forbidden-013": dict(
+        id="ambiguity_forbidden-hand-douyou",
+        pinyin="dou you", expected="都有",
+        forbidden=[], forbiddenFirst=["豆有吗"]),
+    "ambiguity_forbidden-014": dict(
+        id="ambiguity_forbidden-hand-jiban",
+        pinyin="ji ban", expected="几版",
+        forbidden=[], forbiddenFirst=["CH\u2083OH"]),
     "ambiguity_forbidden-099": dict(
         id="ambiguity_forbidden-hand-pinyinlan",
         pinyin="pin yin lan", expected="拼音兰",

@@ -273,7 +273,7 @@ public enum LearnedWordJournal {
   /// 在标记缺失或日志为空时合并一次并落盘; 标记在且日志
   /// 非空时不合并, 用户删掉的词不复活。次数取 max 幂等。
   private static let seedAppliedKey =
-    "com.ihsiao.apps.Hamster.qiziSeedMemoryAppliedV2"
+    "com.ihsiao.apps.Hamster.qiziSeedMemoryAppliedV3"
   private static func applySeedIfNeededLocked() {
     let applied = UserDefaults.hamster.bool(forKey: seedAppliedKey)
     let current = cachedEntries ?? []
