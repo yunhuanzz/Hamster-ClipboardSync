@@ -267,35 +267,6 @@ extension RimeContext {
     let dHashes: [UInt32]
     let exceptions: [String: DictTier]
 
-    /// 评测用同步预载: 键盘路径懒加载 fail-open, 评测
-    /// 若不等加载完, 前几百例分级门等于没开、指标随
-    /// 时序漂移。返回表是否真的加载到 (主 App 包里
-    /// 资源被瘦身剥掉时 false, 评测诊断里明示)。
-    @discardableResult
-    func preloadSynchronouslyForEvaluation() -> Bool {
-      lock.lock()
-      if index != nil { lock.unlock(); return true }
-      if loadStarted {
-        // 后台加载中: 等它落位 (评测队列, 不堵按键)。
-        lock.unlock()
-        for _ in 0..<200 {
-          Thread.sleep(forTimeInterval: 0.05)
-          lock.lock()
-          let ready = index != nil
-          lock.unlock()
-          if ready { return true }
-        }
-        return false
-      }
-      loadStarted = true
-      lock.unlock()
-      let decoded = DictTierIndex.loadFromBundle()
-      lock.lock()
-      index = decoded
-      lock.unlock()
-      return decoded != nil
-    }
-
     func tier(of word: String) -> DictTier {
       if let tier = exceptions[word] { return tier }
       let hash = Self.fnv1a32(word)
@@ -488,6 +459,36 @@ extension RimeContext {
     private let lock = NSLock()
     private var index: DictTierIndex?
     private var loadStarted = false
+
+    /// 评测用同步预载: 键盘路径懒加载 fail-open, 评测
+    /// 若不等加载完, 前几百例分级门等于没开、指标随
+    /// 时序漂移。返回表是否真的加载到 (主 App 包里
+    /// 资源被瘦身剥掉时 false, 评测诊断里明示)。
+    @discardableResult
+    func preloadSynchronouslyForEvaluation() -> Bool {
+      lock.lock()
+      if index != nil { lock.unlock(); return true }
+      if loadStarted {
+        // 后台加载中: 等它落位 (评测队列, 不堵按键)。
+        lock.unlock()
+        for _ in 0..<200 {
+          Thread.sleep(forTimeInterval: 0.05)
+          lock.lock()
+          let ready = index != nil
+          lock.unlock()
+          if ready { return true }
+        }
+        return false
+      }
+      loadStarted = true
+      lock.unlock()
+      let decoded = DictTierIndex.loadFromBundle()
+      lock.lock()
+      index = decoded
+      lock.unlock()
+      return decoded != nil
+    }
+
 
     func tier(of word: String) -> DictTier {
       lock.lock()
