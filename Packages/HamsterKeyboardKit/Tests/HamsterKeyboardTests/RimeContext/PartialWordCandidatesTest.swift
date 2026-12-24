@@ -277,6 +277,22 @@ extension PartialWordCandidatesTest {
       ["我希望你能来", "我希望的", "我希望", "我", "😀"])
   }
 
+  // 相关 emoji 第一行非首位, 无关 emoji 沉尾。
+  func testRelevantEmojiPlacement() {
+    func c(_ t: String, _ i: Int) -> CandidateSuggestion {
+      CandidateSuggestion(index: i, label: "", text: t)
+    }
+    let laid = RimeContext.sinkEmojiCandidates(
+      [c("😂", 0), c("笑哭", 1), c("笑", 2), c("哭", 3),
+       c("⚽", 4), c("小", 5)])
+    XCTAssertEqual(laid.map { $0.text },
+      ["笑哭", "笑", "哭", "😂", "小", "⚽"])
+    let football = RimeContext.sinkEmojiCandidates(
+      [c("足球", 0), c("足", 1), c("⚽", 2), c("😂", 3)])
+    XCTAssertEqual(football.map { $0.text },
+      ["足球", "足", "⚽", "😂"])
+  }
+
   func testWeChatLayoutNotForShortComposition() {
     let exact = [candidate("天气怎么样", index: 0),
                  candidate("天气", index: 1)]

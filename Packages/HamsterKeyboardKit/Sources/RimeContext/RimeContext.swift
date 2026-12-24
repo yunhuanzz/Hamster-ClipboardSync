@@ -3752,14 +3752,74 @@ public extension RimeContext {
     return hasSymbol
   }
 
-  /// emoji/符号末端不变量 (2026-12-23 zhe 首屏全是
-  /// emoji): 无论哪条管线组装候选表, 纯 emoji/符号
-  /// 永远排在全部非 emoji 候选之后, 稳定分区。
+  /// 相关 emoji 关键词表 (2026-12-24 纠正: emoji 不是
+  /// 一律沉底——笑哭/哈哈的😂、足球的⚽要在第一行,
+  /// 但不在首位; 无关 emoji 才沉尾/不进展开前部)。
+  /// 相关判定: 关键词或 emoji 注释里的汉字词与候选表
+  /// 中文候选相等/互含 (笑哭候选在表里 => 😂相关)。
+  static let emojiKeywords: [String: [String]] = [
+    "😂": ["笑哭", "哈哈", "笑死", "大笑"], "🤣": ["笑哭", "哈哈", "笑死"],
+    "😄": ["开心", "高兴", "哈哈", "笑"], "😁": ["开心", "高兴", "笑"],
+    "😆": ["哈哈", "大笑", "开心"], "😊": ["开心", "微笑", "高兴"],
+    "🙂": ["微笑", "呵呵"], "😍": ["喜欢", "爱", "花痴"],
+    "🥰": ["喜欢", "爱", "幸福"], "😘": ["亲亲", "爱你", "么么"],
+    "😎": ["酷", "墨镜", "帅"], "😭": ["哭", "大哭", "难过", "伤心"],
+    "😢": ["哭", "难过", "伤心", "流泪"], "😡": ["生气", "愤怒", "气死"],
+    "🤔": ["想想", "思考", "疑问"], "😳": ["害羞", "脸红", "尴尬"],
+    "😴": ["睡觉", "困", "晚安"], "😱": ["害怕", "吓", "尖叫"],
+    "😋": ["好吃", "馋", "美味"], "🤤": ["好吃", "馋", "流口水"],
+    "👍": ["赞", "好", "棒", "点赞", "可以"], "👏": ["鼓掌", "好", "棒"],
+    "🙏": ["谢谢", "拜托", "祈祷", "求求"], "💪": ["加油", "强", "努力"],
+    "👌": ["好的", "可以", "没问题"], "✌️": ["胜利", "耶", "比耶"],
+    "❤️": ["爱", "喜欢", "爱心", "心"], "🔥": ["火", "热门", "厉害"],
+    "⚽": ["足球"], "🏀": ["篮球"], "🎂": ["生日", "蛋糕"],
+    "🍺": ["啤酒", "喝酒", "干杯"], "☕": ["咖啡"],
+    "🐶": ["狗", "小狗"], "🐱": ["猫", "小猫"],
+    "🌹": ["玫瑰", "花"], "🎉": ["庆祝", "恭喜", "派对"],
+    "💯": ["满分", "完美", "一百"], "💩": ["屎", "便便"],
+    "🎁": ["礼物"], "🚗": ["车", "汽车", "开车"],
+    "✈️": ["飞机", "飞行", "旅行"], "🏠": ["家", "房子", "回家"],
+    "💰": ["钱", "赚钱", "发财"], "📱": ["手机", "电话"],
+    "💻": ["电脑"], "🎵": ["音乐", "歌"], "🎮": ["游戏"],
+    "⚡": ["闪电", "快"], "☀️": ["太阳", "晴天", "阳光"],
+    "🌧️": ["下雨", "雨"], "❄️": ["雪", "下雪", "冷"],
+    "🍎": ["苹果"], "🍉": ["西瓜"], "🍓": ["草莓"],
+    "🥟": ["饺子"], "🍜": ["面条", "拉面"], "🍚": ["米饭", "吃饭"],
+    "🫶": ["爱", "比心", "喜欢"], "👻": ["鬼", "幽灵"],
+  ]
+
+  /// emoji 是否与当前候选表中文相关: 内置关键词或
+  /// 注释汉字词命中任一中文候选 (相等或互含)。
+  static func isRelevantEmoji(
+    _ candidate: CandidateSuggestion,
+    chineseTexts: [String]
+  ) -> Bool {
+    guard isEmojiOrSymbolCandidate(candidate.text) else { return false }
+    var keywords = emojiKeywords[candidate.text] ?? []
+    if let subtitle = candidate.subtitle {
+      let han = subtitle.filter {
+        $0.unicodeScalars.contains {
+          (0x4E00...0x9FFF).contains($0.value)
+        }
+      }
+      if han.count >= 2 { keywords.append(han) }
+    }
+    guard !keywords.isEmpty else { return false }
+    return chineseTexts.contains { text in
+      keywords.contains { keyword in
+        text == keyword || text.contains(keyword)
+          || (text.count >= 2 && keyword.contains(text))
+      }
+    }
+  }
+
+  /// emoji 位置规则 (2026-12-24): 相关 emoji 放在
+  /// 精确中文候选之后的第一行内 (前 3 个中文之后,
+  /// 永不首位, 最多 2 个); 无关 emoji 绝对尾, 不进
+  /// 展开前部。单字母拉丁垃圾摘除口径不变。
   static func sinkEmojiCandidates(
     _ candidates: [CandidateSuggestion]
   ) -> [CandidateSuggestion] {
-    // 中文组字里单字母拉丁候选是垃圾 (mei'yi'ban
-    // 首选 'o' 压每一版): 有汉字候选时直接摘掉。
     var candidates = candidates
     if candidates.contains(where: {
       $0.text.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
@@ -3773,8 +3833,25 @@ public extension RimeContext {
     guard candidates.count > 1,
           candidates.contains(where: { isEmojiOrSymbolCandidate($0.text) })
     else { return candidates }
-    return candidates.filter { !isEmojiOrSymbolCandidate($0.text) }
-      + candidates.filter { isEmojiOrSymbolCandidate($0.text) }
+    let chinese = candidates.filter {
+      !isEmojiOrSymbolCandidate($0.text)
+    }
+    let chineseTexts = chinese.map { $0.text }
+    var relevant: [CandidateSuggestion] = []
+    var irrelevant: [CandidateSuggestion] = []
+    for candidate in candidates
+    where isEmojiOrSymbolCandidate(candidate.text) {
+      if relevant.count < 2,
+         isRelevantEmoji(candidate, chineseTexts: chineseTexts) {
+        relevant.append(candidate)
+      } else {
+        irrelevant.append(candidate)
+      }
+    }
+    guard !relevant.isEmpty else { return chinese + irrelevant }
+    let insertAt = min(3, chinese.count)
+    return Array(chinese[..<insertAt]) + relevant
+      + Array(chinese[insertAt...]) + irrelevant
   }
 
   /// 全拼判定结果: kind 分全覆盖/合规/非末简拼/不判,

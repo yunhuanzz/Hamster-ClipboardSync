@@ -472,7 +472,21 @@ extension RimeContext {
     let verified = fiveChar + fourChar + threeChar + twoChar
     let unverifiedKept = verified.isEmpty
       ? Array(unverified.prefix(6)) : []
-    let laid = sentences + verified + singles + unverifiedKept + emojiTail
+    // 相关 emoji 进第一行: 整句组之后、词组之前
+    // (不在首位); 无关 emoji 绝对尾不进展开前部。
+    let chineseTexts = (sentences + verified + singles).map { $0.text }
+    var relevantEmoji: [CandidateSuggestion] = []
+    var irrelevantEmoji: [CandidateSuggestion] = []
+    for candidate in emojiTail {
+      if relevantEmoji.count < 2,
+         isRelevantEmoji(candidate, chineseTexts: chineseTexts) {
+        relevantEmoji.append(candidate)
+      } else {
+        irrelevantEmoji.append(candidate)
+      }
+    }
+    let laid = sentences + relevantEmoji + verified + singles
+      + unverifiedKept + irrelevantEmoji
     // 兜底: 布局把候选摘空时 (全是长残段且无整句)
     // 退回原表, 不能让候选条空白。
     return laid.isEmpty ? exact : laid
