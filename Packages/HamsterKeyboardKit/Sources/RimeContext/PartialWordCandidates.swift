@@ -237,6 +237,68 @@ extension RimeContext {
       + Array(partial.dropFirst(3))
   }
 
+  /// 全覆盖终局不变量 (2026-12-24 zhi'you'jie'tu:
+  /// 只有 压 只有截图; 同类 pin'yin'lan 拼音 压
+  /// 拼音兰): 分区/学习/近期/置顶/影子混排/续抓冻结
+  /// 每条路径都可能把前缀词顶到全覆盖候选前面, 单修
+  /// 一条路径治不完。所有路径末尾统一过这一道:
+  /// 无已选定前导、剩余 2-4 段时, 全覆盖候选 (注释
+  /// 音节与段逐个全等, 或无注释整句字数吃满段数)
+  /// 必须排在一切精确前缀词 (注释音节=段前缀) 之前。
+  /// 已分段选词 (有前导) 时短词优先是用户要的, 不动;
+  /// 常用语补全项 (index=-1) 保持首位。
+  static func enforceFullCoverageBeforePrefix(
+    _ candidates: [CandidateSuggestion], preedit: String
+  ) -> [CandidateSuggestion] {
+    let (segments, hasCommittedPrefix) =
+      remainingPreeditSegments(preedit.lowercased())
+    guard !hasCommittedPrefix,
+          (2...4).contains(segments.count),
+          segments.allSatisfy({ segment in
+            !segment.isEmpty && segment.allSatisfy {
+              $0 >= "a" && $0 <= "z"
+            }
+          }),
+          candidates.count > 1
+    else { return candidates }
+    func syllables(_ candidate: CandidateSuggestion) -> [String] {
+      (candidate.subtitle ?? "")
+        .split(whereSeparator: {
+          $0 == " " || $0 == "'" || $0 == "［" || $0 == "］"
+        })
+        .map { String($0).lowercased().filter { $0.isLetter } }
+        .filter { !$0.isEmpty }
+    }
+    func isFullCoverage(_ candidate: CandidateSuggestion) -> Bool {
+      guard candidate.index >= 0 || candidate.index == -4,
+            !isEmojiOrSymbolCandidate(candidate.text)
+      else { return false }
+      let syllables = syllables(candidate)
+      if syllables == segments { return true }
+      // 无注释整句组字 (只有截图/拼音兰): 字数吃满段数。
+      return syllables.isEmpty
+        && candidate.text.count == segments.count
+    }
+    func isExactPrefix(_ candidate: CandidateSuggestion) -> Bool {
+      let syllables = syllables(candidate)
+      return !syllables.isEmpty
+        && syllables.count < segments.count
+        && syllables == Array(segments.prefix(syllables.count))
+    }
+    var head: [CandidateSuggestion] = []
+    var body = candidates
+    if let first = body.first, first.index == -1 {
+      head = [first]
+      body = Array(body.dropFirst())
+    }
+    guard let firstFull = body.firstIndex(where: isFullCoverage),
+          body[..<firstFull].contains(where: isExactPrefix)
+    else { return candidates }
+    let fulls = body.filter(isFullCoverage)
+    let rest = body.filter { !isFullCoverage($0) }
+    return head + fulls + rest
+  }
+
   // MARK: - 微信式长句候选布局 (2026-12-23 用户拍板)
   //
   // 长组字 (剩余 >=5 音节) 不再一排整句候选: 只推
@@ -640,9 +702,12 @@ extension RimeContext {
       $0.text.count >= segmentCount
         && !visibleTexts.contains($0.text)
     }
-    return Self.mergePartialWords(
+    let merged = Self.mergePartialWords(
       visible, into: exact,
       keepWholeFirst: shadow.keepWholeFirst || hasFullCoverage)
+    return preedit.map {
+      Self.enforceFullCoverageBeforePrefix(merged, preedit: $0)
+    } ?? merged
   }
 
   /// 同步路径 (选词后 syncContext 在主线程) 的短词
@@ -697,11 +762,13 @@ extension RimeContext {
         // 同输入冻结: 已显示项位置不动, 影子短词只
         // 追加 (2026-12-24 候选跳动; 分组序只管首表)。
         self.suggestions = Self.normalizedHighlight(
-          phraseHead + (isLong
-            ? Self.groupedInsertMerge(
-                old: base, new: Self.sinkEmojiCandidates(merged))
-            : Self.stabilizedMerge(
-                old: base, new: Self.sinkEmojiCandidates(merged))))
+          Self.enforceFullCoverageBeforePrefix(
+            phraseHead + (isLong
+              ? Self.groupedInsertMerge(
+                  old: base, new: Self.sinkEmojiCandidates(merged))
+              : Self.stabilizedMerge(
+                  old: base, new: Self.sinkEmojiCandidates(merged))),
+            preedit: preedit))
         self.alignEngineHighlightToDisplayFirst()
       }
     }, main: {})
@@ -826,11 +893,13 @@ extension RimeContext {
         // 同输入冻结: 展开填充只追加, 已显示项不重排
         // (2026-12-24 候选跳动)。
         self.suggestions = Self.normalizedHighlight(
-          phraseHead + (Self.isLongComposition(remainingSegments: segments)
-            ? Self.groupedInsertMerge(
-                old: base, new: Self.sinkEmojiCandidates(merged))
-            : Self.stabilizedMerge(
-                old: base, new: Self.sinkEmojiCandidates(merged))))
+          Self.enforceFullCoverageBeforePrefix(
+            phraseHead + (Self.isLongComposition(remainingSegments: segments)
+              ? Self.groupedInsertMerge(
+                  old: base, new: Self.sinkEmojiCandidates(merged))
+              : Self.stabilizedMerge(
+                  old: base, new: Self.sinkEmojiCandidates(merged))),
+            preedit: preedit))
         self.alignEngineHighlightToDisplayFirst()
       }
     }, main: {})

@@ -3142,7 +3142,11 @@ public extension RimeContext {
         : boostedPinned
     }
     let withEmoji = appendingEmojiAssociation(to: withPartial)
-    self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: withEmoji))
+    // 全覆盖终局不变量: 所有重排层之后最后一道,
+    // 前缀词 (只有) 不许压全覆盖 (只有截图)。
+    let enforced = Self.enforceFullCoverageBeforePrefix(
+      withEmoji, preedit: userInputText)
+    self.setEngineSuggestions(self.withPhraseCandidate(phraseCandidate, prependedTo: enforced))
     // 重排/置顶后显示首位可能不是引擎 #1: 把引擎高亮对齐到
     // 显示首位, 空格上屏的才是用户看到的首选 (只改高亮,
     // 不提交不学习; 已对齐时无操作)。
@@ -4869,6 +4873,12 @@ public extension RimeContext {
             Self.stabilizedMerge(
               old: displayedBeforeRefill, new: self.suggestions))
         }
+        // 续抓迟到的全覆盖候选不许被冻结旧序压在
+        // 前缀词后面 (只有截图迟到排只有之后)。
+        self.suggestions = Self.normalizedHighlight(
+          Self.enforceFullCoverageBeforePrefix(
+            self.suggestions,
+            preedit: self.rimeContext?.composition.preedit ?? ""))
         self.alignEngineHighlightToDisplayFirst()
         self.noteCandidatePageFlip()
       }

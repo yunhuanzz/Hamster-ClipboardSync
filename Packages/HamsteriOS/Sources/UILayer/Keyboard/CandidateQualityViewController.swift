@@ -91,6 +91,39 @@ struct CandidateQualityChangelog: Codable {
   let changed: [String]
   let verified: [String]
   let unverified: [String]
+
+  private enum CodingKeys: String, CodingKey {
+    case build, changed, verified, unverified
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    // changelog 里 build 写数字 (228) 或字符串都认,
+    // 旧版写数字导致整卡解码失败不显示。
+    if let number = try? container.decode(Int.self, forKey: .build) {
+      build = String(number)
+    } else {
+      build = try container.decode(String.self, forKey: .build)
+    }
+    changed = try container.decode([String].self, forKey: .changed)
+    verified = try container.decode([String].self, forKey: .verified)
+    unverified = try container.decode(
+      [String].self, forKey: .unverified)
+  }
+}
+
+/// 导出报告: 发给 Muse 分析用, 含指标/诊断/全部逐例
+/// 与失败子集 (名次>1 或黑名单命中), 不用再截图逐页翻。
+struct CandidateQualityExportReport: Codable {
+  let exportedAt: Date
+  let build: String?
+  /// quick (1000) / full (5000)。
+  let mode: String
+  let metrics: CandidateQualityMetrics
+  let diagnostic: CandidateQualityDiagnostic?
+  let failureCount: Int
+  let failures: [CandidateQualityCaseResult]
+  let results: [CandidateQualityCaseResult]
 }
 
 // MARK: - 存储
@@ -682,6 +715,54 @@ final class CandidateQualityViewController: NibLessViewController {
     runner.cancel()
   }
 
+  /// 导出最近一次评测报告 JSON 走系统分享 (发 Muse
+  /// 分析逐例失败)。失败 = 名次不是 1 或黑名单命中。
+  @objc private func exportTapped(_ sender: UIButton) {
+    guard let lastRun else { return }
+    let failures = lastRun.results.filter {
+      $0.rank != 1 || !$0.forbiddenHits.isEmpty
+    }
+    let report = CandidateQualityExportReport(
+      exportedAt: Date(),
+      build: CandidateQualityStore.loadChangelog()?.build,
+      mode: Self.modeKey(lastRun.metrics),
+      metrics: lastRun.metrics,
+      diagnostic: lastRun.diagnostic,
+      failureCount: failures.count,
+      failures: failures,
+      results: lastRun.results)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    encoder.dateEncodingStrategy = .iso8601
+    guard let data = try? encoder.encode(report) else {
+      errorText = "报告生成失败, 再跑一次评测后重试导出。"
+      render()
+      return
+    }
+    let formatter = DateFormatter()
+    formatter.dateFormat = "yyyyMMdd-HHmmss"
+    let fileURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent(
+        "qizi-candidate-quality-\(formatter.string(from: Date())).json")
+    do {
+      try data.write(to: fileURL, options: .atomic)
+    } catch {
+      errorText = "报告写文件失败: \(error.localizedDescription)"
+      render()
+      return
+    }
+    let activity = UIActivityViewController(
+      activityItems: [fileURL], applicationActivities: nil)
+    activity.popoverPresentationController?.sourceView = sender
+    activity.popoverPresentationController?.sourceRect = sender.bounds
+    present(activity, animated: true)
+  }
+
+  /// 档位键: mode 缺失的旧记录按例数推断。
+  static func modeKey(_ metrics: CandidateQualityMetrics) -> String {
+    metrics.mode ?? (metrics.caseCount >= 5000 ? "full" : "quick")
+  }
+
   @objc private func groupHeaderTapped(_ sender: UIControl) {
     let category = Self.categoryOrder[sender.tag]
     var expanded = expandedGroups ?? defaultExpandedGroups()
@@ -745,8 +826,23 @@ final class CandidateQualityViewController: NibLessViewController {
     return makeCard(stack, padding: 16)
   }
 
+  /// 只与同档位上一次比 (2026-12-24: 1000 例 56.5%
+  /// 与 5000 例 61.6% 跨档比出 +5.1 是假进步, 两档
+  /// 用例构成不同不可比)。历史末条即当前 lastRun,
+  /// 往前找第一条同档的。
   private var previousMetrics: CandidateQualityMetrics? {
-    history.count >= 2 ? history[history.count - 2] : nil
+    guard let current = lastRun?.metrics else { return nil }
+    let mode = Self.modeKey(current)
+    return history.dropLast().last {
+      Self.modeKey($0) == mode
+    }
+  }
+
+  /// 同档位历史 (走势图同口径, 不混档)。
+  private var sameModeHistory: [CandidateQualityMetrics] {
+    guard let current = lastRun?.metrics else { return history }
+    let mode = Self.modeKey(current)
+    return history.filter { Self.modeKey($0) == mode }
   }
 
   private func makeSummaryCard() -> UIView {
@@ -834,6 +930,11 @@ final class CandidateQualityViewController: NibLessViewController {
           ? "开始评测 (\(fullMode ? 5000 : 1000) 例)"
           : "再跑一次 (\(fullMode ? 5000 : 1000) 例)",
         filled: true, action: #selector(runTapped)))
+      if lastRun != nil {
+        stack.addArrangedSubview(makeActionButton(
+          title: "导出报告 (JSON, 发给 Muse 分析)",
+          filled: false, action: #selector(exportTapped(_:))))
+      }
     }
     return makeCard(stack, padding: 20)
   }
@@ -842,17 +943,17 @@ final class CandidateQualityViewController: NibLessViewController {
     _ metrics: CandidateQualityMetrics
   ) -> String {
     var text = "打出来第一个就是想要的词占 \(percentText(metrics.top1)); "
-      + "前十里垃圾词占 \(percentText(metrics.junkAt10))。"
+      + "前十里黑名单垃圾词占 \(percentText(metrics.junkAt10)) (只数标记黑名单, 0% 不代表没垃圾)。"
     if let previous = previousMetrics {
       let delta = (metrics.top1 - previous.top1) * 100
       if abs(delta) < 0.05 {
-        text += "首选命中与上次基本持平。"
+        text += "首选命中与同档上次基本持平。"
       } else if delta > 0 {
         text += String(
-          format: "首选命中比上次高 %.1f 个百分点。", delta)
+          format: "首选命中比同档上次高 %.1f 个百分点。", delta)
       } else {
         text += String(
-          format: "首选命中比上次低 %.1f 个百分点, 看下面逐例失败找原因。",
+          format: "首选命中比同档上次低 %.1f 个百分点, 看下面逐例失败找原因。",
           -delta)
       }
     }
@@ -876,8 +977,8 @@ final class CandidateQualityViewController: NibLessViewController {
        "想要的词进前十个, 展开前能找到", previous.map {
          percentTrend(metrics.top10, $0.top10, lowerIsBetter: false)
        }),
-      ("Junk@10 垃圾占比", percentText(metrics.junkAt10),
-       "前十里被标记垃圾词占的比例, 越低越好", previous.map {
+      ("Junk@10 黑名单占比", percentText(metrics.junkAt10),
+       "只数前十里命中标记黑名单的比例, 越低越好; 0% 不代表没垃圾, 未标记的垃圾看下面嫌疑与逐例", previous.map {
          percentTrend(
            metrics.junkAt10, $0.junkAt10, lowerIsBetter: true)
        }),
@@ -920,16 +1021,16 @@ final class CandidateQualityViewController: NibLessViewController {
         font: SettingsAppearance.sectionFont,
         color: SettingsAppearance.ink2))
     }
-    if history.count >= 2 {
+    if sameModeHistory.count >= 2 {
       let sparkline = CandidateQualitySparklineView()
-      sparkline.values = history.map { $0.top1 }
+      sparkline.values = sameModeHistory.map { $0.top1 }
       sparkline.heightAnchor.constraint(
         equalToConstant: 44).isActive = true
       sparkline.accessibilityLabel =
-        "历次首选命中率走势, 共 \(history.count) 次"
+        "同档位历次首选命中率走势, 共 \(sameModeHistory.count) 次"
       mrrStack.addArrangedSubview(sparkline)
       mrrStack.addArrangedSubview(makeLabel(
-        "历次 Top1 走势 (最近 \(history.count) 次)",
+        "历次 Top1 走势 (同档位最近 \(sameModeHistory.count) 次)",
         font: SettingsAppearance.sectionFont,
         color: SettingsAppearance.ink3))
     } else {
@@ -1016,12 +1117,12 @@ final class CandidateQualityViewController: NibLessViewController {
     stack.axis = .vertical
     stack.spacing = 10
     stack.addArrangedSubview(makeLabel(
-      "垃圾嫌疑 (本次前十命中)",
+      "黑名单垃圾嫌疑 (本次前十命中)",
       font: SettingsAppearance.rowTitleFont,
       color: SettingsAppearance.ink))
     if suspects.isEmpty {
       stack.addArrangedSubview(makeLabel(
-        "本次前十里没有命中标记垃圾词。",
+        "本次前十里没有命中标记黑名单。这只说明黑名单没被触发, 不代表候选里没垃圾——未标记的垃圾要看逐例失败的前十候选。",
         font: SettingsAppearance.rowSecondaryFont,
         color: SettingsAppearance.ink2))
     } else {

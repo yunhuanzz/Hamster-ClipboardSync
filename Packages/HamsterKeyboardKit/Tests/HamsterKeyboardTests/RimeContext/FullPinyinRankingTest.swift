@@ -417,4 +417,27 @@ final class FullPinyinRankingTest: XCTestCase {
     XCTAssertFalse(ranked.contains { $0.text == "确实你要" })
     XCTAssertEqual(ranked.first?.text, "确实可以")
   }
+
+  func testEnforceFullCoverageBeforePrefix() {
+    // zhi'you'jie'tu: 前缀词只有压无注释全覆盖
+    // 只有截图 (2026-12-24 真机), 终局不变量纠正;
+    // pin'yin'lan 同类。已分段选词 (有前导) 不动。
+    let ranked = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("只有", "zhi you", index: 0),
+       candidate("只有截图", "", index: 1),
+       candidate("只有家图", "", index: 2)],
+      preedit: "zhi'you'jie'tu")
+    XCTAssertEqual(
+      ranked.map { $0.text }, ["只有截图", "只有家图", "只有"])
+    let lan = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("拼音", "pin yin", index: 0),
+       candidate("拼音兰", "", index: 1)],
+      preedit: "pin'yin'lan")
+    XCTAssertEqual(lan.map { $0.text }, ["拼音兰", "拼音"])
+    let segmented = RimeContext.enforceFullCoverageBeforePrefix(
+      [candidate("只有", "zhi you", index: 0),
+       candidate("只有截图", "", index: 1)],
+      preedit: "我zhi'you'jie'tu")
+    XCTAssertEqual(segmented.map { $0.text }, ["只有", "只有截图"])
+  }
 }
