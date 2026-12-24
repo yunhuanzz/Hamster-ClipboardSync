@@ -4704,9 +4704,24 @@ public extension RimeContext {
             Self.sinkEmojiCandidates(
               self.suggestions + candidates))
         }
-        self.suggestions = Self.normalizedHighlight(
-          Self.stabilizedMerge(
-            old: displayedBeforeRefill, new: self.suggestions))
+        // 短组字 (1-4 段) 上面刚整表重排把续抓才到的
+        // 精确单字 (少 shao/了 le) 提到前 3, 这里再与
+        // 续抓前显示表做冻结合并会把重排整个撤销——
+        // 统计里少 rank8/了 rank6 正是这一行。冻结只
+        // 保长组字/其它路径的已显示序; 短组字以重排
+        // 结果为准 (精确前 3 保证覆盖续抓路径)。
+        let isShortComposition = (1...4).contains(segmentList.count)
+          && segmentList.allSatisfy { segment in
+            !segment.isEmpty && segment.allSatisfy {
+              $0 >= "a" && $0 <= "z"
+            }
+          }
+          && !displayedBeforeRefill.contains(where: { $0.index == -4 })
+        if !isShortComposition {
+          self.suggestions = Self.normalizedHighlight(
+            Self.stabilizedMerge(
+              old: displayedBeforeRefill, new: self.suggestions))
+        }
         self.alignEngineHighlightToDisplayFirst()
         self.noteCandidatePageFlip()
       }

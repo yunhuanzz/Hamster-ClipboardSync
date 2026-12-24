@@ -220,11 +220,12 @@ public final class ContextFreqStore {
     defer { lock.unlock() }
     ensureLoadedLocked()
     guard !committedText.isEmpty else { return [] }
-    // 尾2字精确上下文优先, 再退尾1字泛化 (学到的对子键是
-    // 尾2字, 尾1字只命中 3 字词的后1字续接等少量键)。
+    // 高置信 (2026-12-24 联想 86 展示 1 命中): 只认
+    // 尾2字精确上下文且续接出现 >=2 次; 尾1字泛化与
+    // 一次性接续不再展示。
     var merged: [String: Double] = [:]
-    for context in [String(committedText.suffix(2)), String(committedText.suffix(1))] {
-      for (next, entry) in entries[context] ?? [:] where entry.count > 0 {
+    for context in [String(committedText.suffix(2))] {
+      for (next, entry) in entries[context] ?? [:] where entry.count >= 2 {
         merged[next] = max(merged[next] ?? 0, entry.count)
       }
     }

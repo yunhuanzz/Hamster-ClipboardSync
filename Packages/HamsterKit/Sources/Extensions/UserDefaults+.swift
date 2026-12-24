@@ -471,18 +471,27 @@ public extension UserDefaults {
     set { set(newValue, forKey: Self.emojiAssociationEnabledKey) }
   }
 
-  /// 拼音容错 (默认开, 2026-12-22 用户定智能输入全开, 可关): 开 = 26 键打 translator/enable_correction 补丁 (见
-  /// TypoCorrection) + 九键自研有界容错 (NineKeyTolerance),
-  /// 漏/多/错一位也能出候选, 纠错候选
-  /// 排在精确候选之后。关 = 删补丁块, 行为与现在一致。
+  /// 拼音容错 (2026-12-24 用户拍板先默认关, 基础输入
+  /// 做好再回来做它: 两份统计 969 次展示 0 命中, 一直
+  /// 占位)。存量安装一次性迁移强制关 (旧默认开时多数人
+  /// 没显式存过值, 只改默认值关不掉已存的开); 迁移后
+  /// 用户在设置里重新打开即尊重, 不再强制。
   public var typoCorrectionEnabled: Bool {
     get {
+      if !bool(forKey: Self.typoCorrectionDefaultOffMigratedKey) {
+        set(true, forKey: Self.typoCorrectionDefaultOffMigratedKey)
+        set(false, forKey: Self.typoCorrectionEnabledKey)
+        return false
+      }
       if object(forKey: Self.typoCorrectionEnabledKey) != nil {
         return bool(forKey: Self.typoCorrectionEnabledKey)
       }
-      return true
+      return false
     }
-    set { set(newValue, forKey: Self.typoCorrectionEnabledKey) }
+    set {
+      set(true, forKey: Self.typoCorrectionDefaultOffMigratedKey)
+      set(newValue, forKey: Self.typoCorrectionEnabledKey)
+    }
   }
 
   // MARK: - 触感详细设置 (栖字 2D 触感盘)
@@ -1721,6 +1730,7 @@ extension UserDefaults {
   private static let smartCorrectionEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.smartCorrectionEnabled"
   private static let emojiAssociationEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.emojiAssociationEnabled"
   private static let typoCorrectionEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.typoCorrectionEnabled"
+  private static let typoCorrectionDefaultOffMigratedKey = "com.ihsiao.apps.Hamster.UserDefault.keys.typoCorrectionDefaultOffMigrated20261224"
   private static let qiziHapticIntensityKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticIntensity"
   private static let qiziHapticSharpnessKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticSharpness"
   private static let qiziHapticPresetKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticPreset"

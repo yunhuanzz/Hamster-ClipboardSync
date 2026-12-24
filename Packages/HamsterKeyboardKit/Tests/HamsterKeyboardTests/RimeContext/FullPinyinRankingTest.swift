@@ -310,4 +310,30 @@ final class FullPinyinRankingTest: XCTestCase {
       exemptWords: { [] })
     XCTAssertEqual(ranked.first?.text, "少吧")
   }
+
+  func testExactSingleShaoLeTopThree() {
+    // 统计回归 (2026-12-24): 少 shao rank8、了 le
+    // rank6——精确单字在续抓批次才到时被冻结合并
+    // 压回尾部。分区函数本身须保证精确单字前 3,
+    // 简拼词 (少数/了解) 不许压过。
+    let shao = RimeContext.rankFullPinyinCandidates(
+      [candidate("少数", "shao shu", index: 0),
+       candidate("勺", "shao", index: 1),
+       candidate("烧", "shao", index: 2),
+       candidate("少", "shao", index: 3),
+       candidate("稍", "shao", index: 4)],
+      remainingInput: "7426", preedit: "shao",
+      exemptWords: { [] })
+    XCTAssertEqual(Array(shao.prefix(3)).map { $0.text },
+                   ["勺", "烧", "少"])
+    let le = RimeContext.rankFullPinyinCandidates(
+      [candidate("了解", "liao jie", index: 0),
+       candidate("乐", "le", index: 1),
+       candidate("了", "le", index: 2),
+       candidate("勒", "le", index: 3)],
+      remainingInput: "53", preedit: "le",
+      exemptWords: { [] })
+    XCTAssertEqual(Array(le.prefix(3)).map { $0.text },
+                   ["乐", "了", "勒"])
+  }
 }

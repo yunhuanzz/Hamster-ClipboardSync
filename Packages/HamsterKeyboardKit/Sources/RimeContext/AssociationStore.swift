@@ -43,12 +43,13 @@ public enum ExternalSuggestionKind: Equatable {
 /// 联想词数据源 (纯逻辑, 不碰 UIKit、不碰 RIME)。
 public enum AssociationStore {
   /// 一次最多展示几条联想。
-  public static let maxSuggestions = 5
+  public static let maxSuggestions = 3
 
-  /// 学到的对子要出现几次才展示。build-109 起 1 次就展示:
-  /// 对子只记连续提交/选中的中文段, 一次接续已是信号;
-  /// 要求 2 次时用户感知就是「联想从来不出现」。
-  public static let minLearnedCount = 1
+  /// 学到的对子要出现几次才展示。2026-12-24 统计两版
+  /// 联想 86 次展示 1 次命中: 1 次就展示太吵, 改回
+  /// >=2 次 (自己反复接的才算高置信); 内置表只认整段
+  /// 精确命中, 尾字后缀不再触发。
+  public static let minLearnedCount = 2
 
   /// 对子单段长度上限: 整句提交不进联想表 (预测出整句
   /// 既占栏又多半不对), 词/短语量级才记。
@@ -168,17 +169,9 @@ public enum AssociationStore {
       || learned.contains(where: { $0.prev == committedText && $0.count >= minLearnedCount }) {
       return committedText
     }
-    let chars = Array(committedText)
-    guard chars.count > 1 else { return nil }
-    // 后缀退到尾 1 字也查: 整句上屏的尾字接续 (…的 -> 都)
-    // 以前退到 2 字就停, 尾字对子永远命中不了。
-    for length in (1..<chars.count).reversed() {
-      let suffix = String(chars.suffix(length))
-      if bundledNextLines[suffix] != nil
-        || learned.contains(where: { $0.prev == suffix && $0.count >= minLearnedCount }) {
-        return suffix
-      }
-    }
+    // 高置信 (2026-12-24): 不再退后缀/尾字查表——
+    // 整句尾字撞上对子就弹联想是 86 展示 1 命中的
+    // 主因。只认整段精确命中 (学到的 >=2 次或内置表)。
     return nil
   }
 
