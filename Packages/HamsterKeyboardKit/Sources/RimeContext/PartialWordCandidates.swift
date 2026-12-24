@@ -778,9 +778,8 @@ extension RimeContext {
           .segments.count
         // 同输入冻结: 展开填充只追加, 已显示项不重排
         // (2026-12-24 候选跳动)。
-        _ = segments
         self.suggestions = Self.normalizedHighlight(
-          phraseHead + (isLong
+          phraseHead + (Self.isLongComposition(remainingSegments: segments)
             ? Self.groupedInsertMerge(
                 old: base, new: Self.sinkEmojiCandidates(merged))
             : Self.stabilizedMerge(
