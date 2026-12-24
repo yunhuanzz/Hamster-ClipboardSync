@@ -378,7 +378,9 @@ extension RimeContext {
     let status = Rime.shared.status()
     let inputKeys = Rime.shared.getInputKeys()
     var candidates: [CandidateSuggestion] = []
-    if !useContextPaging {
+    // 分页模式同样抓候选走重排管线 (2026-12-24 de:
+    // 分页直显引擎原始页, 精确单字被简拼压没)。
+    if true {
       var highlightIndex = 0
       if let menu = context.menu {
         highlightIndex = Int(
@@ -390,26 +392,33 @@ extension RimeContext {
       let fetchCount: Int
       let fetchDeadlineMs: Double
       let fetchMinCount: Int
+      // 首抓必须够深 (2026-12-24 de/稍微大了点):
+      // 旧截止+minCount 太浅, de 只抓到 7 个简拼词
+      // (点的/的都/呵呵...), 精确单字 的/地/得 在抓
+      // 取范围外根本没进表, 分区再对也排不出来; 长句
+      // 同理整句没进首表, 前卫队这类残段占首位。
+      // candidateFetch p95 1ms, 加深成本远小于选错。
       switch inputKeys.count {
-      case ...8:
-        fetchCount = maximumNumberOfCandidateWords
-        fetchDeadlineMs = 16
-        fetchMinCount = 6
+      case ...4:
+        fetchCount = 30
+        fetchDeadlineMs = 20
+        fetchMinCount = 20
+      case 5...8:
+        fetchCount = 24
+        fetchDeadlineMs = 18
+        fetchMinCount = 14
       case 9...14:
-        fetchCount = 10
-        fetchDeadlineMs = 12
-        fetchMinCount = 5
+        fetchCount = 16
+        fetchDeadlineMs = 14
+        fetchMinCount = 10
       case 15...24:
-        // 微信式布局要从首屏抓取里挑 1-3 句长句 +
-        // 引擎自带短词, 抓太少只剩整句; 截止仍封顶
-        // 保候选延迟。
-        fetchCount = 10
-        fetchDeadlineMs = 10
-        fetchMinCount = 4
+        fetchCount = 16
+        fetchDeadlineMs = 14
+        fetchMinCount = 10
       default:
-        fetchCount = 8
-        fetchDeadlineMs = 10
-        fetchMinCount = 3
+        fetchCount = 12
+        fetchDeadlineMs = 12
+        fetchMinCount = 8
       }
       let fetchStart = ProcessInfo.processInfo.systemUptime
       candidates = candidateListLimit(
@@ -424,7 +433,7 @@ extension RimeContext {
     // 是两次整串翻译, 必须在后台段做, 不能留主线程。
     var prefixShadow: PrefixCandidateShadow?
     var finalContext = context
-    if !useContextPaging, candidates.isEmpty, status.isComposing {
+    if candidates.isEmpty, status.isComposing {
       prefixShadow = capturePrefixCandidateShadow(preedit: preedit)
       if let prefixShadow {
         finalContext = prefixShadow.restoredContext ?? context

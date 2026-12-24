@@ -120,36 +120,20 @@ class CandidatesPagingCollectionView: UICollectionView {
   private var isShowingExternalSnapshot = false
 
   func combine() {
-    rimeContext.$rimeContext
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] context in
-        guard let self = self else { return }
-        // 外部建议显示期间引擎菜单没变, 不用它覆盖联想词/英文纠错。
-        guard self.rimeContext.externalSuggestionsKind == .none else { return }
-        guard let context = context else { return }
-        self.applyEngineSnapshot(context)
-      }
-      .store(in: &subscriptions)
-
-    // 外部建议 (第 15 轮: 联想词 / 英文纠错) 不走引擎菜单, 直接按
-    // rimeContext.suggestions 出快照; 清掉时 (kind 回 .none) 若当前
-    // 正显示外部快照, 按当前引擎 context 重新出一次, 不留 stale 项。
+    // 分页模式与滑动模式同一数据源 (2026-12-24 de 精确
+    // 单字消失): 只显示 rimeContext.suggestions (已重排/
+    // 冻结/带真实 engine index), 不再直显引擎原始页
+    // 候选 (绕过全拼分区且下标是页内下标, 点选错位)。
     rimeContext.$suggestions
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in
         guard let self = self else { return }
-        if self.rimeContext.externalSuggestionsKind != .none {
-          var snapshot = NSDiffableDataSourceSnapshot<Int, CandidateSuggestion>()
-          snapshot.appendSections([0])
-          snapshot.appendItems(self.rimeContext.suggestions, toSection: 0)
-          self.diffableDataSource.applySnapshotUsingReloadData(snapshot)
-          self.isShowingExternalSnapshot = true
-        } else if self.isShowingExternalSnapshot {
-          self.isShowingExternalSnapshot = false
-          if let context = self.rimeContext.rimeContext {
-            self.applyEngineSnapshot(context)
-          }
-        }
+        var snapshot = NSDiffableDataSourceSnapshot<Int, CandidateSuggestion>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(self.rimeContext.suggestions, toSection: 0)
+        self.diffableDataSource.applySnapshotUsingReloadData(snapshot)
+        self.isShowingExternalSnapshot =
+          self.rimeContext.externalSuggestionsKind != .none
       }
       .store(in: &subscriptions)
   }

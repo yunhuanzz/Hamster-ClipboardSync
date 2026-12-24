@@ -206,6 +206,44 @@ extension PartialWordCandidatesTest {
       .abortAndRefresh)
   }
 
+  // de (2026-12-24): 精确单字 的/地/得 前 3,
+  // 简拼词 的都/等等 随后, 无关 呵呵/嗯嗯 沉尾。
+  func testDeExactSinglesFirst() {
+    func c(_ t: String, _ sub: String, _ i: Int) -> CandidateSuggestion {
+      CandidateSuggestion(index: i, label: "", text: t, subtitle: sub)
+    }
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [c("点的", "dian de", 0), c("的都", "de dou", 1),
+       c("呵呵", "he he", 2), c("嗯嗯", "en en", 3),
+       c("等等", "deng deng", 4), c("对的", "dui de", 5),
+       c("到", "dao", 6), c("的", "de", 7),
+       c("地", "de", 8), c("得", "de", 9)],
+      remainingInput: "33", preedit: "de",
+      exemptWords: { [] })
+    XCTAssertEqual(
+      Array(ranked.prefix(3)).map { $0.text }, ["的", "地", "得"])
+    XCTAssertFalse(
+      Array(ranked.prefix(5)).map { $0.text }.contains("呵呵"))
+  }
+
+  // 稍微大了点: 注释与切分全等的整句领衔, 展开不混
+  // 化学式/纯数字垃圾。
+  func testWeChatExactSentenceFirstAndGarbageDropped() {
+    func c(_ t: String, _ sub: String, _ i: Int) -> CandidateSuggestion {
+      CandidateSuggestion(index: i, label: "", text: t, subtitle: sub)
+    }
+    let segments = ["shao", "wei", "da", "le", "dian"]
+    let laid = RimeContext.weChatCandidateLayout(
+      exact: [c("前卫队", "qian wei dui", 0),
+              c("稍微大了点", "shao wei da le dian", 1),
+              c("CaSO4·2H2O", "", 2), c("8", "", 3),
+              c("稍", "shao", 4)],
+      prefixWords: [], remainingSegments: 5, segments: segments)
+    XCTAssertEqual(laid.first?.text, "稍微大了点")
+    XCTAssertFalse(laid.map { $0.text }.contains("CaSO4·2H2O"))
+    XCTAssertFalse(laid.map { $0.text }.contains("8"))
+  }
+
   func testWeChatLayoutNotForShortComposition() {
     let exact = [candidate("天气怎么样", index: 0),
                  candidate("天气", index: 1)]

@@ -325,16 +325,59 @@ extension RimeContext {
   ) -> [CandidateSuggestion] {
     guard isLongComposition(remainingSegments: remainingSegments)
     else { return exact }
+    // 展开垃圾过滤 (2026-12-24 shao'wei'da'le'dian
+    // 展开混 CaSO4·2H2O/8/6/9): 有汉字候选时, 含
+    // 字母+数字混排 (化学式) 与纯数字/符号候选直接
+    // 摘掉, 不进整句/词组/单字任何一组。纯字母词
+    // (B超类单字母+汉字) 不误伤。
+    func isGarbageCandidate(_ text: String) -> Bool {
+      let hasLetter = text.contains { $0.isLetter && $0.isASCII }
+      let hasDigit = text.contains { $0.isNumber }
+      let hasHan = text.unicodeScalars.contains {
+        (0x4E00...0x9FFF).contains($0.value)
+          || (0x3400...0x4DBF).contains($0.value)
+      }
+      if hasLetter && hasDigit { return true }
+      if !hasHan && (hasDigit || hasLetter) { return true }
+      return false
+    }
+    let hasHanCandidate = (exact + prefixWords).contains {
+      $0.text.unicodeScalars.contains {
+        (0x4E00...0x9FFF).contains($0.value)
+      }
+    }
+    let exact = hasHanCandidate
+      ? exact.filter { !isGarbageCandidate($0.text) } : exact
+    let prefixWords = hasHanCandidate
+      ? prefixWords.filter { !isGarbageCandidate($0.text) }
+      : prefixWords
     var seen = Set<String>()
     func claim(_ candidate: CandidateSuggestion) -> Bool {
       seen.insert(candidate.text).inserted
     }
-    // 长句组: 高亮整句先占首位, 其余按管线序补到 3 句。
+    // 长句组: 注释音节与切分段逐个全等的整句领衔
+    // (shao'wei'da'le'dian 的稍微大了点), 其次引擎
+    // 高亮整句, 再按管线序补到 3 句。旧序只认高亮,
+    // 引擎高亮是残段/错分段整句时精确整句被压后面,
+    // 主条甚至只剩前卫队占首位 (2026-12-24)。
     var sentences: [CandidateSuggestion] = []
     let fulls = exact.filter {
       isFullCoverageCandidate($0, remainingSegments: remainingSegments)
     }
-    if let highlighted = fulls.first(where: { $0.isAutocomplete }),
+    func annotationSyllables(_ candidate: CandidateSuggestion) -> [String] {
+      (candidate.subtitle ?? "")
+        .split(whereSeparator: { $0 == " " || $0 == "'" })
+        .map { String($0).lowercased().filter { $0.isLetter } }
+        .filter { !$0.isEmpty }
+    }
+    let exactSentences = segments.isEmpty ? [] : fulls.filter {
+      annotationSyllables($0) == segments
+    }
+    for candidate in exactSentences where sentences.count < 3 {
+      if claim(candidate) { sentences.append(candidate) }
+    }
+    if sentences.isEmpty,
+       let highlighted = fulls.first(where: { $0.isAutocomplete }),
        claim(highlighted) {
       sentences.append(highlighted)
     }

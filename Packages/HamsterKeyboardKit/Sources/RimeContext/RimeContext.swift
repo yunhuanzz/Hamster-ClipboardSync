@@ -2951,19 +2951,13 @@ public extension RimeContext {
     // 时, 把整条短语挂在候选栏首位 (高亮 + “常用语”角标), 与引擎
     // 候选并列, 不替换它们。分页模式 (useContextPaging) 下候选栏
     // 不走 suggestions, 这里也不挂。preedit 是刚读的, 不是缓存。
-    let phraseCandidate: CandidateSuggestion?
-    if useContextPaging {
-      self.phraseCompletion = nil
-      self.phraseCompletionInput = ""
-      phraseCandidate = nil
-    } else {
-      phraseCandidate = self.phraseCompletionCandidate(preedit: userInputText)
-    }
+    // 分页模式与滑动模式同一候选管线 (2026-12-24)。
+    let phraseCandidate = self.phraseCompletionCandidate(preedit: userInputText)
     // 九宫格前缀候选 (第 8 轮): 引擎对完整输入一个候选都不给时,
     // 试试最长合法前缀 (影子查询在 captureEngineSnapshot)。
     // 正常有候选时不走这条路; 任何没拿到前缀候选的情况都清掉旧的前缀状态。
     // useContextPaging 模式下候选栏不走 suggestions, 这里也不跑。
-    if !useContextPaging, candidates.isEmpty {
+    if candidates.isEmpty {
       partialWordSelections = [:]
       partialWordGeneration += 1
       enginePipeline.setPartialGeneration(partialWordGeneration)
@@ -5136,7 +5130,7 @@ public extension RimeContext {
   /// 每次启动最多处理 10 条, 免得拖慢键盘弹出。
   @MainActor
   func processPendingForgetCandidates() {
-    guard isRunning, !useContextPaging, !asciiMode else { return }
+    guard isRunning, !asciiMode else { return }
     let queue = UserDefaults.hamster.pendingForgetCandidates
     guard !queue.isEmpty else { return }
     let schemaId = currentSchema?.schemaId ?? ""

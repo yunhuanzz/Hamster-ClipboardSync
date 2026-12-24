@@ -292,7 +292,7 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
     page.translatesAutoresizingMaskIntoConstraints = false
     let stack = UIStackView()
     stack.axis = .vertical
-    stack.spacing = 8
+    stack.spacing = 6
     stack.distribution = .fillEqually
     stack.translatesAutoresizingMaskIntoConstraints = false
     page.addSubview(stack)
@@ -325,7 +325,7 @@ class KeyboardToolbarMenuPanelView: NibLessView, UIScrollViewDelegate {
     let row = UIStackView()
     row.axis = .horizontal
     row.distribution = .fillEqually
-    row.spacing = 8
+    row.spacing = 6
     for tile in tiles {
       let button = MenuTileButton()
       button.tileID = tile.id
@@ -673,7 +673,7 @@ private class MenuTileButton: UIControl {
       iconSize,
       iconImageView.heightAnchor.constraint(equalTo: iconImageView.widthAnchor),
 
-      titleLabel.topAnchor.constraint(equalTo: circleView.bottomAnchor, constant: 5),
+      titleLabel.topAnchor.constraint(equalTo: circleView.bottomAnchor, constant: 4),
       titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
       titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
       titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
@@ -702,7 +702,7 @@ private class MenuTileButton: UIControl {
   /// 圆直径上限 (4 列大格); 行高不足时按行高收缩:
   /// 预留标题+间距约 30pt, 下限 32 不至于太小。
   /// 标准高度 (行高 56×4) 下行约 82pt, 圆到上限 48pt。
-  private static let maxCircleDiameter: CGFloat = 48
+  private static let maxCircleDiameter: CGFloat = 52
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -734,7 +734,7 @@ private class MenuTileButton: UIControl {
       badgeView.backgroundColor = QiziIcons.selectedTintBadgeBackground
       badgeLabel.textColor = QiziIcons.selectedTintBadgeText
     }
-    iconImageView.image = QiziIcons.symbolImage(tile.icon, size: 22)
+    iconImageView.image = QiziIcons.symbolImage(tile.icon, size: 30)
     let apply = {
       if tile.isOn == true {
         // 开关开: 主题色浅调圆 + 主题色线图标。
