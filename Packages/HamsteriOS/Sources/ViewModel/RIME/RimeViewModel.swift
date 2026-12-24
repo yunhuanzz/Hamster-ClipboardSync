@@ -20,7 +20,9 @@ public class RimeViewModel {
   /// 部署/同步互斥: 自动触发 (切布局/记忆词页/首次启动回退)
   /// 与手动部署不能并发跑同一引擎。已在跑时新的自动触发直接
   /// 跳过 (部署收尾的绑定自愈 + 下次触发会补上)。
-  private var isDeployOrSyncRunning = false
+  /// 候选质量评测 (CandidateQualityRunner) 同样读此标志,
+  /// 部署/同步也反过来避开评测, 三者不抢同一引擎。
+  var isDeployOrSyncRunning = false
 
   private lazy var stdoutHandle = FileHandle.standardOutput
   private lazy var readStderrPipe: Pipe = {
@@ -103,7 +105,8 @@ public extension RimeViewModel {
   /// 触发 (切布局补 prism、首次启动回退、示例词清理) 后台跑,
   /// 用户不等待、不被打扰; 失败只记日志。
   func rimeDeploy(silent: Bool = false) async {
-    guard !isDeployOrSyncRunning else {
+    guard !isDeployOrSyncRunning,
+      !CandidateQualityRunner.isRunning else {
       Logger.statistics.info("rime deploy/sync already running, skip")
       return
     }
@@ -133,7 +136,8 @@ public extension RimeViewModel {
   /// 内部同步 (无 UI 入口)。silent=true 时不弹 HUD, 供记忆词页
   /// 出现时后台重新导出 userdb 快照 (自动刷新, 无手动按钮)。
   func rimeSync(silent: Bool = false) async {
-    guard !isDeployOrSyncRunning else {
+    guard !isDeployOrSyncRunning,
+      !CandidateQualityRunner.isRunning else {
       Logger.statistics.info("rime deploy/sync already running, skip")
       return
     }

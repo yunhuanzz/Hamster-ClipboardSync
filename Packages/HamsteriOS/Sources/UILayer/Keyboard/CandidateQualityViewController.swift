@@ -1,0 +1,1152 @@
+//
+//  CandidateQualityViewController.swift
+//  Hamster
+//
+//  「候选质量」页 (打字与拼音 > 智能输入 > 候选质量):
+//  1000 例数据集在本机 librime 上实跑一遍, 给出
+//  Top1/5/10、Junk@10、MRR、逐例名次与垃圾嫌疑,
+//  并展示本版改动/已验证/未验证。口径是原始引擎候选
+//  (t9 方案逐键输数字, 不选词、不上屏), 不含键盘显示
+//  层重排/学习加权/词库分级门——测的是引擎+词典本身,
+//  显示层效果仍以真机打字为准。结果只存本机
+//  UserDefaults.hamster, 历史保留最近 50 次指标。
+//
+
+import HamsterKit
+import HamsterUIKit
+import RimeKit
+import UIKit
+
+// MARK: - 数据模型
+
+struct CandidateQualityCase: Codable {
+  let id: String
+  let category: String
+  /// 九键数字串 (exact 拼音已在数据集生成时转好)。
+  let input: String
+  let pinyin: String
+  let expected: String
+  let forbidden: [String]
+}
+
+private struct CandidateQualityDataset: Codable {
+  let version: Int
+  let cases: [CandidateQualityCase]
+}
+
+struct CandidateQualityCaseResult: Codable {
+  let id: String
+  let category: String
+  let input: String
+  let pinyin: String
+  let expected: String
+  /// 期望词名次 (1 起), nil = 前 40 里没有。
+  let rank: Int?
+  let topCandidates: [String]
+  /// 前十里命中的 forbidden 词 (按出现序)。
+  let forbiddenHits: [String]
+  /// 通过 = 名次 <= 5 且前十无 forbidden。
+  var passed: Bool {
+    guard let rank else { return false }
+    return rank <= 5 && forbiddenHits.isEmpty
+  }
+}
+
+struct CandidateQualityMetrics: Codable {
+  let date: Date
+  let caseCount: Int
+  let passCount: Int
+  let top1: Double
+  let top5: Double
+  let top10: Double
+  /// forbidden 命中数 / 前十槽位总数, 越低越好。
+  let junkAt10: Double
+  let mrr: Double
+}
+
+struct CandidateQualityLastRun: Codable {
+  let metrics: CandidateQualityMetrics
+  let results: [CandidateQualityCaseResult]
+}
+
+struct CandidateQualityChangelog: Codable {
+  let build: String
+  let changed: [String]
+  let verified: [String]
+  let unverified: [String]
+}
+
+// MARK: - 存储
+
+enum CandidateQualityStore {
+  private static let runsKey = "qizi.candidateQuality.runs.v1"
+  private static let lastRunKey = "qizi.candidateQuality.lastRun.v1"
+
+  static func loadHistory() -> [CandidateQualityMetrics] {
+    guard let data = UserDefaults.hamster.data(forKey: runsKey),
+          let runs = try? JSONDecoder().decode(
+            [CandidateQualityMetrics].self, from: data)
+    else { return [] }
+    return runs
+  }
+
+  static func loadLastRun() -> CandidateQualityLastRun? {
+    guard let data = UserDefaults.hamster.data(forKey: lastRunKey)
+    else { return nil }
+    return try? JSONDecoder().decode(
+      CandidateQualityLastRun.self, from: data)
+  }
+
+  /// 追加一次指标 (保留最近 50 次) 并保存逐例明细。
+  static func save(_ run: CandidateQualityLastRun)
+    -> [CandidateQualityMetrics]
+  {
+    var history = loadHistory()
+    history.append(run.metrics)
+    if history.count > 50 {
+      history = Array(history.suffix(50))
+    }
+    if let data = try? JSONEncoder().encode(history) {
+      UserDefaults.hamster.set(data, forKey: runsKey)
+    }
+    if let data = try? JSONEncoder().encode(run) {
+      UserDefaults.hamster.set(data, forKey: lastRunKey)
+    }
+    return history
+  }
+
+  static func bundledResource(
+    _ name: String, extension ext: String
+  ) -> URL? {
+    Bundle.module.url(forResource: name, withExtension: ext)
+      ?? Bundle.module.url(
+        forResource: name, withExtension: ext,
+        subdirectory: "Resources")
+  }
+
+  static func loadDataset() -> [CandidateQualityCase]? {
+    guard let url = bundledResource(
+      "candidate_quality_dataset", extension: "json"),
+      let data = try? Data(contentsOf: url),
+      let dataset = try? JSONDecoder().decode(
+        CandidateQualityDataset.self, from: data),
+      !dataset.cases.isEmpty
+    else { return nil }
+    return dataset.cases
+  }
+
+  static func loadChangelog() -> CandidateQualityChangelog? {
+    guard let url = bundledResource(
+      "candidate_quality_changelog", extension: "json"),
+      let data = try? Data(contentsOf: url)
+    else { return nil }
+    return try? JSONDecoder().decode(
+      CandidateQualityChangelog.self, from: data)
+  }
+}
+
+// MARK: - 真机运行器
+
+enum CandidateQualityRunError: LocalizedError {
+  case prismMissing
+  case datasetMissing
+  case deployRunning
+  case schemaFailed
+  case cancelled
+
+  var errorDescription: String? {
+    switch self {
+    case .prismMissing:
+      return "词库还没部署好 (找不到 t9.prism.bin), 先打开一次键盘打几个字, 再回来跑。没有真数据就不显示指标。"
+    case .datasetMissing:
+      return "内置数据集读取失败, 本版资源可能损坏。"
+    case .deployRunning:
+      return "词库部署/同步正在进行, 等它结束再跑, 避免两个任务抢同一个引擎。"
+    case .schemaFailed:
+      return "切换到九键方案 (t9) 失败, 引擎状态异常, 重开 App 再试。"
+    case .cancelled:
+      return "已取消, 本次不保存。"
+    }
+  }
+}
+
+/// 串行后台队列跑 1000 例: 逐键输入数字 -> 读前 40
+/// 候选 -> 清组字。永不选词/提交, 不污染用户词典学习。
+/// 引擎已在主 App 里运行时原地跑并恢复原方案; 未运行时
+/// 用临时用户目录副本 (排除 *.userdb* 与
+/// installation.yaml) 启动, 跑完关引擎删副本, 不动
+/// 真实用户数据。部署/同步互斥见 RimeViewModel。
+final class CandidateQualityRunner {
+  private static let stateLock = NSLock()
+  private static var runningFlag = false
+
+  static var isRunning: Bool {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return runningFlag
+  }
+
+  private static func setRunning(_ value: Bool) {
+    stateLock.lock()
+    runningFlag = value
+    stateLock.unlock()
+  }
+
+  private let queue = DispatchQueue(
+    label: "qizi.candidateQuality", qos: .userInitiated)
+  private let cancelLock = NSLock()
+  private var cancelRequested = false
+
+  func cancel() {
+    cancelLock.lock()
+    cancelRequested = true
+    cancelLock.unlock()
+  }
+
+  private var isCancelled: Bool {
+    cancelLock.lock()
+    defer { cancelLock.unlock() }
+    return cancelRequested
+  }
+
+  func run(
+    progress: @escaping (Int, Int) -> Void,
+    completion: @escaping (Result<CandidateQualityLastRun, Error>) -> Void
+  ) {
+    guard !Self.isRunning else {
+      completion(.failure(CandidateQualityRunError.deployRunning))
+      return
+    }
+    if HamsterAppDependencyContainer.shared.rimeViewModel
+      .isDeployOrSyncRunning {
+      completion(.failure(CandidateQualityRunError.deployRunning))
+      return
+    }
+    Self.setRunning(true)
+    cancelLock.lock()
+    cancelRequested = false
+    cancelLock.unlock()
+    queue.async { [weak self] in
+      guard let self else {
+        Self.setRunning(false)
+        return
+      }
+      let result = self.runSynchronously(progress: progress)
+      Self.setRunning(false)
+      DispatchQueue.main.async { completion(result) }
+    }
+  }
+
+  private func runSynchronously(
+    progress: @escaping (Int, Int) -> Void
+  ) -> Result<CandidateQualityLastRun, Error> {
+    // 预检: t9 prism 不存在说明词库未部署, 直接空状态,
+    // 不编造指标。sandbox 与 App Group 两处都查。
+    let prismCandidates = [
+      FileManager.sandboxUserDataDirectory
+        .appendingPathComponent("build/t9.prism.bin"),
+      FileManager.sandboxUserDataDirectory
+        .appendingPathComponent("t9.prism.bin"),
+      FileManager.appGroupUserDataDirectoryURL
+        .appendingPathComponent("build/t9.prism.bin"),
+      FileManager.appGroupUserDataDirectoryURL
+        .appendingPathComponent("t9.prism.bin"),
+    ]
+    guard prismCandidates.contains(where: {
+      FileManager.default.fileExists(atPath: $0.path)
+    }) else {
+      return .failure(CandidateQualityRunError.prismMissing)
+    }
+    guard let cases = CandidateQualityStore.loadDataset() else {
+      return .failure(CandidateQualityRunError.datasetMissing)
+    }
+
+    let wasRunning = Rime.shared.isRunning()
+    var previousSchemaId: String?
+    var previousAsciiMode = false
+    var temporaryUserDirectory: URL?
+    if wasRunning {
+      previousSchemaId = Rime.shared.currentSchema()?.schemaId
+      previousAsciiMode = Rime.shared.isAsciiMode()
+    } else {
+      temporaryUserDirectory = Self.makeTemporaryUserDirectory()
+      Rime.shared.start(Rime.createTraits(
+        sharedSupportDir: FileManager.sandboxSharedSupportDirectory.path,
+        userDataDir: (temporaryUserDirectory
+          ?? FileManager.sandboxUserDataDirectory).path
+      ), maintenance: false, fullCheck: false)
+    }
+
+    func cleanup() {
+      Rime.shared.cleanComposition()
+      if wasRunning {
+        if let previousSchemaId, previousSchemaId != "t9" {
+          _ = Rime.shared.setSchema(previousSchemaId)
+        }
+        Rime.shared.asciiMode(previousAsciiMode)
+      } else {
+        // 本次启动的引擎指向临时目录, 必须关掉, 否则
+        // 后续部署会误以为引擎已在真实目录运行。
+        Rime.shared.shutdown()
+        if let temporaryUserDirectory {
+          try? FileManager.default.removeItem(
+            at: temporaryUserDirectory)
+        }
+      }
+    }
+
+    guard Rime.shared.setSchema("t9") else {
+      cleanup()
+      return .failure(CandidateQualityRunError.schemaFailed)
+    }
+    Rime.shared.asciiMode(false)
+
+    var results: [CandidateQualityCaseResult] = []
+    results.reserveCapacity(cases.count)
+    var forbiddenHitTotal = 0
+    var top10SlotTotal = 0
+    for (index, testCase) in cases.enumerated() {
+      if isCancelled {
+        cleanup()
+        return .failure(CandidateQualityRunError.cancelled)
+      }
+      Rime.shared.cleanComposition()
+      for digit in testCase.input {
+        _ = Rime.shared.inputKey(String(digit))
+      }
+      let candidates = Rime.shared.candidateListWithIndex(
+        index: 0, andCount: 40, deadlineMs: 0
+      ).map { $0.text }
+      Rime.shared.cleanComposition()
+
+      let rank = candidates.firstIndex(of: testCase.expected)
+        .map { $0 + 1 }
+      let forbiddenSet = Set(testCase.forbidden)
+      let hits = candidates.prefix(10).filter {
+        forbiddenSet.contains($0)
+      }
+      forbiddenHitTotal += hits.count
+      top10SlotTotal += min(10, candidates.count)
+      results.append(CandidateQualityCaseResult(
+        id: testCase.id,
+        category: testCase.category,
+        input: testCase.input,
+        pinyin: testCase.pinyin,
+        expected: testCase.expected,
+        rank: rank,
+        topCandidates: Array(candidates.prefix(3)),
+        forbiddenHits: hits))
+      if index % 10 == 9 || index == cases.count - 1 {
+        let done = index + 1
+        let total = cases.count
+        DispatchQueue.main.async { progress(done, total) }
+      }
+    }
+    cleanup()
+
+    let count = Double(results.count)
+    func rate(_ predicate: (CandidateQualityCaseResult) -> Bool)
+      -> Double
+    {
+      count == 0
+        ? 0
+        : Double(results.filter(predicate).count) / count
+    }
+    let metrics = CandidateQualityMetrics(
+      date: Date(),
+      caseCount: results.count,
+      passCount: results.filter { $0.passed }.count,
+      top1: rate { ($0.rank ?? Int.max) <= 1 },
+      top5: rate { ($0.rank ?? Int.max) <= 5 },
+      top10: rate { ($0.rank ?? Int.max) <= 10 },
+      junkAt10: top10SlotTotal == 0
+        ? 0
+        : Double(forbiddenHitTotal) / Double(top10SlotTotal),
+      mrr: count == 0 ? 0 : results.reduce(0.0) { sum, result in
+        sum + (result.rank.map { 1.0 / Double($0) } ?? 0)
+      } / count)
+    return .success(CandidateQualityLastRun(
+      metrics: metrics, results: results))
+  }
+
+  /// 临时用户目录: 复制 sandbox 用户数据, 排除
+  /// *.userdb* (学习数据) 与 installation.yaml。
+  /// 复制失败返回 nil, 调用方回退真实目录 (仍不选词)。
+  private static func makeTemporaryUserDirectory() -> URL? {
+    let source = FileManager.sandboxUserDataDirectory
+    let destination = FileManager.default.temporaryDirectory
+      .appendingPathComponent(
+        "qizi-candidate-quality-\(UUID().uuidString)",
+        isDirectory: true)
+    let fileManager = FileManager.default
+    guard let enumerator = fileManager.enumerator(
+      at: source,
+      includingPropertiesForKeys: [.isDirectoryKey],
+      options: [.skipsHiddenFiles])
+    else { return nil }
+    do {
+      try fileManager.createDirectory(
+        at: destination, withIntermediateDirectories: true)
+      for case let url as URL in enumerator {
+        let name = url.lastPathComponent
+        let isDirectory = (try? url.resourceValues(
+          forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+        if name.contains(".userdb") || name == "installation.yaml" {
+          if isDirectory { enumerator.skipDescendants() }
+          continue
+        }
+        let relative = String(
+          url.path.dropFirst(source.path.count + 1))
+        let target = destination.appendingPathComponent(relative)
+        if isDirectory {
+          try fileManager.createDirectory(
+            at: target, withIntermediateDirectories: true)
+        } else {
+          try fileManager.createDirectory(
+            at: target.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+          try fileManager.copyItem(at: url, to: target)
+        }
+      }
+      return destination
+    } catch {
+      try? fileManager.removeItem(at: destination)
+      return nil
+    }
+  }
+}
+
+// MARK: - 走势小图
+
+private final class CandidateQualitySparklineView: UIView {
+  var values: [Double] = [] {
+    didSet { setNeedsDisplay() }
+  }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+    isOpaque = false
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func draw(_ rect: CGRect) {
+    guard values.count >= 2 else { return }
+    let inset: CGFloat = 6
+    let width = rect.width - inset * 2
+    let height = rect.height - inset * 2
+    guard width > 0, height > 0 else { return }
+    let low = min(values.min() ?? 0, 0)
+    let high = max(values.max() ?? 1, low + 0.01)
+    func point(_ index: Int) -> CGPoint {
+      let x = inset + width * CGFloat(index)
+        / CGFloat(values.count - 1)
+      let ratio = (values[index] - low) / (high - low)
+      return CGPoint(x: x, y: inset + height * CGFloat(1 - ratio))
+    }
+    let path = UIBezierPath()
+    path.move(to: point(0))
+    for index in 1..<values.count {
+      path.addLine(to: point(index))
+    }
+    SettingsAppearance.ink.setStroke()
+    path.lineWidth = 2
+    path.lineJoinStyle = .round
+    path.lineCapStyle = .round
+    path.stroke()
+    SettingsAppearance.ink.setFill()
+    for index in values.indices {
+      let center = point(index)
+      UIBezierPath(ovalIn: CGRect(
+        x: center.x - 3, y: center.y - 3,
+        width: 6, height: 6)).fill()
+    }
+  }
+}
+
+// MARK: - 页面
+
+final class CandidateQualityViewController: NibLessViewController {
+  private let contentStack = UIStackView()
+  private let runner = CandidateQualityRunner()
+  private var history: [CandidateQualityMetrics] = []
+  private var lastRun: CandidateQualityLastRun?
+  private var isRunning = false
+  private var progressDone = 0
+  private var progressTotal = 0
+  private var errorText: String?
+  /// nil = 还没手动展开/收起过, 用默认 (有失败的组展开)。
+  private var expandedGroups: Set<String>?
+  private weak var progressView: UIProgressView?
+  private weak var progressLabel: UILabel?
+
+  private static let categoryOrder = [
+    "short_exact", "sentence_proxy", "t9",
+    "professional", "ambiguity_forbidden",
+  ]
+  private static let categoryTitles = [
+    "short_exact": "短词",
+    "sentence_proxy": "长句代理",
+    "t9": "T9 数字",
+    "professional": "专业词",
+    "ambiguity_forbidden": "歧义与垃圾名单",
+  ]
+
+  override func loadView() {
+    title = "候选质量"
+    let root = UIView()
+    root.backgroundColor = SettingsAppearance.pageBackgroundColor
+
+    let scrollView = UIScrollView()
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.showsVerticalScrollIndicator = false
+    root.addSubview(scrollView)
+
+    contentStack.axis = .vertical
+    contentStack.spacing = 20
+    contentStack.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.addSubview(contentStack)
+
+    NSLayoutConstraint.activate([
+      scrollView.topAnchor.constraint(equalTo: root.topAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+      scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+
+      contentStack.topAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 20),
+      contentStack.bottomAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -32),
+      contentStack.leadingAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 20),
+      contentStack.trailingAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -20),
+      contentStack.widthAnchor.constraint(
+        equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -40),
+    ])
+    view = root
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    history = CandidateQualityStore.loadHistory()
+    lastRun = CandidateQualityStore.loadLastRun()
+    render()
+  }
+
+  // MARK: 动作
+
+  @objc private func runTapped() {
+    guard !isRunning else { return }
+    isRunning = true
+    errorText = nil
+    progressDone = 0
+    progressTotal = 1000
+    render()
+    runner.run(progress: { [weak self] done, total in
+      guard let self, self.isRunning else { return }
+      self.progressDone = done
+      self.progressTotal = total
+      // 只更新进度控件, 不整页重建 (逐例卡重建会卡)。
+      self.progressView?.progress = total > 0
+        ? Float(done) / Float(total) : 0
+      self.progressLabel?.text =
+        "正在跑 \(done)/\(total) 例…1000 例逐键喂引擎, 可能要一会儿, 可以取消。"
+    }, completion: { [weak self] result in
+      guard let self else { return }
+      self.isRunning = false
+      switch result {
+      case .success(let run):
+        self.history = CandidateQualityStore.save(run)
+        self.lastRun = run
+        self.expandedGroups = nil
+        self.errorText = nil
+      case .failure(let error):
+        self.errorText = error.localizedDescription
+      }
+      self.render()
+    })
+  }
+
+  @objc private func cancelTapped() {
+    runner.cancel()
+  }
+
+  @objc private func groupHeaderTapped(_ sender: UIControl) {
+    let category = Self.categoryOrder[sender.tag]
+    var expanded = expandedGroups ?? defaultExpandedGroups()
+    if expanded.contains(category) {
+      expanded.remove(category)
+    } else {
+      expanded.insert(category)
+    }
+    expandedGroups = expanded
+    render()
+  }
+
+  private func defaultExpandedGroups() -> Set<String> {
+    guard let lastRun else { return [] }
+    return Set(lastRun.results.filter { !$0.passed }
+      .map { $0.category })
+  }
+
+  // MARK: 渲染
+
+  private func render() {
+    for subview in contentStack.arrangedSubviews {
+      contentStack.removeArrangedSubview(subview)
+      subview.removeFromSuperview()
+    }
+    contentStack.addArrangedSubview(makeSummaryCard())
+    if let metrics = lastRun?.metrics {
+      contentStack.addArrangedSubview(makeMetricGrid(metrics))
+    }
+    if let changelog = CandidateQualityStore.loadChangelog() {
+      contentStack.addArrangedSubview(makeChangelogCard(changelog))
+    }
+    if let lastRun {
+      contentStack.addArrangedSubview(makeJunkCard(lastRun))
+      contentStack.addArrangedSubview(makeCasesCard(lastRun))
+    }
+    contentStack.addArrangedSubview(makeFooterNote())
+  }
+
+  private var previousMetrics: CandidateQualityMetrics? {
+    history.count >= 2 ? history[history.count - 2] : nil
+  }
+
+  private func makeSummaryCard() -> UIView {
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.spacing = 10
+
+    stack.addArrangedSubview(makeLabel(
+      "首选命中率 Top1", font: SettingsAppearance.sectionFont,
+      color: SettingsAppearance.ink3))
+    if let metrics = lastRun?.metrics {
+      stack.addArrangedSubview(makeLabel(
+        percentText(metrics.top1),
+        font: SettingsAppearance.scaledFont(
+          ofSize: 40, textStyle: .largeTitle),
+        color: SettingsAppearance.ink))
+      stack.addArrangedSubview(makeLabel(
+        verdictText(metrics),
+        font: SettingsAppearance.rowSecondaryFont,
+        color: SettingsAppearance.ink2))
+      stack.addArrangedSubview(makeLabel(
+        "上次运行 \(dateText(metrics.date)) · \(metrics.caseCount) 例 · 通过 \(metrics.passCount) 例 (名次≤5 且前十无垃圾词)",
+        font: SettingsAppearance.sectionFont,
+        color: SettingsAppearance.ink3))
+    } else {
+      stack.addArrangedSubview(makeLabel(
+        "还没跑过",
+        font: SettingsAppearance.scaledFont(
+          ofSize: 28, textStyle: .title1),
+        color: SettingsAppearance.ink))
+      stack.addArrangedSubview(makeLabel(
+        "点下面按钮, 用 1000 例在本机引擎上实测一遍: 短词、长句、T9 数字、专业词和垃圾名单各占一部分。跑的过程中不选词、不上屏, 不影响你的学习数据。",
+        font: SettingsAppearance.rowSecondaryFont,
+        color: SettingsAppearance.ink2))
+    }
+
+    if let errorText {
+      stack.addArrangedSubview(makeLabel(
+        errorText, font: SettingsAppearance.rowSecondaryFont,
+        color: .systemRed))
+    }
+
+    if isRunning {
+      let progressView = UIProgressView(progressViewStyle: .default)
+      progressView.progressTintColor = SettingsAppearance.ink
+      progressView.trackTintColor =
+        SettingsAppearance.capsuleBackgroundColor
+      progressView.progress = progressTotal > 0
+        ? Float(progressDone) / Float(progressTotal) : 0
+      stack.addArrangedSubview(progressView)
+      self.progressView = progressView
+      let progressLabel = makeLabel(
+        "正在跑 \(progressDone)/\(progressTotal) 例…1000 例逐键喂引擎, 可能要一会儿, 可以取消。",
+        font: SettingsAppearance.sectionFont,
+        color: SettingsAppearance.ink3)
+      stack.addArrangedSubview(progressLabel)
+      self.progressLabel = progressLabel
+      stack.addArrangedSubview(makeActionButton(
+        title: "取消", filled: false,
+        action: #selector(cancelTapped)))
+    } else {
+      stack.addArrangedSubview(makeActionButton(
+        title: lastRun == nil ? "开始评测 (1000 例)" : "再跑一次",
+        filled: true, action: #selector(runTapped)))
+    }
+    return makeCard(stack, padding: 20)
+  }
+
+  private func verdictText(
+    _ metrics: CandidateQualityMetrics
+  ) -> String {
+    var text = "打出来第一个就是想要的词占 \(percentText(metrics.top1)); "
+      + "前十里垃圾词占 \(percentText(metrics.junkAt10))。"
+    if let previous = previousMetrics {
+      let delta = (metrics.top1 - previous.top1) * 100
+      if abs(delta) < 0.05 {
+        text += "首选命中与上次基本持平。"
+      } else if delta > 0 {
+        text += String(
+          format: "首选命中比上次高 %.1f 个百分点。", delta)
+      } else {
+        text += String(
+          format: "首选命中比上次低 %.1f 个百分点, 看下面逐例失败找原因。",
+          -delta)
+      }
+    }
+    return text
+  }
+
+  private func makeMetricGrid(
+    _ metrics: CandidateQualityMetrics
+  ) -> UIView {
+    let previous = previousMetrics
+    let cards: [(String, String, String, String?)] = [
+      ("Top1 首选", percentText(metrics.top1),
+       "第一个候选就是想要的词", previous.map {
+         percentTrend(metrics.top1, $0.top1, lowerIsBetter: false)
+       }),
+      ("Top5 前五", percentText(metrics.top5),
+       "想要的词进前五个, 首屏基本能选到", previous.map {
+         percentTrend(metrics.top5, $0.top5, lowerIsBetter: false)
+       }),
+      ("Top10 前十", percentText(metrics.top10),
+       "想要的词进前十个, 展开前能找到", previous.map {
+         percentTrend(metrics.top10, $0.top10, lowerIsBetter: false)
+       }),
+      ("Junk@10 垃圾占比", percentText(metrics.junkAt10),
+       "前十里被标记垃圾词占的比例, 越低越好", previous.map {
+         percentTrend(
+           metrics.junkAt10, $0.junkAt10, lowerIsBetter: true)
+       }),
+    ]
+    let grid = UIStackView()
+    grid.axis = .vertical
+    grid.spacing = 12
+    for rowStart in stride(from: 0, to: cards.count, by: 2) {
+      let row = UIStackView()
+      row.axis = .horizontal
+      row.spacing = 12
+      row.distribution = .fillEqually
+      for index in rowStart..<min(rowStart + 2, cards.count) {
+        let card = cards[index]
+        row.addArrangedSubview(makeMetricCard(
+          title: card.0, value: card.1,
+          explanation: card.2, trend: card.3))
+      }
+      grid.addArrangedSubview(row)
+    }
+    // MRR 宽卡 + 历次 Top1 走势。
+    let mrrStack = UIStackView()
+    mrrStack.axis = .vertical
+    mrrStack.spacing = 6
+    mrrStack.addArrangedSubview(makeLabel(
+      "MRR 平均倒数名次", font: SettingsAppearance.sectionFont,
+      color: SettingsAppearance.ink3))
+    mrrStack.addArrangedSubview(makeLabel(
+      String(format: "%.3f", metrics.mrr),
+      font: SettingsAppearance.scaledFont(
+        ofSize: 28, textStyle: .title1),
+      color: SettingsAppearance.ink))
+    mrrStack.addArrangedSubview(makeLabel(
+      "把每例名次取倒数再平均, 越接近 1 说明想要的词整体排得越靠前。",
+      font: SettingsAppearance.sectionFont,
+      color: SettingsAppearance.ink3))
+    if let previous {
+      mrrStack.addArrangedSubview(makeLabel(
+        valueTrend(metrics.mrr, previous.mrr),
+        font: SettingsAppearance.sectionFont,
+        color: SettingsAppearance.ink2))
+    }
+    if history.count >= 2 {
+      let sparkline = CandidateQualitySparklineView()
+      sparkline.values = history.map { $0.top1 }
+      sparkline.heightAnchor.constraint(
+        equalToConstant: 44).isActive = true
+      sparkline.accessibilityLabel =
+        "历次首选命中率走势, 共 \(history.count) 次"
+      mrrStack.addArrangedSubview(sparkline)
+      mrrStack.addArrangedSubview(makeLabel(
+        "历次 Top1 走势 (最近 \(history.count) 次)",
+        font: SettingsAppearance.sectionFont,
+        color: SettingsAppearance.ink3))
+    } else {
+      mrrStack.addArrangedSubview(makeLabel(
+        "再跑一次后这里会画历次走势。",
+        font: SettingsAppearance.sectionFont,
+        color: SettingsAppearance.ink3))
+    }
+    grid.addArrangedSubview(makeCard(mrrStack, padding: 16))
+    return grid
+  }
+
+  private func makeMetricCard(
+    title: String, value: String,
+    explanation: String, trend: String?
+  ) -> UIView {
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.spacing = 6
+    stack.addArrangedSubview(makeLabel(
+      title, font: SettingsAppearance.sectionFont,
+      color: SettingsAppearance.ink3))
+    stack.addArrangedSubview(makeLabel(
+      value,
+      font: SettingsAppearance.scaledFont(
+        ofSize: 28, textStyle: .title1),
+      color: SettingsAppearance.ink))
+    stack.addArrangedSubview(makeLabel(
+      explanation, font: SettingsAppearance.sectionFont,
+      color: SettingsAppearance.ink3))
+    if let trend {
+      stack.addArrangedSubview(makeLabel(
+        trend, font: SettingsAppearance.sectionFont,
+        color: SettingsAppearance.ink2))
+    }
+    return makeCard(stack, padding: 16)
+  }
+
+  private func makeChangelogCard(
+    _ changelog: CandidateQualityChangelog
+  ) -> UIView {
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.spacing = 12
+    stack.addArrangedSubview(makeLabel(
+      "本版改动 (build-\(changelog.build))",
+      font: SettingsAppearance.rowTitleFont,
+      color: SettingsAppearance.ink))
+    let sections: [(String, [String])] = [
+      ("本版改了什么", changelog.changed),
+      ("已验证有效", changelog.verified),
+      ("未验证", changelog.unverified),
+    ]
+    for (title, items) in sections where !items.isEmpty {
+      stack.addArrangedSubview(makeLabel(
+        title, font: SettingsAppearance.sectionFont,
+        color: SettingsAppearance.ink3))
+      for item in items {
+        stack.addArrangedSubview(makeLabel(
+          "· \(item)",
+          font: SettingsAppearance.rowSecondaryFont,
+          color: SettingsAppearance.ink2))
+      }
+    }
+    return makeCard(stack, padding: 20)
+  }
+
+  private func makeJunkCard(
+    _ run: CandidateQualityLastRun
+  ) -> UIView {
+    // 本次前十命中的 forbidden 聚合: 词 -> 次数 + 一例。
+    var counts: [String: Int] = [:]
+    var examples: [String: CandidateQualityCaseResult] = [:]
+    for result in run.results {
+      for hit in result.forbiddenHits {
+        counts[hit, default: 0] += 1
+        if examples[hit] == nil { examples[hit] = result }
+      }
+    }
+    let suspects = counts.sorted {
+      $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key
+    }
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.spacing = 10
+    stack.addArrangedSubview(makeLabel(
+      "垃圾嫌疑 (本次前十命中)",
+      font: SettingsAppearance.rowTitleFont,
+      color: SettingsAppearance.ink))
+    if suspects.isEmpty {
+      stack.addArrangedSubview(makeLabel(
+        "本次前十里没有命中标记垃圾词。",
+        font: SettingsAppearance.rowSecondaryFont,
+        color: SettingsAppearance.ink2))
+    } else {
+      for (word, count) in suspects.prefix(20) {
+        let example = examples[word]
+        let detail = example.map {
+          "例: \($0.pinyin.isEmpty ? $0.input : $0.pinyin) 想要「\($0.expected)」时混进前十"
+        } ?? ""
+        stack.addArrangedSubview(makeLabel(
+          "✕ \(word) · \(count) 次\(detail.isEmpty ? "" : " · \(detail)")",
+          font: SettingsAppearance.rowSecondaryFont,
+          color: SettingsAppearance.ink2))
+      }
+      if suspects.count > 20 {
+        stack.addArrangedSubview(makeLabel(
+          "另有 \(suspects.count - 20) 个嫌疑词未列出。",
+          font: SettingsAppearance.sectionFont,
+          color: SettingsAppearance.ink3))
+      }
+    }
+    return makeCard(stack, padding: 20)
+  }
+
+  private func makeCasesCard(
+    _ run: CandidateQualityLastRun
+  ) -> UIView {
+    let expanded = expandedGroups ?? defaultExpandedGroups()
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.spacing = 4
+    stack.addArrangedSubview(makeLabel(
+      "逐例明细 (失败在前, 每组最多列 50 例失败)",
+      font: SettingsAppearance.rowTitleFont,
+      color: SettingsAppearance.ink))
+    for (index, category) in Self.categoryOrder.enumerated() {
+      let group = run.results.filter { $0.category == category }
+      guard !group.isEmpty else { continue }
+      let passed = group.filter { $0.passed }.count
+      let isExpanded = expanded.contains(category)
+      let header = UIControl()
+      header.tag = index
+      header.accessibilityTraits = .button
+      header.accessibilityLabel =
+        "\(Self.categoryTitles[category] ?? category), 通过 \(passed)/\(group.count), \(isExpanded ? "收起" : "展开")"
+      let headerLabel = makeLabel(
+        "\(isExpanded ? "▾" : "▸") \(Self.categoryTitles[category] ?? category) · 通过 \(passed)/\(group.count)",
+        font: SettingsAppearance.rowSecondaryFont,
+        color: SettingsAppearance.ink)
+      headerLabel.translatesAutoresizingMaskIntoConstraints = false
+      headerLabel.isUserInteractionEnabled = false
+      header.addSubview(headerLabel)
+      NSLayoutConstraint.activate([
+        headerLabel.topAnchor.constraint(
+          equalTo: header.topAnchor, constant: 12),
+        headerLabel.bottomAnchor.constraint(
+          equalTo: header.bottomAnchor, constant: -12),
+        headerLabel.leadingAnchor.constraint(
+          equalTo: header.leadingAnchor),
+        headerLabel.trailingAnchor.constraint(
+          lessThanOrEqualTo: header.trailingAnchor),
+        header.heightAnchor.constraint(
+          greaterThanOrEqualToConstant: 44),
+      ])
+      header.addTarget(
+        self, action: #selector(groupHeaderTapped(_:)),
+        for: .touchUpInside)
+      stack.addArrangedSubview(header)
+      guard isExpanded else { continue }
+      let failures = group.filter { !$0.passed }
+      if failures.isEmpty {
+        stack.addArrangedSubview(makeLabel(
+          "本组全部通过。",
+          font: SettingsAppearance.sectionFont,
+          color: SettingsAppearance.ink3))
+      }
+      for result in failures.prefix(50) {
+        stack.addArrangedSubview(makeCaseRow(result))
+      }
+      if failures.count > 50 {
+        stack.addArrangedSubview(makeLabel(
+          "另有 \(failures.count - 50) 例失败未列出 (指标已全量统计)。",
+          font: SettingsAppearance.sectionFont,
+          color: SettingsAppearance.ink3))
+      }
+    }
+    return makeCard(stack, padding: 20)
+  }
+
+  private func makeCaseRow(
+    _ result: CandidateQualityCaseResult
+  ) -> UIView {
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.spacing = 6
+    let inputText = result.pinyin.isEmpty
+      ? result.input : "\(result.pinyin) (\(result.input))"
+    let rankText = result.rank.map { "第 \($0) 名" } ?? "前 40 没有"
+    let titleRow = UIStackView(arrangedSubviews: [
+      makeLabel(
+        "想要「\(result.expected)」· \(inputText)",
+        font: SettingsAppearance.rowSecondaryFont,
+        color: SettingsAppearance.ink),
+      makeChip(
+        rankText,
+        danger: !result.passed),
+    ])
+    titleRow.axis = .horizontal
+    titleRow.alignment = .center
+    titleRow.spacing = 8
+    stack.addArrangedSubview(titleRow)
+    if !result.topCandidates.isEmpty {
+      let chips = UIStackView()
+      chips.axis = .horizontal
+      chips.alignment = .center
+      chips.spacing = 6
+      chips.addArrangedSubview(makeLabel(
+        "实际前三", font: SettingsAppearance.sectionFont,
+        color: SettingsAppearance.ink3))
+      for candidate in result.topCandidates {
+        chips.addArrangedSubview(makeChip(
+          candidate,
+          danger: result.forbiddenHits.contains(candidate)))
+      }
+      // 尾部弹性占位, chips 靠左不被拉伸。
+      let spacer = UIView()
+      spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+      chips.addArrangedSubview(spacer)
+      stack.addArrangedSubview(chips)
+    }
+    if !result.forbiddenHits.isEmpty {
+      stack.addArrangedSubview(makeLabel(
+        "前十混入垃圾词: \(result.forbiddenHits.joined(separator: "、"))",
+        font: SettingsAppearance.sectionFont,
+        color: .systemRed))
+    }
+    let container = UIView()
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(
+        equalTo: container.topAnchor, constant: 8),
+      stack.bottomAnchor.constraint(
+        equalTo: container.bottomAnchor, constant: -8),
+      stack.leadingAnchor.constraint(
+        equalTo: container.leadingAnchor),
+      stack.trailingAnchor.constraint(
+        equalTo: container.trailingAnchor),
+    ])
+    return container
+  }
+
+  private func makeFooterNote() -> UIView {
+    makeLabel(
+      "口径: 直接问 librime 原始候选——九键方案逐键输入数字串 (exact 拼音已转数字), 读前 40 个, 不选词不上屏; 不含键盘显示层的全拼分区、学习加权与词库分级门, 所以这里的数字和真机打字看到的顺序会有差别, 它测的是引擎与词典本身。Junk@10 = 前十里 forbidden 命中数 / 前十槽位总数; 通过 = 名次≤5 且前十无 forbidden。结果只存本机, 历史保留最近 50 次。",
+      font: SettingsAppearance.sectionFont,
+      color: SettingsAppearance.ink3)
+  }
+
+  // MARK: 小部件
+
+  private func makeCard(_ content: UIView, padding: CGFloat) -> UIView {
+    let card = UIView()
+    card.backgroundColor = SettingsAppearance.cardBackgroundColor
+    card.layer.cornerRadius = 24
+    card.layer.cornerCurve = .continuous
+    content.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(content)
+    NSLayoutConstraint.activate([
+      content.topAnchor.constraint(
+        equalTo: card.topAnchor, constant: padding),
+      content.bottomAnchor.constraint(
+        equalTo: card.bottomAnchor, constant: -padding),
+      content.leadingAnchor.constraint(
+        equalTo: card.leadingAnchor, constant: padding),
+      content.trailingAnchor.constraint(
+        equalTo: card.trailingAnchor, constant: -padding),
+    ])
+    return card
+  }
+
+  private func makeLabel(
+    _ text: String, font: UIFont, color: UIColor
+  ) -> UILabel {
+    let label = UILabel()
+    label.text = text
+    label.font = font
+    label.adjustsFontForContentSizeCategory = true
+    label.textColor = color
+    label.numberOfLines = 0
+    return label
+  }
+
+  private func makeChip(_ text: String, danger: Bool) -> UIView {
+    let label = makeLabel(
+      danger ? "✕ \(text)" : text,
+      font: SettingsAppearance.sectionFont,
+      color: danger ? .systemRed : SettingsAppearance.ink2)
+    label.numberOfLines = 1
+    label.setContentCompressionResistancePriority(
+      .required, for: .horizontal)
+    let chip = UIView()
+    chip.backgroundColor =
+      SettingsAppearance.capsuleBackgroundColor
+    chip.layer.cornerRadius = 9
+    chip.layer.cornerCurve = .continuous
+    label.translatesAutoresizingMaskIntoConstraints = false
+    chip.addSubview(label)
+    NSLayoutConstraint.activate([
+      label.topAnchor.constraint(
+        equalTo: chip.topAnchor, constant: 4),
+      label.bottomAnchor.constraint(
+        equalTo: chip.bottomAnchor, constant: -4),
+      label.leadingAnchor.constraint(
+        equalTo: chip.leadingAnchor, constant: 8),
+      label.trailingAnchor.constraint(
+        equalTo: chip.trailingAnchor, constant: -8),
+      chip.heightAnchor.constraint(
+        greaterThanOrEqualToConstant: 26),
+    ])
+    chip.setContentHuggingPriority(.required, for: .horizontal)
+    return chip
+  }
+
+  private func makeActionButton(
+    title: String, filled: Bool, action: Selector
+  ) -> UIButton {
+    let button = UIButton(type: .custom)
+    var configuration = UIButton.Configuration.plain()
+    configuration.title = title
+    configuration.baseForegroundColor = filled
+      ? SettingsAppearance.onInkTextColor
+      : SettingsAppearance.ink
+    configuration.background.backgroundColor = filled
+      ? SettingsAppearance.ink
+      : SettingsAppearance.capsuleBackgroundColor
+    configuration.background.cornerRadius = 26
+    button.configuration = configuration
+    button.titleLabel?.font = SettingsAppearance.rowTitleFont
+    button.titleLabel?.adjustsFontForContentSizeCategory = true
+    button.heightAnchor.constraint(
+      greaterThanOrEqualToConstant: 52).isActive = true
+    button.addTarget(self, action: action, for: .touchUpInside)
+    return button
+  }
+
+  // MARK: 格式化
+
+  private func percentText(_ value: Double) -> String {
+    String(format: "%.1f%%", value * 100)
+  }
+
+  private func percentTrend(
+    _ current: Double, _ previous: Double, lowerIsBetter: Bool
+  ) -> String {
+    let delta = (current - previous) * 100
+    if abs(delta) < 0.05 { return "→ 与上次持平" }
+    let improved = lowerIsBetter ? delta < 0 : delta > 0
+    let arrow = delta > 0 ? "↑" : "↓"
+    return String(
+      format: "%@ 比上次 %+.1f 个百分点 (%@)",
+      arrow, delta, improved ? "变好" : "变差")
+  }
+
+  private func valueTrend(
+    _ current: Double, _ previous: Double
+  ) -> String {
+    let delta = current - previous
+    if abs(delta) < 0.0005 { return "→ 与上次持平" }
+    return String(
+      format: "%@ 比上次 %+.3f (%@)",
+      delta > 0 ? "↑" : "↓", delta,
+      delta > 0 ? "变好" : "变差")
+  }
+
+  private func dateText(_ date: Date) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "zh_Hans_CN")
+    formatter.dateFormat = "yyyy-MM-dd HH:mm"
+    return formatter.string(from: date)
+  }
+}

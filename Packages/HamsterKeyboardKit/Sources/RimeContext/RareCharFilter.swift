@@ -171,3 +171,370 @@ extension RimeContext {
     return Double(rare) / Double(front.count)
   }
 }
+
+// MARK: - 词库全量分级运行时门 (2026-12-24)
+//
+// 全量词典逐词分级 (Tools/candidate-quality/tier_dicts.py,
+// 报告 dict-tier-report-20261224.md): 词级 A 362,504 /
+// B 484,340 / C 1,019,201 / D 4,540。运行时只带 C/D 两张
+// hash 表 + 碰撞例外表 (2.76MB); B 表 1.4MB 不带, B 词按
+// 正常权重排 (与 A 同档), 省包体积, 降权收益放弃并明示。
+// 未知词/用户词不在表中 = A, 天然豁免; 学过词显式豁免。
+//
+// 语义 (只搬动 C/D, A/B 相对序与位置一律不动, 不冲掉
+// 全拼分区/尾助词补全/置顶等已调好的序):
+// - C 且与剩余输入精确全等 (exact): 沉到全部 A exact 之后
+//   (bucket1), 不沉到前缀/部分候选之下——整句 exact 长匹配
+//   靠长度赢前缀短词, 全局沉底会误伤 (报告 prefix 池略降)。
+// - C 且非 exact (简拼/补全/异读): 沉尾部 (bucket3)。
+// - C 且精确程度判不出 (无注释/音节数与字数不符): 不动,
+//   fail-open, 防整句生成候选被误沉。
+// - D: 主条路径直接摘除; 展开续抓只沉尾不摘 (打全了展开
+//   仍找得到)。摘除会清空名单时改为沉尾, 不让候选条空白。
+// 本门排在生僻准入门之前: 生僻 C exact 随后仍被准入门
+// 沉到展开尾部, 不被本门捞回前排。
+//
+// 资源加载: 首次调用在后台队列解码 (2.7MB base64 +
+// 101.9 万 varint), 加载完成前 fail-open 按 A 排, 不在
+// 按键路径同步解码抢帧; 资源缺失/损坏同样 fail-open。
+
+extension RimeContext {
+  enum DictTier {
+    case a
+    case c
+    case d
+  }
+
+  /// C/D hash 索引: FNV-1a 32(UTF-8 词) 排序集 +
+  /// 碰撞例外表 (例外先查, 精确)。格式见
+  /// Tools/candidate-quality/tier_format.md。
+  struct DictTierIndex {
+    let cHashes: [UInt32]
+    let dHashes: [UInt32]
+    let exceptions: [String: DictTier]
+
+    func tier(of word: String) -> DictTier {
+      if let tier = exceptions[word] { return tier }
+      let hash = Self.fnv1a32(word)
+      if Self.contains(dHashes, hash) { return .d }
+      if Self.contains(cHashes, hash) { return .c }
+      return .a
+    }
+
+    static func fnv1a32(_ word: String) -> UInt32 {
+      var hash: UInt32 = 2166136261
+      for byte in word.utf8 {
+        hash ^= UInt32(byte)
+        hash &*= 16777619
+      }
+      return hash
+    }
+
+    private static func contains(_ sorted: [UInt32], _ hash: UInt32) -> Bool {
+      var low = 0
+      var high = sorted.count
+      while low < high {
+        let mid = (low + high) / 2
+        if sorted[mid] < hash {
+          low = mid + 1
+        } else {
+          high = mid
+        }
+      }
+      return low < sorted.count && sorted[low] == hash
+    }
+
+    /// delta unsigned-LEB128 varint + base64 文本解码;
+    /// `#` 开头行为注释。失败返回空表 (fail-open)。
+    static func decodeHashFile(_ text: String) -> [UInt32] {
+      let base64 = text.split(separator: "\n")
+        .filter { !$0.hasPrefix("#") }
+        .joined()
+      guard let data = Data(base64Encoded: base64) else { return [] }
+      var hashes: [UInt32] = []
+      hashes.reserveCapacity(data.count / 2)
+      var current: UInt32 = 0
+      var accumulator: UInt32 = 0
+      var shift: UInt32 = 0
+      for byte in data {
+        accumulator |= UInt32(byte & 0x7F) << shift
+        if byte & 0x80 != 0 {
+          shift += 7
+        } else {
+          current &+= accumulator
+          hashes.append(current)
+          accumulator = 0
+          shift = 0
+        }
+      }
+      return hashes
+    }
+
+    static func loadFromBundle() -> DictTierIndex? {
+      func resourceText(_ name: String) -> String? {
+        let candidates = [
+          Bundle.module.url(forResource: name, withExtension: "txt"),
+          Bundle.module.url(
+            forResource: name, withExtension: "txt",
+            subdirectory: "Resources"),
+        ]
+        for url in candidates {
+          if let url, let text = try? String(
+            contentsOf: url, encoding: .utf8) {
+            return text
+          }
+        }
+        return nil
+      }
+      guard let cText = resourceText("tier_c_hashes"),
+            let dText = resourceText("tier_d_hashes")
+      else { return nil }
+      let cHashes = decodeHashFile(cText)
+      let dHashes = decodeHashFile(dText)
+      guard !cHashes.isEmpty, !dHashes.isEmpty else { return nil }
+      var exceptions: [String: DictTier] = [:]
+      if let text = resourceText("tier_exceptions") {
+        for line in text.split(separator: "\n")
+        where !line.hasPrefix("#") {
+          let parts = line.split(separator: "\t")
+          guard parts.count == 2 else { continue }
+          // 例外表里的 A/B 词 hash 撞进 C/D 集, 必须
+          // 显式判 A 挡住; C/D 例外同理精确判。
+          switch parts[1] {
+          case "C": exceptions[String(parts[0])] = .c
+          case "D": exceptions[String(parts[0])] = .d
+          default: exceptions[String(parts[0])] = .a
+          }
+        }
+      }
+      return DictTierIndex(
+        cHashes: cHashes, dHashes: dHashes, exceptions: exceptions)
+    }
+  }
+
+  /// 后台懒加载单例: 首次查询触发后台解码, 完成前
+  /// 一律按 A (fail-open), 按键路径零解码成本。
+  final class DictTierStore {
+    static let shared = DictTierStore()
+
+    private let lock = NSLock()
+    private var index: DictTierIndex?
+    private var loadStarted = false
+
+    func tier(of word: String) -> DictTier {
+      lock.lock()
+      let loaded = index
+      let shouldStart = loaded == nil && !loadStarted
+      if shouldStart { loadStarted = true }
+      lock.unlock()
+      if let loaded { return loaded.tier(of: word) }
+      if shouldStart {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+          let decoded = DictTierIndex.loadFromBundle()
+          guard let self else { return }
+          self.lock.lock()
+          self.index = decoded
+          self.lock.unlock()
+        }
+      }
+      return .a
+    }
+  }
+
+  enum TierExactness {
+    case exact
+    case nonExact
+    case unknown
+  }
+
+  /// 候选注释拼音与剩余输入的精确程度: 音节数须与
+  /// 字数一致才判 (整句无逐字注释判不出 -> unknown
+  /// fail-open)。九键比数字码, 26 键比字母串。
+  static func tierExactness(
+    _ candidate: CandidateSuggestion, remainingInput: String
+  ) -> TierExactness {
+    let input = remainingInput.lowercased().filter {
+      ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9")
+    }
+    guard !input.isEmpty, let subtitle = candidate.subtitle,
+          !isEmojiOrSymbolCandidate(candidate.text)
+    else { return .unknown }
+    let syllables = subtitle
+      .split(whereSeparator: {
+        $0 == " " || $0 == "'" || $0 == "［" || $0 == "］"
+      })
+      .map { String($0).lowercased().filter { $0 >= "a" && $0 <= "z" } }
+      .filter { !$0.isEmpty }
+    guard syllables.count == candidate.text.count else {
+      return .unknown
+    }
+    let isDigits = input.allSatisfy { $0 >= "2" && $0 <= "9" }
+    let code: String
+    if isDigits {
+      let digitMap: [Character: Character] = [
+        "a": "2", "b": "2", "c": "2", "d": "3", "e": "3",
+        "f": "3", "g": "4", "h": "4", "i": "4", "j": "5",
+        "k": "5", "l": "5", "m": "6", "n": "6", "o": "6",
+        "p": "7", "q": "7", "r": "7", "s": "7", "t": "8",
+        "u": "8", "v": "8", "w": "9", "x": "9", "y": "9",
+        "z": "9",
+      ]
+      code = String(syllables.joined().compactMap { digitMap[$0] })
+    } else {
+      code = syllables.joined()
+    }
+    return code == input ? .exact : .nonExact
+  }
+
+  /// 分级门 (纯函数可测, tier 判定可注入):
+  /// 只搬动 C/D, 其余候选相对序与位置不动。
+  /// expanded=true 时 D 只沉尾不摘除。
+  static func applyDictTierGate(
+    _ candidates: [CandidateSuggestion],
+    remainingInput: String,
+    expanded: Bool,
+    exemptWords: Set<String>,
+    tierOf: (String) -> DictTier
+  ) -> [CandidateSuggestion] {
+    guard candidates.count > 1 else { return candidates }
+    enum Action {
+      case keep
+      case cExact
+      case cTail
+      case dTail
+      case drop
+    }
+    var actions: [Action] = []
+    var isAExact: [Bool] = []
+    var hasAction = false
+    for candidate in candidates {
+      guard candidate.index >= 0 || candidate.index == -4,
+            !exemptWords.contains(candidate.text),
+            !isEmojiOrSymbolCandidate(candidate.text)
+      else {
+        actions.append(.keep)
+        isAExact.append(false)
+        continue
+      }
+      switch tierOf(candidate.text) {
+      case .a:
+        actions.append(.keep)
+        isAExact.append(
+          tierExactness(candidate, remainingInput: remainingInput)
+            == .exact)
+      case .c:
+        isAExact.append(false)
+        switch tierExactness(
+          candidate, remainingInput: remainingInput) {
+        case .exact:
+          actions.append(.cExact)
+          hasAction = true
+        case .nonExact:
+          actions.append(.cTail)
+          hasAction = true
+        case .unknown:
+          actions.append(.keep)
+        }
+      case .d:
+        isAExact.append(false)
+        actions.append(expanded ? .dTail : .drop)
+        hasAction = true
+      }
+    }
+    guard hasAction else { return candidates }
+    // D 摘除会清空名单时改沉尾, 候选条不许空白。
+    let keptCount = actions.filter { $0 != .drop }.count
+    if keptCount == 0 {
+      actions = actions.map { $0 == .drop ? .dTail : $0 }
+    }
+    func group(_ action: Action) -> [CandidateSuggestion] {
+      candidates.enumerated()
+        .filter { actions[$0.offset] == action }
+        .map { $0.element }
+    }
+    let core = group(.keep)
+    let cExact = group(.cExact)
+    let tail = group(.cTail) + group(.dTail)
+    // C exact 插到最后一个 A exact 之后; 名单里没有
+    // A exact 时不搬 (保持原位, 不凭空提前/沉底)。
+    var insertIndex: Int?
+    var coreIndex = 0
+    for (offset, action) in actions.enumerated() where action == .keep {
+      if isAExact[offset] { insertIndex = coreIndex + 1 }
+      coreIndex += 1
+    }
+    var result: [CandidateSuggestion]
+    if let insertIndex, !cExact.isEmpty {
+      result = Array(core[..<insertIndex]) + cExact
+        + Array(core[insertIndex...])
+    } else {
+      // 无 A exact 可参照: C exact 按原相对位并回 core。
+      result = candidates.enumerated()
+        .filter {
+          actions[$0.offset] == .keep
+            || actions[$0.offset] == .cExact
+        }
+        .map { $0.element }
+    }
+    guard !tail.isEmpty else { return result }
+    // C/D 尾组插在尾部 emoji/符号之前, 不沉到 emoji 后。
+    var split = result.count
+    while split > 0,
+          isEmojiOrSymbolCandidate(result[split - 1].text) {
+      split -= 1
+    }
+    return Array(result[..<split]) + tail + Array(result[split...])
+  }
+
+  /// 当前候选分级门 (主线程): 学过词豁免, tier 表
+  /// 后台懒加载、未就绪 fail-open。
+  @MainActor
+  func applyDictTierGate(
+    _ candidates: [CandidateSuggestion],
+    remainingInput: String,
+    expanded: Bool = false
+  ) -> [CandidateSuggestion] {
+    Self.applyDictTierGate(
+      candidates, remainingInput: remainingInput,
+      expanded: expanded, exemptWords: learnedExemptWords(),
+      tierOf: { DictTierStore.shared.tier(of: $0) })
+  }
+
+  /// 长组字布局前的分级分区: exact/prefixWords 各自
+  /// 稳定分区 A/B -> C -> D, 组内相对序不变, 布局的
+  /// 长度分组封顶自然先取 A。非展开态 D 直接摘除
+  /// (摘空则保留沉尾); 展开态 D 沉尾仍可达。
+  /// 学过词豁免由调用方传入 (布局是静态函数)。
+  static func dictTierPartitionForLayout(
+    _ candidates: [CandidateSuggestion],
+    expanded: Bool,
+    exemptWords: Set<String>
+  ) -> [CandidateSuggestion] {
+    guard candidates.count > 1 else { return candidates }
+    func rank(_ candidate: CandidateSuggestion) -> Int {
+      guard candidate.index >= 0 || candidate.index == -4,
+            !exemptWords.contains(candidate.text),
+            !isEmojiOrSymbolCandidate(candidate.text)
+      else { return 0 }
+      switch DictTierStore.shared.tier(of: candidate.text) {
+      case .a: return 0
+      case .c: return 1
+      case .d: return 2
+      }
+    }
+    let ranks = candidates.map(rank)
+    guard ranks.contains(where: { $0 > 0 }) else { return candidates }
+    let partitioned = [0, 1, 2].flatMap { group in
+      candidates.enumerated()
+        .filter { ranks[$0.offset] == group }
+        .map { $0.element }
+    }
+    if expanded { return partitioned }
+    let withoutD = partitioned.filter { rank($0) < 2 }
+    // 摘 D 后只剩 C 或全空时保留分区表沉尾, 不空白;
+    // 有 A/B 时 D 不进主条任何一组。
+    return withoutD.contains(where: {
+      rank($0) == 0 && !isEmojiOrSymbolCandidate($0.text)
+    }) ? withoutD : partitioned
+  }
+}

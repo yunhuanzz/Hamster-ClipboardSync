@@ -23,6 +23,8 @@ public enum KeyboardSettingsSubView {
   case keyboardPreview
   /// 输入统计 (本地选词统计/导出/清空)。
   case inputStatistics
+  /// 候选质量 (1000 例真机评测 + 本版改动说明)。
+  case candidateQuality
 }
 
 public enum KeyboardLayoutSegmentAction {
@@ -910,6 +912,15 @@ public class KeyboardSettingsViewModel: ObservableObject, Hashable, Identifiable
             type: .navigation,
             navigationAction: { [unowned self] in
               self.subViewSubject.send(.inputStatistics)
+            }),
+          .init(
+            icon: UIImage(systemName: "checkmark.seal"),
+            text: "候选质量",
+            secondaryText: "1000 例真机评测: 首选命中/垃圾候选/本版改动",
+            accessoryType: .disclosureIndicator,
+            type: .navigation,
+            navigationAction: { [unowned self] in
+              self.subViewSubject.send(.candidateQuality)
             }),
           .init(
             icon: UIImage(systemName: "trash"),

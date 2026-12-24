@@ -1,0 +1,16 @@
+{
+ "build": "214",
+ "changed": [
+  "词库全量分级 A 36.3万 / B 48.4万 / C 101.9万 / D 4540, 运行时 C 沉底、D 抑制 (B 未带运行时表, 按正常权重排, 省 1.4MB)",
+  "CandidateQuality 工具 1000 例数据集 + 本设置页真机评测 (Top1/5/10、Junk@10、MRR、逐例明细)"
+ ],
+ "verified": [
+  "dict-layer 模拟 (非 librime): Junk@10 0.136→0.115, Junk@3 0.009→0.004, Top1/5/10/MRR 零回归, forbidden hits 45→38"
+ ],
+ "unverified": [
+  "真机 librime 实际效果 (本页跑一次才有数)",
+  "设置页真机运行与 1000 例耗时",
+  "tier 资源在键盘扩展内加载",
+  "长句 prefix 池模拟略降 (Top10 0.973→0.963) 的真机风险"
+ ]
+}

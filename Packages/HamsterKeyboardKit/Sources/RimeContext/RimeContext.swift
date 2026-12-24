@@ -3106,9 +3106,11 @@ public extension RimeContext {
     // 等于白做。常用精确单字 tier0 不受影响, 学过豁免。
     let boostedPinned = (1...4).contains(
       Self.remainingPreeditSegments(userInputText).segments.count)
-      ? applyAdmissionGate(demoteNonFullPinyinAndEmoji(
-          learnedBoosted, remainingInput: remainingKeys,
-          preedit: userInputText))
+      ? applyAdmissionGate(applyDictTierGate(
+          demoteNonFullPinyinAndEmoji(
+            learnedBoosted, remainingInput: remainingKeys,
+            preedit: userInputText),
+          remainingInput: remainingKeys))
       : learnedBoosted
     // 分段短词优先 (见 PartialWordCandidates): 后台
     // 快照已带影子结果就当场混排; 同步路径 (选词后)
@@ -3135,7 +3137,8 @@ public extension RimeContext {
         ? Self.weChatCandidateLayout(
             exact: boostedPinned, prefixWords: [],
             remainingSegments: segments,
-            segments: Self.remainingPreeditSegments(userInputText).segments)
+            segments: Self.remainingPreeditSegments(userInputText).segments,
+            exemptWords: learnedExemptWords())
         : boostedPinned
     }
     let withEmoji = appendingEmojiAssociation(to: withPartial)
@@ -4749,10 +4752,13 @@ public extension RimeContext {
           && !existingTexts.contains($0.text)
       }
       let candidates = self.applyRareCharDemotion(
-        self.demoteNonFullPinyinAndEmoji(
-          visibleCandidates,
+        self.applyDictTierGate(
+          self.demoteNonFullPinyinAndEmoji(
+            visibleCandidates,
+            remainingInput: remainingKeys.isEmpty ? fullKeys : remainingKeys,
+            preedit: self.rimeContext?.composition.preedit),
           remainingInput: remainingKeys.isEmpty ? fullKeys : remainingKeys,
-          preedit: self.rimeContext?.composition.preedit))
+          expanded: true))
       if !candidates.isEmpty {
         if self.allDisplayCandidatesSuppressed, let first = candidates.first,
            self.moveEngineHighlightTo(first.index) == first.index {
@@ -4791,7 +4797,8 @@ public extension RimeContext {
             Self.weChatCandidateLayout(
               exact: exact, prefixWords: prefixWords,
               remainingSegments: segmentList.count,
-              segments: segmentList, expanded: true))
+              segments: segmentList, expanded: true,
+              exemptWords: self.learnedExemptWords()))
           self.suggestions = Self.normalizedHighlight(
             phraseHead + Self.stabilizedMerge(
               old: base, new: laidOut))
@@ -4816,11 +4823,15 @@ public extension RimeContext {
           }
           self.suggestions = Self.normalizedHighlight(
             Self.sinkEmojiCandidates(
-              phraseHead + self.demoteNonFullPinyinAndEmoji(
-                base + candidates,
+              phraseHead + self.applyDictTierGate(
+                self.demoteNonFullPinyinAndEmoji(
+                  base + candidates,
+                  remainingInput: remainingKeys.isEmpty
+                    ? fullKeys : remainingKeys,
+                  preedit: self.rimeContext?.composition.preedit),
                 remainingInput: remainingKeys.isEmpty
                   ? fullKeys : remainingKeys,
-                preedit: self.rimeContext?.composition.preedit)))
+                expanded: true)))
           self.alignEngineHighlightToDisplayFirst()
         } else {
           self.suggestions = Self.normalizedHighlight(

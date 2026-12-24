@@ -386,7 +386,8 @@ extension RimeContext {
     prefixWords: [CandidateSuggestion],
     remainingSegments: Int,
     segments: [String] = [],
-    expanded: Bool = false
+    expanded: Bool = false,
+    exemptWords: Set<String> = []
   ) -> [CandidateSuggestion] {
     guard isLongComposition(remainingSegments: remainingSegments)
     else { return exact }
@@ -411,11 +412,18 @@ extension RimeContext {
         (0x4E00...0x9FFF).contains($0.value)
       }
     }
-    let exact = hasHanCandidate
+    var exact = hasHanCandidate
       ? exact.filter { !isGarbageCandidate($0.text) } : exact
-    let prefixWords = hasHanCandidate
+    var prefixWords = hasHanCandidate
       ? prefixWords.filter { !isGarbageCandidate($0.text) }
       : prefixWords
+    // 词库分级分区 (2026-12-24): A/B -> C -> D 稳定
+    // 分区后再进长度分组封顶, C 词组内沉底、D 主条
+    // 摘除/展开沉尾; 学过词豁免, 组内相对序不变。
+    exact = dictTierPartitionForLayout(
+      exact, expanded: expanded, exemptWords: exemptWords)
+    prefixWords = dictTierPartitionForLayout(
+      prefixWords, expanded: expanded, exemptWords: exemptWords)
     var seen = Set<String>()
     func claim(_ candidate: CandidateSuggestion) -> Bool {
       seen.insert(candidate.text).inserted
@@ -617,7 +625,7 @@ extension RimeContext {
         return Self.weChatCandidateLayout(
           exact: exact, prefixWords: visible,
           remainingSegments: segments, segments: segmentList,
-          expanded: expanded)
+          expanded: expanded, exemptWords: learnedExemptWords())
       }
     }
     return Self.mergePartialWords(
