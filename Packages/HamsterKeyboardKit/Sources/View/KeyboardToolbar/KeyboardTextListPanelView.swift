@@ -91,7 +91,7 @@ class KeyboardTextListPanelView: NibLessView {
   /// 透明底会让键盘按键从列表后面透出来。
   var panelBackgroundColor: UIColor = QiziIcons.canvas {
     didSet {
-      backgroundColor = .clear  // 玻璃直接采样键盘, 不垫不透明底 (剪贴板 B)
+      backgroundColor = QiziIcons.canvas  // 与键盘本体同一画布色, 整面即键盘 (预览 B), 无内缩白片
       tableView.backgroundColor = .clear
     }
   }
@@ -260,6 +260,7 @@ class KeyboardTextListPanelView: NibLessView {
     updateActionRow()
 
     let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+    longPress.minimumPressDuration = 0.35
     tableView.addGestureRecognizer(longPress)
 
     NotificationCenter.default.addObserver(
@@ -272,8 +273,11 @@ class KeyboardTextListPanelView: NibLessView {
   }
 
   override func constructViewHierarchy() {
-    // 液态玻璃片浮在键盘画布上 (build190: 不要扁平白底)。
-    QiziGlass.installGlassPanelBackground(in: self)
+    // 预览 B: 面板整面就是键盘画布 (canvas 色铺满,
+    // 无内缩 8pt 玻璃片/白底边), 内容用玻璃气泡卡
+    // 浮在画布上。旧 installGlassPanelBackground 内缩
+    // 圆角片盖在键盘上正是用户说的「覆盖感」。
+    backgroundColor = QiziIcons.canvas
     addSubview(closeButton)
     addSubview(segmentedControl)
     actionRowView.addSubview(statusLabel)
@@ -335,7 +339,7 @@ class KeyboardTextListPanelView: NibLessView {
     // 不透明: 面板是盖在键盘根视图上的全屏覆盖层, 必须用与键盘本体一致的
     // 不透明底色, 否则按键会从列表后面透出来 (第 3 轮改成 .clear 是错的)。
     // 深色模式下底色是深灰 (#2C2C2C), 不是纯黑, 所以不会再出现黑斑。
-    backgroundColor = .clear  // 玻璃直接采样键盘, 不垫不透明底 (剪贴板 B)
+    backgroundColor = QiziIcons.canvas  // 与键盘本体同一画布色, 整面即键盘 (预览 B), 无内缩白片
   }
 
   /// 刷新两页内容 (调用方从共享 UserDefaults 重读后传入)。
@@ -522,19 +526,45 @@ class KeyboardTextListPanelView: NibLessView {
     onSyncFinished?()
   }
 
+  /// 长按滑选浮层 (剪贴板/常用语同类): 长按条目自动
+  /// 拆逐字格, 滑动连选, 松手上屏选中文字 (视频同款)。
+  private var slideSelectView: QiziSlideSelectView?
+
   @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-    guard gesture.state == .began else { return }
-    let point = gesture.location(in: tableView)
-    guard let indexPath = tableView.indexPathForRow(at: point) else { return }
-    switch currentPage {
-    case .clipboard:
-      // 第 17 轮第 6 项: 长按剪贴板条目展开全文 (可长按拖选一段粘贴),
-      // 不再是删除——删除仍在卡片右上角 ⋮ 菜单里。
-      let items = currentItems
-      guard items.indices.contains(indexPath.row) else { return }
-      onExpandClipboardItem?(items[indexPath.row])
-    case .phrases:
-      onDeletePhrase?(indexPath.row)
+    switch gesture.state {
+    case .began:
+      let point = gesture.location(in: tableView)
+      guard let indexPath = tableView.indexPathForRow(at: point),
+            currentItems.indices.contains(indexPath.row) else { return }
+      let text = currentItems[indexPath.row]
+      guard !text.isEmpty else { return }
+      tableView.isScrollEnabled = false
+      let overlay = QiziSlideSelectView(text: text)
+      overlay.frame = bounds
+      overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      addSubview(overlay)
+      slideSelectView = overlay
+      overlay.updateSelection(at: gesture.location(in: overlay))
+    case .changed:
+      guard let overlay = slideSelectView else { return }
+      overlay.updateSelection(at: gesture.location(in: overlay))
+    case .ended:
+      let selected = slideSelectView?.selectedText ?? ""
+      slideSelectView?.removeFromSuperview()
+      slideSelectView = nil
+      tableView.isScrollEnabled = true
+      guard !selected.isEmpty else { return }
+      // 松手上屏选中段并关面板 (与点整条同回调)。
+      switch currentPage {
+      case .clipboard: onSelectClipboardText?(selected)
+      case .phrases: onSelectPhrase?(selected)
+      }
+    case .cancelled, .failed:
+      slideSelectView?.removeFromSuperview()
+      slideSelectView = nil
+      tableView.isScrollEnabled = true
+    default:
+      break
     }
   }
 }
@@ -785,23 +815,6 @@ private final class KeyboardTextListCardCell: UITableViewCell {
     return view
   }()
 
-  private let iconBubble: UIView = {
-    let bubble = UIView()
-    bubble.backgroundColor = QiziIcons.capsuleBackground
-    bubble.layer.cornerRadius = 17
-    bubble.layer.cornerCurve = .continuous
-    bubble.translatesAutoresizingMaskIntoConstraints = false
-    return bubble
-  }()
-
-  private let iconView: UIImageView = {
-    let imageView = UIImageView()
-    imageView.tintColor = QiziIcons.ink2
-    imageView.contentMode = .scaleAspectFit
-    imageView.translatesAutoresizingMaskIntoConstraints = false
-    return imageView
-  }()
-
   let contentLabel: UILabel = {
     let label = UILabel()
     label.font = .systemFont(ofSize: 16)
@@ -843,8 +856,6 @@ private final class KeyboardTextListCardCell: UITableViewCell {
     moreButton.addTarget(self, action: #selector(moreButtonTapped), for: .touchUpInside)
     chipsView.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(cardView)
-    cardView.addSubview(iconBubble)
-    iconBubble.addSubview(iconView)
     cardView.addSubview(contentLabel)
     cardView.addSubview(chipsView)
     cardView.addSubview(moreButton)
@@ -858,18 +869,10 @@ private final class KeyboardTextListCardCell: UITableViewCell {
       cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
       cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
 
-      iconBubble.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 14),
-      iconBubble.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 14),
-      iconBubble.widthAnchor.constraint(equalToConstant: 34),
-      iconBubble.heightAnchor.constraint(equalToConstant: 34),
-      iconBubble.bottomAnchor.constraint(lessThanOrEqualTo: cardView.bottomAnchor, constant: -14),
-      iconView.centerXAnchor.constraint(equalTo: iconBubble.centerXAnchor),
-      iconView.centerYAnchor.constraint(equalTo: iconBubble.centerYAnchor),
-
-      // 单行正文与图标泡光学居中 (泡 34、正文行高 ~20, 差/2≈6);
-      // 两行时正文向下长, 卡高由正文/药丸链决定。
-      contentLabel.topAnchor.constraint(equalTo: iconBubble.topAnchor, constant: 6),
-      contentLabel.leadingAnchor.constraint(equalTo: iconBubble.trailingAnchor, constant: 12),
+      // 条目内不放剪贴板/常用语图标 (2026-12-24 反馈),
+      // 正文直接贴卡左缘内边距, 与预览 B 一致。
+      contentLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 16),
+      contentLabel.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
       contentLabel.trailingAnchor.constraint(lessThanOrEqualTo: moreButton.leadingAnchor, constant: -8),
 
       // 药丸与正文同列对齐、整行可用宽 (不再被 ⋮ 挤压)。
@@ -892,7 +895,6 @@ private final class KeyboardTextListCardCell: UITableViewCell {
 
   func configure(text: String, iconName: String) {
     contentLabel.text = text
-    iconView.image = QiziIcons.image(iconName, size: 19)
   }
 
   /// 按提取结果重建药丸流并切换卡底约束 (复用时重建, 不串行)。
@@ -936,7 +938,6 @@ private final class KeyboardTextListCardCell: UITableViewCell {
   override func prepareForReuse() {
     super.prepareForReuse()
     contentLabel.text = nil
-    iconView.image = nil
     setExtractedItems([])
     onExtractedItemTap = nil
     onMoreButtonTap = nil
@@ -1031,5 +1032,122 @@ final class QiziSegmentedControl: UIView {
     UISelectionFeedbackGenerator().selectionChanged()
     updateHighlight(animated: true)
     onChange?(selectedSegmentIndex)
+  }
+}
+
+
+/// 长按滑选: 全文拆逐字格 (每字一格, 换行自动排),
+/// 手指落点为锚点, 滑动扩到当前格, 选中段绿色高亮,
+/// 顶部预览已选文字; 松手由面板上屏 selectedText。
+/// 空格/换行也占格 (选到就原样上屏), 超长文本截到
+/// 前 240 字防格子溢出键盘高度 (整条点选不受影响)。
+private final class QiziSlideSelectView: UIView {
+  private let chars: [Character]
+  private var anchorIndex: Int?
+  private var currentIndex: Int?
+  private let previewLabel = UILabel()
+  private var cellFrames: [CGRect] = []
+
+  var selectedText: String {
+    guard let anchorIndex, let currentIndex else { return "" }
+    let range = min(anchorIndex, currentIndex)...max(anchorIndex, currentIndex)
+    return String(chars[range])
+  }
+
+  init(text: String) {
+    chars = Array(text.prefix(240))
+    super.init(frame: .zero)
+    backgroundColor = QiziIcons.canvas.withAlphaComponent(0.92)
+    previewLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+    previewLabel.textColor = QiziIcons.ink
+    previewLabel.textAlignment = .center
+    previewLabel.numberOfLines = 2
+    previewLabel.lineBreakMode = .byTruncatingMiddle
+    addSubview(previewLabel)
+    isUserInteractionEnabled = false
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func updateSelection(at point: CGPoint) {
+    layoutCellsIfNeeded()
+    guard !cellFrames.isEmpty else { return }
+    // 落点最近格 (手指在格间/行间也吸附, 滑动不丢选)。
+    var best = 0
+    var bestDistance = CGFloat.greatestFiniteMagnitude
+    for (index, frame) in cellFrames.enumerated() {
+      let dx = frame.midX - point.x
+      let dy = frame.midY - point.y
+      let distance = dx * dx + dy * dy
+      if distance < bestDistance {
+        bestDistance = distance
+        best = index
+      }
+    }
+    if anchorIndex == nil { anchorIndex = best }
+    if currentIndex != best {
+      currentIndex = best
+      previewLabel.text = selectedText
+      setNeedsDisplay()
+    }
+  }
+
+  private func layoutCellsIfNeeded() {
+    guard cellFrames.isEmpty, bounds.width > 0 else { return }
+    let margin: CGFloat = 14
+    let cellWidth: CGFloat = 42
+    let cellHeight: CGFloat = 46
+    let columns = max(1, Int((bounds.width - margin * 2) / cellWidth))
+    let top: CGFloat = 64
+    cellFrames = chars.indices.map { index in
+      CGRect(
+        x: margin + CGFloat(index % columns) * cellWidth,
+        y: top + CGFloat(index / columns) * cellHeight,
+        width: cellWidth, height: cellHeight)
+    }
+    previewLabel.frame = CGRect(
+      x: margin, y: 14, width: bounds.width - margin * 2, height: 44)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    cellFrames = []
+    layoutCellsIfNeeded()
+    setNeedsDisplay()
+  }
+
+  override func draw(_ rect: CGRect) {
+    layoutCellsIfNeeded()
+    guard let context = UIGraphicsGetCurrentContext() else { return }
+    let selected: ClosedRange<Int>? = {
+      guard let anchorIndex, let currentIndex else { return nil }
+      return min(anchorIndex, currentIndex)...max(anchorIndex, currentIndex)
+    }()
+    let font = UIFont.systemFont(ofSize: 19)
+    for (index, frame) in cellFrames.enumerated() {
+      let inset = frame.insetBy(dx: 2, dy: 3)
+      let path = UIBezierPath(roundedRect: inset, cornerRadius: 10)
+      if selected?.contains(index) == true {
+        UIColor.systemGreen.withAlphaComponent(0.85).setFill()
+      } else {
+        QiziIcons.cardBackground.setFill()
+      }
+      path.fill()
+      let char = chars[index]
+      let display = char == "\n" ? "↵" : (char == " " ? "␣" : String(char))
+      let attributes: [NSAttributedString.Key: Any] = [
+        .font: font,
+        .foregroundColor: selected?.contains(index) == true
+          ? UIColor.white : QiziIcons.ink,
+      ]
+      let size = display.size(withAttributes: attributes)
+      display.draw(
+        at: CGPoint(
+          x: frame.midX - size.width / 2,
+          y: frame.midY - size.height / 2),
+        withAttributes: attributes)
+    }
+    _ = context
   }
 }

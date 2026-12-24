@@ -3354,7 +3354,42 @@ public extension RimeContext {
           .map { t9Code(String($0).lowercased().filter { $0.isLetter }) }
           .joined()
       }
+      // 尾助词补全 (2026-12-24 shi'pin'jie'd 要「视频
+      // 里的」、shao'ba 要「少吧」): 口语里精确前缀+
+      // 尾助词 (的/了/吧/吗/呢...) 频率远高于同码
+      // 名词组 (食品街/烧包)。整句候选常无拼音注释,
+      // code 为空被判 rest 沉底——按类救: 字数==切分
+      // 段数、尾字是助词、且 (注释码与输入全等/互为
+      // 前缀, 或无注释但末段是声母段且与助词声母对
+      // 上) 的候选进助词组领衔; 精确词组内助词尾
+      // 同样优先 (少吧/烧吧 在烧包/勺把前, 组内保
+      // 引擎序)。不限点名例子, 所有尾助词同规则。
+      let particleFinals: Set<Character> = [
+        "的", "了", "吧", "吗", "呢", "啊", "呀", "嘛", "么", "啦",
+      ]
+      let particleInitials: [Character: String] = [
+        "的": "d", "了": "l", "吧": "b", "吗": "m", "呢": "n",
+        "啊": "a", "呀": "y", "嘛": "m", "么": "m", "啦": "l",
+      ]
+      func isParticleCompletion(_ candidate: CandidateSuggestion) -> Bool {
+        guard segments.count >= 2,
+              candidate.text.count == segments.count,
+              let last = candidate.text.last,
+              particleFinals.contains(last)
+        else { return false }
+        let code = codeOf(candidate)
+        if !code.isEmpty {
+          return code == digits || code.hasPrefix(digits)
+            || digits.hasPrefix(code)
+        }
+        // 无注释整句: 末段须是声母段 (d/l/b...) 且与
+        // 助词声母一致, 才算尾声母补全, 防乱提无关句。
+        let lastSegment = segments[segments.count - 1]
+        return lastSegment.count <= 2
+          && particleInitials[last] == String(lastSegment.prefix(1))
+      }
       var exactSingles: [CandidateSuggestion] = []
+      var particleWords: [CandidateSuggestion] = []
       var exactWords: [CandidateSuggestion] = []
       var completions: [CandidateSuggestion] = []
       var rest: [CandidateSuggestion] = []
@@ -3365,7 +3400,9 @@ public extension RimeContext {
           continue
         }
         let code = codeOf(candidate)
-        if code == digits, !code.isEmpty {
+        if isParticleCompletion(candidate) {
+          particleWords.append(candidate)
+        } else if code == digits, !code.isEmpty {
           if candidate.text.count == 1 {
             exactSingles.append(candidate)
           } else {
@@ -3377,10 +3414,16 @@ public extension RimeContext {
           rest.append(candidate)
         }
       }
-      if !exactSingles.isEmpty || !exactWords.isEmpty {
-        return Array(exactSingles.prefix(3)) + exactWords
-          + completions + Array(exactSingles.dropFirst(3))
-          + rest + emoji
+      if !exactSingles.isEmpty || !exactWords.isEmpty
+        || !particleWords.isEmpty {
+        // 单音节精确单字仍占前 3; 多段时助词补全领衔。
+        if segments.count <= 1 {
+          return Array(exactSingles.prefix(3)) + particleWords
+            + exactWords + completions
+            + Array(exactSingles.dropFirst(3)) + rest + emoji
+        }
+        return particleWords + exactSingles + exactWords
+          + completions + rest + emoji
       }
     }
     // 逐段对齐分区 (1-4 段字母切分, 通用口径): 旧 tier
@@ -3484,6 +3527,7 @@ public extension RimeContext {
         var unjudgedSingle = false
         var coverageRank = 0
         var exactCount = 0
+        var particleCompletion = false
         var totalScore = 0
         var firstClass = 0
         var hasMismatch = false
@@ -3526,6 +3570,27 @@ public extension RimeContext {
             matchClass(segment: segments[$0], syllable: syllables[$0])
           }
           info.group = classes.allSatisfy { $0 >= 2 } ? 0 : 2
+          // 尾助词补全 (字母段同口径): 前段精确/九键
+          // 同键兼容、末段声母对上助词 (jie'd 的
+          // 视频里的: jie 与 li 同键前缀、d->的),
+          // 进对齐组且排序领衔, 不被食品街类前缀词压。
+          let particleFinals: Set<Character> = [
+            "的", "了", "吧", "吗", "呢", "啊", "呀", "嘛", "么", "啦",
+          ]
+          if segments.count >= 2,
+             syllables.count == segments.count,
+             let lastChar = candidate.text.last,
+             particleFinals.contains(lastChar),
+             classes.dropLast().allSatisfy({ $0 >= 2 })
+               || (classes.dropLast().filter { $0 < 2 }.count == 1
+                 && classes.first == 3),
+             initialOf(syllables[syllables.count - 1])
+               == initialOf(segments[segments.count - 1])
+               || syllables[syllables.count - 1]
+                 .hasPrefix(segments[segments.count - 1]) {
+            info.particleCompletion = true
+            info.group = 0
+          }
           info.coverageRank = syllables.count == segments.count
             ? 0 : (syllables.count < segments.count ? 1 : 2)
           info.exactCount = classes.filter { $0 == 3 }.count
@@ -3580,6 +3645,9 @@ public extension RimeContext {
       }
       aligned.sort {
         let a = infos[$0.0], b = infos[$1.0]
+        if a.particleCompletion != b.particleCompletion {
+          return a.particleCompletion
+        }
         if a.coverageRank != b.coverageRank {
           return a.coverageRank < b.coverageRank
         }
@@ -4488,7 +4556,7 @@ public extension RimeContext {
     guard expandedListCompleteInput != fullKeys else { return }
     let missing = 48 - suggestions.count
     if missing > 0 {
-      loadMoreCandidates(targetAdditional: missing, autoRoundsLeft: 3)
+      loadMoreCandidates(targetAdditional: missing, autoRoundsLeft: 6)
     } else {
       expandedListCompleteInput = fullKeys
     }
@@ -4520,13 +4588,13 @@ public extension RimeContext {
       box.valid = true
       // 每批 20 个、80ms 截止 (后台不堵帧); 抓到目标量
       // + 过滤余量为止, 最多 4 批防引擎候选无限生成。
-      let want = targetAdditional + 20
+      let want = targetAdditional + 30
       var batches = 0
       while box.raw.count < want, batches < 4 {
         batches += 1
         let batch = self.candidateListLimit(
           index: self.fetchedCandidateEndIndex,
-          highlightIndex: highlightIndex, count: 20,
+          highlightIndex: highlightIndex, count: 30,
           deadlineMs: 80, minCount: 6)
         if batch.isEmpty {
           box.exhausted = true

@@ -400,19 +400,19 @@ extension RimeContext {
       // candidateFetch p95 1ms, 加深成本远小于选错。
       switch inputKeys.count {
       case ...4:
-        fetchCount = 30
+        fetchCount = 40
         fetchDeadlineMs = 20
-        fetchMinCount = 20
+        fetchMinCount = 28
       case 5...8:
-        fetchCount = 24
+        fetchCount = 40
         fetchDeadlineMs = 18
-        fetchMinCount = 14
+        fetchMinCount = 24
       case 9...14:
-        fetchCount = 16
+        fetchCount = 32
         fetchDeadlineMs = 14
-        fetchMinCount = 10
+        fetchMinCount = 20
       case 15...24:
-        fetchCount = 16
+        fetchCount = 24
         fetchDeadlineMs = 14
         fetchMinCount = 10
       default:

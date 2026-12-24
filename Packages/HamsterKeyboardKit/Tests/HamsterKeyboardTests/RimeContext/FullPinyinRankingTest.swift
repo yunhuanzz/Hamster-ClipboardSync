@@ -283,4 +283,31 @@ final class FullPinyinRankingTest: XCTestCase {
     XCTAssertEqual(ranked.map { $0.text },
       ["的", "的都", "大", "呵呵", "嗯嗯"])
   }
+
+  func testParticleCompletionShiPinJieD() {
+    // shi'pin'jie'd 要「视频里的」: 尾声母 d 补助词
+    // 的, 口语频率压过食品街/视频解读类名词组。
+    // 整句候选无注释也按类救 (末段声母对上助词)。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("食品街", "shi pin jie", index: 0),
+       candidate("视频解读", "shi pin jie du", index: 1),
+       candidate("食品节", "shi pin jie", index: 2),
+       candidate("视频里的", "", index: 3)],
+      remainingInput: "7447465433", preedit: "shi'pin'jie'd",
+      exemptWords: { [] })
+    XCTAssertEqual(ranked.first?.text, "视频里的")
+  }
+
+  func testParticleCompletionShaoBa() {
+    // shao'ba 要「少吧」: 尾助词吧组领衔于烧包/勺把
+    // 类同码名词, 组内保引擎序。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("烧包", "shao bao", index: 0),
+       candidate("勺把", "shao ba", index: 1),
+       candidate("少吧", "shao ba", index: 2),
+       candidate("烧白", "shao bai", index: 3)],
+      remainingInput: "742622", preedit: "shao'ba",
+      exemptWords: { [] })
+    XCTAssertEqual(ranked.first?.text, "少吧")
+  }
 }
