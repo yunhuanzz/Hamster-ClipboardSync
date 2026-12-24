@@ -56,6 +56,7 @@ SharedSupport.zip 3.1MiB (essay.txt 占 2.5MiB), 二进制 8.2MiB。
 任一必需条目缺失直接退出非零, 不出残包。
 """
 
+import base64
 import io
 import pathlib
 import re
@@ -192,6 +193,158 @@ def rewrite_zip(path, keep_fn, rewrite_schema_lists=False):
     return kept
 
 
+
+def decode_tier_hashes(text):
+    """tier_*.txt (base64 delta-varint) -> 排序 hash 列表。"""
+    b64 = "".join(
+        line.strip() for line in text.splitlines()
+        if not line.startswith("#"))
+    data = base64.b64decode(b64)
+    hashes = []
+    current = acc = shift = 0
+    for byte in data:
+        acc |= (byte & 0x7F) << shift
+        if byte & 0x80:
+            shift += 7
+        else:
+            current = (current + acc) & 0xFFFFFFFF
+            hashes.append(current)
+            acc = shift = 0
+    return hashes
+
+
+def rice_encode(hashes):
+    """排序 hash 的 delta 做 Rice 编码: 头 count(u32le)+k(u8),
+    位流 MSB-first, 每 delta = 商一元码 (q 个 1 + 0) + k 位余数。
+    101.9 万 C hash: base64 文本 2.74MB -> Rice 约 1.73MB。
+    Swift 解码见 RareCharFilter.DictTierIndex.decodeRice。"""
+    deltas = []
+    prev = 0
+    for h in hashes:
+        deltas.append(h - prev)
+        prev = h
+    best = None
+    for k in range(9, 15):
+        bits = sum((d >> k) + 1 + k for d in deltas)
+        if best is None or bits < best[0]:
+            best = (bits, k)
+    k = best[1]
+    out = bytearray()
+    out += len(hashes).to_bytes(4, "little")
+    out.append(k)
+    acc = 0
+    acc_bits = 0
+
+    def push(value, count):
+        nonlocal acc, acc_bits
+        acc = (acc << count) | value
+        acc_bits += count
+        while acc_bits >= 8:
+            acc_bits -= 8
+            out.append((acc >> acc_bits) & 0xFF)
+        acc &= (1 << acc_bits) - 1 if acc_bits else 0
+
+    for d in deltas:
+        q = d >> k
+        # 一元码分块写, 防 q 大时单次 push 位数过长。
+        while q >= 16:
+            push(0xFFFF, 16)
+            q -= 16
+        if q:
+            push((1 << q) - 1, q)
+        push(0, 1)
+        push(d & ((1 << k) - 1), k)
+    if acc_bits:
+        out.append((acc << (8 - acc_bits)) & 0xFF)
+    return bytes(out)
+
+
+def rice_decode(data):
+    """rice_encode 的逆操作, 打包时自验往返一致才出厂。"""
+    count = int.from_bytes(data[:4], "little")
+    k = data[4]
+    hashes = []
+    current = 0
+    bit_pos = 0
+    total_bits = (len(data) - 5) * 8
+
+    def next_bit():
+        nonlocal bit_pos
+        if bit_pos >= total_bits:
+            raise ValueError("rice stream truncated")
+        byte = data[5 + bit_pos // 8]
+        bit = (byte >> (7 - bit_pos % 8)) & 1
+        bit_pos += 1
+        return bit
+
+    for _ in range(count):
+        q = 0
+        while next_bit() == 1:
+            q += 1
+        rem = 0
+        for _ in range(k):
+            rem = (rem << 1) | next_bit()
+        current = (current + (q << k) + rem) & 0xFFFFFFFF
+        hashes.append(current)
+    return hashes
+
+
+def slim_tier_resources(app):
+    """词库分级表只留键盘扩展一份 (build-215 IPA 83.3MB 超
+    80MB 上限: SPM 资源 bundle 在主 App 与键盘 appex 各一份,
+    tier 文本表两份压缩后约 4.1MB)。主 App 不读分级表
+    (预览键盘 fail-open), 删主 App 副本; appex 的 C 表
+    转 Rice 编码、D 表转原始 varint 二进制, 删文本版。
+    找不到 appex 副本时保留主 App 一份转换版并告警,
+    不出无分级表的包冒充正常。"""
+    names = ["tier_c_hashes.txt", "tier_d_hashes.txt",
+             "tier_exceptions.txt"]
+    found = {name: sorted(app.rglob(name)) for name in names}
+    if not any(found.values()):
+        print("slim: no tier resources found, skip")
+        return
+    for name, paths in found.items():
+        appex = [p for p in paths
+                 if "PlugIns" in p.parts
+                 and any(part.endswith(".appex") for part in p.parts)]
+        keep = appex[:1] if appex else paths[:1]
+        if paths and not appex:
+            print(f"slim: WARNING no appex copy of {name}, "
+                  f"keeping {keep[0]} (keyboard tier fail-open)")
+        for path in paths:
+            if path in keep:
+                continue
+            print(f"slim: remove duplicate {path.relative_to(app)} "
+                  f"({path.stat().st_size / 1e6:.2f}MB)")
+            path.unlink()
+        if not keep:
+            continue
+        target = keep[0]
+        if name == "tier_c_hashes.txt":
+            hashes = decode_tier_hashes(
+                target.read_text(encoding="utf-8"))
+            encoded = rice_encode(hashes)
+            if rice_decode(encoded) != hashes:
+                sys.exit("ERROR: tier rice roundtrip mismatch")
+            out = target.with_suffix(".rice")
+            out.write_bytes(encoded)
+            print(f"slim: {name} {target.stat().st_size / 1e6:.2f}MB"
+                  f" -> {out.name} {len(encoded) / 1e6:.2f}MB "
+                  f"({len(hashes)} hashes)")
+            target.unlink()
+        elif name == "tier_d_hashes.txt":
+            text = target.read_text(encoding="utf-8")
+            b64 = "".join(
+                line.strip() for line in text.splitlines()
+                if not line.startswith("#"))
+            raw = base64.b64decode(b64)
+            out = target.with_suffix(".bin")
+            out.write_bytes(raw)
+            print(f"slim: {name} {target.stat().st_size / 1e6:.2f}MB"
+                  f" -> {out.name} {len(raw) / 1e6:.2f}MB")
+            target.unlink()
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit("usage: slim_ipa_payload.py <path to .app>")
@@ -237,7 +390,10 @@ def main():
     if leftovers:
         sys.exit(f"ERROR: source dict texts still in PrebuiltUserData.zip: {leftovers}")
 
-    # 3. SharedSupport.zip: 删没人读的 essay.txt。
+    # 3. 词库分级表: 只留键盘扩展一份 + Rice/二进制编码。
+    slim_tier_resources(app)
+
+    # 4. SharedSupport.zip: 删没人读的 essay.txt。
     shared_zip = shared / "SharedSupport.zip"
     if shared_zip.exists():
         rewrite_zip(shared_zip, lambda name: name != "essay.txt")

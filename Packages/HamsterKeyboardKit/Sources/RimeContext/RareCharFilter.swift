@@ -244,13 +244,9 @@ extension RimeContext {
       return low < sorted.count && sorted[low] == hash
     }
 
-    /// delta unsigned-LEB128 varint + base64 文本解码;
-    /// `#` 开头行为注释。失败返回空表 (fail-open)。
-    static func decodeHashFile(_ text: String) -> [UInt32] {
-      let base64 = text.split(separator: "\n")
-        .filter { !$0.hasPrefix("#") }
-        .joined()
-      guard let data = Data(base64Encoded: base64) else { return [] }
+    /// delta unsigned-LEB128 varint 解码 (原始二进制)。
+    /// 失败返回空表 (fail-open)。
+    static func decodeVarintHashes(_ data: Data) -> [UInt32] {
       var hashes: [UInt32] = []
       hashes.reserveCapacity(data.count / 2)
       var current: UInt32 = 0
@@ -266,6 +262,51 @@ extension RimeContext {
           accumulator = 0
           shift = 0
         }
+      }
+      return hashes
+    }
+
+    /// Rice 编码解码 (打包时 slim_ipa_payload.py 把
+    /// C 表文本转成 .rice 省包体积: 头 count(u32le)+k,
+    /// 位流 MSB-first, delta = 商一元码 + k 位余数)。
+    static func decodeRiceHashes(_ data: Data) -> [UInt32] {
+      guard data.count > 5 else { return [] }
+      let bytes = [UInt8](data)
+      let count = Int(bytes[0]) | Int(bytes[1]) << 8
+        | Int(bytes[2]) << 16 | Int(bytes[3]) << 24
+      let k = Int(bytes[4])
+      guard count > 0, count <= 5_000_000, k >= 1, k <= 24
+      else { return [] }
+      var hashes: [UInt32] = []
+      hashes.reserveCapacity(count)
+      var current: UInt32 = 0
+      var byteIndex = 5
+      var bitIndex = 0
+      func nextBit() -> Int? {
+        guard byteIndex < bytes.count else { return nil }
+        let bit = Int(bytes[byteIndex] >> (7 - bitIndex)) & 1
+        bitIndex += 1
+        if bitIndex == 8 {
+          bitIndex = 0
+          byteIndex += 1
+        }
+        return bit
+      }
+      for _ in 0..<count {
+        var quotient = 0
+        while true {
+          guard let bit = nextBit() else { return [] }
+          if bit == 0 { break }
+          quotient += 1
+          guard quotient <= 100_000 else { return [] }
+        }
+        var remainder = 0
+        for _ in 0..<k {
+          guard let bit = nextBit() else { return [] }
+          remainder = (remainder << 1) | bit
+        }
+        current &+= UInt32((quotient << k) | remainder)
+        hashes.append(current)
       }
       return hashes
     }
@@ -286,11 +327,44 @@ extension RimeContext {
         }
         return nil
       }
-      guard let cText = resourceText("tier_c_hashes"),
-            let dText = resourceText("tier_d_hashes")
-      else { return nil }
-      let cHashes = decodeHashFile(cText)
-      let dHashes = decodeHashFile(dText)
+      // 打包后 C 表是 .rice、D 表是 .bin (slim 脚本转换,
+      // 只留键盘扩展一份); 未打包的开发构建回退 .txt。
+      func resourceHashes(_ name: String) -> [UInt32] {
+        for ext in ["rice", "bin", "txt"] {
+          let candidates = [
+            Bundle.module.url(forResource: name, withExtension: ext),
+            Bundle.module.url(
+              forResource: name, withExtension: ext,
+              subdirectory: "Resources"),
+          ]
+          for url in candidates {
+            guard let url,
+                  let data = try? Data(contentsOf: url)
+            else { continue }
+            switch ext {
+            case "rice":
+              let hashes = decodeRiceHashes(data)
+              if !hashes.isEmpty { return hashes }
+            case "bin":
+              let hashes = decodeVarintHashes(data)
+              if !hashes.isEmpty { return hashes }
+            default:
+              guard let text = String(
+                data: data, encoding: .utf8) else { continue }
+              let base64 = text.split(separator: "\n")
+                .filter { !$0.hasPrefix("#") }
+                .joined()
+              if let raw = Data(base64Encoded: base64) {
+                let hashes = decodeVarintHashes(raw)
+                if !hashes.isEmpty { return hashes }
+              }
+            }
+          }
+        }
+        return []
+      }
+      let cHashes = resourceHashes("tier_c_hashes")
+      let dHashes = resourceHashes("tier_d_hashes")
       guard !cHashes.isEmpty, !dHashes.isEmpty else { return nil }
       var exceptions: [String: DictTier] = [:]
       if let text = resourceText("tier_exceptions") {
