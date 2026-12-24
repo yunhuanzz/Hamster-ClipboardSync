@@ -188,6 +188,19 @@ public class CandidateWordsCollectionView: UICollectionView {
     if !candidatesViewState.isCollapse(), !inputChanged,
        !suggestions.isEmpty,
        expandedSnapshotInput == rimeContext.userInputKey {
+      // 忘记记忆/抑制让 suggestions 缩短时快照必须
+      // 同步重建: 只追加不删除会让布局按旧条数要
+      // attributes, 越界崩溃 (2026-12-24 index 19
+      // beyond bounds 0..18)。
+      let suggestionTexts = Set(suggestions.map { $0.text })
+      if expandedSnapshot.contains(where: {
+        !suggestionTexts.contains($0.text)
+      }) {
+        expandedSnapshot = suggestions
+        collectionViewLayout.invalidateLayout()
+        reloadData()
+        return
+      }
       let shownTexts = Set(expandedSnapshot.map { $0.text })
       var seen = shownTexts
       let additions = suggestions.filter {

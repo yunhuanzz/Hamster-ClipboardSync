@@ -336,4 +336,17 @@ final class FullPinyinRankingTest: XCTestCase {
     XCTAssertEqual(Array(le.prefix(3)).map { $0.text },
                    ["乐", "了", "勒"])
   }
+
+  func testAbbreviationSegmentInitialStrict() {
+    // que'shi'k'y 不许出确实你要 (k 段 ni 声母对不上):
+    // 声母段严格对齐, 有对齐候选时不对齐等字数词摘除。
+    let ranked = RimeContext.rankFullPinyinCandidates(
+      [candidate("确实你要", "que shi ni yao", index: 0),
+       candidate("却是你要", "que shi ni yao", index: 1),
+       candidate("确实可以", "que shi ke yi", index: 2)],
+      remainingInput: "78374459", preedit: "que'shi'k'y",
+      exemptWords: { [] })
+    XCTAssertFalse(ranked.contains { $0.text == "确实你要" })
+    XCTAssertEqual(ranked.first?.text, "确实可以")
+  }
 }

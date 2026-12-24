@@ -530,42 +530,67 @@ class KeyboardTextListPanelView: NibLessView {
   /// 拆逐字格, 滑动连选, 松手上屏选中文字 (视频同款)。
   private var slideSelectView: QiziSlideSelectView?
 
+  /// 两段式滑选 (2026-12-24 用户定): 长按松手只进
+  /// 滑选模式不上屏; 之后按住滑动选字, 松手才上屏。
+  /// 滑选模式里点空白 (预览区) 退出不选。
   @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+    guard gesture.state == .began else { return }
+    guard slideSelectView == nil else { return }
+    let point = gesture.location(in: tableView)
+    guard let indexPath = tableView.indexPathForRow(at: point),
+          currentItems.indices.contains(indexPath.row) else { return }
+    let text = currentItems[indexPath.row]
+    guard !text.isEmpty else { return }
+    tableView.isScrollEnabled = false
+    let overlay = QiziSlideSelectView(text: text)
+    overlay.frame = bounds
+    overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    overlay.isUserInteractionEnabled = true
+    let pan = UIPanGestureRecognizer(
+      target: self, action: #selector(handleSlideSelectPan(_:)))
+    overlay.addGestureRecognizer(pan)
+    let tap = UITapGestureRecognizer(
+      target: self, action: #selector(handleSlideSelectTap(_:)))
+    overlay.addGestureRecognizer(tap)
+    addSubview(overlay)
+    slideSelectView = overlay
+  }
+
+  @objc private func handleSlideSelectPan(_ gesture: UIPanGestureRecognizer) {
+    guard let overlay = slideSelectView else { return }
     switch gesture.state {
     case .began:
-      let point = gesture.location(in: tableView)
-      guard let indexPath = tableView.indexPathForRow(at: point),
-            currentItems.indices.contains(indexPath.row) else { return }
-      let text = currentItems[indexPath.row]
-      guard !text.isEmpty else { return }
-      tableView.isScrollEnabled = false
-      let overlay = QiziSlideSelectView(text: text)
-      overlay.frame = bounds
-      overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      addSubview(overlay)
-      slideSelectView = overlay
+      overlay.resetSelection()
       overlay.updateSelection(at: gesture.location(in: overlay))
     case .changed:
-      guard let overlay = slideSelectView else { return }
       overlay.updateSelection(at: gesture.location(in: overlay))
     case .ended:
-      let selected = slideSelectView?.selectedText ?? ""
-      slideSelectView?.removeFromSuperview()
-      slideSelectView = nil
-      tableView.isScrollEnabled = true
+      let selected = overlay.selectedText
+      dismissSlideSelect()
       guard !selected.isEmpty else { return }
-      // 松手上屏选中段并关面板 (与点整条同回调)。
       switch currentPage {
       case .clipboard: onSelectClipboardText?(selected)
       case .phrases: onSelectPhrase?(selected)
       }
     case .cancelled, .failed:
-      slideSelectView?.removeFromSuperview()
-      slideSelectView = nil
-      tableView.isScrollEnabled = true
+      dismissSlideSelect()
     default:
       break
     }
+  }
+
+  @objc private func handleSlideSelectTap(_ gesture: UITapGestureRecognizer) {
+    // 点顶部预览区 = 退出滑选不上屏; 点字格不退出
+    // (选字走按住滑动, 防误触整段上屏)。
+    guard let overlay = slideSelectView,
+          gesture.location(in: overlay).y < 64 else { return }
+    dismissSlideSelect()
+  }
+
+  private func dismissSlideSelect() {
+    slideSelectView?.removeFromSuperview()
+    slideSelectView = nil
+    tableView.isScrollEnabled = true
   }
 }
 
@@ -1061,6 +1086,7 @@ private final class QiziSlideSelectView: UIView {
     previewLabel.font = .systemFont(ofSize: 15, weight: .semibold)
     previewLabel.textColor = QiziIcons.ink
     previewLabel.textAlignment = .center
+    previewLabel.text = "按住滑动选字, 松手上屏"
     previewLabel.numberOfLines = 2
     previewLabel.lineBreakMode = .byTruncatingMiddle
     addSubview(previewLabel)
@@ -1069,6 +1095,13 @@ private final class QiziSlideSelectView: UIView {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func resetSelection() {
+    anchorIndex = nil
+    currentIndex = nil
+    previewLabel.text = "按住滑动选字, 松手上屏"
+    setNeedsDisplay()
+  }
 
   func updateSelection(at point: CGPoint) {
     layoutCellsIfNeeded()

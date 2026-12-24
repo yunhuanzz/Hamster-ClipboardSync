@@ -3621,8 +3621,17 @@ public extension RimeContext {
       for (index, candidate) in candidates.enumerated() {
         let info = infos[index]
         let isExempt = exemptSet.contains(candidate.text)
+        // 声母段严格对齐 (2026-12-24 que'shi'k'y 出
+        // 确实你要/却是你要: k 段被 ni 顶替, 声母根本
+        // 对不上, 简拼段不许发明词): >=3 段且有全对齐
+        // 候选时, 任一段不对齐 (class 0) 的等字数候选
+        // 直接摘除, 不只是纯简拼输入。学过词豁免。
+        let strictInitialMismatch = segments.count >= 3
+          && hasAligned && info.hasMismatch
+          && candidate.text.count == segments.count
         if !isExempt, info.group == 2,
-           (pureAbbreviation && hasAligned && info.hasMismatch)
+           strictInitialMismatch
+            || (pureAbbreviation && hasAligned && info.hasMismatch)
             || (removeTier && (tiers[index] == 1 || tiers[index] == 2)) {
           continue
         }
@@ -3860,14 +3869,24 @@ public extension RimeContext {
       counts[entry.word] = max(counts[entry.word] ?? 0, entry.count)
     }
     guard !counts.isEmpty else { return candidates }
-    let head = Array(candidates.prefix(1))
-    let rest = Array(candidates.dropFirst())
+    // 反复选过 (>=2 次) 必须能升到首位 (2026-12-24
+    // 识别成第三次仍 rank2: 旧实现 head 永远钉死,
+    // 学过词最多 rank2, 选多少次都上不去)。选 1 次
+    // 只升到第 2 位防误学劫持; >=2 次按次数领衔。
+    // 后续全拼分区对等档候选保序, 不会把领衔打回去。
+    let strong = candidates.filter {
+      (counts[$0.text] ?? 0) >= 2 && $0.text.count == remainingSegments
+    }.sorted { (counts[$0.text] ?? 0) > (counts[$1.text] ?? 0) }
+    let strongTexts = Set(strong.map { $0.text })
+    let remaining = candidates.filter { !strongTexts.contains($0.text) }
+    guard let head = remaining.first else { return strong }
+    let rest = Array(remaining.dropFirst())
     let boosted = rest.filter {
       counts[$0.text] != nil && $0.text.count == remainingSegments
     }.sorted { (counts[$0.text] ?? 0) > (counts[$1.text] ?? 0) }
-    guard !boosted.isEmpty else { return candidates }
     let boostedTexts = Set(boosted.map { $0.text })
-    return head + boosted + rest.filter { !boostedTexts.contains($0.text) }
+    return strong + [head] + boosted
+      + rest.filter { !boostedTexts.contains($0.text) }
   }
 
   /// 纯 emoji/符号候选: 无汉字无 ASCII 字母数字, 且含
