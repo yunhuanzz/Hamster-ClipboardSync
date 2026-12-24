@@ -457,4 +457,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        import traceback
+        detail = traceback.format_exc()[-3000:]
+        print("::error title=slim::"
+              + detail.replace("%", "%25")
+                      .replace("\r", "%0D")
+                      .replace("\n", "%0A"))
+        raise
