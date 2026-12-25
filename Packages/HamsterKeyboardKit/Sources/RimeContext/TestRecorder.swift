@@ -518,6 +518,20 @@ public final class TestRecorder {
       opCallDepth += 1
       return pending.operationId
     }
+    if var pending = pendingStep,
+       pending.op["type"] == "expandCandidates",
+       op["type"] == "expandCandidates" {
+      // 同一次展开的第二个入口: UI changeState 已记步
+      // 并配对 endOp, loadMore 经 Combine 主队列异步
+      // 到达时 depth 已归零。合并进同一步不新建, 展开
+      // 步的异步发布归属不变。两次真展开之间必有
+      // collapse 步先定稿本步, 不会误并。
+      pending.executedCalls.append(
+        .init(call: call, args: args, result: "nested"))
+      pendingStep = pending
+      opCallDepth += 1
+      return pending.operationId
+    }
     finalizePendingLocked()
     if initialState == nil {
       initialState = captureStateLocked(context)

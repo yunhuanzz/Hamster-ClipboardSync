@@ -2669,9 +2669,111 @@ extension RimeContext {
       keepWholeFirst: false)
   }
 
+  /// 把展开短词影子合并进当前候选表 (纯数组运算,
+  /// 零引擎调用): 异步影子回来与预取缓存影子在展开
+  /// 首帧同步合并共用同一份。成功才记
+  /// expandedShortWordsInput (完成)。
+  @MainActor
+  func applyExpandedShortWordShadow(
+    _ shadow: PartialWordShadow, fullKeys: String, preedit: String
+  ) {
+    guard !suggestions.isEmpty else { return }
+    var base = suggestions
+    var phraseHead: [CandidateSuggestion] = []
+    if let first = base.first, first.index == -1 {
+      phraseHead = [first]
+      base = Array(base.dropFirst())
+    }
+    // 展开列表与主条同一微信式布局 (长句 <=3 +
+    // 2-3 字词 + 单字); 非长组字保持短词填充混排。
+    let merged = applyPartialWordShadow(
+      shadow, into: base, fullKeys: fullKeys, preedit: preedit,
+      expanded: true)
+    let segments = Self.effectiveSegmentCount(
+      preedit: preedit, candidates: merged)
+    // 冻结只保类内序, 终局分区沉 class3/4。
+    let pinned = pinnedCandidateTexts(matchingCodes: [fullKeys])
+    suggestions = Self.normalizedHighlight(
+      Self.enforceFullCoverageBeforePrefix(
+        phraseHead + (Self.isLongComposition(remainingSegments: segments)
+          ? Self.groupedInsertMerge(
+              old: base, new: Self.sinkEmojiCandidates(merged),
+              preedit: preedit, pinnedTexts: pinned)
+          : Self.stabilizedMerge(
+              old: base, new: Self.sinkEmojiCandidates(merged),
+              preedit: preedit, pinnedTexts: pinned)),
+        preedit: preedit, pinnedTexts: pinned))
+    expandedShortWordsInput = fullKeys
+    // 短词补齐后若续抓已耗尽/已满展开目标, 展开表才
+    // 算完整 (预取未合并短词时不提前标记, 见续抓)。
+    if candidateFetchExhausted || suggestions.count >= 48
+      || (segments >= 5 && suggestions.count >= 24) {
+      expandedListCompleteInput = fullKeys
+    }
+    alignEngineHighlightToDisplayFirst()
+  }
+
+  /// 停顿预取只捕获展开短词影子进缓存, 不合并
+  /// (2026-12-26 展开后约 1 秒追加): 旧设计影子只在
+  /// 真打开展开时现查 (至多 4 个音节长 x 前缀/恢复
+  /// 两次整串重翻译 + 深抓, 串行引擎队列里排在续抓
+  /// 前面), 预取补得再满展开首帧也缺短词, 影子波次
+  /// 迟到追加。捕获在停顿期后台跑 (按键积压即放弃,
+  /// 与展开影子同守卫), 合并推迟到展开首帧同步做,
+  /// 主条停顿时不被分组插入顶移。捕获期间用户已展
+  /// 开 (attempted) 则回来直接合并, 不进缓存等下次。
+  @MainActor
+  func scheduleExpandedShortWordsCaptureOnly(
+    fullKeys: String, remainingKeys: String, preedit: String
+  ) {
+    guard expandedShortWordsInput != fullKeys,
+          expandedShortWordsInFlightInput != fullKeys,
+          expandedShadowCacheInput != fullKeys
+    else { return }
+    expandedShortWordsInFlightInput = fullKeys
+    let snapshotCandidates = suggestions
+    // 不 bump partialWordGeneration: 那会作废在飞的
+    // 主条短词影子合并 (harness 长句主条 8->4)。捕获
+    // 有效性靠 appliedInputKeys + 缓存 preedit 对键守。
+    enqueueEngineOperation(background: { [weak self] in
+      guard let self else { return }
+      var shadow: PartialWordShadow?
+      if self.enginePipeline.pendingKeyCount == 0,
+         Rime.shared.getInputKeys() == fullKeys {
+        shadow = self.captureExpandedShortWordShadow(
+          preedit: preedit, fullKeys: fullKeys,
+          remainingKeys: remainingKeys,
+          candidates: snapshotCandidates)
+      }
+      self.dispatchMainAndWait { [weak self] in
+        guard let self else { return }
+        if self.expandedShortWordsInFlightInput == fullKeys {
+          self.expandedShortWordsInFlightInput = ""
+        }
+        guard let shadow,
+              self.enginePipeline.appliedInputKeys == fullKeys,
+              self.externalSuggestionsKind == .none,
+              !self.suggestions.isEmpty
+        else {
+          self.noteExpandedFillSettled()
+          return
+        }
+        if self.expandedAttemptedInput == fullKeys {
+          self.applyExpandedShortWordShadow(
+            shadow, fullKeys: fullKeys, preedit: preedit)
+        } else {
+          self.expandedShadowCache = shadow
+          self.expandedShadowCacheInput = fullKeys
+          self.expandedShadowCachePreedit = preedit
+        }
+      }
+    }, main: {})
+  }
+
   /// 展开时调度短词填充: 后台影子查询, 回来混排进
   /// 当前候选表 (短词前三打头, 其余在整句候选之后、
-  /// 后台续抓批次之前)。
+  /// 后台续抓批次之前)。预取缓存命中时不走这里
+  /// (loadMoreCandidatesForExpandedView 同步合并)。
   @MainActor
   func scheduleExpandedShortWords(
     fullKeys: String, remainingKeys: String, preedit: String
@@ -2710,41 +2812,14 @@ extension RimeContext {
               self.enginePipeline.appliedInputKeys == fullKeys,
               self.externalSuggestionsKind == .none,
               !self.suggestions.isEmpty
-        else { return }
-        var base = self.suggestions
-        var phraseHead: [CandidateSuggestion] = []
-        if let first = base.first, first.index == -1 {
-          phraseHead = [first]
-          base = Array(base.dropFirst())
+        else {
+          // 影子失败无发布: 展开补满排空时通知视图放
+          // 行扣住的续抓追加, 不等下一次发布。
+          self.noteExpandedFillSettled()
+          return
         }
-        // 展开列表与主条同一微信式布局 (长句 <=3 +
-        // 2-3 字词 + 单字); 非长组字保持短词填充混排。
-        let merged = self.applyPartialWordShadow(
-          shadow, into: base, fullKeys: fullKeys, preedit: preedit,
-          expanded: true)
-        let segments = Self.effectiveSegmentCount(
-          preedit: preedit, candidates: merged)
-        // 冻结只保类内序, 终局分区沉 class3/4。
-        let pinned = self.pinnedCandidateTexts(
-          matchingCodes: [fullKeys])
-        self.suggestions = Self.normalizedHighlight(
-          Self.enforceFullCoverageBeforePrefix(
-            phraseHead + (Self.isLongComposition(remainingSegments: segments)
-              ? Self.groupedInsertMerge(
-                  old: base, new: Self.sinkEmojiCandidates(merged),
-                  preedit: preedit, pinnedTexts: pinned)
-              : Self.stabilizedMerge(
-                  old: base, new: Self.sinkEmojiCandidates(merged),
-                  preedit: preedit, pinnedTexts: pinned)),
-            preedit: preedit, pinnedTexts: pinned))
-        self.expandedShortWordsInput = fullKeys
-        // 短词补齐后若续抓已耗尽/已满 48, 展开表才算
-        // 完整 (预取未含短词时不提前标记, 见续抓)。
-        if self.candidateFetchExhausted
-          || self.suggestions.count >= 48 {
-          self.expandedListCompleteInput = fullKeys
-        }
-        self.alignEngineHighlightToDisplayFirst()
+        self.applyExpandedShortWordShadow(
+          shadow, fullKeys: fullKeys, preedit: preedit)
       }
     }, main: {})
   }

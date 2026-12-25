@@ -360,8 +360,14 @@ public class CandidateBarView: NibLessView {
     }
     let state: State = keyboardContext.candidatesViewState.isCollapse() ? .expand : .collapse
     // 一致性记录器钩子 10/12: 展开 op 在 UI 入口记
-    // (loadMore 钩子嵌套合并; loadMore 被前置 guard 挡下
-    // 时步也不丢), 收起记瞬时 op 定稿展开步。
+    // (loadMore 被前置 guard 挡下时步也不丢), 收起记
+    // 瞬时 op 定稿展开步。begin/end 必须配对: 旧实现
+    // 展开只 begin 不 end, opCallDepth 永久 >=1, 之后
+    // 所有 op (清屏/按键/选词/收起) 全被判嵌套吞进展
+    // 开步 (254 trace 末步 159 个 executedCalls、20 个
+    // events 顶满上限、finalState 变成几分钟后的候选
+    // 词)。loadMore 经 Combine 主队列异步到达, 与本步
+    // 的合并由 TestRecorder.beginOp 同型 expand 去重做。
     if state == .expand {
       TestRecorder.shared.beginOp(
         ["type": "expandCandidates"],
@@ -369,6 +375,9 @@ public class CandidateBarView: NibLessView {
         args: [:], context: rimeContext)
     }
     keyboardContext.candidatesViewState = state
+    if state == .expand {
+      TestRecorder.shared.endOp()
+    }
     if state == .collapse {
       TestRecorder.shared.recordOp(
         ["type": "collapseCandidates"],

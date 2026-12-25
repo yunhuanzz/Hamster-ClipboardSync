@@ -527,6 +527,36 @@ public class RimeContext {
   /// 重开可重试, 不标记完成)。
   @MainActor
   var expandedShortWordsInFlightInput: String = ""
+  /// 展开短词影子预取缓存 (2026-12-26 展开后约 1 秒
+  /// 才追加额外候选): 停顿预取只在后台捕获影子存
+  /// 这里, 不合并进 suggestions (停顿时主条不被分组
+  /// 插入顶移); 真打开展开时同步合并 (纯数组运算,
+  /// 零引擎调用), 首帧即含短词。按 fullKeys+preedit
+  /// 对键, 输入已变自然不命中。捕获完成时用户已展开
+  /// (attempted) 则直接合并, 不进缓存。
+  @MainActor
+  var expandedShadowCacheInput: String = ""
+  @MainActor
+  var expandedShadowCachePreedit: String = ""
+  @MainActor
+  var expandedShadowCache: PartialWordShadow?
+  /// 展开补满是否还在飞 (续抓或短词影子): 展开视图
+  /// 据此把追加合并成一波 insert, 不逐波在可见区
+  /// 长出新行 (见 CandidateWordsCollectionView)。
+  @MainActor
+  var expandedFillInFlight: Bool {
+    candidateFetchInFlightToken != nil
+      || !expandedShortWordsInFlightInput.isEmpty
+  }
+  /// 展开补满收尾通知: 最后一波没有新候选可合并时
+  /// suggestions 不会发布, 展开视图扣住的追加就没人
+  /// 放行。补满全部排空时原样重发一次触发放行;
+  /// 还有在飞的波次时什么都不做 (那波发布会放行)。
+  @MainActor
+  func noteExpandedFillSettled() {
+    guard !expandedFillInFlight else { return }
+    suggestions = suggestions
+  }
 
   /// switcher hotkeys
   /// 默认值为 F4，但 RIME 重新部署时会根据当前配置加载此值
@@ -5131,35 +5161,51 @@ public extension RimeContext {
 
   /// 组字停顿预取展开列表 (2026-12-24): syncContext
   /// 每键调用, 只取消+重排一个 220ms 防抖任务, 打字
-  /// 中永不触发; 停顿后后台续抓补满到 48 (短词影子
-  /// 不预取, 见 loadMoreCandidatesForExpandedView),
-  /// 用户点展开时已是完整分组表。积压/输入已变/
-  /// 已补满同输入时直接跳过, 不抢按键帧。
+  /// 中永不触发; 停顿后后台续抓补满 + 捕获短词影子
+  /// 进缓存 (不合并, 见 expandedShadowCache), 用户点
+  /// 展开时首帧即完整分组表。2026-12-26 修三处预取
+  /// 失效: (a) 触发时按键流水线还没排空旧实现直接
+  /// 丢弃且无人重排, 长句停顿后展开仍要现抓——现在
+  /// 同输入还有按键积压时 150ms 后重试 (至多 3 次);
+  /// (b) 候选已 >=48/续抓已耗尽时旧 guard 整条跳过,
+  /// 短词影子永远没预取, 展开后影子波次约 1 秒才
+  /// 追加——现在只挡已完整/已展开, 影子捕获照跑;
+  /// (c) 输入已变仍直接放弃 (新输入的 syncContext
+  /// 会重排)。
   @MainActor
   func scheduleExpandedCandidatePrefetch(
-    fullKeys: String, preedit: String
+    fullKeys: String, preedit: String, attemptsLeft: Int = 3
   ) {
     expandedPrefetchWorkItem?.cancel()
     guard !fullKeys.isEmpty,
           externalSuggestionsKind == .none,
           !isShowingPrefixCandidates,
-          expandedListCompleteInput != fullKeys,
           expandedAttemptedInput != fullKeys,
           Self.effectiveSegmentCount(
             preedit: preedit, candidates: suggestions) >= 2,
-          suggestions.count < 48, !candidateFetchExhausted
+          expandedListCompleteInput != fullKeys
+            || (expandedShortWordsInput != fullKeys
+              && expandedShadowCacheInput != fullKeys)
     else { return }
     let workItem = DispatchWorkItem { [weak self] in
       guard let self,
             self.enginePipeline.appliedInputKeys == fullKeys,
-            self.enginePipeline.pendingKeyCount == 0,
             self.externalSuggestionsKind == .none
       else { return }
+      if self.enginePipeline.pendingKeyCount > 0 {
+        if attemptsLeft > 0 {
+          self.scheduleExpandedCandidatePrefetch(
+            fullKeys: fullKeys, preedit: preedit,
+            attemptsLeft: attemptsLeft - 1)
+        }
+        return
+      }
       self.loadMoreCandidatesForExpandedView(prefetchOnly: true)
     }
     expandedPrefetchWorkItem = workItem
     DispatchQueue.main.asyncAfter(
-      deadline: .now() + 0.22, execute: workItem)
+      deadline: .now() + (attemptsLeft < 3 ? 0.15 : 0.22),
+      execute: workItem)
   }
 
   /// 展开候选网格时主动补满: 后台续抓到约 48 个可见
@@ -5181,10 +5227,12 @@ public extension RimeContext {
         args: [:], context: self)
     }
     defer { if !prefetchOnly { TestRecorder.shared.endOp() } }
-    // 预取只续抓候选 (append-only 合并, 主条可见项
-    // 不动); 短词影子只在真打开展开时跑。预取未含
-    // 短词时不标记完整 (审计 6): 打开展开仍会补短词
-    // 并续抓, 不会因预取"补满"只剩垃圾整句。
+    // 预取续抓候选 (append-only 合并, 主条可见项不
+    // 动) + 捕获短词影子进缓存 (不合并, 主条不被顶
+    // 移); 真打开展开时缓存影子同步合并进首帧, 没
+    // 缓存才现调度影子 (旧路径, 结果异步追加一波)。
+    // 预取未含短词合并时不标记完整 (审计 6): 打开展
+    // 开仍会补短词, 不会因预取"补满"只剩垃圾整句。
     let preedit = rimeContext?.composition.preedit ?? ""
     if !prefetchOnly {
       guard expandedAttemptedInput != fullKeys else { return }
@@ -5192,27 +5240,64 @@ public extension RimeContext {
     } else if expandedAttemptedInput == fullKeys {
       return
     }
-    if !prefetchOnly, expandedShortWordsInput != fullKeys {
-      scheduleExpandedShortWords(
-        fullKeys: fullKeys,
-        remainingKeys: sidebarRemainder(fullKeys: fullKeys).remainingKeys,
-        preedit: preedit)
+    if expandedShortWordsInput != fullKeys {
+      let remainingKeys =
+        sidebarRemainder(fullKeys: fullKeys).remainingKeys
+      if !prefetchOnly,
+         expandedShadowCacheInput == fullKeys,
+         expandedShadowCachePreedit == preedit,
+         let cachedShadow = expandedShadowCache {
+        expandedShadowCache = nil
+        expandedShadowCacheInput = ""
+        expandedShadowCachePreedit = ""
+        applyExpandedShortWordShadow(
+          cachedShadow, fullKeys: fullKeys, preedit: preedit)
+      } else if prefetchOnly {
+        scheduleExpandedShortWordsCaptureOnly(
+          fullKeys: fullKeys, remainingKeys: remainingKeys,
+          preedit: preedit)
+      } else {
+        scheduleExpandedShortWords(
+          fullKeys: fullKeys, remainingKeys: remainingKeys,
+          preedit: preedit)
+      }
     }
     guard expandedListCompleteInput != fullKeys else { return }
-    let missing = 48 - suggestions.count
+    // 展开目标按段数分档 (2026-12-26 长句展开约 1 秒
+    // 追加): 长组字 (>=5 段) 引擎深页几乎全是整句
+    // 变体/垃圾, 为凑 48 自动续抓至多 7 轮 (harness
+    // 长句 29 码: 8->12 个用了 1192ms, 截图串 17->23
+    // 用了 1316ms), 收益全在前一两轮。长组字目标 24
+    // (够填满展开视口, 再深靠滚动 nextPage 到 96);
+    // 短组字保持 48 (候选词 9 码 19->48 仅 134ms)。
+    let segments = Self.effectiveSegmentCount(
+      preedit: preedit, candidates: suggestions)
+    let expandTarget = segments >= 5 ? 24 : 48
+    let missing = expandTarget - suggestions.count
     if missing > 0 {
-      loadMoreCandidates(targetAdditional: missing, autoRoundsLeft: 6, maxTotal: 48)
+      loadMoreCandidates(
+        targetAdditional: missing, autoRoundsLeft: 6,
+        maxTotal: expandTarget)
     } else if expandedShortWordsInput == fullKeys
-      || Self.effectiveSegmentCount(
-        preedit: preedit, candidates: suggestions) < 3 {
+      || segments < 3 {
       expandedListCompleteInput = fullKeys
     }
   }
 
   @MainActor
   private func loadMoreCandidates(
-    targetAdditional: Int, autoRoundsLeft: Int, maxTotal: Int = 96
+    targetAdditional: Int, autoRoundsLeft: Int, maxTotal: Int = 96,
+    fillDeadlineUptime: Double = 0
   ) {
+    // 补满总预算 (2026-12-26): 一次展开补满 (含自动
+    // 续抓轮次) 后台总耗时封顶约 300ms。旧实现每轮
+    // 至多 4 批 x 80ms 截止、至多 7 轮, 长句深页生成
+    // 慢时展开后约 1 秒还在逐波追加; 预算到点就停并
+    // 标记完整 (同输入重开不重抓, 滚动 nextPage 另
+    // 起一轮预算)。首批不受预算截断 (至少抓一批)。
+    let fillDeadline = fillDeadlineUptime > 0
+      ? fillDeadlineUptime
+      : ProcessInfo.processInfo.systemUptime + 0.30
     guard externalSuggestionsKind == .none,
           !isShowingPrefixCandidates,
           !candidateFetchExhausted,
@@ -5243,12 +5328,17 @@ public extension RimeContext {
     enqueueEngineOperation(background: { [weak self] in
       guard let self, Rime.shared.getInputKeys() == fullKeys else { return }
       box.valid = true
-      // 每批 20 个、80ms 截止 (后台不堵帧); 抓到目标量
-      // + 过滤余量为止, 最多 4 批防引擎候选无限生成。
+      // 每批至多 30 个、80ms 截止 (后台不堵帧); 抓到
+      // 目标量 + 过滤余量为止, 最多 4 批防引擎候选无
+      // 限生成; 补满总预算到点批间即停。
       let room = max(0, maxTotal - self.suggestions.count)
       let want = min(targetAdditional, room) + 10
       var batches = 0
       while box.raw.count < want, batches < 4 {
+        if batches > 0,
+           ProcessInfo.processInfo.systemUptime >= fillDeadline {
+          break
+        }
         batches += 1
         let batch = self.candidateListLimit(
           index: self.fetchedCandidateEndIndex,
@@ -5452,14 +5542,21 @@ public extension RimeContext {
         self.noteCandidatePageFlip()
       }
       // 过滤后没补够且引擎还有: 自动续抓, 不等用户滚到底
-      // 再触发 (展开列表一次补满)。
+      // 再触发 (展开列表一次补满)。两道止损 (2026-12-26
+      // 长句展开 1 秒追加): 总预算到点不再续轮; 本轮
+      // 收益过低 (新增 < 目标 1/6 且 <6 个) 说明深页已
+      // 全是过滤垃圾/重复, 再抓只会逐波迟到追加, 停。
+      let lowYield = candidates.count < 6
+        && candidates.count * 6 < targetAdditional
       if candidates.count < targetAdditional,
          self.suggestions.count < maxTotal,
          !self.candidateFetchExhausted, autoRoundsLeft > 0,
-         !box.raw.isEmpty {
+         !box.raw.isEmpty, !lowYield,
+         ProcessInfo.processInfo.systemUptime < fillDeadline {
         self.loadMoreCandidates(
           targetAdditional: targetAdditional - candidates.count,
-          autoRoundsLeft: autoRoundsLeft - 1, maxTotal: maxTotal)
+          autoRoundsLeft: autoRoundsLeft - 1, maxTotal: maxTotal,
+          fillDeadlineUptime: fillDeadline)
       } else if maxTotal <= 48 {
         // 展开补满终局: 补满/引擎耗尽/轮次用完/过滤后
         // 补不够都标记完成, 同输入不再重试续抓 (旧口径
@@ -5467,6 +5564,13 @@ public extension RimeContext {
         // 短词影子由 expandedAttemptedInput 独立保证
         // 真打开时补一次, 不靠 complete 标记放行。
         self.expandedListCompleteInput = fullKeys
+      }
+      // 本轮无新候选合并时 suggestions 没发布: 展开补
+      // 满排空后通知视图放行扣住的追加 (有新候选时合
+      // 并发布已触发, 这里 expandedFillInFlight 判定
+      // 会因影子在飞而跳过, 影子收尾再通知)。
+      if candidates.isEmpty {
+        self.noteExpandedFillSettled()
       }
     })
   }

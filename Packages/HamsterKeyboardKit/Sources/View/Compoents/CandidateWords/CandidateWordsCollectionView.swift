@@ -207,6 +207,16 @@ public class CandidateWordsCollectionView: UICollectionView {
         seen.insert($0.text).inserted
       }
       guard !additions.isEmpty else { return }
+      // 补满还在飞且用户停在顶部时扣住追加 (2026-12-26
+      // 展开后逐波长出新行): 续抓/影子多波回来逐波
+      // insert, 首屏没填满视口时新行在可见区一波波冒
+      // 出。扣到补满排空后一波 insert; 已下滑找词
+      // (offset>1) 不扣, 追加在折叠线以下。放行靠最
+      // 后一波合并发布, 无合并收尾由
+      // noteExpandedFillSettled 重发触发。
+      if rimeContext.expandedFillInFlight, contentOffset.y <= 1 {
+        return
+      }
       let start = expandedSnapshot.count
       expandedSnapshot += additions
       let offset = contentOffset
@@ -316,8 +326,11 @@ public class CandidateWordsCollectionView: UICollectionView {
         self.contentOffset = .zero
       }
     } else {
-      // 打开即定格: 预取补满的完整分组表 (或当前表),
-      // 之后续抓只尾部 insertItems, 可见行永不刷新。
+      // 先补满入口再定格 (2026-12-26 展开后约 1 秒追
+      // 加): 预取缓存的短词影子在 loadMore 内同步合
+      // 并进 suggestions, 定格在其后展开首帧即含短
+      // 词; 异步续抓仍在后台, 回来只尾部 insertItems。
+      rimeContext.loadMoreCandidatesForExpandedView()
       expandedSnapshotInput = rimeContext.userInputKey
       expandedSnapshot = rimeContext.suggestions
       reloadData()
@@ -326,8 +339,6 @@ public class CandidateWordsCollectionView: UICollectionView {
         self.alwaysBounceVertical = true
         self.contentOffset = .zero
       }
-      // 展开即后台补满候选 (长组字首屏只抓几个保帧)。
-      rimeContext.loadMoreCandidatesForExpandedView()
     }
   }
 }
