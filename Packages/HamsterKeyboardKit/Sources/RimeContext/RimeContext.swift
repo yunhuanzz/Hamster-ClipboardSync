@@ -2661,24 +2661,51 @@ public extension RimeContext {
           !segments.isEmpty,
           symbol.allSatisfy({ $0 >= "a" && $0 <= "z" })
     else { return nil }
-    // 目标段: 第一个数字段 (未锁定); 全字母段时
-    // 首段 (字母形态 preedit/缩写段, 剩余码仍数字)。
-    let targetIndex = segments.firstIndex {
-      isDigitSegment($0)
-    } ?? 0
+    // 目标段: 第一个未锁定段。锁过首段后剩余码是
+    // 字母+数字混合 (yin'bi'xing'dong 锁 yin 后
+    // yin2494643664, 段表 yin/bi/xing/dong 全字母):
+    // 旧口径全字母段取首段 yin, 点 bi/ai/ci 与 yin
+    // 对齐校验失败整表拒绝, 锁一段后后续段全点不动
+    // (build-245 真机)。剩余码前导字母即已锁定段
+    // 总长, 跳过被它覆盖的段, 目标是其后第一段;
+    // 全字母剩余码 (26 键) 不算锁定, 仍取首段。
+    let lockedCount: Int = {
+      let letters = remainingKeys.prefix {
+        $0 >= "a" && $0 <= "z"
+      }.count
+      return letters < remainingKeys.count ? letters : 0
+    }()
+    var covered = 0
+    var targetIndex = segments.count - 1
+    for (index, segment) in segments.enumerated() {
+      if covered >= lockedCount {
+        targetIndex = index
+        break
+      }
+      covered += segment.count
+    }
+    // 数字段优先口径保留: 目标段之后若有更靠前的
+    // 数字段不可能 (锁定段都在前面), 无锁定且段表
+    // 含数字段时仍取第一个数字段 (tai626... 形态)。
+    if lockedCount == 0,
+       let digitIndex = segments.firstIndex(where: {
+         isDigitSegment($0)
+       }) {
+      targetIndex = digitIndex
+    }
     let target = segments[targetIndex]
     let startPos = segments[..<targetIndex]
       .reduce(0) { $0 + $1.count }
     guard startPos < remainingKeys.count else { return nil }
     let symbolCode = t9DigitCode(symbol)
-    let aligned: Bool
-    if isDigitSegment(target) {
-      aligned = symbolCode.hasPrefix(target)
-        || target.hasPrefix(symbolCode)
-    } else {
-      aligned = symbol.hasPrefix(target)
-        || target.hasPrefix(symbol)
-    }
+    // 对齐按 T9 码比, 不按字母比: 目标段读音取自
+    // 高亮候选 (ci 段高亮翻成 bi), 点 ci/ai 与 bi
+    // 字母对不上但同码 24, 是同段异读不是过期列表;
+    // 过期列表 (man 对 tai 626≠824) 码对不上照拒。
+    let targetAlignCode = isDigitSegment(target)
+      ? target : t9DigitCode(target)
+    let aligned = symbolCode.hasPrefix(targetAlignCode)
+      || targetAlignCode.hasPrefix(symbolCode)
     guard aligned else { return nil }
     // 坐标校验: 剩余码在 startPos 处须与目标段同码
     // (数字段全等/字母段码全等), 段表与剩余码对不
@@ -6595,9 +6622,31 @@ public extension RimeContext {
     // 首位是 w/x/y/z 声母残项。整理/过滤/排序在
     // sidebarPinyinList 纯函数 (含 w/x/y/z 单字母
     // 过滤、a/e/o 保留、缩写补全 ce 首屏)。
-    let currentReading = Self.displaySegments(
-      preedit: preedit, candidates: suggestions)
-      .segments.first
+    // 当前段 = 第一个未锁定段 (剩余码前导字母覆盖
+    // 的段已锁定): 锁 yin 后边栏是 bi 段备选
+    // ai/bi/ci/a, currentReading 须是 bi 置顶高亮,
+    // 旧口径取首段 yin 不在表内, ci/bi 沉到 ai 后
+    // (build-245 真机 ai/bi/ci/a)。
+    let railSegments = Self.displaySegments(
+      preedit: preedit, candidates: suggestions).segments
+    let lockedLetters = remainderKeys.prefix {
+      $0 >= "a" && $0 <= "z"
+    }.count
+    let lockedCount = lockedLetters < remainderKeys.count
+      ? lockedLetters : 0
+    var coveredCount = 0
+    var currentReading = railSegments.first
+    for segment in railSegments {
+      if coveredCount >= lockedCount {
+        currentReading = segment
+        break
+      }
+      coveredCount += segment.count
+    }
+    if let reading = currentReading,
+       reading.allSatisfy({ $0.isNumber }) {
+      currentReading = nil
+    }
     return Self.sidebarPinyinList(
       pinyinList, currentReading: currentReading)
   }

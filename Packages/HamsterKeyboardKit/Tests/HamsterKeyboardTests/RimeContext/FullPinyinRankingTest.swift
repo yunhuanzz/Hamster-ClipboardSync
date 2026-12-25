@@ -1159,6 +1159,49 @@ final class FullPinyinRankingTest: XCTestCase {
     XCTAssertNil(target("", "824", ["824"]))
   }
 
+  func testSidebarLockYinThenBiXingDong() {
+    // build-245 真机: yin'bi'xing'dong 隐蔽行动,
+    // 边栏锁 yin 后剩余 yin2494643664 段表全字母,
+    // 旧目标段取首段 yin, 点 bi/ai/ci 全被对齐校验
+    // 拒绝无响应。目标须跳过已锁定段逐段推进。
+    func target(
+      _ symbol: String, _ remaining: String,
+      _ segments: [String]
+    ) -> [Int]? {
+      RimeContext.sidebarTapTarget(
+        symbol: symbol, remainingKeys: remaining,
+        segments: segments).map { [$0.startPos, $0.count] }
+    }
+    let segs = ["yin", "bi", "xing", "dong"]
+    XCTAssertEqual(
+      target("yin", "9462494643664", segs), [0, 3])
+    // 锁 yin 后点 bi (同段备选 ai/ci 同码 24 同样可锁)。
+    XCTAssertEqual(
+      target("bi", "yin2494643664", segs), [3, 2])
+    XCTAssertEqual(
+      target("ai", "yin2494643664", segs), [3, 2])
+    XCTAssertEqual(
+      target("ci", "yin2494643664", segs), [3, 2])
+    // 高亮翻成 ci 段时点 bi 同码不拒。
+    XCTAssertEqual(
+      target("bi", "yin2494643664",
+             ["yin", "ci", "xing", "dong"]), [3, 2])
+    // 逐段推进 xing/dong 每段坐标只落目标段。
+    XCTAssertEqual(
+      target("xing", "yinbi94643664", segs), [5, 4])
+    XCTAssertEqual(
+      target("dong", "yinbixing3664", segs), [9, 4])
+    // 过期列表点 dong 在 bi 段位置不许误锁。
+    XCTAssertNil(target("dong", "yin2494643664", segs))
+    // 当前段 bi 置顶: ai/bi/ci/a 整理后 bi 第一,
+    // 去重无 ai/ai 重复行。
+    let rail = RimeContext.sidebarPinyinList(
+      ["ai", "bi", "ci", "a", "ai", "bi"],
+      currentReading: "bi")
+    XCTAssertEqual(rail.first, "bi")
+    XCTAssertEqual(rail.count, Set(rail).count)
+  }
+
   func testSidebarPartialCommitRailSequence() {
     // 真机精确序列: que'shi'tai'nan'ban'le 点确实
     // 部分提交 -> 边栏 tai; 点 tai -> 旧实现按选词前

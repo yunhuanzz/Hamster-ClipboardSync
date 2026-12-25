@@ -192,10 +192,12 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       && (userInputKey.hasPrefix(sidebarInputKey)
         || sidebarInputKey.hasPrefix(userInputKey))
     var pinyinList = keyboardContext.symbolsOfChineseNineGridKeyboard
+    var isPinyinRail = false
     if !userInputKey.isEmpty {
       let candidatePinyinList = rimeContext.getPinyinCandidates()
       if !candidatePinyinList.isEmpty {
         pinyinList = candidatePinyinList
+        isPinyinRail = true
       } else if sameComposition {
         // (2026-11-27 拼音栏变空) 同一串组字中途列表为空
         // (引擎异步没追上) 时保留当前边栏, 让用户还能点选;
@@ -206,18 +208,25 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       // 换串且新列表还没算出来: 先回默认符号, 不挂旧音节。
     }
     sidebarInputKey = userInputKey
-    // 列表没变就不重刷: 点选后本类已同步刷新一次, Combine 的
-    // receive(on: .main) 异步 sink 随后还会再来一次, 以及每键
-    // 输入拼音列表不变时, 都在这里跳过 snapshot apply 的主线程
-    // 开销 (滚回顶部仍要做, 见下)。
+    // 去重保序: diffable snapshot item 标识重复会
+    // 渲染重复/重叠行 (ai/ai bi/bi ci/ci 真机), 入口
+    // 统一去重, 不靠上游每个来源都记得。
+    var seenSymbols = Set<String>()
+    pinyinList = pinyinList.filter {
+      seenSymbols.insert($0).inserted
+    }
+    // 列表没变就不重刷不滚顶: 点选后同步刷新+Combine
+    // 异步 sink 双来, 旧实现每次都 resetScrollToTop,
+    // 列表同帧重排重叠。变化才 apply+滚顶。
     if symbolsListView.diffalbeDataSource.snapshot().itemIdentifiers != pinyinList {
       var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
       snapshot.appendSections([0])
       snapshot.appendItems(pinyinList, toSection: 0)
       symbolsListView.diffalbeDataSource.apply(snapshot, animatingDifferences: false)
+      symbolsListView.resetScrollToTop()
     }
-    // 选完拼音后列表重建 (下一音节): 滚回顶部, 从头看, 不用手动滑回去。
-    symbolsListView.resetScrollToTop()
+    // 当前段读音置顶且高亮 (拼音栏首项); 默认符号栏不高亮。
+    symbolsListView.setCurrentItemHighlighted(isPinyinRail)
   }
 
   // MARK: - Layout
