@@ -36,7 +36,11 @@ public extension KeyboardInputViewController {
         self.textDocumentProxy.insertText("\r")
       }
     case .clearSpellingArea:
-      self.rimeContext.reset()
+      TestRecorder.shared.recordOp(
+        ["type": "clear", "source": "clearSpellingArea"],
+        call: "clearSpellingArea", context: rimeContext) {
+        self.rimeContext.reset()
+      }
 //    case .selectColorSchema:
 //      // TODO: 颜色方案切换
 //      break
@@ -111,7 +115,11 @@ public extension KeyboardInputViewController {
     //    情况3. 首选候选字上屏, 并开启英文输入
     //    _ = self.candidateTextOnScreen()
 
-    rimeContext.switchEnglishChinese()
+    TestRecorder.shared.recordOp(
+      ["type": "switchLayout", "source": "switchEnglishChinese"],
+      call: "switchEnglishChineseNow", context: rimeContext) {
+      rimeContext.switchEnglishChinese()
+    }
   }
 
   /// 首选候选字上屏 (第 1 个引擎候选; 常用语补全项占首位时跳过它,
@@ -157,12 +165,20 @@ public extension KeyboardInputViewController {
 
   /// 切换最近的一次输入方案
   func switchLastInputSchema() {
-    rimeContext.switchLatestInputSchema()
+    TestRecorder.shared.recordOp(
+      ["type": "switchLayout", "source": "switchLastInputSchema"],
+      call: "switchLastInputSchema", context: rimeContext) {
+      rimeContext.switchLatestInputSchema()
+    }
   }
 
   /// RIME Switcher
   func rimeSwitcher() {
-    rimeContext.switcher()
+    TestRecorder.shared.recordOp(
+      ["type": "switchLayout", "source": "rimeSwitcher"],
+      call: "rimeSwitcher", context: rimeContext) {
+      rimeContext.switcher()
+    }
   }
 
   /// 剪切命令

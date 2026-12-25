@@ -147,7 +147,11 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 键盘收起: 导航栈清空, 下次弹出停在次级键盘时
     // 返回键回配置主键盘, 不回上次会话的来源。
     keyboardContext.resetKeyboardNavigationStack()
-    // 一致性测试记录器钩子 8/9: 收起时 trace 落盘。
+    // 一致性测试记录器钩子 11/12: 收起记 op 后 trace 落盘
+    // (展开步在此之前定稿, 收起瞬态空发布不覆盖其状态)。
+    TestRecorder.shared.recordOp(
+      ["type": "keyboardDismiss"],
+      call: "viewWillDisappear", context: rimeContext) {}
     TestRecorder.shared.flush()
   }
 
@@ -179,10 +183,16 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
         if !QiziPhraseEditorRouter.routeInsert(toppedText) {
           textDocumentProxy.insertText(toppedText)
         }
+        TestRecorder.shared.noteCommitted(toppedText)
       }
-      rimeContext.reset()
+      TestRecorder.shared.recordOp(
+        ["type": "commit", "source": "voice", "text": text],
+        call: "commitVoiceTextNow", context: rimeContext) {
+        rimeContext.reset()
+      }
     }
     if QiziPhraseEditorRouter.routeInsert(text) { return }
+    TestRecorder.shared.noteCommitted(text)
     textDocumentProxy.insertText(text)
     performTextContextSync()
   }
@@ -594,6 +604,12 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       keyboardContext.setKeyboardType(.numericNineGrid)
     }
 
+    // 宿主字段类型变化 (普通框<->邮箱框) 触发底行重排:
+    // proxy 跨字段是同一对象, 旧「=== 早退」让 @/. 底行
+    // 停在旧字段形态。先记字段签名再判 proxy 身份。
+    keyboardContext.noteHostFieldType(
+      keyboardType: textDocumentProxy.keyboardType,
+      returnKeyType: textDocumentProxy.returnKeyType)
     if keyboardContext.textDocumentProxy === textDocumentProxy { return }
     keyboardContext.textDocumentProxy = textDocumentProxy
   }
@@ -603,13 +619,27 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   ///   * textInput: 采用 UITextInput 协议的文档实例。
   override open func textDidChange(_ textInput: UITextInput?) {
     super.textDidChange(textInput)
+    keyboardContext.noteHostFieldType(
+      keyboardType: textDocumentProxy.keyboardType,
+      returnKeyType: textDocumentProxy.returnKeyType)
 //    performAutocomplete()
 //    performTextContextSync()
 //    tryChangeToPreferredKeyboardTypeAfterTextDidChange()
 
     // fix: 输出栏点击右侧x形按钮后, 输入法候选栏内容没有跟随输入栏一同清空
     if !self.textDocumentProxy.hasText {
-      self.rimeContext.reset()
+      // 记录器钩子 11/12: 文档被清空连带清组字, 记 clear
+      // (无组字时 recordOp 仍记步, 对比器按 op 序列对齐;
+      // 频繁空文档回调由 hasText 守卫天然限频)。
+      if !self.rimeContext.userInputKey.isEmpty {
+        TestRecorder.shared.recordOp(
+          ["type": "clear", "source": "documentEmpty"],
+          call: "textDidChange", context: rimeContext) {
+          self.rimeContext.reset()
+        }
+      } else {
+        self.rimeContext.reset()
+      }
     }
 
     // 常用语补全 (英文/数字键盘): 打字不走 RIME, userInputKey 为空,
@@ -864,7 +894,11 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   private func deleteTextBeforeCursorNow() {
     takeUndoDeleteSnapshot()
-    rimeContext.reset()
+    TestRecorder.shared.recordOp(
+      ["type": "clear", "source": "deleteTextBeforeCursor"],
+      call: "deleteTextBeforeCursorNow", context: rimeContext) {
+      rimeContext.reset()
+    }
     deleteTextBeforeCursorBatch(remainingAttempts: 100, generation: undoDeleteGeneration)
   }
 
@@ -1082,6 +1116,11 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
         if !QiziPhraseEditorRouter.routeInsert(toppedText) {
           self.textDocumentProxy.insertText(toppedText)
         }
+        TestRecorder.shared.noteCommitted(toppedText)
+        TestRecorder.shared.recordOp(
+          ["type": "commit", "source": "symbolTop",
+           "text": toppedText],
+          call: "insertSymbolNow", context: rimeContext) {}
       }
       self.rimeContext.reset()
       self.insertTextPatch(symbol.char)
@@ -1159,7 +1198,11 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     invalidateUndoDeleteSnapshot()
     if !rimeContext.userInputKey.isEmpty {
       textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
-      rimeContext.reset()
+      TestRecorder.shared.recordOp(
+        ["type": "clear", "source": "paste"],
+        call: "insertPastedTextNow", context: rimeContext) {
+        rimeContext.reset()
+      }
     }
     if QiziPhraseEditorRouter.routeInsert(text) { return }
     textDocumentProxy.insertText(text)
@@ -1252,7 +1295,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func resetInputEngine() {
-    rimeContext.reset()
+    // 记录器钩子 11/12: 重输键 (cleanSpellingArea) 入口。
+    // 真机 trace 第24-25步组字无声重置即缺此 op。
+    TestRecorder.shared.recordOp(
+      ["type": "clear", "source": "resetInputEngine"],
+      call: "resetInputEngine", context: rimeContext) {
+      rimeContext.reset()
+    }
   }
 
   open func insertRimeKeyCode(_ keyCode: Int32) {

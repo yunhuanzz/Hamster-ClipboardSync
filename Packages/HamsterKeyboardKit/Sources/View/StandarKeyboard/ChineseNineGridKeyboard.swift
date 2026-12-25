@@ -143,6 +143,18 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
 
     setupKeyboardView()
 
+    // 符号列底格自定义入口 (A+P2): 默认符号态才出现,
+    // 组字拼音边栏态隐藏 (refreshSidebarSymbols 切 mode)。
+    symbolsListView.onCustomTap = { [weak self] in
+      guard let self else { return }
+      SymbolBarEditorView.present(
+        in: self, keyboardContext: keyboardContext, source: .chinese
+      ) { [weak self] in
+        guard let self else { return }
+        refreshSidebarSymbols(userInputKey: rimeContext.userInputKey)
+      }
+    }
+
     combine()
   }
 
@@ -192,10 +204,12 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       && (userInputKey.hasPrefix(sidebarInputKey)
         || sidebarInputKey.hasPrefix(userInputKey))
     var pinyinList = keyboardContext.symbolsOfChineseNineGridKeyboard
+    var isPinyinRail = false
     if !userInputKey.isEmpty {
       let candidatePinyinList = rimeContext.getPinyinCandidates()
       if !candidatePinyinList.isEmpty {
         pinyinList = candidatePinyinList
+        isPinyinRail = true
       } else if sameComposition
         && !rimeContext.isRailFullyLocked() {
         // (2026-11-27 拼音栏变空) 同一串组字中途列表为空
@@ -207,6 +221,9 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       // 换串且新列表还没算出来: 先回默认符号, 不挂旧音节。
     }
     sidebarInputKey = userInputKey
+    // 拼音边栏态整列素面无自定义格; 默认符号态独立
+    // 白键格+底格入口。mode 没变时 setMode 直接返回。
+    symbolsListView.setMode(isPinyinRail ? .pinyin : .symbols)
     // 去重保序: diffable snapshot item 标识重复会
     // 渲染重复/重叠行 (ai/ai bi/bi ci/ci 真机), 入口
     // 统一去重, 不靠上游每个来源都记得。
@@ -453,7 +470,16 @@ public extension ChineseNineGridKeyboard {
         }
         // 坏候选标记: 顶字上屏算选中首选, reset 前先定稿。
         rimeContext.noteFlaggedCandidateCommitted(word: first.title)
-        rimeContext.reset()
+        // 记录器钩子 12/12: 直插文档绕过 insertTextPatch,
+        // 提交账本与 commit op 在此补记。
+        TestRecorder.shared.noteCommitted(first.title)
+        TestRecorder.shared.recordOp(
+          ["type": "commit", "source": "sidebarSymbolTop",
+           "text": first.title],
+          call: "sidebarDidSelect.symbolTop",
+          context: rimeContext) {
+          rimeContext.reset()
+        }
       }
       if !QiziPhraseEditorRouter.routeInsert(symbol) {
         keyboardContext.textDocumentProxy.insertText(symbol)
@@ -466,7 +492,13 @@ public extension ChineseNineGridKeyboard {
       if !QiziPhraseEditorRouter.routeInsert(symbol) {
         keyboardContext.textDocumentProxy.insertText(symbol)
       }
-      rimeContext.reset()
+      TestRecorder.shared.noteCommitted(symbol)
+      TestRecorder.shared.recordOp(
+        ["type": "commit", "source": "sidebarDigit", "text": symbol],
+        call: "sidebarDidSelect.digit",
+        context: rimeContext) {
+        rimeContext.reset()
+      }
       return
     }
 

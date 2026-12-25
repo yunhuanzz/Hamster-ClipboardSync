@@ -129,6 +129,23 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     super.init(frame: .zero)
 
     setupKeyboardView()
+
+    // 符号列底格自定义入口 (A+P2), 默认选中数字段;
+    // 保存后重刷符号列快照即时生效。
+    symbolsListView.onCustomTap = { [weak self] in
+      guard let self else { return }
+      SymbolBarEditorView.present(
+        in: self, keyboardContext: keyboardContext, source: .numeric
+      ) { [weak self] in
+        guard let self else { return }
+        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(
+          keyboardContext.symbolsOfNumericNineGridKeyboard, toSection: 0)
+        symbolsListView.diffalbeDataSource.apply(
+          snapshot, animatingDifferences: false)
+      }
+    }
   }
 
   @available(*, unavailable)

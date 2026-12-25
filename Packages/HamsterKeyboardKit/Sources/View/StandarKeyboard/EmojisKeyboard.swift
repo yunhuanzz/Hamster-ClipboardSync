@@ -451,6 +451,10 @@ class EmojisKeyboard: NibLessView {
         }
         // 坏候选标记: 顶字上屏算选中首选, reset 前先定稿。
         rimeContext.noteFlaggedCandidateCommitted(word: first.text)
+        TestRecorder.shared.noteCommitted(first.text)
+        TestRecorder.shared.recordOp(
+          ["type": "commit", "source": "emojiTop", "text": first.text],
+          call: "insertEmojiNow", context: rimeContext) {}
       }
       rimeContext.reset()
     }

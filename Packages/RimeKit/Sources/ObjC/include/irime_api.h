@@ -80,6 +80,8 @@ typedef uintptr_t RimeSessionId;
 - (NSString *)getCommit:(RimeSessionId)session;
 - (BOOL)commitComposition:(RimeSessionId)session;
 - (void)cleanComposition:(RimeSessionId)session;
+// librime 运行时版本 (rime_get_api()->get_version), 取不到空串。
+- (NSString *)getVersion;
 - (IRimeStatus *)getStatus:(RimeSessionId)session;
 - (IRimeContext *)getContext:(RimeSessionId)session;
 

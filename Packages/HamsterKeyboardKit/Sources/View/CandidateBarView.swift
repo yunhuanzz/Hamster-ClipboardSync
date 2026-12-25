@@ -359,7 +359,22 @@ public class CandidateBarView: NibLessView {
       return
     }
     let state: State = keyboardContext.candidatesViewState.isCollapse() ? .expand : .collapse
+    // 一致性记录器钩子 10/12: 展开 op 在 UI 入口记
+    // (loadMore 钩子嵌套合并; loadMore 被前置 guard 挡下
+    // 时步也不丢), 收起记瞬时 op 定稿展开步。
+    if state == .expand {
+      TestRecorder.shared.beginOp(
+        ["type": "expandCandidates"],
+        call: "CandidateBarView.changeState",
+        args: [:], context: rimeContext)
+    }
     keyboardContext.candidatesViewState = state
+    if state == .collapse {
+      TestRecorder.shared.recordOp(
+        ["type": "collapseCandidates"],
+        call: "CandidateBarView.changeState",
+        context: rimeContext) {}
+    }
     // 输入统计: 展开候选网格找词算一次翻页。
     if state == .expand {
       rimeContext.noteCandidatePageFlip()

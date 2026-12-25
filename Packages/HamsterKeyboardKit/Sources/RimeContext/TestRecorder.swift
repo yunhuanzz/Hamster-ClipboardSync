@@ -13,7 +13,7 @@
 //  设置页导出按钮分享为 qizi-consistency-<时间>.json。
 //  仅本机、无网络。记录含真实输入内容, 开关文案明示。
 //
-//  钩子清单 (删除记录器时逐处摘除, 共 9 处):
+//  钩子清单 (删除记录器时逐处摘除, 共 12 处):
 //   1. RimeContext.suggestions didSet -> candidatePublished
 //   2. tryHandleInputText 入口 beginOp/endOp
 //   3. selectCandidate 入口 beginOp/endOp
@@ -27,6 +27,18 @@
 //      VC.viewWillDisappear -> flush
 //   9. RimeContext.startNow userdb 临时副本 +
 //      flushUserDictionary 冻结短路
+//  10. CandidateBarView.changeState 展开 beginOp /
+//      收起 recordOp(collapseCandidates) (展开 op 在 UI
+//      入口记, loadMore 钩子 6 嵌套合并; 展开被
+//      loadMore 前置 guard 挡下时也不丢步)
+//  11. VC 入口 recordOp: resetInputEngine(重输) /
+//      clearSpellingArea / textDidChange 文档空 /
+//      deleteTextBeforeCursor / 粘贴前 reset /
+//      switchLastInputSchema / rimeSwitcher /
+//      viewWillDisappear(keyboardDismiss)
+//  12. 边栏符号/数字顶字、emoji 顶字直插文档处
+//      noteCommitted + recordOp(commit) (绕过
+//      insertTextPatch 的上屏也要进 committedTotal)
 //  热路径 (关开关时): 每钩子一次 defaults Bool 读 +
 //  guard 返回; 开开关时只 append 结构体, 无磁盘/编码/
 //  日志 (编码落盘在后台队列, 键盘收起或攒满 500 步)。
@@ -74,6 +86,10 @@ public enum TestRecorderSchema {
     public var sidebar: [String]
     public var sidebarTargetSegment: Int
     public var candidates: [Candidate]
+    /// 展开步的展开后完整列表 (原样含垃圾类别, 不过滤;
+    /// 非展开步为 nil)。candidates 上限同步提到 60,
+    /// 展开目标 48 不再被 30 截断。
+    public var expandedCandidates: [Candidate]?
     public var rawCandidates: [Candidate]
     public var uiCandidates: [Candidate]
     public var composing: Bool
@@ -127,6 +143,13 @@ public enum TestRecorderSchema {
     public var learning: LearningSummary
     /// 设备实际资源文件 sha256, 算不到为 nil (对比器报缺失)。
     public var resources: [String: String?]
+    /// *.custom.yaml 小文本配置内容 (生成型配置, 对比器
+    /// 重放前覆盖 harness 数据对齐环境; 词库/gram 只哈希
+    /// 不附内容)。单文件上限 64KB, 超限/读不到不附。
+    /// custom 短语在 custom_phrase.txt 不在此列; 若用户
+    /// 在 custom.yaml 写了自定义内容会一并导出, 开关
+    /// 文案已明示。
+    public var resourceContents: [String: String]?
     public var truncated: Bool
     public var notes: [String]
   }
@@ -172,6 +195,24 @@ public enum TestRecorderSchema {
   }
 }
 
+/// 发布状态是否可接受为某步 finalState (纯函数, 单测覆盖):
+/// - generation 倒退 = 过期异步发布, 不覆盖;
+/// - 退化空状态 (候选空 + 非组字) 而已有非空组字状态
+///   = reset/收起瞬态 (真机 trace 展开步 finalState 被
+///   收起时 suggestions=[] 的发布覆盖成空, 根因在此),
+///   不覆盖。真清空 (clear op 本身) 由 recordOp 在动作
+///   后主动捕获, 不靠发布, 不受此守卫影响。
+public func testRecorderShouldAcceptPublish(
+  generation: Int, candidateCount: Int, composing: Bool,
+  maxGenerationSeen: Int,
+  existingCandidateCount: Int, existingComposing: Bool
+) -> Bool {
+  if generation < maxGenerationSeen { return false }
+  let degraded = candidateCount == 0 && !composing
+    && existingCandidateCount > 0 && existingComposing
+  return !degraded
+}
+
 /// 环形缓冲: 超上限丢最旧并置 truncated。
 public struct TestRecorderRingBuffer<Element> {
   public let capacity: Int
@@ -191,6 +232,12 @@ public struct TestRecorderRingBuffer<Element> {
   public mutating func removeAll() {
     elements.removeAll()
     truncated = false
+  }
+
+  /// 迟到异步发布补定稿: 按下标回写已定稿步。
+  public mutating func update(at index: Int, _ element: Element) {
+    guard elements.indices.contains(index) else { return }
+    elements[index] = element
   }
 }
 
@@ -234,7 +281,8 @@ public final class TestRecorder {
 
   public static let maxSteps = 5000
   public static let maxEventsPerStep = 20
-  public static let candidateCap = 30
+  public static let candidateCap = 60
+  public static let rawCandidateCap = 30
   public static let uiCandidateCap = 6
   public static let flushEverySteps = 500
   public static let traceFileName = "qizi-consistency-trace.json"
@@ -250,6 +298,10 @@ public final class TestRecorder {
     capacity: TestRecorder.maxSteps)
   private var initialState: TestRecorderSchema.State?
   private var pendingStep: PendingStep?
+  /// 已定稿但未排空的步: operationId -> steps 下标。
+  /// 迟到异步发布按 owner 回写该步 finalState 并置
+  /// settled, 用户连打不阻塞按键 (记录器不等待)。
+  private var awaitingSettle: [Int: Int] = [:]
   private var commits = TestRecorderCommitTracker()
   private weak var context: RimeContext?
   private var stepsSinceFlush = 0
@@ -261,6 +313,10 @@ public final class TestRecorder {
     var executedCalls: [TestRecorderSchema.ExecutedCall]
     var events: [TestRecorderSchema.Event] = []
     var lastState: TestRecorderSchema.State?
+    /// 本步见过的候选最全状态 (展开步取它, 防收尾瞬态
+    /// 空发布把展开列表冲掉)。
+    var bestState: TestRecorderSchema.State?
+    var maxGeneration = -1
     var committedTotalAtStart: String
   }
 
@@ -284,6 +340,7 @@ public final class TestRecorder {
       steps.removeAll()
       initialState = nil
       pendingStep = nil
+      awaitingSettle = [:]
       commits.reset()
       stepsSinceFlush = 0
     } else if !isEnabled && sessionActive {
@@ -343,6 +400,33 @@ public final class TestRecorder {
     // events; 下一个 beginOp 或 flush 时才定稿 finalState。
   }
 
+  /// UI 入口瞬时 op (重输/清空/收起/切方案/顶字提交等):
+  /// begin -> 执行动作 -> 动作后主动捕获状态 -> end。
+  /// 主动捕获保证 clear 类 op 的 finalState 是清空后状态,
+  /// 不被退化守卫挡 (守卫只挡发布覆盖, 不挡主动捕获)。
+  /// 嵌套时 (已有 pending op) 只记 executedCall 不造步。
+  @MainActor
+  public func recordOp(
+    _ op: [String: String],
+    call: String, args: [String: String] = [:],
+    context: RimeContext,
+    action: () -> Void
+  ) {
+    guard isEnabled else { action(); return }
+    let nested = opCallDepth > 0
+    beginOp(op, call: call, args: args, context: context)
+    action()
+    if !nested, var pending = pendingStep,
+       pending.op["type"] == op["type"] {
+      let state = captureStateLocked(context)
+      pending.lastState = state
+      pending.bestState = state
+      pending.maxGeneration = max(pending.maxGeneration, state.generation)
+      pendingStep = pending
+    }
+    endOp()
+  }
+
   /// 异步任务创建时捕获的 operationId (enqueue 钩子读)。
   public var capturedOperationId: Int? {
     lock.lock()
@@ -375,16 +459,47 @@ public final class TestRecorder {
     self.context = context
     let state = captureStateLocked(context)
     if initialState == nil { initialState = state }
-    guard var pending = pendingStep else {
-      // 无 op 归属的发布 (启动/联想刷新): 只更新
-      // initialState 候选, 不造步。
+    let owner = executingOperationId ?? currentOperationId
+    // 迟到异步发布: owner 步已定稿但未排空 -> 回写补定稿。
+    if let owner, owner != pendingStep?.operationId,
+       let index = awaitingSettle[owner],
+       steps.elements.indices.contains(index),
+       steps.elements[index].operationId == owner {
+      var step = steps.elements[index]
+      let existing = step.finalState
+      if testRecorderShouldAcceptPublish(
+        generation: state.generation,
+        candidateCount: state.candidates.count,
+        composing: state.composing,
+        maxGenerationSeen: existing.generation,
+        existingCandidateCount: existing.candidates.count,
+        existingComposing: existing.composing) {
+        var filled = state
+        // 提交账本以定稿时为准, 迟到状态不改 committed*。
+        filled.committedDelta = existing.committedDelta
+        filled.committedTotal = existing.committedTotal
+        filled.lastCommitSeq = existing.lastCommitSeq
+        if step.op["type"] == "expandCandidates" {
+          filled.expandedCandidates = filled.candidates
+        }
+        step.finalState = filled
+        if step.events.count < Self.maxEventsPerStep {
+          step.events.append(.init(
+            type: "candidate_update_late",
+            generation: state.generation, phase: "asynchronous"))
+        }
+        step.settled = context.candidateFetchInFlightToken == nil
+          && !context.hasPendingEngineWork
+        steps.update(at: index, step)
+        if step.settled { awaitingSettle[owner] = nil }
+      }
       return
     }
-    let owner = executingOperationId ?? currentOperationId
+    guard var pending = pendingStep else {
+      // 无 op 归属的发布 (启动/联想刷新): 不造步。
+      return
+    }
     guard owner == pending.operationId else {
-      // 过期异步发布 (属于更早 op): 记到当前步 events
-      // 并标注 phase, 对比器靠 generation 识别错位;
-      // 不覆盖 finalState 候选以外的状态字段由定稿决定。
       if pending.events.count < Self.maxEventsPerStep {
         pending.events.append(.init(
           type: "candidate_update_stale",
@@ -393,13 +508,29 @@ public final class TestRecorder {
       pendingStep = pending
       return
     }
+    let existing = pending.bestState ?? pending.lastState
+    let accept = testRecorderShouldAcceptPublish(
+      generation: state.generation,
+      candidateCount: state.candidates.count,
+      composing: state.composing,
+      maxGenerationSeen: pending.maxGeneration,
+      existingCandidateCount: existing?.candidates.count ?? 0,
+      existingComposing: existing?.composing ?? false)
     if pending.events.count < Self.maxEventsPerStep {
       pending.events.append(.init(
-        type: "candidate_update",
+        type: accept ? "candidate_update" : "candidate_update_degraded",
         generation: state.generation,
         phase: opCallDepth > 0 ? "synchronous" : "asynchronous"))
     }
-    pending.lastState = state
+    if accept {
+      pending.maxGeneration = max(pending.maxGeneration, state.generation)
+      pending.lastState = state
+      if pending.bestState == nil
+        || state.candidates.count
+          >= (pending.bestState?.candidates.count ?? 0) {
+        pending.bestState = state
+      }
+    }
     pendingStep = pending
   }
 
@@ -426,22 +557,40 @@ public final class TestRecorder {
   private func finalizePendingLocked() {
     guard let pending = pendingStep else { return }
     pendingStep = nil
-    let state = pending.lastState
+    // 展开步取候选最全状态; 其余取最后接受的发布状态。
+    // 都没有 (异步还没回来) 才现捕获, 并标未排空等迟到补。
+    let state = (pending.op["type"] == "expandCandidates"
+      ? (pending.bestState ?? pending.lastState)
+      : (pending.lastState ?? pending.bestState))
       ?? context.map { captureStateLocked($0) }
       ?? initialState
     guard var finalState = state else { return }
+    if pending.op["type"] == "expandCandidates" {
+      finalState.expandedCandidates = finalState.candidates
+    }
     finalState.committedTotal = commits.total
     finalState.committedDelta = commits.delta(
       since: pending.committedTotalAtStart)
     finalState.lastCommitSeq = commits.seq
-    let settled = context.map {
+    let drained = context.map {
       $0.candidateFetchInFlightToken == nil && !$0.hasPendingEngineWork
     } ?? true
+    // 没收到过本步发布 (lastState 空) 即使队列已空也算
+    // 未排空: 发布可能还在路上, 迟到回写补定稿。
+    let settled = drained && pending.lastState != nil
     steps.append(.init(
       operationId: pending.operationId, tMs: pending.tMs,
       op: pending.op, executedCalls: pending.executedCalls,
       events: pending.events, settled: settled,
       finalState: finalState))
+    if !settled {
+      awaitingSettle[pending.operationId] = steps.elements.count - 1
+      // 环形缓冲截断会挪下标: 截断发生时旧映射作废,
+      // 只保留刚写入这步 (其下标为末尾, 不受截断影响)。
+      if steps.truncated {
+        awaitingSettle = [pending.operationId: steps.elements.count - 1]
+      }
+    }
     stepsSinceFlush += 1
     if stepsSinceFlush >= Self.flushEverySteps {
       stepsSinceFlush = 0
@@ -518,7 +667,7 @@ public final class TestRecorder {
     var rawCandidates: [TestRecorderSchema.Candidate] = []
     if let menu = ctx.rimeContext?.menu {
       let base = Int(menu.pageSize * menu.pageNo)
-      rawCandidates = menu.candidates.prefix(Self.candidateCap)
+      rawCandidates = menu.candidates.prefix(Self.rawCandidateCap)
         .enumerated().map { i, c in
           TestRecorderSchema.Candidate(
             displayIndex: i, rawIndex: base + i,
@@ -540,6 +689,7 @@ public final class TestRecorder {
       sidebar: sidebar,
       sidebarTargetSegment: derived.targetIndex,
       candidates: candidates,
+      expandedCandidates: nil,
       rawCandidates: rawCandidates,
       uiCandidates: Array(candidates.prefix(Self.uiCandidateCap)),
       composing: Rime.shared.status().isComposing,
@@ -569,8 +719,15 @@ public final class TestRecorder {
       iosVersion: ProcessInfo.processInfo.operatingSystemVersionString,
       layout: schemaId == "t9" ? "nine-key" : schemaId,
       rimeSchema: schemaId,
-      librimeVersion: AppInfo.rimeVersion.isEmpty
-        ? "unknown" : AppInfo.rimeVersion,
+      // 引擎运行时真值优先 (Info.plist rimeVersion 在键盘
+      // 扩展 bundle 里没有、主 App 里是陈旧值 1.9.0,
+      // 实际 librime 1.8.5+补丁); 都取不到保持 unknown。
+      librimeVersion: {
+        let runtime = Rime.shared.version()
+        if !runtime.isEmpty { return runtime }
+        return AppInfo.rimeVersion.isEmpty
+          ? "unknown" : AppInfo.rimeVersion
+      }(),
       settings: [
         "tolerance": UserDefaults.hamster.typoCorrectionEnabled,
         "smartRanking": UserDefaults.hamster.smartCandidateRankingEnabled,
@@ -586,11 +743,15 @@ public final class TestRecorder {
         snapshotHash: (journalHash?.isEmpty == false) ? journalHash : nil,
         snapshotIncluded: false),
       resources: resourceHashes(),
+      resourceContents: resourceCustomContents(),
       truncated: truncated,
       notes: [
         "uiCandidates=显示候选前6近似",
         "rawCandidates=引擎当前页",
+        "candidates上限60, 展开步expandedCandidates为展开后完整列表",
+        "resourceContents含*.custom.yaml配置内容(对比器对齐环境)",
         "userdb 临时副本自键盘下次启动生效",
+        "settled=false步finalState为中间态, 对比器跳过状态对比",
       ])
   }
 
@@ -605,9 +766,9 @@ public final class TestRecorder {
     })
   }
 
-  /// 设备实际运行资源哈希: 在 userData/sharedSupport
-  /// 目录递归按文件名找 (userData 优先), 算不到 nil。
-  private static func resourceHashes() -> [String: String?] {
+  /// 设备实际运行资源文件定位: userData/sharedSupport
+  /// 递归按文件名找 (userData 优先)。
+  private static func resourceFiles() -> [String: URL] {
     let names = [
       "t9.schema.yaml", "t9.custom.yaml",
       "rime_ice.schema.yaml", "rime_ice.custom.yaml",
@@ -631,14 +792,41 @@ public final class TestRecorder {
         found[url.lastPathComponent] = url
       }
     }
+    return found
+  }
+
+  private static func resourceHashes() -> [String: String?] {
+    let found = resourceFiles()
     var result: [String: String?] = [:]
-    for name in names {
-      if let url = found[name] {
-        let hash = FileManager.default.sha256(filePath: url.path)
-        result[name] = hash.isEmpty ? nil : hash
-      } else {
-        result[name] = nil
-      }
+    for (name, url) in found {
+      let hash = FileManager.default.sha256(filePath: url.path)
+      result[name] = hash.isEmpty ? nil : hash
+    }
+    // 固定清单里没找到的也占位 nil, 对比器报缺失。
+    for name in [
+      "t9.schema.yaml", "t9.custom.yaml", "rime_ice.schema.yaml",
+      "rime_ice.custom.yaml", "base.dict.yaml", "ext.dict.yaml",
+      "8105.dict.yaml", "tencent.dict.yaml", "others.dict.yaml",
+      "hamster_supplemental.dict.yaml",
+      "hamster-chat-zh-hans.gram", "default.custom.yaml",
+    ] where result[name] == nil {
+      result[name] = nil
+    }
+    return result
+  }
+
+  /// *.custom.yaml 内容附带 (生成型小配置): 对比器重放前
+  /// 覆盖 harness 数据, 环境先验改内容对齐后校验。
+  /// 上限 64KB/文件, 非 UTF-8/超限不附 (哈希仍在)。
+  private static func resourceCustomContents() -> [String: String] {
+    var result: [String: String] = [:]
+    for (name, url) in resourceFiles()
+    where name.hasSuffix(".custom.yaml") {
+      guard let data = try? Data(contentsOf: url),
+            data.count <= 65536,
+            let text = String(data: data, encoding: .utf8)
+      else { continue }
+      result[name] = text
     }
     return result
   }

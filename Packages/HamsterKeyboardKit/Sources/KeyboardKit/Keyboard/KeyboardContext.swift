@@ -173,6 +173,29 @@ public class KeyboardContext: ObservableObject {
     keyboardTypeSubject.eraseToAnyPublisher()
   }
 
+  /// 宿主字段类型 (邮箱 @/. 底行、returnKey 文案) 变化
+  /// 通知: 键盘不收起、从普通框点进邮箱框时内部布局
+  /// 类型没变, keyboardTypePublished 不发, 底行停在旧
+  /// 字段形态 (@ 不出现/残留挤空格, 偶发难复现)。
+  /// controller 在 textWillChange/textDidChange 喂当前
+  /// proxy 的 keyboardType+returnKeyType, 变了才发;
+  /// RootView 收到后同类型也重建键盘视图。
+  private lazy var hostFieldTypeSubject = PassthroughSubject<Void, Never>()
+  public var hostFieldTypePublished: AnyPublisher<Void, Never> {
+    hostFieldTypeSubject.eraseToAnyPublisher()
+  }
+  private var lastHostFieldSignature: String?
+
+  func noteHostFieldType(keyboardType: UIKeyboardType?, returnKeyType: UIReturnKeyType?) {
+    let signature = "\(keyboardType?.rawValue ?? -1)/\(returnKeyType?.rawValue ?? -1)"
+    guard signature != lastHostFieldSignature else { return }
+    let isFirst = lastHostFieldSignature == nil
+    lastHostFieldSignature = signature
+    // 首次只是建基线 (键盘刚建时底行已按当前字段排),
+    // 不触发无谓重建。
+    if !isFirst { hostFieldTypeSubject.send(()) }
+  }
+
   /**
    The locale that is currently being used.
 

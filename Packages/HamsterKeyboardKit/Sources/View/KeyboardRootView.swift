@@ -413,12 +413,30 @@ class KeyboardRootView: NibLessView {
       .sink { [weak self] in
         guard let self = self else { return }
         guard $0 != currentKeyboardType else { return }
-        currentKeyboardType = $0
+        rebuildKeyboardView(type: $0)
+      }
+      .store(in: &subscriptions)
 
-        Logger.statistics.debug("KeyboardRootView keyboardType combine: \($0.yamlString)")
+    // 宿主字段类型变化 (普通框<->邮箱框): 内部布局类型
+    // 没变也要重建, 否则英文底行 @/. 停在旧字段形态。
+    // 只英文键盘底行受字段类型影响, 其余键盘不重建
+    // (免得组字中途字段签名抖动把键盘视图换掉)。
+    keyboardContext.hostFieldTypePublished
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] in
+        guard let self = self, currentKeyboardType.isAlphabetic else { return }
+        rebuildKeyboardView(type: currentKeyboardType)
+      }
+      .store(in: &subscriptions)
+  }
 
-        guard let keyboardView = chooseKeyboard(keyboardType: $0) else {
-          Logger.statistics.error("\($0.yamlString) cannot find keyboardView.")
+  private func rebuildKeyboardView(type: KeyboardType) {
+        currentKeyboardType = type
+
+        Logger.statistics.debug("KeyboardRootView rebuild: \(type.yamlString)")
+
+        guard let keyboardView = chooseKeyboard(keyboardType: type) else {
+          Logger.statistics.error("\(type.yamlString) cannot find keyboardView.")
           return
         }
 
@@ -447,8 +465,6 @@ class KeyboardRootView: NibLessView {
           addSubview(primaryKeyboardView)
           NSLayoutConstraint.activate(createNoToolbarConstraints())
         }
-      }
-      .store(in: &subscriptions)
   }
 
   override func layoutSubviews() {

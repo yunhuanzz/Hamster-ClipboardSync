@@ -266,6 +266,11 @@ public class Rime {
     rimeAPI.cleanComposition(session)
   }
 
+  /// librime 运行时版本真值, 取不到空串 (记录器导出头用)。
+  public func version() -> String {
+    rimeAPI.getVersion()
+  }
+
   public func status() -> IRimeStatus {
     return rimeAPI.getStatus(session)
   }

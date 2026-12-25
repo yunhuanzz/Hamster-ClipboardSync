@@ -615,6 +615,15 @@ static RimeLeversApi *get_levers() {
   }
 }
 
+- (NSString *)getVersion {
+  @autoreleasepool {
+    RimeApi *api = rime_get_api();
+    if (api == NULL || api->get_version == NULL) { return @""; }
+    const char *version = api->get_version();
+    return version ? @(version) : @"";
+  }
+}
+
 - (IRimeStatus *)getStatus:(RimeSessionId)session {
   IRimeStatus *status = [[IRimeStatus alloc] init];
   @autoreleasepool {

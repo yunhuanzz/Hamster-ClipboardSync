@@ -108,12 +108,19 @@ class SymbolCell: UICollectionViewListCell {
     contentView.addSubview(separatorView)
   }
 
+  private var keyFaceTopConstraint: NSLayoutConstraint!
+  private var keyFaceBottomConstraint: NSLayoutConstraint!
+  private var keyFaceLeadingConstraint: NSLayoutConstraint!
+  private var keyFaceTrailingConstraint: NSLayoutConstraint!
+
   func activateViewConstraints() {
+    keyFaceTopConstraint = keyBackgroundView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2)
+    keyFaceBottomConstraint = keyBackgroundView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2)
+    keyFaceLeadingConstraint = keyBackgroundView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2)
+    keyFaceTrailingConstraint = keyBackgroundView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2)
     NSLayoutConstraint.activate([
-      keyBackgroundView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
-      keyBackgroundView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
-      keyBackgroundView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
-      keyBackgroundView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
+      keyFaceTopConstraint!, keyFaceBottomConstraint!,
+      keyFaceLeadingConstraint!, keyFaceTrailingConstraint!,
 
       symbolLabel.topAnchor.constraint(equalToSystemSpacingBelow: contentView.topAnchor, multiplier: 1.0),
       contentView.bottomAnchor.constraint(equalToSystemSpacingBelow: symbolLabel.bottomAnchor, multiplier: 1.0),
@@ -135,8 +142,15 @@ class SymbolCell: UICollectionViewListCell {
     style: NonStandardKeyboardStyle,
     showsKeyBackground: Bool = false,
     showsSeparator: Bool = false,
-    fontSize: CGFloat = SymbolCell.defaultFontSize
+    fontSize: CGFloat = SymbolCell.defaultFontSize,
+    keyFaceInsets: UIEdgeInsets = UIEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
   ) {
+    // 符号栏独立键格: 纵向内缩 3.5pt 形成 7pt 格间间隔
+    // (同预览/按键间隙), 横向贴列边 (容器已有按键 insets)。
+    keyFaceTopConstraint.constant = keyFaceInsets.top
+    keyFaceBottomConstraint.constant = -keyFaceInsets.bottom
+    keyFaceLeadingConstraint.constant = keyFaceInsets.left
+    keyFaceTrailingConstraint.constant = -keyFaceInsets.right
     self.symbol = symbol
     self.style = style
     self.showsKeyBackground = showsKeyBackground

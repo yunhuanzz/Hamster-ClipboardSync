@@ -459,7 +459,7 @@ public extension UserDefaults {
   }
 
   /// Emoji 联想 (默认开, 2026-12-22 智能输入全开): 组字时首选含关键词 (开心/谢谢/猫…)
-  /// 则在候选末尾追加对应 emoji, 点选上屏「首选 + emoji」。
+  /// 则在候选末尾追加对应 emoji, 点选只上屏 emoji 本身。
   /// 只追加不重排, 不影响候选顺序。
   public var emojiAssociationEnabled: Bool {
     get {

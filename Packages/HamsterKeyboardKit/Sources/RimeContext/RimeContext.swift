@@ -507,6 +507,16 @@ public class RimeContext {
   var expandedPrefetchWorkItem: DispatchWorkItem?
   @MainActor
   var expandedListCompleteInput: String = ""
+  /// 同一 composition 已真打开展开补满过 (2026-12-26
+  /// 真机: 展开收起反复打开每次新增候选+垃圾尾)。
+  /// 补满只做一次: 续抓轮次用完/过滤后补不够时旧
+  /// 完成标记永不落, 重开就从分页游标再抓下一批深
+  /// 页垃圾追加。attempted 与 complete 分开: 预取不
+  /// 算 attempted (打开还要补短词影子), 真打开一次
+  /// 后同输入重开零续抓零新增, 列表快照冻结; 真正
+  /// loadMore 只剩滚动到底 nextPage (有总上限)。
+  @MainActor
+  var expandedAttemptedInput: String = ""
   /// 展开短词影子已为哪个输入调度过 (预取不跑短词
   /// 影子, 免得停顿时主条被分组插入顶移; 打开展开
   /// 时补跑一次, 结果尾部 insertItems 追加)。
@@ -1698,23 +1708,30 @@ public extension RimeContext {
       }
       return
     }
-    // Emoji 联想 (index == -2, 不在引擎菜单里): 点选上屏
-    // 「首选 + emoji」并清组字, 不经引擎 commit (该词不进
-    // userdb 学习, 与常用语补全点选同理)。只能点选触发,
-    // 空格/顶字走 firstEngineSuggestion 不碰它。
+    // Emoji 联想 (index == -2, 不在引擎菜单里): 点选只上屏
+    // emoji 本身并清组字 (2026-12-26 用户决定, 原「首选 +
+    // emoji」改掉: 显示什么上屏什么), 不经引擎 commit (不进
+    // userdb 学习, 与常用语补全点选同理)。组字里已有选定
+    // 前段时, 前段是用户已选文字、还没进文档, 必须前置一起
+    // 上屏, reset 不能吞掉; 剩余段首选词不带。只能点选
+    // 触发, 空格/顶字走 firstEngineSuggestion 不碰它。
     if index >= 0, index < suggestions.count, suggestions[index].index == -2 {
       let emoji = suggestions[index].text
-      let word = firstEngineSuggestion?.text ?? ""
-      // 输入统计: emoji 上屏不进名次统计 (rank=nil)。
+      // 输入统计: emoji 上屏不进名次统计 (rank=nil); word 只记
+      // emoji 本身 (无汉字被 shouldRecord 过滤, 不产生事件),
+      // 不拿未上屏的首选词冒充选词污染词频统计。
       recordStatsEvent(
-        word: word, code: Rime.shared.getInputKeys(), pinyin: nil,
+        word: emoji, code: Rime.shared.getInputKeys(), pinyin: nil,
         rank: nil, source: "emoji")
       let prefix = selectionCommittedPrefix
-      let finalText = (!prefix.isEmpty && !word.hasPrefix(prefix))
-        ? prefix + word + emoji : word + emoji
+      let finalText = prefix + emoji
       selectionCommittedPrefix = ""
       reset()
-      previousCommitText = finalText
+      // 联想链上一段只认中文段: 有前段记前段, 纯 emoji 不含
+      // 汉字, recordLearnedPair/sessionRecency/ContextFreq
+      // 守卫自然不学, 不把「前段 + emoji」拼成联想 key 污染。
+      previousCommitText = prefix.isEmpty ? emoji : prefix
+      previousCommitAt = Date()
       onApplyAssociationText?(finalText)
       return
     }
@@ -5109,7 +5126,7 @@ public extension RimeContext {
   /// 时自动续抓下一批, 滚动分页不中断。
   @MainActor
   func nextPage() {
-    loadMoreCandidates(targetAdditional: 20, autoRoundsLeft: 2)
+    loadMoreCandidates(targetAdditional: 20, autoRoundsLeft: 2, maxTotal: 96)
   }
 
   /// 组字停顿预取展开列表 (2026-12-24): syncContext
@@ -5127,6 +5144,7 @@ public extension RimeContext {
           externalSuggestionsKind == .none,
           !isShowingPrefixCandidates,
           expandedListCompleteInput != fullKeys,
+          expandedAttemptedInput != fullKeys,
           Self.effectiveSegmentCount(
             preedit: preedit, candidates: suggestions) >= 2,
           suggestions.count < 48, !candidateFetchExhausted
@@ -5168,6 +5186,12 @@ public extension RimeContext {
     // 短词时不标记完整 (审计 6): 打开展开仍会补短词
     // 并续抓, 不会因预取"补满"只剩垃圾整句。
     let preedit = rimeContext?.composition.preedit ?? ""
+    if !prefetchOnly {
+      guard expandedAttemptedInput != fullKeys else { return }
+      expandedAttemptedInput = fullKeys
+    } else if expandedAttemptedInput == fullKeys {
+      return
+    }
     if !prefetchOnly, expandedShortWordsInput != fullKeys {
       scheduleExpandedShortWords(
         fullKeys: fullKeys,
@@ -5177,7 +5201,7 @@ public extension RimeContext {
     guard expandedListCompleteInput != fullKeys else { return }
     let missing = 48 - suggestions.count
     if missing > 0 {
-      loadMoreCandidates(targetAdditional: missing, autoRoundsLeft: 6)
+      loadMoreCandidates(targetAdditional: missing, autoRoundsLeft: 6, maxTotal: 48)
     } else if expandedShortWordsInput == fullKeys
       || Self.effectiveSegmentCount(
         preedit: preedit, candidates: suggestions) < 3 {
@@ -5186,13 +5210,23 @@ public extension RimeContext {
   }
 
   @MainActor
-  private func loadMoreCandidates(targetAdditional: Int, autoRoundsLeft: Int) {
+  private func loadMoreCandidates(
+    targetAdditional: Int, autoRoundsLeft: Int, maxTotal: Int = 96
+  ) {
     guard externalSuggestionsKind == .none,
           !isShowingPrefixCandidates,
           !candidateFetchExhausted,
           candidateFetchInFlightToken == nil else { return }
     let fullKeys = enginePipeline.appliedInputKeys
     guard !fullKeys.isEmpty else { return }
+    // 总量硬上限 (2026-12-26: 旧续抓只有下限没有上限,
+    // 一批 30 全追加, 展开表 18->112、滚动分页 117->
+    // 403 无限长, 深页全是垃圾)。展开补满封顶 48,
+    // 滚动 loadMore 封顶 96; 已达上限直接标记完成。
+    guard suggestions.count < maxTotal else {
+      if maxTotal <= 48 { expandedListCompleteInput = fullKeys }
+      return
+    }
     candidateFetchToken += 1
     let token = candidateFetchToken
     candidateFetchInFlightToken = token
@@ -5211,13 +5245,15 @@ public extension RimeContext {
       box.valid = true
       // 每批 20 个、80ms 截止 (后台不堵帧); 抓到目标量
       // + 过滤余量为止, 最多 4 批防引擎候选无限生成。
-      let want = targetAdditional + 30
+      let room = max(0, maxTotal - self.suggestions.count)
+      let want = min(targetAdditional, room) + 10
       var batches = 0
       while box.raw.count < want, batches < 4 {
         batches += 1
         let batch = self.candidateListLimit(
           index: self.fetchedCandidateEndIndex,
-          highlightIndex: highlightIndex, count: 30,
+          highlightIndex: highlightIndex,
+          count: min(30, want - box.raw.count),
           deadlineMs: 80, minCount: 6)
         if batch.isEmpty {
           box.exhausted = true
@@ -5243,16 +5279,33 @@ public extension RimeContext {
         suppressed.filter { $0.mode == .permanent || $0.mode == .hidden }.map { $0.text })
       let existingIndexes = Set(self.suggestions.map { $0.index })
       let existingTexts = Set(self.suggestions.map { $0.text })
+      // 续抓准入 (2026-12-26 真机展开整排 wa/li/ba/
+      // Phoebe/单字母/数字/🅱️🅾️): 深页引擎原始候选
+      // 里的非汉字准入尾与 emoji/符号不进表, 不再只
+      // 沉绝对尾——展开网格会把尾部整排露出来, 沉尾
+      // 等于展开里一排垃圾 (与 sinkEmoji 无关 emoji
+      // 摘除同口径)。首屏表内既有准入尾/相关 emoji
+      // 不动 (仍可达); 置顶豁免; 无汉字候选 (英文
+      // 组字) 不过滤。
+      let refillPinned = self.pinnedCandidateTexts(
+        matchingCodes: matchCodes)
+      let refillHasHan = self.suggestions.contains {
+        Self.hasHanCandidateText($0.text)
+      }
       let visibleCandidates = box.raw.filter {
         !removedTexts.contains($0.text)
           && !existingIndexes.contains($0.index)
           && !existingTexts.contains($0.text)
+          && !(refillHasHan
+            && !refillPinned.contains($0.text)
+            && (Self.isNonHanAdmissionTail($0.text)
+              || Self.isEmojiOrSymbolCandidate($0.text)))
       }
       let refillSegments = Self.displaySegments(
         preedit: self.rimeContext?.composition.preedit ?? "",
         candidates: self.suggestions + visibleCandidates)
         .segments
-      let candidates = self.applyRareCharDemotion(
+      var candidates = self.applyRareCharDemotion(
         self.applyDictTierGate(
           self.demoteNonFullPinyinAndEmoji(
             visibleCandidates,
@@ -5263,6 +5316,11 @@ public extension RimeContext {
           expanded: true, matchingCodes: matchCodes,
           segments: refillSegments),
         matchingCodes: matchCodes, segments: refillSegments)
+      // 合并前按剩余房间截断, 总量不越 maxTotal。
+      let mergeRoom = max(0, maxTotal - self.suggestions.count)
+      if candidates.count > mergeRoom {
+        candidates = Array(candidates.prefix(mergeRoom))
+      }
       if !candidates.isEmpty {
         if self.allDisplayCandidatesSuppressed, let first = candidates.first,
            self.moveEngineHighlightTo(first.index) == first.index {
@@ -5379,23 +5437,19 @@ public extension RimeContext {
       // 过滤后没补够且引擎还有: 自动续抓, 不等用户滚到底
       // 再触发 (展开列表一次补满)。
       if candidates.count < targetAdditional,
+         self.suggestions.count < maxTotal,
          !self.candidateFetchExhausted, autoRoundsLeft > 0,
          !box.raw.isEmpty {
         self.loadMoreCandidates(
           targetAdditional: targetAdditional - candidates.count,
-          autoRoundsLeft: autoRoundsLeft - 1)
-      } else if self.suggestions.count >= 48
-        || self.candidateFetchExhausted {
-        // 续抓终局只认补满/引擎耗尽, 且短词影子已完成
-        // (或剩余太短不需要): 预取未含短词、失败、轮次
-        // 用完都不标记完成, 重开展开重试 (审计 6)。
-        let refillPreedit =
-          self.rimeContext?.composition.preedit ?? ""
-        if self.expandedShortWordsInput == fullKeys
-          || Self.effectiveSegmentCount(
-            preedit: refillPreedit, candidates: self.suggestions) < 3 {
-          self.expandedListCompleteInput = fullKeys
-        }
+          autoRoundsLeft: autoRoundsLeft - 1, maxTotal: maxTotal)
+      } else if maxTotal <= 48 {
+        // 展开补满终局: 补满/引擎耗尽/轮次用完/过滤后
+        // 补不够都标记完成, 同输入不再重试续抓 (旧口径
+        // 轮次用完不标记, 重开/预取反复抓深页追加)。
+        // 短词影子由 expandedAttemptedInput 独立保证
+        // 真打开时补一次, 不靠 complete 标记放行。
+        self.expandedListCompleteInput = fullKeys
       }
     })
   }
