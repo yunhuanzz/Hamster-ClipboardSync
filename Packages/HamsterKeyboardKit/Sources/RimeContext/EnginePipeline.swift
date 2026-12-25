@@ -286,6 +286,9 @@ struct EngineSnapshot {
   let candidates: [CandidateSuggestion]
   let prefixShadow: PrefixCandidateShadow?
   let partialShadow: RimeContext.PartialWordShadow?
+  /// 默认整音节影子整句 (首段简拼而首 3 位有完整音
+  /// 节、表内无整音节证据时锁首音节查全覆盖候选)。
+  let fullParseShadow: RimeContext.PartialWordShadow?
 }
 
 extension RimeContext {
@@ -446,6 +449,21 @@ extension RimeContext {
         finalContext = prefixShadow.restoredContext ?? context
       }
     }
+    // 默认整音节影子: 触发条件在 captureFullParse
+    // Shadow 内 (剩余纯数字 >=6、首段简拼、表内无
+    // 整音节证据), 不满足零成本返回。按键后台段与
+    // 同步抓取共用; 后面还有新键积压时跳过, 本版
+    // 状态已过期, 下一版快照再查, 不拖下一键。
+    var fullParseShadow: PartialWordShadow?
+    if status.isComposing, prefixShadow == nil,
+       !candidates.isEmpty,
+       enginePipeline.bufferedKeyCount == 0 {
+      fullParseShadow = captureFullParseShadow(
+        preedit: preedit, fullKeys: inputKeys,
+        remainingKeys: remainingKeysForSnapshot(
+          preedit: preedit, fullKeys: inputKeys),
+        candidates: candidates)
+    }
     // 分段短词影子只在后台抓取时做 (按键路径);
     // 主线程同步抓取走 schedulePartialWordCandidates
     // 异步合并, 选词当刻不堵帧。
@@ -481,7 +499,8 @@ extension RimeContext {
       inputKeys: inputKeys,
       candidates: candidates,
       prefixShadow: prefixShadow,
-      partialShadow: partialShadow)
+      partialShadow: partialShadow,
+      fullParseShadow: fullParseShadow)
   }
 
   /// 前缀影子查询的纯引擎部分 (状态落点在 syncContext

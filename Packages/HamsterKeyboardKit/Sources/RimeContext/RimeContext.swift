@@ -301,6 +301,15 @@ public class RimeContext {
   /// 见 PartialWordCandidates。
   @MainActor
   var partialWordSelections: [UUID: PartialWordSelection] = [:]
+  /// 默认整音节影子结果缓存 (fullKeys -> 影子候选,
+  /// 含无命中负缓存): 同串退格重打/重复输入不再付
+  /// 两次整句重译。提交/分段学习时失效, 学习后的
+  /// 新序不被旧缓存压住; 普通 reset 不清。后台抓
+  /// 取与主线程失效共用,
+  /// 锁保护。
+  var fullParseShadowCache: [String: PartialWordShadow] = [:]
+  var fullParseShadowNegativeCache: Set<String> = []
+  let fullParseShadowCacheLock = NSLock()
   @MainActor
   var partialWordGeneration = 0
 
@@ -2029,6 +2038,7 @@ public extension RimeContext {
   func recordSegmentSelection(
     _ segment: (text: String, subtitle: String?, remainingBefore: String, previousText: String?)
   ) {
+    invalidateFullParseShadowCache()
     let composing = Rime.shared.status().isComposing
     let remainingAfter = composing ? sidebarRemainder().remainingKeys : ""
     let pinyin = validatedSegmentPinyin(subtitle: segment.subtitle, text: segment.text)
@@ -3258,6 +3268,7 @@ public extension RimeContext {
             previousText: prevCommit)
         }
         pendingSelectionRank = nil
+        invalidateFullParseShadowCache()
         self.reset()
         if !cleanedCommit.isEmpty {
           self.showAssociationSuggestions(afterCommit: cleanedCommit)
@@ -3422,16 +3433,24 @@ public extension RimeContext {
     // 快照已带影子结果就当场混排; 同步路径 (选词后)
     // 调度后台影子合并, 主线程不查引擎。
     partialWordSelections = [:]
+    // 默认整音节影子整句并入 exact (登记 -4 回放):
+    // 终局分区 class0 压简拼对齐 class1, 边栏/顶部
+    // 随 suggestions 里的整音节证据改 jiu 口径。短
+    // 词影子混排/微信布局在此之后, 整句组认它。
+    let exactWithFullParse = snapshot.fullParseShadow.map {
+      applyFullParseShadow(
+        $0, into: boostedPinned, fullKeys: sidebarFullKeys)
+    } ?? boostedPinned
     let withPartial: [CandidateSuggestion]
     if let partialShadow = snapshot.partialShadow {
       partialWordGeneration += 1
       enginePipeline.setPartialGeneration(partialWordGeneration)
       withPartial = applyPartialWordShadow(
-        partialShadow, into: boostedPinned, fullKeys: sidebarFullKeys,
-        preedit: userInputText)
+        partialShadow, into: exactWithFullParse,
+        fullKeys: sidebarFullKeys, preedit: userInputText)
     } else {
       schedulePartialWordCandidates(
-        exact: boostedPinned, fullKeys: sidebarFullKeys,
+        exact: exactWithFullParse, fullKeys: sidebarFullKeys,
         remainingKeys: remainingKeys, preedit: userInputText)
       // 长组字即使影子还没回来 (积压跳过/同步路径),
       // 先按微信式布局封顶长句, 短词随后异步混入,
@@ -3440,12 +3459,12 @@ public extension RimeContext {
       withPartial = Self.isLongComposition(
         remainingSegments: segments)
         ? Self.weChatCandidateLayout(
-            exact: boostedPinned, prefixWords: [],
+            exact: exactWithFullParse, prefixWords: [],
             remainingSegments: segments,
             segments: segmentList,
             exemptWords: learnedExemptWords(
               matchingCodes: [sidebarFullKeys, remainingKeys]))
-        : boostedPinned
+        : exactWithFullParse
     }
     let withEmoji = appendingEmojiAssociation(to: withPartial)
     // 终局类分区: 所有重排层 (学习/近期/上下文/触点/

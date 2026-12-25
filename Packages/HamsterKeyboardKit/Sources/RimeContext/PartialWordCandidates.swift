@@ -718,8 +718,11 @@ extension RimeContext {
     guard !complete.isEmpty else { return nil }
     let completeSet = Set(complete)
     for candidate in candidates
-    where candidate.index >= 0
+    where (candidate.index >= 0 || candidate.index == -4)
       && hasHanCandidateText(candidate.text) {
+      // -4 整音节影子整句同为证据 (注释码拼串与剩余
+      // 全等才过下面核验, 短词影子码长不足自然落选);
+      // 不认它则候选/边栏已 jiu 口径、顶部仍 k'hu。
       let syllables = normalizedAnnotationSyllables(
         candidate.subtitle)
       guard let first = syllables.first,
@@ -736,6 +739,209 @@ extension RimeContext {
       return syllables
     }
     return nil
+  }
+
+  /// 整音节影子缓存失效: 提交/分段学习改变引擎
+  /// 候选序后调用, 防旧序压住学习提升。
+  func invalidateFullParseShadowCache() {
+    fullParseShadowCacheLock.lock()
+    fullParseShadowCache.removeAll()
+    fullParseShadowNegativeCache.removeAll()
+    fullParseShadowCacheLock.unlock()
+  }
+
+  /// 默认整音节影子查询触发 (2026-12-25 真机 250:
+  /// 5483393684 默认 k'hu'de'wen'ti 客户的问题首位,
+  /// 248 声称默认整音节未修好)。根因: defaultFull
+  /// ParseSyllables/isDefaultFullSyllableCandidate
+  /// 都只认候选表内已有证据——946 心 xin、943 这
+  /// zhe 本就在引擎菜单里, 提升即可; 长串整音节组
+  /// 合候选 (旧的问题 jiu'de'wen'ti) 根本没被引擎
+  /// 生成 (引擎按简拼切分 k'hu 生成候选), 分区无
+  /// 可提升, 边栏/顶部也无证据改口径。触发条件:
+  /// 剩余纯数字 >=6 码、首 3 位有完整音节、preedit
+  /// 首段只吃 <3 码 (简拼首
+  /// 段)。满足时按完整音节逐个影子查询 (锁首音节
+  /// 换输入串查全覆盖候选再恢复, 与短词影子同款),
+  /// 结果以 -4 回放候选并入 exact 表走终局分区:
+  /// 整音节全覆盖 class0 压简拼对齐 class1 (客户的
+  /// 问题仍在表内次位, 用户真想打简拼长句可点选/
+  /// 边栏锁 k, 不覆盖其选择——剩余含字母不触发)。
+  static func fullParseShadowSyllables(
+    preedit: String, remainingKeys: String,
+    candidates: [CandidateSuggestion]
+  ) -> [String]? {
+    guard remainingKeys.count >= 6,
+          remainingKeys.allSatisfy({ $0 >= "2" && $0 <= "9" }),
+          !candidates.isEmpty
+    else { return nil }
+    let complete = completeSyllables(
+      forDigitCode: String(remainingKeys.prefix(3)))
+    guard !complete.isEmpty else { return nil }
+    // 首段简拼判定认 preedit 原始段 (63 63 32... 首
+    // 段 2 码): displaySegments 会拿深位证据候选注
+    // 释把段表转成整音节 (men'de'bian'hua), 但该证
+    // 据候选随后被布局/抓取深度丢掉, 显示又退回简
+    // 拼 (们的变化 me'me'da'hao'hua 实测)——用转换
+    // 后段表判触发会被它骗过。preedit 无空格整串时
+    // 原始段只剩一段, 才退回转换段表。
+    let rawSegments = remainingPreeditSegments(
+      preedit.lowercased()).segments
+    let segments = rawSegments.count >= 2
+      ? rawSegments
+      : displaySegments(
+          preedit: preedit, candidates: candidates).segments
+    guard segments.count >= 3, let first = segments.first
+    else { return nil }
+    let firstCodeLength = isDigitSegment(first)
+      ? first.count : t9DigitCode(first).count
+    guard firstCodeLength < 3 else { return nil }
+    // 不因表内已有整音节证据跳过: 证据候选可能被
+    // 词库分级/布局丢弃不进显示表 (门的超话 raw1
+    // 被丢、默认退回 me'me 实测), 跳过则默认口径
+    // 无证据可依。影子命中与表内重名会被 seenTexts
+    // 过滤, 已显示证据时影子只补同 parse 其他句。
+    return complete
+  }
+
+  /// 默认整音节影子查询 (后台快照段/同步抓取共用,
+  /// 调用方保证独占引擎): 每个完整音节锁首段查一
+  /// 次, 只收注释码拼串与剩余全等、首音节为该完整
+  /// 音节的全覆盖候选, 总数封顶 3 (长句组上限)。
+  /// 点选复用 -4 回放: 换成锁定输入串按文字核对选
+  /// 引擎下标, 尾巴为空。查完恢复原输入, 恢复失败
+  /// 整批作废不合并 (宁可维持原表)。
+  func captureFullParseShadow(
+    preedit: String, fullKeys: String, remainingKeys: String,
+    candidates: [CandidateSuggestion]
+  ) -> PartialWordShadow? {
+    guard let syllables = Self.fullParseShadowSyllables(
+      preedit: preedit, remainingKeys: remainingKeys,
+      candidates: candidates)
+    else { return nil }
+    fullParseShadowCacheLock.lock()
+    let cached = fullParseShadowCache[fullKeys]
+    let negative = fullParseShadowNegativeCache.contains(fullKeys)
+    fullParseShadowCacheLock.unlock()
+    if let cached { return cached }
+    if negative { return nil }
+    let start = ProcessInfo.processInfo.systemUptime
+    var replaceMs = 0.0
+    var fetchMs = 0.0
+    var restoreMs = 0.0
+    let committedKeys = String(
+      fullKeys.dropLast(remainingKeys.count))
+    var result: [CandidateSuggestion] = []
+    var selections: [UUID: PartialWordSelection] = [:]
+    var seenTexts = Set(candidates.map { $0.text })
+    // 锁首段走边栏点选同款 lockInputSpan (只重译剩
+    // 余段, 已选前缀保留); 整串 replaceInput 两次整
+    // 句重译是候选滞后大头 (harness 实测 replace 占
+    // 影子耗时八成), 只作锁定 API 不可用时回退。恢
+    // 复同理区间换回首 3 位数字, 核对不符再整串恢复。
+    func replaceWholeInput(_ input: String) -> Bool {
+      if Rime.shared.replaceInput(input) { return true }
+      let current = Rime.shared.getInputKeys()
+      return Rime.shared.replaceInputKeys(
+        input, startPos: 0, count: current.count)
+    }
+    for syllable in syllables where result.count < 3 {
+      let shadowRemaining = syllable
+        + String(remainingKeys.dropFirst(3))
+      let shadowFullInput = committedKeys + shadowRemaining
+      let replaceStart = ProcessInfo.processInfo.systemUptime
+      let locked = Rime.shared.lockInputSpan(
+        syllable, startPos: committedKeys.count, count: 3)
+      guard locked || replaceWholeInput(shadowFullInput)
+      else { continue }
+      replaceMs += (ProcessInfo.processInfo.systemUptime
+        - replaceStart) * 1000
+      let fetchStart = ProcessInfo.processInfo.systemUptime
+      let raw = candidateListLimit(
+        index: 0, highlightIndex: -1, count: 8,
+        deadlineMs: 8, minCount: 3, trackFetchEnd: false)
+      fetchMs += (ProcessInfo.processInfo.systemUptime
+        - fetchStart) * 1000
+      let restoreStart = ProcessInfo.processInfo.systemUptime
+      var current = Rime.shared.getInputKeys()
+      if locked, current == shadowFullInput {
+        _ = Rime.shared.replaceInputSpan(
+          String(remainingKeys.prefix(3)),
+          startPos: committedKeys.count, count: syllable.count)
+        current = Rime.shared.getInputKeys()
+      }
+      if current != fullKeys, !replaceWholeInput(fullKeys) {
+        Logger.statistics.error("fullparse shadow: failed to restore input \"\(fullKeys)\" after shadow query.")
+        return nil
+      }
+      restoreMs += (ProcessInfo.processInfo.systemUptime
+        - restoreStart) * 1000
+      for candidate in raw where result.count < 3 {
+        guard candidate.text.count >= 2,
+              Self.hasHanCandidateText(candidate.text),
+              !seenTexts.contains(candidate.text)
+        else { continue }
+        let annotation = Self.normalizedAnnotationSyllables(
+          candidate.subtitle)
+        guard annotation.count == candidate.text.count,
+              annotation.first == syllable,
+              annotation.map({ Self.t9DigitCode($0) }).joined()
+                == remainingKeys
+        else { continue }
+        seenTexts.insert(candidate.text)
+        let suggestion = CandidateSuggestion(
+          index: -4, label: "", text: candidate.text,
+          title: candidate.text, isAutocomplete: false,
+          subtitle: candidate.subtitle)
+        selections[suggestion.id] = PartialWordSelection(
+          prefixFullInput: shadowFullInput,
+          engineIndex: candidate.index, tailKeys: "")
+        result.append(suggestion)
+      }
+    }
+    fullParseShadowCacheLock.lock()
+    if fullParseShadowCache.count
+      + fullParseShadowNegativeCache.count >= 128 {
+      fullParseShadowCache.removeAll()
+      fullParseShadowNegativeCache.removeAll()
+    }
+    if result.isEmpty {
+      fullParseShadowNegativeCache.insert(fullKeys)
+    }
+    fullParseShadowCacheLock.unlock()
+    guard !result.isEmpty else { return nil }
+    Logger.statistics.info("fullparse shadow: remaining=\(remainingKeys) syllables=\(syllables) hits=\(result.map { $0.text }) ms=\((ProcessInfo.processInfo.systemUptime - start) * 1000) replaceMs=\(replaceMs) fetchMs=\(fetchMs) restoreMs=\(restoreMs)")
+    let shadow = PartialWordShadow(
+      candidates: result, selections: selections,
+      prefixKeys: remainingKeys, keepWholeFirst: false)
+    fullParseShadowCacheLock.lock()
+    fullParseShadowCache[fullKeys] = shadow
+    fullParseShadowCacheLock.unlock()
+    return shadow
+  }
+
+  /// 主线程合并整音节影子候选进 exact 表: 登记 -4
+  /// 回放, 过滤 permanent 忘记, 与 exact 重名时影
+  /// 子版占位 (点选走锁定输入串, 选什么出什么)。
+  /// 排序不在此定: 终局分区按 class0/class1 分,
+  /// 微信布局整句组认 isDefaultFullSyllableCandidate。
+  @MainActor
+  func applyFullParseShadow(
+    _ shadow: PartialWordShadow,
+    into exact: [CandidateSuggestion], fullKeys: String
+  ) -> [CandidateSuggestion] {
+    let visible = shadow.candidates.filter {
+      !isPermanentlySuppressed(text: $0.text, code: fullKeys)
+    }
+    guard !visible.isEmpty else { return exact }
+    for candidate in visible {
+      if let selection = shadow.selections[candidate.id] {
+        partialWordSelections[candidate.id] = selection
+      }
+    }
+    let shadowTexts = Set(visible.map { $0.text })
+    return exact.filter { !shadowTexts.contains($0.text) }
+      + visible
   }
 
   /// 统一候选分类 (见上)。nil = 特殊项 (常用语 -1 /
@@ -1012,6 +1218,14 @@ extension RimeContext {
     _ candidate: CandidateSuggestion, segments: [String]
   ) -> Int {
     guard hasHanCandidateText(candidate.text) else { return 0 }
+    // 整音节全覆盖字数少于简拼段数 (men'de'chao'hua
+    // 4 字对 me'me'da'hao'hua 5 段) 但吃满全部输入
+    // 码, 覆盖按全段计; 按字数计会被简拼逐段全等
+    // 5 字句以长覆盖压过, 默认口径与首选不一致。
+    if isDefaultFullSyllableCandidate(
+      candidate, segments: segments) {
+      return segments.count
+    }
     return min(candidate.text.count, segments.count)
   }
 
@@ -1318,6 +1532,7 @@ extension RimeContext {
       // 前 (只有截图>只有、拼音兰>拼音, 旧终局不变量;
       // 未核验全长仍在 class0/1 已核验之后)。
       var seenNonLeadClass: Set<Int> = []
+      var seenNonDefaultClass0 = false
       var seenClass2Prefix = false
       for offset in bodyOffsets {
         guard let cls = effectiveClass(offset) else { continue }
@@ -1334,6 +1549,17 @@ extension RimeContext {
           continue
         }
         guard cls == 0 || cls == 1 else { continue }
+        if fullSyllableDefault, cls == 0 {
+          if isDefaultFullSyllableCandidate(
+            candidates[offset], segments: segments) {
+            if seenNonDefaultClass0 {
+              triggered = true
+              break
+            }
+          } else {
+            seenNonDefaultClass0 = true
+          }
+        }
         if isTailParticleLead(
           candidates[offset], segments: segments,
           candidateClass: cls) {
@@ -1403,9 +1629,20 @@ extension RimeContext {
         func subrank(_ offset: Int) -> Int {
           let cls = effectiveClass(offset) ?? 2
           if cls <= 1 {
+            // 整音节全覆盖 (men'de'chao'hua) 压简拼切
+            // 分逐段全等 (me'me'da'hao'hua 么么哒好
+            // 话): 同 class0 同覆盖时完整匹配优先,
+            // 否则简拼变体靠引擎序/分级占首位、默认
+            // 口径与首选不一致。用户锁定简拼段时
+            // fullSyllableDefault 关, 不越其选择。
+            if fullSyllableDefault, cls == 0,
+               isDefaultFullSyllableCandidate(
+                 candidates[offset], segments: segments) {
+              return 0
+            }
             return isTailParticleLead(
               candidates[offset], segments: segments,
-              candidateClass: cls) ? 0 : 1
+              candidateClass: cls) ? 1 : 2
           }
           if cls == 2 {
             return isUnverifiedFullLength(
@@ -1935,8 +2172,13 @@ extension RimeContext {
     // 引擎高亮是残段/错分段整句时精确整句被压后面,
     // 主条甚至只剩前卫队占首位 (2026-12-24)。
     var sentences: [CandidateSuggestion] = []
+    // 整音节影子整句 (jiu'de'wen'ti 4 音节对简拼切分
+    // 5 段) 音节数少于段数, isFullCoverage 按段数判
+    // 会漏掉它、words 组又当未核验摘除; 默认整音节
+    // 全覆盖候选同属整句组。
     let fulls = exact.filter {
       isFullCoverageCandidate($0, remainingSegments: remainingSegments)
+        || isDefaultFullSyllableCandidate($0, segments: segments)
     }
     func annotationSyllables(_ candidate: CandidateSuggestion) -> [String] {
       normalizedAnnotationSyllables(candidate.subtitle)
@@ -1950,6 +2192,18 @@ extension RimeContext {
       _ candidate: CandidateSuggestion
     ) -> (aligned: Bool, exact: Int) {
       let syllables = annotationSyllables(candidate)
+      // 默认整音节全覆盖 (注释码拼串与输入全等、音节
+      // 数少于简拼段数) 是精确对齐且精确段数按段数
+      // +1 计, 压过简拼对齐整句 (客户的问题 k 段简
+      // 拼、其余 4 段精确) 与简拼切分逐段全等整句
+      // (me'me'da'hao'hua 么么哒好话逐段全等记 5,
+      // 整音节句记 6): 完整匹配优先于简拼, 否则整句
+      // 组封顶 3 被简拼变体填满、整音节句被词组核验
+      // 当异读丢弃 (们的变化实测)。
+      if isDefaultFullSyllableCandidate(
+        candidate, segments: segments) {
+        return (true, segments.count + 1)
+      }
       guard !segments.isEmpty else { return (false, 0) }
       // 无空格数字串: 注释码拼串与输入全等/互为
       // 前缀即对齐整句, 精确段数按音节数计。
