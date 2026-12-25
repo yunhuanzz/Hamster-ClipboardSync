@@ -6328,15 +6328,28 @@ public extension RimeContext {
     // 只留以缩写开头的整音节、短的先 (ce 首屏可选),
     // 单字母/数字垃圾不进; 整音节段 (qing) 保持同码
     // 异读列表长音节先的旧口径。
+    // (build-238 左栏回归) 缩写判定只认纯小写字母段:
+    // 组字中途 preedit 常是未切分的数字码串 (如
+    // 52544689826), segments.first 是整串数字, 查不到
+    // 整音节映射会被误判缩写, 再按 hasPrefix(数字串)
+    // 过滤把 trie 推导的音节表滤成空, 边栏回落标点
+    // 且被同串保留逻辑钉死, 拼音选不了 (236 真机)。
+    // 数字段/已提交中文后的数字尾段都走整音节旧口径;
+    // 过滤结果为空时也回退未过滤列表, 组字中边栏
+    // 永不因过滤变空。
     let isAbbreviationSegment = currentReading.map {
-      pinyinToT9Mapping[$0] == nil
+      !$0.isEmpty
+        && $0.allSatisfy { $0.isLowercase && $0.isLetter }
+        && pinyinToT9Mapping[$0] == nil
     } ?? false
-    let sidebarList = isAbbreviationSegment
+    let abbreviationList = isAbbreviationSegment
       ? dedupedPinyinList.filter {
           $0.count > (currentReading?.count ?? 0)
             && $0.hasPrefix(currentReading ?? "")
         }
-      : dedupedPinyinList
+      : []
+    let sidebarList = abbreviationList.isEmpty
+      ? dedupedPinyinList : abbreviationList
     return sidebarList.sorted(by: {
       if let currentReading {
         if $0 == currentReading, $1 != currentReading {
