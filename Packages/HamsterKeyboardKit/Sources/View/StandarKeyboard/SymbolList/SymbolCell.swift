@@ -170,21 +170,21 @@ class SymbolCell: UICollectionViewListCell {
         symbolLabel.textColor = style?.foregroundColor
       }
     } else {
-      // 九宫格左侧符号栏 (第 11 轮之前原样): 格子透明, 底色由列表背景
-      // 透出来; 按下时整格变色。不要画 keyBackgroundView, 否则侧栏
+      // 九宫格左侧符号栏: 格子透明, 底色由列表背景
+      // 透出来。不要画 keyBackgroundView, 否则侧栏
       // 会被漂白 (第 12 轮第 2 条回归)。
       keyBackgroundView.backgroundColor = .clear
 
-      var backgroundConfig = UIBackgroundConfiguration.listGroupedCell()
+      var backgroundConfig = UIBackgroundConfiguration.clear()
 
-      if state.isHighlighted || state.isSelected {
-        backgroundConfig.backgroundColor = style?.pressedBackgroundColor
-        symbolLabel.textColor = style?.pressedForegroundColor
-      } else {
-        // backgroundConfig.backgroundColor = style?.backgroundColor
-        backgroundConfig.backgroundColor = .clear
-        symbolLabel.textColor = style?.foregroundColor
-      }
+      // 边栏不做任何高亮 (用户纠正: 从没要过边栏
+      // 高亮): 无灰底、无加粗、无主题字色, 选中/
+      // 按下与普通格完全同貌, 素边栏。
+      backgroundConfig.backgroundColor = .clear
+      symbolLabel.textColor = style?.foregroundColor
+      symbolLabel.font = UIFont.systemFont(
+        ofSize: symbolLabel.font.pointSize,
+        weight: QiziTheme.symbolWeight)
 
       self.backgroundConfiguration = backgroundConfig
     }

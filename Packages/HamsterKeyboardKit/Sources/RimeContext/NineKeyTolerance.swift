@@ -323,7 +323,9 @@ extension RimeContext {
                 preedit: self.rimeContext?.composition.preedit
                   ?? "",
                 pinnedTexts: self.pinnedCandidateTexts(
-                  matchingCodes: [fullKeys])))
+                  matchingCodes: [fullKeys]),
+                remainingKeys: self.sidebarRemainder(
+                  fullKeys: fullKeys).remainingKeys))
             self.alignEngineHighlightToDisplayFirst()
             TypingDiagnostics.noteToleranceShown(count: toAppend.count)
           }

@@ -192,13 +192,12 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       && (userInputKey.hasPrefix(sidebarInputKey)
         || sidebarInputKey.hasPrefix(userInputKey))
     var pinyinList = keyboardContext.symbolsOfChineseNineGridKeyboard
-    var isPinyinRail = false
     if !userInputKey.isEmpty {
       let candidatePinyinList = rimeContext.getPinyinCandidates()
       if !candidatePinyinList.isEmpty {
         pinyinList = candidatePinyinList
-        isPinyinRail = true
-      } else if sameComposition {
+      } else if sameComposition
+        && !rimeContext.isRailFullyLocked() {
         // (2026-11-27 拼音栏变空) 同一串组字中途列表为空
         // (引擎异步没追上) 时保留当前边栏, 让用户还能点选;
         // suggestions 应用后会再刷自愈。换串时不保留——
@@ -225,8 +224,9 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       symbolsListView.diffalbeDataSource.apply(snapshot, animatingDifferences: false)
       symbolsListView.resetScrollToTop()
     }
-    // 当前段读音置顶且高亮 (拼音栏首项); 默认符号栏不高亮。
-    symbolsListView.setCurrentItemHighlighted(isPinyinRail)
+    // 边栏不高亮 (用户纠正: 从没要过): 只清残留
+    // 选中态, 当前段仅靠置顶顺序, 无灰底/加粗。
+    symbolsListView.setCurrentItemHighlighted(false)
   }
 
   // MARK: - Layout

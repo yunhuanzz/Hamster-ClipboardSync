@@ -108,22 +108,15 @@ class SymbolsVerticalView: NibLessView {
   /// 选完拼音后把列表滚回顶部: 下一个音节的列表从头看, 不用用户自己滑回去。
   /// 立即复位 (不动画): 列表重建后立刻在顶部, 快速连续点选也不会停在半路。
   /// 先 layoutIfNeeded() 保证新内容尺寸已算好, 再置 contentOffset。
-  /// 当前段读音高亮: 拼音栏首项选中态 (按下底色),
-  /// 默认符号栏取消。程序选中不触发 didSelect。
+  /// 边栏不做高亮 (用户纠正: 从没要过): 永不程序
+  /// 选中首项, 只清掉可能残留的选中态。参数保留
+  /// 兼容调用点, 恒按不高亮处理。
   func setCurrentItemHighlighted(_ highlighted: Bool) {
-    let list = symbolsVerticalListView
-    let first = IndexPath(item: 0, section: 0)
-    if highlighted,
-       list.numberOfItems(inSection: 0) > 0 {
-      if list.indexPathsForSelectedItems != [first] {
-        list.selectItem(
-          at: first, animated: false, scrollPosition: [])
+    symbolsVerticalListView.indexPathsForSelectedItems?
+      .forEach {
+        symbolsVerticalListView.deselectItem(
+          at: $0, animated: false)
       }
-    } else {
-      list.indexPathsForSelectedItems?.forEach {
-        list.deselectItem(at: $0, animated: false)
-      }
-    }
   }
 
   func resetScrollToTop() {

@@ -611,11 +611,142 @@ extension RimeContext {
       && reading.hasPrefix(lastSegment)
   }
 
+  /// 3 位数字码对应的完整音节表 (946->[xin,yin],
+  /// 943->[xie,zhe]); 无完整音节返回空。89 个 3 位
+  /// 码有完整音节, 其余 3 位码只能是简拼切分。
+  static func completeSyllables(
+    forDigitCode code: String
+  ) -> [String] {
+    guard code.count == 3,
+          code.allSatisfy({ $0 >= "2" && $0 <= "9" })
+    else { return [] }
+    return (t9ToPinyinMapping[code] ?? []).filter {
+      $0.count >= 2 && $0.allSatisfy { $0.isLowercase }
+    }
+  }
+
+  /// 默认整音节切分 (build-247 真机: 打 946 想打 xin,
+  /// 引擎默认切 zh'm 这么第一、边栏 xin 垫底; 打 943
+  /// 想打 zhe, 默认切 z'ge 这个第一、边栏 xie 压 zhe)。
+  /// 根因: zhe->zh/me->m 等 derive 让简拼切分是正常
+  /// 拼写路径, 学习/词频把这么/这个顶首位, 整音节
+  /// 单字心/这在终局分区按简拼段判 class3 沉底。
+  /// 规则按类: 剩余恰 3 位数字码且有完整音节时, 整
+  /// 音节是默认切分, 简拼切分只作后备 (仍在表内可
+  /// 选, 边栏锁 zh/z 后由调用方关掉本规则)。
+  /// 默认读音取候选证据: 表内第一个注释为完整音节
+  /// 的单字 (引擎序心>音、这>写), 无证据退回音节表
+  /// 首项。剩余码含字母 = 用户已在边栏锁定段, 不
+  /// 覆盖其选择, 返回 nil。
+  static func defaultFullSyllable(
+    remainingKeys: String,
+    candidates: [CandidateSuggestion]
+  ) -> String? {
+    let complete = completeSyllables(forDigitCode: remainingKeys)
+    guard !complete.isEmpty else { return nil }
+    let completeSet = Set(complete)
+    for candidate in candidates
+    where candidate.index >= 0 && candidate.text.count == 1 {
+      let syllables = normalizedAnnotationSyllables(
+        candidate.subtitle)
+      if let match = syllables.first(where: {
+        completeSet.contains($0)
+      }) {
+        return match
+      }
+    }
+    return complete.first
+  }
+
+  /// 候选是否默认整音节切分的精确候选: 注释音节码
+  /// 拼串与剩余总码全等, 且音节数少于当前切分段数
+  /// ——当前切分是把完整音节拆成简拼段 (946 心 xin
+  /// 对 zh'm、943 这 zhe 对 z'ge、5483393684 九的
+  /// 问题 jiu'de'wen'ti 对 k'hu'de'wen'ti), 整音节
+  /// 切分是默认, 简拼对齐词 (这么/这个/客户的问题)
+  /// 只作后备。单字多读音任一读音是总码完整音节同
+  /// 理。段表已是整音节时音节数不小于段数, 本判定
+  /// 不成立, 走原逐段精确 class0 无副作用。
+  static func isDefaultFullSyllableCandidate(
+    _ candidate: CandidateSuggestion, segments: [String]
+  ) -> Bool {
+    guard segments.count >= 2,
+          segments.allSatisfy({
+            isDigitSegment($0) || isLetterSegment($0)
+          }),
+          hasHanCandidateText(candidate.text)
+    else { return false }
+    let totalDigits = segments.map {
+      isDigitSegment($0) ? $0 : t9DigitCode($0)
+    }.joined()
+    let syllables = normalizedAnnotationSyllables(
+      candidate.subtitle)
+    guard !syllables.isEmpty else { return false }
+    if candidate.text.count == 1 {
+      let complete = completeSyllables(
+        forDigitCode: totalDigits)
+      guard !complete.isEmpty else { return false }
+      let completeSet = Set(complete)
+      return syllables.contains { completeSet.contains($0) }
+    }
+    guard syllables.count == candidate.text.count,
+          syllables.count < segments.count
+    else { return false }
+    return syllables.map { t9DigitCode($0) }.joined()
+      == totalDigits
+  }
+
+  /// 默认整音节切分证据 (顶部显示/边栏当前段用):
+  /// 剩余纯数字、首 3 位有完整音节, 表内第一个注
+  /// 释码拼串与剩余全等且首音节是该完整音节的候
+  /// 选, 其注释即默认切分 (5483393684 九的问题 ->
+  /// jiu'de'wen'ti, 不是引擎简拼切分 k'hu'de'wen'ti;
+  /// 946 心 -> xin)。剩余含字母 = 边栏已锁定, 返回
+  /// nil 不覆盖用户选择。无证据 nil, 调用方退回原
+  /// preedit/段表口径。
+  static func defaultFullParseSyllables(
+    remainingKeys: String,
+    candidates: [CandidateSuggestion]
+  ) -> [String]? {
+    guard remainingKeys.count >= 3,
+          remainingKeys.allSatisfy({
+            $0 >= "2" && $0 <= "9"
+          })
+    else { return nil }
+    let complete = completeSyllables(
+      forDigitCode: String(remainingKeys.prefix(3)))
+    guard !complete.isEmpty else { return nil }
+    let completeSet = Set(complete)
+    for candidate in candidates
+    where candidate.index >= 0
+      && hasHanCandidateText(candidate.text) {
+      let syllables = normalizedAnnotationSyllables(
+        candidate.subtitle)
+      guard let first = syllables.first,
+            completeSet.contains(first)
+      else { continue }
+      if candidate.text.count == 1 {
+        if remainingKeys.count == 3 { return [first] }
+        continue
+      }
+      guard syllables.count == candidate.text.count,
+            syllables.map({ t9DigitCode($0) }).joined()
+              == remainingKeys
+      else { continue }
+      return syllables
+    }
+    return nil
+  }
+
   /// 统一候选分类 (见上)。nil = 特殊项 (常用语 -1 /
   /// emoji 联想 -2 / emoji 符号候选), 由终局分区按
   /// 各自规则安置, 不参与类序。
+  /// fullSyllableDefault: 剩余 3 位码整音节默认切分
+  /// (见 defaultFullSyllable); 用户边栏锁定简拼段时
+  /// 调用方传 false, 不覆盖其选择。
   static func candidateClass(
-    _ candidate: CandidateSuggestion, segments: [String]
+    _ candidate: CandidateSuggestion, segments: [String],
+    fullSyllableDefault: Bool = true
   ) -> Int? {
     if candidate.index == -1 || candidate.index == -2
       || isEmojiOrSymbolCandidate(candidate.text) {
@@ -661,6 +792,18 @@ extension RimeContext {
         }
       }
       return 2
+    }
+    // 默认整音节切分精确单字 class0: 剩余总码 3 位
+    // 且注释是完整音节 (946 心 xin 对切分 zh'm、
+    // 943 这 zhe 对 z'ge), 压过简拼对齐词这么/这个
+    // (class1) 与学习加权——终局分区在学习层之后,
+    // 学习词不许借简拼切分占默认首位。用户边栏锁
+    // 定简拼段时调用方关掉 (fullSyllableDefault
+    // false), 这么/这个恢复简拼对齐领衔。
+    if fullSyllableDefault,
+       isDefaultFullSyllableCandidate(
+         candidate, segments: segments) {
+      return 0
     }
     // 数字段兜底类比较 (displaySegments 转不出字母
     // 段时, 如无高亮/无精确候选注释): 注释音节 T9
@@ -962,10 +1105,18 @@ extension RimeContext {
   /// 终局类分区 (所有输出路径最后一道, 见分类注释)。
   /// 保留旧名供既有调用点/单测; pinnedTexts 为调用方
   /// 按当前码匹配出的显式置顶词 (声明优先级可越级)。
+  /// remainingKeys: 剩余输入码, 含字母 = 用户已在边
+  /// 栏锁定段 (如锁 zh 后 "zh6"), 此时关掉 3 位码
+  /// 整音节默认切分, 不覆盖用户选择; 纯数字/未传
+  /// (评测/影子路径) 按默认切分。
   static func enforceFullCoverageBeforePrefix(
     _ candidates: [CandidateSuggestion], preedit: String,
-    pinnedTexts: Set<String> = []
+    pinnedTexts: Set<String> = [],
+    remainingKeys: String? = nil
   ) -> [CandidateSuggestion] {
+    let fullSyllableDefault = remainingKeys.map {
+      !$0.contains(where: { $0.isLetter })
+    } ?? true
     guard candidates.count > 1 else { return candidates }
     // 准入尾/无关 emoji 绝对尾抽取 (build-245 真机:
     // wo'shi'yi'xia 我试一下后🅿️🅱️占 2-3 位, 展开
@@ -1007,7 +1158,8 @@ extension RimeContext {
       }
       if !tail.isEmpty {
         return enforceFullCoverageBeforePrefix(
-          core, preedit: preedit, pinnedTexts: pinnedTexts)
+          core, preedit: preedit, pinnedTexts: pinnedTexts,
+          remainingKeys: remainingKeys)
           + tail
       }
     }
@@ -1047,7 +1199,9 @@ extension RimeContext {
         ? candidates : placed + tail
     }
     let classes = candidates.map {
-      candidateClass($0, segments: segments)
+      candidateClass(
+        $0, segments: segments,
+        fullSyllableDefault: fullSyllableDefault)
     }
     let hasClass0 = classes.contains(0)
     // 已核验中文 (class0 精确或 class1 简拼对齐全覆盖,
@@ -1288,7 +1442,9 @@ extension RimeContext {
       // 常用语排 class0 组之后 (emoji 插在组内时跟在
       // 最后一个 class0 之后)。
       if let lastClass0 = assembled.lastIndex(where: {
-        candidateClass($0, segments: segments) == 0
+        candidateClass(
+          $0, segments: segments,
+          fullSyllableDefault: fullSyllableDefault) == 0
       }) {
         assembled.insert(
           contentsOf: phrase, at: lastClass0 + 1)
@@ -1414,10 +1570,12 @@ extension RimeContext {
   /// 终局类分区别名 (语义同上, 新调用点用此名)。
   static func finalCandidateClassPartition(
     _ candidates: [CandidateSuggestion], preedit: String,
-    pinnedTexts: Set<String> = []
+    pinnedTexts: Set<String> = [],
+    remainingKeys: String? = nil
   ) -> [CandidateSuggestion] {
     enforceFullCoverageBeforePrefix(
-      candidates, preedit: preedit, pinnedTexts: pinnedTexts)
+      candidates, preedit: preedit, pinnedTexts: pinnedTexts,
+      remainingKeys: remainingKeys)
   }
 
   // MARK: - 微信式长句候选布局 (2026-12-23 用户拍板)

@@ -1790,4 +1790,130 @@ final class FullPinyinRankingTest: XCTestCase {
         .map { $0.id }),
       Set(hand.filter { !$0.forbiddenFirst.isEmpty }.map { $0.id }))
   }
+
+  func testRailLockSpanSequencesAndDefaultFullSyllable() {
+    // build-247 真机序列: 锁定 span 必须吃满被点
+    // 音节码长, 全锁完边栏不回首段, 默认切分整
+    // 音节优先于简拼拆分。
+    func target(
+      _ symbol: String, _ remaining: String,
+      _ segments: [String]
+    ) -> [Int]? {
+      RimeContext.sidebarTapTarget(
+        symbol: symbol, remainingKeys: remaining,
+        segments: segments).map { [$0.startPos, $0.count] }
+    }
+    // gao'liang: 锁 gao 吃 426, 边栏推进 liang 段
+    // 锁 liang 吃 54264; 锁完 gaoliang 全锁定, 再点
+    // gao 拒绝 (边栏回默认符号, 不回 gao)。
+    XCTAssertEqual(
+      target("gao", "42654264", ["gao", "liang"]), [0, 3])
+    XCTAssertEqual(
+      target("liang", "gao54264", ["gao", "liang"]),
+      [3, 5])
+    XCTAssertTrue(RimeContext.isFullyLockedRail(
+      remainingKeys: "gaoliang",
+      segments: ["gao", "liang"]))
+    XCTAssertNil(
+      target("gao", "gaoliang", ["gao", "liang"]))
+    XCTAssertFalse(RimeContext.isFullyLockedRail(
+      remainingKeys: "gao54264",
+      segments: ["gao", "liang"]))
+    // xin: 946 切分 zh'm/xi'n 点 xin 吃满 3 键,
+    // 不留 6 变 xin'n; 锁完 xin 全锁定停住。
+    XCTAssertEqual(
+      target("xin", "946", ["zh", "m"]), [0, 3])
+    XCTAssertEqual(
+      target("xin", "946", ["xi", "n"]), [0, 3])
+    XCTAssertTrue(RimeContext.isFullyLockedRail(
+      remainingKeys: "xin", segments: ["xin"]))
+    XCTAssertNil(target("xin", "xin", ["xin"]))
+    // 5483393684: 默认切分 jiu'de'wen'ti 不是
+    // k'hu'de'wen'ti; 点 jiu 吃满 548, 剩余
+    // jiu3393684 边栏推进 de, 不是 jiu'hu'...。
+    let jiuCandidates = [
+      candidate("客户的问题", "ke hu de wen ti", index: 0),
+      candidate("九的问题", "jiu de wen ti", index: 1),
+    ]
+    XCTAssertEqual(
+      RimeContext.defaultFullParseSyllables(
+        remainingKeys: "5483393684",
+        candidates: jiuCandidates),
+      ["jiu", "de", "wen", "ti"])
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        jiuCandidates, preedit: "k'hu'de'wen'ti",
+        remainingKeys: "5483393684").first?.text,
+      "九的问题")
+    XCTAssertEqual(
+      target("jiu", "5483393684",
+             ["k", "hu", "de", "wen", "ti"]), [0, 3])
+    XCTAssertEqual(
+      target("de", "jiu3393684",
+             ["jiu", "de", "wen", "ti"]), [3, 2])
+    // 锁 k (简拼选择) 后默认整切分不覆盖: 客户的
+    // 问题恢复领衔。
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        jiuCandidates, preedit: "k'hu'de'wen'ti",
+        remainingKeys: "k483393684").first?.text,
+      "客户的问题")
+    // 946 xin / 943 zhe 默认整音节: 心/这第一,
+    // 这么/这个后备仍在表; 边栏锁 zh/z 后简拼词
+    // 恢复领衔。
+    let xinCandidates = [
+      candidate("这么", "zhe me", index: 0),
+      candidate("心", "xin", index: 1),
+      candidate("新", "xin", index: 2),
+      candidate("音", "yin", index: 3),
+    ]
+    XCTAssertEqual(
+      RimeContext.defaultFullSyllable(
+        remainingKeys: "946", candidates: xinCandidates),
+      "xin")
+    let xinRanked = RimeContext
+      .enforceFullCoverageBeforePrefix(
+        xinCandidates, preedit: "zh'm",
+        remainingKeys: "946")
+    XCTAssertEqual(xinRanked.first?.text, "心")
+    XCTAssertTrue(xinRanked.map { $0.text }.contains("这么"))
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        xinCandidates, preedit: "zh'm",
+        remainingKeys: "zh6").first?.text, "这么")
+    let zheCandidates = [
+      candidate("这个", "zhe ge", index: 0),
+      candidate("这", "zhe", index: 1),
+      candidate("写", "xie", index: 2),
+    ]
+    XCTAssertEqual(
+      RimeContext.defaultFullSyllable(
+        remainingKeys: "943", candidates: zheCandidates),
+      "zhe")
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        zheCandidates, preedit: "z'ge",
+        remainingKeys: "943").first?.text, "这")
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        zheCandidates, preedit: "z'ge",
+        remainingKeys: "z43").first?.text, "这个")
+    XCTAssertEqual(
+      target("zhe", "943", ["z", "ge"]), [0, 3])
+    // 纯声母简拼补全不回归: c'd 点 ce 只换 1 键保
+    // d 段; zh 待补全点 zhe 换整段缩写。
+    XCTAssertEqual(target("ce", "23", ["c", "d"]), [0, 1])
+    XCTAssertEqual(target("zhe", "zh", ["zh"]), [0, 2])
+    // yin'bi'xing'dong 锁完全锁定; 确实 tai 序列
+    // 坐标见既有测试, 这里锁 tai 后推进 nan 不回退。
+    XCTAssertTrue(RimeContext.isFullyLockedRail(
+      remainingKeys: "yinbixingdong",
+      segments: ["yin", "bi", "xing", "dong"]))
+    XCTAssertEqual(
+      target("tai", "82462622653",
+             ["tai", "nan", "ban", "le"]), [0, 3])
+    XCTAssertEqual(
+      target("nan", "tai62622653",
+             ["tai", "nan", "ban", "le"]), [3, 3])
+  }
 }

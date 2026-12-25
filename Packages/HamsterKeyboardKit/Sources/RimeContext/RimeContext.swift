@@ -84,6 +84,21 @@ public class RimeContext {
   /// T9拼音，将用户T9拼音输入还原为正常的拼音
   @MainActor
   public var t9UserInputKey: String {
+    // 3 位码整音节默认切分 (946 xin / 943 zhe): 引擎
+    // preedit 是简拼切分 zh'm/z'ge, 高亮注释转换只认
+    // 数字段救不回顶部显示。剩余纯数字 3 位且有完整
+    // 音节时顶部直接显默认整音节 (已提交前导保留);
+    // 剩余含字母 = 边栏已锁定, 显用户选择不覆盖。
+    let remaining = sidebarRemainder().remainingKeys
+    if let syllables = Self.defaultFullParseSyllables(
+      remainingKeys: remaining, candidates: suggestions) {
+      return committedPrefixText()
+        + syllables.joined(separator: "'")
+    }
+    if let syllable = Self.defaultFullSyllable(
+      remainingKeys: remaining, candidates: suggestions) {
+      return committedPrefixText() + syllable
+    }
     var preview = rimeContext?.composition.preedit ?? ""
     if let highlightIndex = rimeContext?.menu.highlightedCandidateIndex,
        let candidates = rimeContext?.menu.candidates,
@@ -2648,9 +2663,19 @@ public extension RimeContext {
   /// 看起来点选没生效; 列表过期时子串还会在后面段
   /// 误命中 (点 man 锁到第二段) 或找不到整表拒绝。
   /// 现按段表算坐标: 目标段前各段长即 startPos
-  /// (字母锁定段/数字段长都等于码长), 替换长 =
-  /// min(音节长, 目标段长) (缩写补全 c->ce 只换
-  /// 1 键, 锁 ta 只换 824 前 2 键尾巴重切分);
+  /// (字母锁定段/数字段长都等于码长)。替换长 =
+  /// 被点完整音节的 T9 码长, 吃满其码 span: 旧口径
+  /// min(音节长, 目标段长) 把整音节截成简拼段长
+  /// (946 点 xin 只换 94 留 6 -> xin'n 多一段;
+  /// 5483393684 点 jiu 只换 5 留 48 -> jiu'hu'de'
+  /// wen'ti span 全错, build-247 真机)。唯一例外
+  /// 纯声母简拼补全: 段表全是单字母声母段 (c'd) 或
+  /// 只剩一段缩写 (zh) 时点 ce/zhe 是补全目标段
+  /// 读音, 只换目标段长, 后面声母段保留 (ce'd)。
+  /// 锁 ta (完整音节) 吃 82 两键, 824 尾巴 4 重
+  /// 切分, 与码长口径一致。全段已锁定 (剩余全字母
+  /// 且段表全完整音节, gao'liang/xin 锁完) 返回
+  /// nil: 边栏应回默认符号, 不许再锁回首段 gao。
   /// 被点音节与目标段码/读音对不上 (过期列表) 返回
   /// nil, 调用方刷新边栏不动引擎, 不乱锁错段。
   static func sidebarTapTarget(
@@ -2661,6 +2686,12 @@ public extension RimeContext {
           !segments.isEmpty,
           symbol.allSatisfy({ $0 >= "a" && $0 <= "z" })
     else { return nil }
+    // 全段已锁定: 没有未锁定段可点, 拒绝 (边栏回
+    // 默认符号由 getPinyinCandidates/刷新层处理)。
+    if isFullyLockedRail(
+      remainingKeys: remainingKeys, segments: segments) {
+      return nil
+    }
     // 目标段: 第一个未锁定段。锁过首段后剩余码是
     // 字母+数字混合 (yin'bi'xing'dong 锁 yin 后
     // yin2494643664, 段表 yin/bi/xing/dong 全字母):
@@ -2707,20 +2738,70 @@ public extension RimeContext {
     let aligned = symbolCode.hasPrefix(targetAlignCode)
       || targetAlignCode.hasPrefix(symbolCode)
     guard aligned else { return nil }
-    // 坐标校验: 剩余码在 startPos 处须与目标段同码
-    // (数字段全等/字母段码全等), 段表与剩余码对不
-    // 上 (快照过期) 时拒绝, 不按错坐标替换。
-    let targetCode = isDigitSegment(target)
-      ? target : t9DigitCode(target)
-    let span = String(
-      remainingKeys.dropFirst(startPos).prefix(targetCode.count))
-    let spanCode = span.allSatisfy({ $0.isNumber })
-      ? span : t9DigitCode(span)
-    guard spanCode == targetCode else { return nil }
-    let count = min(symbol.count, target.count)
+    // 替换长: 完整音节吃满其 T9 码长 (xin 吃 946
+    // 三键、jiu 吃 548 三键、liang 吃 54264 五键),
+    // 不再截成简拼目标段长留尾巴多出一段。纯声母
+    // 简拼补全例外: 目标段是缩写、被点音节以它为
+    // 前缀, 且段表全单字母声母段 (c'd 点 ce) 或只
+    // 剩一段缩写 (zh 点 zhe) 时只换目标段长, 后面
+    // 声母段保留重切分 (ce'd), 不吃掉下一段的码。
+    let isAbbreviationCompletion =
+      isLetterSegment(target)
+      && pinyinToT9Mapping[target] == nil
+      && symbol.hasPrefix(target) && symbol != target
+      && (segments.count == 1
+        || segments.allSatisfy { $0.count == 1 })
+    let count = isAbbreviationCompletion
+      ? target.count : symbolCode.count
     guard count > 0, startPos + count <= remainingKeys.count
     else { return nil }
+    // 坐标校验: 剩余码在 startPos 处 count 长的 span
+    // 须与被点音节码对账 (补全时对前缀), 段表与剩
+    // 余码对不上 (快照过期) 时拒绝, 不按错坐标替换。
+    let span = String(
+      remainingKeys.dropFirst(startPos).prefix(count))
+    let spanCode = span.allSatisfy({ $0.isNumber })
+      ? span : t9DigitCode(span)
+    guard spanCode == String(symbolCode.prefix(count))
+    else { return nil }
     return (startPos, count)
+  }
+
+  /// 边栏全段已锁定 (纯函数, 可单测): 剩余全字母
+  /// 且段表每段都是完整音节、拼串与剩余全等
+  /// (gao'liang 锁完 remaining=gaoliang、xin 锁完
+  /// remaining=xin、yin'bi'xing'dong 锁完)。此时没
+  /// 有未锁定段, 边栏回默认符号, 不许回首段 gao
+  /// 再锁一遍。剩余含数字 (还有未锁段) 或段含缩写
+  /// (zh 待补全) 都不是全锁定。
+  static func isFullyLockedRail(
+    remainingKeys: String, segments: [String]
+  ) -> Bool {
+    guard !remainingKeys.isEmpty, !segments.isEmpty,
+          remainingKeys.allSatisfy({
+            $0 >= "a" && $0 <= "z"
+          }),
+          segments.joined() == remainingKeys
+    else { return false }
+    return segments.allSatisfy {
+      pinyinToT9Mapping[$0] != nil
+    }
+  }
+
+  /// 当前边栏是否全段已锁定 (刷新层用: 全锁定时
+  /// getPinyinCandidates 返回空是终态, 边栏回默认
+  /// 符号, 不许按同串组字保留旧音节表回首段)。
+  @MainActor
+  func isRailFullyLocked() -> Bool {
+    let remaining = sidebarRemainder().remainingKeys
+    guard remaining.allSatisfy({
+      $0 >= "a" && $0 <= "z"
+    }), !remaining.isEmpty else { return false }
+    let segments = Self.displaySegments(
+      preedit: rimeContext?.composition.preedit ?? "",
+      candidates: suggestions).segments
+    return Self.isFullyLockedRail(
+      remainingKeys: remaining, segments: segments)
   }
 
   /// 未提交的剩余输入在全量输入码中的起始偏移 (已提交部分的码长)。
@@ -3330,10 +3411,11 @@ public extension RimeContext {
     let enforced = Self.enforceFullCoverageBeforePrefix(
       self.withPhraseCandidate(
         phraseCandidate, prependedTo: withEmoji),
-      preedit: userInputText, pinnedTexts: pinnedTexts)
+      preedit: userInputText, pinnedTexts: pinnedTexts,
+      remainingKeys: remainingKeys)
     self.setEngineSuggestions(
       enforced, preedit: userInputText,
-      pinnedTexts: pinnedTexts)
+      pinnedTexts: pinnedTexts, remainingKeys: remainingKeys)
     // 重排/置顶后显示首位可能不是引擎 #1: 把引擎高亮对齐到
     // 显示首位, 空格上屏的才是用户看到的首选 (只改高亮,
     // 不提交不学习; 已对齐时无操作)。
@@ -5216,7 +5298,8 @@ public extension RimeContext {
           Self.enforceFullCoverageBeforePrefix(
             self.suggestions,
             preedit: self.rimeContext?.composition.preedit ?? "",
-            pinnedTexts: refillPinnedTexts))
+            pinnedTexts: refillPinnedTexts,
+            remainingKeys: remainingKeys))
         self.alignEngineHighlightToDisplayFirst()
         self.noteCandidatePageFlip()
       }
@@ -6141,16 +6224,20 @@ public extension RimeContext {
   private func setEngineSuggestions(
     _ candidates: [CandidateSuggestion],
     preedit: String? = nil,
-    pinnedTexts: Set<String> = []
+    pinnedTexts: Set<String> = [],
+    remainingKeys: String? = nil
   ) {
     // sinkEmoji (无关 emoji 摘除/单字准入尾沉底) 之后
     // 再过终局分区, 防 emoji 重插越过中文精确或常用
     // 语/准入尾被 sink 挪回前排——终局必须是最后一道。
+    // remainingKeys 透传锁定态: 边栏锁简拼段时终局
+    // 不许把 3 位码整音节默认切分又顶回来。
     let sunk = Self.sinkEmojiCandidates(candidates)
     self.suggestions = Self.normalizedHighlight(
       preedit.map {
         Self.enforceFullCoverageBeforePrefix(
-          sunk, preedit: $0, pinnedTexts: pinnedTexts)
+          sunk, preedit: $0, pinnedTexts: pinnedTexts,
+          remainingKeys: remainingKeys)
       } ?? sunk)
     setExternalSuggestionsKindIfChanged(.none)
   }
@@ -6518,6 +6605,18 @@ public extension RimeContext {
     let remainderOffset = remainingInputOffset(fullKeys: fullKeys)
     let remainderKeys = remainderOffset <= fullKeys.count ? String(fullKeys.dropFirst(remainderOffset)) : ""
 
+    // 全段已锁定 (gao'liang/xin 锁完, 剩余全字母):
+    // 没有未锁定段, 边栏回默认符号。旧推导拿首段
+    // gao 生成备选表, 锁完 liang 边栏又回 gao
+    // (build-247 真机)。返回空 + 刷新层 isRail
+    // FullyLocked 不保留旧表, 落默认符号。
+    if Self.isFullyLockedRail(
+      remainingKeys: remainderKeys,
+      segments: Self.displaySegments(
+        preedit: preedit, candidates: suggestions).segments) {
+      return []
+    }
+
     // 删除音节
     var prePinypin = preedit.replacingOccurrences(of: " ", with: "")
     guard !prePinypin.isEmpty else { return pinyinList }
@@ -6646,6 +6745,37 @@ public extension RimeContext {
     if let reading = currentReading,
        reading.allSatisfy({ $0.isNumber }) {
       currentReading = nil
+    }
+    // 3 位码整音节默认切分: 剩余纯数字 946/943 时
+    // 边栏当前段是 xin/zhe 置顶 (旧口径 currentReading
+    // 取简拼首段 zh/z 不在表内, 边栏 xi/xie 占顶、
+    // xin 垫底、zhe 第二)。完整音节确保在表内,
+    // 其余完整音节次之、短前缀音节随后 (sidebar
+    // PinyinList 长度降序)。剩余含字母 = 已锁定,
+    // defaultFullSyllable 返回 nil 不覆盖。
+    // 默认整音节切分当前段置顶: 946 xin / 943 zhe /
+    // 5483393684 jiu (引擎简拼切分 zh'm/z'ge/k'hu
+    // 的首段不是当前段)。证据候选注释首音节即当前
+    // 段, 首 3 位完整音节确保在表内。剩余含字母 =
+    // 已锁定, 两函数都返回 nil 不覆盖。仅置顶顺序,
+    // 无高亮/灰底/加粗 (用户纠正)。
+    if let syllables = Self.defaultFullParseSyllables(
+      remainingKeys: remainderKeys, candidates: suggestions),
+       let first = syllables.first {
+      currentReading = first
+      for complete in Self.completeSyllables(
+        forDigitCode: String(remainderKeys.prefix(3)))
+      where !pinyinList.contains(complete) {
+        pinyinList.append(complete)
+      }
+    } else if let syllable = Self.defaultFullSyllable(
+      remainingKeys: remainderKeys, candidates: suggestions) {
+      currentReading = syllable
+      for complete in Self.completeSyllables(
+        forDigitCode: remainderKeys)
+      where !pinyinList.contains(complete) {
+        pinyinList.append(complete)
+      }
     }
     return Self.sidebarPinyinList(
       pinyinList, currentReading: currentReading)
