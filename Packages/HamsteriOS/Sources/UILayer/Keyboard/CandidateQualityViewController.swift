@@ -547,7 +547,7 @@ final class CandidateQualityRunner {
         rawTopCandidates: Array(rawCandidates.prefix(3)),
         candidateDiagnostics: RimeContext
           .evaluationCandidateDiagnostics(
-            display.candidates, preedit: rawPreedit)))
+            display.candidates, preedit: rawPreedit ?? "")))
       if index < 20 || index % 10 == 9
         || index == cases.count - 1 {
         let done = index + 1

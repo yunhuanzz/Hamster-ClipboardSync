@@ -2626,7 +2626,13 @@ public extension RimeContext {
 
   @MainActor
   private func tryHandleReplaceInputTextsNow(_ text: String, startPos: Int, count: Int) -> Bool {
-    guard Rime.shared.replaceInputKeys(text, startPos: startPos, count: count) else { return false }
+    // 坐标统一: selectCandidatePinyin 存剩余段相对坐标
+    // (边栏点选 tryHandleReplaceRemainingInputTextsNow 写入),
+    // replaceInputKeys 吃全量输入绝对坐标。退格解锁路径
+    // (KIVC deleteBackward) 传相对坐标进来, 这里加剩余段
+    // 偏移换算; 无已提交前缀时偏移 0, 行为不变。
+    let absoluteStartPos = sidebarRemainder().offset + startPos
+    guard Rime.shared.replaceInputKeys(text, startPos: absoluteStartPos, count: count) else { return false }
     self.selectCandidatePinyin = (text, startPos, count)
     self.syncContext()
     return true
