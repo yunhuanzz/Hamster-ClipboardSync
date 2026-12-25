@@ -28,6 +28,8 @@ public enum TouchBiasStore {
   private static let capacity = 64
 
   public static func record(character: String, dx: Double, dy: Double) {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     guard UserDefaults.hamster.typoCorrectionEnabled else { return }
     lock.lock()
     defer { lock.unlock() }

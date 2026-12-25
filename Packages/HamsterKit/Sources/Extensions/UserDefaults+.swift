@@ -603,6 +603,15 @@ public extension UserDefaults {
     set { set(newValue, forKey: Self.inputStatisticsClearEpochKey) }
   }
 
+  /// 一致性测试记录 (临时功能, 默认关): 开 = 键盘记录
+  /// 每步操作与内部状态到本机 trace 文件, 同时冻结学习
+  /// 写入 (LearningFreeze)。设置「输入统计」页开关,
+  /// 导出同页。验证完删除记录器时一并摘除本键。
+  public var consistencyRecorderEnabled: Bool {
+    get { bool(forKey: Self.consistencyRecorderEnabledKey) }
+    set { set(newValue, forKey: Self.consistencyRecorderEnabledKey) }
+  }
+
   /// 是否启用剪贴板同步 (默认关闭)
   var clipboardSyncEnabled: Bool {
     get { bool(forKey: Self.clipboardSyncEnabledKey) }
@@ -1760,6 +1769,7 @@ extension UserDefaults {
   private static let contextFreqClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.contextFreqClearEpoch"
   private static let inputStatisticsEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsEnabled"
   private static let inputStatisticsClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsClearEpoch"
+  private static let consistencyRecorderEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.consistencyRecorderEnabled"
   private static let clipboardSyncEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncEnabled"
   private static let clipboardSyncServerURLKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncServerURL"
   private static let clipboardSyncUsernameKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncUsername"

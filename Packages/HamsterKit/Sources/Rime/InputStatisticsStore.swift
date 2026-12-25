@@ -725,12 +725,16 @@ public enum InputStatisticsStore {
   /// UserDefaults 读 + 入队, JSON 编码与 IO 都在后台队列
   /// (旧实现 encodeLine 在主线程每段选词跑一次)。
   public static func record(_ event: InputStatisticsEvent) {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     guard UserDefaults.hamster.inputStatisticsEnabled else { return }
     enqueue(StoredLine(recordType: "commit", event: event, targetId: nil, at: nil))
   }
 
   /// 记一次上屏后退格纠错 (折叠进目标事件, 见文件头)。
   public static func recordBackspaceCorrection(eventId: String) {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     guard UserDefaults.hamster.inputStatisticsEnabled else { return }
     enqueue(StoredLine(recordType: "correction", event: nil, targetId: eventId, at: Date()))
   }
@@ -738,6 +742,8 @@ public enum InputStatisticsStore {
   /// 记一条坏候选标记快照 (outcome=pending, 定稿另追加)。
   /// 用户显式动作, 不受输入统计开关控制 (见文件头)。
   public static func recordFlaggedCandidate(_ flagged: FlaggedCandidate) {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     enqueue(
       StoredLine(recordType: "flag", event: nil, targetId: nil, at: nil, flagged: flagged),
       isFlagLine: true)
@@ -750,6 +756,8 @@ public enum InputStatisticsStore {
   public static func resolveFlaggedCandidate(
     id: String, chosenWord: String?, chosenRank: Int?, cancelled: Bool
   ) {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     enqueue(
       StoredLine(
         recordType: "flagResolution", event: nil, targetId: id, at: Date(),

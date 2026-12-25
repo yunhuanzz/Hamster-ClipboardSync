@@ -364,6 +364,9 @@ public enum PersonalDictionaryStore {
   }
 
   private static func saveOverlays(_ overlays: [PersonalWordOverlay]) {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    // 记录期间个人词库增删不落盘 (开关文案明示)。
+    guard !LearningFreeze.isFrozen else { return }
     UserDefaults.hamster.personalWordOverlays = overlays
   }
 

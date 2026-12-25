@@ -377,6 +377,8 @@ public enum LearnedWordJournal {
   /// 每次调用先打「最近上屏」诊断戳 (60 秒节流), 页面 0 条
   /// 时能分清是键盘根本没调到这里, 还是调了但被拒/写不进。
   public static func record(word: String, code: String, pinyin: String?) {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     let at = Date()
     queue.async {
       noteCommitSeen()
@@ -442,6 +444,8 @@ public enum LearnedWordJournal {
   /// 退格撤销学习时撤销日志计数 (队列上做, 与 record 同序:
   /// 刚记的词立刻退格撤销, 队列串行保证先记后撤)。
   public static func undo(word: String, code: String) {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     queue.async {
       refreshCacheLocked()
       let before = cachedEntries ?? []

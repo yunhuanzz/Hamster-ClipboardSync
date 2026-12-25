@@ -306,6 +306,9 @@ extension RimeContext {
     main: @escaping @MainActor () -> Void
   ) {
     let generation = enginePipeline.beginOperation(isKey: isKey)
+    // 一致性测试记录器钩子 7/9: 异步任务创建时捕获
+    // operationId, 主线程段恢复归属 (v1.1 事件关联)。
+    let recorderOperationId = TestRecorder.shared.capturedOperationId
     let enqueuedAt = ProcessInfo.processInfo.systemUptime
     enginePipeline.queue.async { [weak self] in
       guard let self else {
@@ -325,7 +328,9 @@ extension RimeContext {
         guard let self,
               self.enginePipeline.beginMainPhase(generation: generation)
         else { return }
-        main()
+        TestRecorder.shared.withOperation(recorderOperationId) {
+          main()
+        }
         self.enginePipeline.endMainPhase()
       }
       semaphore.wait()

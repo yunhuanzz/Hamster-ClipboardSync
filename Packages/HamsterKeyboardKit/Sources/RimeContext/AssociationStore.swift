@@ -150,6 +150,8 @@ public enum AssociationStore {
   /// 词/短语量级才记, 计数与持久化见
   /// UserDefaults.hamster.recordLearnedAssociation。
   public static func recordLearnedPair(previous prev: String, next: String) {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     // 单字段也记对子 (的->都、我->是 这类接续正是联想
     // 最该学的); 两段都单字时太泛 (的->了), 要求至少
     // 一段 >=2 字, 免得单字对单字刷满 50 条上限。

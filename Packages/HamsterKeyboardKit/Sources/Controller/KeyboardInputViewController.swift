@@ -147,6 +147,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 键盘收起: 导航栈清空, 下次弹出停在次级键盘时
     // 返回键回配置主键盘, 不回上次会话的来源。
     keyboardContext.resetKeyboardNavigationStack()
+    // 一致性测试记录器钩子 8/9: 收起时 trace 落盘。
+    TestRecorder.shared.flush()
   }
 
   /// 语音转写上屏 (VoiceDictationController 调用)。
@@ -692,6 +694,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func deleteBackward() {
+    // 一致性测试记录器钩子 8/9: 退格 op 在 VC 入口记
+    // (删文档分支不经 RimeContext.deleteBackward)。
+    TestRecorder.shared.beginOp(
+      ["type": "backspace"],
+      call: "KeyboardInputViewController.deleteBackward",
+      args: [:], context: rimeContext)
+    defer { TestRecorder.shared.endOp() }
     // 有引擎积压时整个退格决策排到按键之后: 删组字
     // 还是删文档以排空后的真实状态判定 (如空格刚
     // 提交完的退格应删文档字, 不是对空组字退格)。
@@ -720,6 +729,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       // 只看“刚提交、还没输别的”那一次 (lastCommit), 且必须整段匹配,
       // 删一半不算 (undoLastCommit 找不到整词时只清记录)。
       let deletedLastCommit = rimeContext.lastCommit.map { beforeInput.hasSuffix($0.text) } ?? false
+      // 一致性测试记录器: 文档退格同步 committedTotal。
+      TestRecorder.shared.noteDocumentDeleteBackward()
       let text = String(beforeInput.suffix(1) + afterInput.prefix(1))
       // 光标可以居中的符号，需要成对删除
       if keyboardContext.cursorBackOfSymbols(key: text) {
@@ -1798,6 +1809,9 @@ private extension KeyboardInputViewController {
   func insertTextPatch(_ insertText: String) {
     // 常用语编辑态: 候选提交/符号/空格类上屏进编辑框, 不写文档。
     if QiziPhraseEditorRouter.routeInsert(insertText) { return }
+    // 一致性测试记录器钩子 8/9: 全部上屏的唯一漏斗,
+    // commitSeq 在此分配, 多次候选发布不重复计数。
+    TestRecorder.shared.noteCommitted(insertText)
     // 输入任何字符 (成对符号、选词上屏都走这里), 撤回快照作废。
     invalidateUndoDeleteSnapshot()
     // 中英文/中文数字自动空格 (栖字设置): 选词上屏、符号/数字

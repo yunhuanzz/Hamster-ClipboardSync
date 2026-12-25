@@ -35,6 +35,8 @@ extension RimeContext {
   /// 不记 (子短语匹配至少 2 字)。
   @MainActor
   func recordSessionRecency(_ text: String) {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     let cleaned = LearnedWordJournal.cleanedWord(text)
     guard cleaned.count >= 2 else { return }
     sessionCommitCounter += 1

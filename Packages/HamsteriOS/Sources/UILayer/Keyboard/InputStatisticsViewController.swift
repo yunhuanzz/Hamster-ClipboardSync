@@ -10,6 +10,7 @@
 //  白卡大圆角、自绘开关 QiziToggle。
 //
 
+import HamsterKeyboardKit
 import HamsterKit
 import HamsterUIKit
 import UIKit
@@ -80,6 +81,15 @@ class InputStatisticsViewController: NibLessViewController {
       subview.removeFromSuperview()
     }
     let summary = InputStatisticsStore.summary(of: events)
+
+    contentStack.addArrangedSubview(makeSection(
+      title: "一致性测试记录",
+      footer: "临时测试功能, 默认关。开启期间键盘会记录每次按键、选词和内部状态 (含你打的内容) 到本机文件, 仅存本机、不上传; 同时冻结学习写入 (已有记忆照常参与排序, 不新增/不更新, 关掉自动恢复)。引擎词典隔离自收起键盘再弹出后生效。打完一段后收起键盘, 回这里导出 Trace 发给开发侧重放对比。关掉开关会清掉引擎临时副本, 已导出的文件不受影响。",
+      rows: [
+        makeRecorderToggleRow(),
+        makeButtonRow(title: "导出一致性 Trace",
+                      action: #selector(exportTraceTapped(_:))),
+      ]))
 
     contentStack.addArrangedSubview(makeSection(
       title: "记录",
@@ -223,6 +233,20 @@ class InputStatisticsViewController: NibLessViewController {
   }
 
   // MARK: - 动作
+
+  @objc private func exportTraceTapped(_ sender: UIControl) {
+    guard let url = TestRecorder.traceFileURL,
+          let data = try? Data(contentsOf: url), !data.isEmpty else {
+      showExportError("还没有 Trace 文件。先打开一致性测试记录, 用键盘打一段, 收起键盘后再回来导出。")
+      return
+    }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyyMMdd-HHmmss"
+    share(data: data,
+          fileName: "qizi-consistency-\(formatter.string(from: Date())).json",
+          sender: sender)
+  }
 
   @objc private func exportJSONTapped(_ sender: UIControl) {
     // 先重新读一遍落盘数据再导出: 页面打开后键盘新记的
@@ -376,6 +400,30 @@ class InputStatisticsViewController: NibLessViewController {
     }, for: .valueChanged)
 
     let row = UIStackView(arrangedSubviews: [makeTitleLabel("输入统计"), toggle])
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 12
+    row.isLayoutMarginsRelativeArrangement = true
+    row.layoutMargins = UIEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+    return row
+  }
+
+  private func makeRecorderToggleRow() -> UIView {
+    let toggle = QiziToggle()
+    toggle.setOn(UserDefaults.hamster.consistencyRecorderEnabled,
+                 animated: false)
+    toggle.accessibilityLabel = "一致性测试记录"
+    toggle.addAction(UIAction { [weak toggle] _ in
+      guard let toggle else { return }
+      UserDefaults.hamster.consistencyRecorderEnabled = toggle.isOn
+      if !toggle.isOn {
+        // 关记录: 清引擎 userdb 临时副本, 真词典从未被写。
+        TestRecorder.removeRecorderUserDataCopy()
+      }
+    }, for: .valueChanged)
+
+    let row = UIStackView(
+      arrangedSubviews: [makeTitleLabel("一致性测试记录"), toggle])
     row.axis = .horizontal
     row.alignment = .center
     row.spacing = 12

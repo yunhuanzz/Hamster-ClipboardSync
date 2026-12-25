@@ -186,7 +186,12 @@ public class RimeContext {
 
   /// 候选字
   @MainActor @Published
-  public var suggestions: [CandidateSuggestion] = []
+  public var suggestions: [CandidateSuggestion] = [] {
+    didSet {
+      // 一致性测试记录器钩子 1/9: 全部候选发布落点。
+      TestRecorder.shared.candidatePublished(context: self)
+    }
+  }
 
   /// 常用语补全当前匹配到的输入 (字母/数字), 空 = 没有补全在展示。
   /// 驱动候选栏显隐: 英文/数字键盘打字不走 RIME, userInputKey 为空,
@@ -756,7 +761,12 @@ public extension RimeContext {
     // 启动
     Rime.shared.start(Rime.createTraits(
       sharedSupportDir: FileManager.appGroupSharedSupportDirectoryURL.path,
-      userDataDir: hasFullAccess ? FileManager.appGroupUserDataDirectoryURL.path : FileManager.sandboxUserDataDirectory.path
+      // 一致性测试记录器钩子 9/9: 记录开启时引擎指
+      // 向 userdb 临时副本, 学习只写副本 (见 TestRecorder)。
+      userDataDir: TestRecorder.recorderUserDataDirectory(
+        realDirectory: hasFullAccess
+          ? FileManager.appGroupUserDataDirectoryURL
+          : FileManager.sandboxUserDataDirectory).path
     ), maintenance: needFullCheck, fullCheck: needFullCheck)
 
     // 布局决定方案: 启动先绑定再设初始方案, 九宫格开箱就是
@@ -813,6 +823,8 @@ public extension RimeContext {
   /// 注意: 不能用 RimeSyncUserData() 来落盘——它先 CleanupAllSessions
   /// 销毁 session/引擎, 待提交事务随引擎一起丢掉, 反而丢学习。
   func flushUserDictionary() {
+    // 一致性测试记录期间不触发 userdb 落盘 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     // 有积压且不在应用段内时排队, F24 不能与后台
     // 翻译并发进同一 session。
     if enginePipeline.hasPendingWork,
@@ -1606,6 +1618,18 @@ public extension RimeContext {
   /// 这次点选——绝不按旧显示下标选到另一个词。
   @MainActor
   func selectCandidate(index: Int) {
+    // 一致性测试记录器钩子 3/9: 记点按当刻候选身份。
+    if TestRecorder.shared.isEnabled {
+      let tapped = (index >= 0 && index < suggestions.count)
+        ? suggestions[index] : nil
+      TestRecorder.shared.beginOp(
+        ["type": "selectCandidate", "displayIndex": "\(index)",
+         "rawIndex": "\(tapped?.index ?? -999)",
+         "text": tapped?.text ?? ""],
+        call: "selectCandidate", args: ["index": "\(index)"],
+        context: self)
+    }
+    defer { TestRecorder.shared.endOp() }
     if enginePipeline.hasPendingWork,
        !enginePipeline.isExecutingMainPhase {
       let tapped = (index >= 0 && index < suggestions.count)
@@ -2569,6 +2593,15 @@ public extension RimeContext {
    */
   @MainActor
   func tryHandleInputText(_ text: String) -> Bool {
+    // 一致性测试记录器钩子 2/9。
+    TestRecorder.shared.beginOp(
+      ["type": text == " " ? "space"
+        : (text.count == 1 && text.first?.isNumber == true
+           ? "keyDigit" : "keyText"),
+       "digit": text, "text": text],
+      call: "tryHandleInputText", args: ["text": text],
+      context: self)
+    defer { TestRecorder.shared.endOp() }
     // 短词打头时空格选短词 (与点选一致): 无积压才
     // 拦截, 有积压时显示已陈旧, 空格照常入队提交
     // 引擎高亮项。常用语补全在首位时短词居次, 同选。
@@ -2921,6 +2954,19 @@ public extension RimeContext {
   /// tryHandleReplaceInputTexts 同单位, 但以剩余输入的开头为 0。
   @MainActor
   func tryHandleReplaceRemainingInputTexts(_ text: String, startPos: Int, count: Int) -> Bool {
+    // 一致性测试记录器钩子 5/9: 边栏位置+音节都记,
+    // 位置/内容两种重放寻址都能用。
+    if TestRecorder.shared.isEnabled {
+      let sidebarIndex = getPinyinCandidates().firstIndex(of: text) ?? -1
+      TestRecorder.shared.beginOp(
+        ["type": "selectSidebar", "index": "\(sidebarIndex)",
+         "syllable": text],
+        call: "tryHandleReplaceRemainingInputTexts",
+        args: ["text": text, "startPos": "\(startPos)",
+               "count": "\(count)"],
+        context: self)
+    }
+    defer { TestRecorder.shared.endOp() }
     // 边栏点选有积压时排到按键之后再算坐标, 返回
     // true 表示已接管; 执行时守卫不通过则无操作,
     // 左栏随下一次 sync 刷新自愈。
@@ -5090,6 +5136,14 @@ public extension RimeContext {
           !isShowingPrefixCandidates else { return }
     let fullKeys = enginePipeline.appliedInputKeys
     guard !fullKeys.isEmpty else { return }
+    // 一致性测试记录器钩子 6/9: 预取不是用户操作不记。
+    if !prefetchOnly {
+      TestRecorder.shared.beginOp(
+        ["type": "expandCandidates"],
+        call: "loadMoreCandidatesForExpandedView",
+        args: [:], context: self)
+    }
+    defer { if !prefetchOnly { TestRecorder.shared.endOp() } }
     // 预取只续抓候选 (append-only 合并, 主条可见项
     // 不动); 短词影子只在真打开展开时跑。预取未含
     // 短词时不标记完整 (审计 6): 打开展开仍会补短词
@@ -5352,6 +5406,11 @@ public extension RimeContext {
 
   @MainActor
   func deleteBackward() {
+    // 一致性测试记录器钩子 4/9 (VC 入口已记时嵌套合并)。
+    TestRecorder.shared.beginOp(
+      ["type": "backspace"], call: "deleteBackward",
+      args: [:], context: self)
+    defer { TestRecorder.shared.endOp() }
     // 长组字退格同样是整句重翻译, 走后台队列;
     // 短组字同步不变。VC 层决策 (删组字还是删文档)
     // 已在 deleteBackward 入口按序排队, 这里只管引擎。
@@ -5588,6 +5647,8 @@ public extension RimeContext {
   /// 输入码恢复打字状态。
   @MainActor
   func forgetCandidateAt(index: Int, permanent: Bool = true) -> Bool {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return false }
     if hasPendingEngineWork, !enginePipeline.isExecutingMainPhase {
       let tappedText = (index >= 0 && index < suggestions.count)
         ? suggestions[index].text : nil
@@ -5700,6 +5761,8 @@ public extension RimeContext {
   /// userdb、不写学习。成功返回 true。
   @MainActor
   func pinCandidateAt(index: Int) -> Bool {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return false }
     if hasPendingEngineWork, !enginePipeline.isExecutingMainPhase {
       let tappedText = (index >= 0 && index < suggestions.count)
         ? suggestions[index].text : nil
@@ -5736,6 +5799,8 @@ public extension RimeContext {
   /// 引擎原顺序。成功返回 true。
   @MainActor
   func unpinCandidateAt(index: Int) -> Bool {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return false }
     if hasPendingEngineWork, !enginePipeline.isExecutingMainPhase {
       let tappedText = (index >= 0 && index < suggestions.count)
         ? suggestions[index].text : nil

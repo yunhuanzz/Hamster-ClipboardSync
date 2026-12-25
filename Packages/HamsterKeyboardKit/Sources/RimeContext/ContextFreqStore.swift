@@ -108,6 +108,8 @@ public final class ContextFreqStore {
   /// 对子 (其尾2字 -> 本段头2字) 一并记。返回记下的对子数。
   @discardableResult
   public func learn(commitText: String, rank: Int, previousText: String?, manual: Bool = false) -> Int {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return 0 }
     lock.lock()
     defer { lock.unlock() }
     ensureLoadedLocked()
@@ -145,6 +147,8 @@ public final class ContextFreqStore {
 
   /// 闸②: 删词负计数 (长按忘掉成功后调用)。
   public func delete(text: String) {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     lock.lock()
     defer { lock.unlock() }
     ensureLoadedLocked()
@@ -162,6 +166,8 @@ public final class ContextFreqStore {
 
   /// 闸③: 撤销最近一次学习事件 (上屏后退格删掉刚上屏的词)。
   public func undoLast() {
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
     lock.lock()
     defer { lock.unlock() }
     ensureLoadedLocked()
