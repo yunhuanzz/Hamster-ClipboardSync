@@ -494,9 +494,12 @@ public extension ChineseNineGridKeyboard {
     // 替换会把尾段 d 一起吃掉, 组字只剩 ce。替换
     // 长度 = 当前首段长度 (每字母一键), 尾段保留
     // 重新切分 (ce + d)。
-    let firstSegment = RimeContext.remainingPreeditSegments(
-      (rimeContext.rimeContext?.composition.preedit ?? "")
-        .lowercased()).segments.first
+    // 首段取转换后字母段 (数字段 96->wo / 2->c, 与
+    // 边栏列表/分区同源); 长度即已打码长, 缩写补全
+    // 替换口径不变, 无空格数字串也不再整串当首段。
+    let firstSegment = RimeContext.displaySegments(
+      preedit: rimeContext.rimeContext?.composition.preedit ?? "",
+      candidates: rimeContext.suggestions).segments.first
     let replaceCount: Int
     if let firstSegment, startPos == 0,
        symbol.hasPrefix(firstSegment),

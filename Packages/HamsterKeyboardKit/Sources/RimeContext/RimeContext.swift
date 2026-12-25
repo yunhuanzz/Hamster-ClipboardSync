@@ -3047,7 +3047,7 @@ public extension RimeContext {
         let prefixCandidates = shadow.candidates
         // 前缀候选也走置顶显示重排 (只重排显示; 引擎里是完整输入、菜单为
         // 空, 高亮无处可移, 不动引擎)。
-        let pinnedPrefix = applyPinnedCandidates(demoteNonFullPinyinAndEmoji(prefixCandidates, remainingInput: prefixCandidateInput), code: prefixCandidateInput, moveHighlight: false)
+        let pinnedPrefix = applyPinnedCandidates(demoteNonFullPinyinAndEmoji(prefixCandidates, remainingInput: prefixCandidateInput), code: prefixCandidateInput, moveHighlight: false, preedit: userInputText)
         // 精确候选为空正是打错一位的典型现场: 九键容错变体
         // 候选追加在前缀候选之后 (见 NineKeyTolerance)。
         scheduleNineKeyTolerance(
@@ -3101,17 +3101,25 @@ public extension RimeContext {
     // 之前, 用户显式置顶仍优先; 高亮随后对齐首位。
     // 生僻字/豆腐块降权在近期加权之后 (近期词里的
     // 生僻字不借加权上位), 置顶层之前 (置顶豁免)。
-    let segmentList = Self.remainingPreeditSegments(
-      userInputText).segments
+    // 统一显示切分: 数字码段转字母段后喂生僻/分级/
+    // 准入门与段数判定, 不再把原始数字段切片喂门
+    // (真机分区/门 no-op 而评测字母段全过的根因)。
+    let segmentList = Self.displaySegments(
+      preedit: userInputText, candidates: candidates).segments
+    // 有效段数判长/短组字: 无空格数字串段表只剩
+    // 1 段时用候选推段数, 否则长句走短组字分区、
+    // 微信分组整条不触发 (整句→单字→整句真机表)。
+    let effectiveSegments = Self.effectiveSegmentCount(
+      preedit: userInputText, candidates: candidates)
     let recencyBoosted = applyRareCharDemotion(
       applySessionRecencyBoost(
-        reranked, remainingSegments: segmentList.count),
+        reranked, remainingSegments: effectiveSegments),
       matchingCodes: [sidebarFullKeys, remainingKeys],
       segments: segmentList)
     let pinned = TypingDiagnostics.measure(TypingDiagnostics.notePinnedLayer) {
       applyPinnedCandidates(
         recencyBoosted, code: sidebarFullKeys, moveHighlight: true,
-        remainingKeys: remainingKeys)
+        remainingKeys: remainingKeys, preedit: userInputText)
     }
     // 九键自研容错 (见 NineKeyTolerance): 影子查询进
     // 后台引擎队列增量追加, 按键路径零影子成本。
@@ -3119,7 +3127,7 @@ public extension RimeContext {
       exact: pinned, fullKeys: sidebarFullKeys, remaining: remainingKeys)
     let learnedBoosted = applyLearnedSelectionBoost(
       pinned, code: sidebarFullKeys, remainingKeys: remainingKeys,
-      remainingSegments: Self.remainingPreeditSegments(userInputText).segments.count)
+      remainingSegments: effectiveSegments)
     // 精确全拼必须领衔 (wo/de 单音节、y'ge/r'guo 两段
     // 同理): 近期/学习/置顶层在全拼分区之后跑, 可能把
     // 简拼词 (我们/说过) 顶到精确候选 (我/如果) 前面,
@@ -3128,7 +3136,7 @@ public extension RimeContext {
     // 末尾全拼分区后再过一遍生僻降权: 分区会把生僻
     // 精确单字 (que'shi 的湸) 提回首位, 之前的降权
     // 等于白做。常用精确单字 tier0 不受影响, 学过豁免。
-    let boostedPinned = (1...4).contains(segmentList.count)
+    let boostedPinned = (1...4).contains(effectiveSegments)
       ? applyAdmissionGate(
           applyDictTierGate(
             demoteNonFullPinyinAndEmoji(
@@ -3159,14 +3167,13 @@ public extension RimeContext {
       // 长组字即使影子还没回来 (积压跳过/同步路径),
       // 先按微信式布局封顶长句, 短词随后异步混入,
       // 不闪一排整句再重排。
-      let segments = Self.remainingPreeditSegments(userInputText)
-        .segments.count
+      let segments = effectiveSegments
       withPartial = Self.isLongComposition(
         remainingSegments: segments)
         ? Self.weChatCandidateLayout(
             exact: boostedPinned, prefixWords: [],
             remainingSegments: segments,
-            segments: Self.remainingPreeditSegments(userInputText).segments,
+            segments: segmentList,
             exemptWords: learnedExemptWords(
               matchingCodes: [sidebarFullKeys, remainingKeys]))
         : boostedPinned
@@ -3374,8 +3381,16 @@ public extension RimeContext {
     // 是引擎选定的声母读法, 候选该音节声母须与它一致。
     // 只取尾部剩余段, 已选定的中文前导 (我ma) 不进切分,
     // 否则整串被当成一个段, 精确单字永远判不出来。
-    let segments = Self.remainingPreeditSegments(
-      (preedit ?? "").lowercased()).segments
+    // 九键真机 preedit 是数字码段 (96 32 94): 先经
+    // displaySegments 转字母段 (高亮/首个精确候选注释,
+    // 与顶部拼音同源) 再逐段对齐, 否则数字段下
+    // segmentAligned 恒假, 精确全覆盖词被打进 rest、
+    // 前缀补全词反居首 (我打压我打字, build-239 根因)。
+    // 无 preedit 时拿剩余数字码当无空格数字段切分。
+    let segmentPreedit = (preedit?.isEmpty == false)
+      ? (preedit ?? "") : remainingInput
+    let segments = Self.displaySegments(
+      preedit: segmentPreedit, candidates: candidates).segments
     // tier: 0 合规组, 1 非末简拼声母对齐,
     // 2 非末简拼声母不对齐, 3 emoji/符号。
     var tiers: [Int] = []
@@ -4074,10 +4089,11 @@ public extension RimeContext {
     // 时提前露出); 输入已长过置顶码 (每次 mei'ci 置顶,
     // 继续打 geng'xin) 时置顶只是前缀词, 不许靠置顶
     // 豁免劫持全覆盖每次更新 (build-230 真机同类)。
+    // 与 applyPinnedCandidates / overlay 提升共用
+    // pinnedCodeMatches 同一口径, 不再各写一份。
     func pinCodeMatches(_ storedCode: String) -> Bool {
-      codes.contains {
-        storedCode == $0 || storedCode.hasPrefix($0)
-      }
+      Self.pinnedCodeMatches(
+        storedCode: storedCode, matchCodes: codes)
     }
     // 只认用户显式置顶 (长按置顶写入 pinnedCandidates)
     // 且码相等/长于当前输入, 才许越全覆盖。覆盖层
@@ -4821,7 +4837,8 @@ public extension RimeContext {
           externalSuggestionsKind == .none,
           !isShowingPrefixCandidates,
           expandedListCompleteInput != fullKeys,
-          Self.remainingPreeditSegments(preedit).segments.count >= 2,
+          Self.effectiveSegmentCount(
+            preedit: preedit, candidates: suggestions) >= 2,
           suggestions.count < 48, !candidateFetchExhausted
     else { return }
     let workItem = DispatchWorkItem { [weak self] in
@@ -4864,7 +4881,8 @@ public extension RimeContext {
     if missing > 0 {
       loadMoreCandidates(targetAdditional: missing, autoRoundsLeft: 6)
     } else if expandedShortWordsInput == fullKeys
-      || Self.remainingPreeditSegments(preedit).segments.count < 3 {
+      || Self.effectiveSegmentCount(
+        preedit: preedit, candidates: suggestions) < 3 {
       expandedListCompleteInput = fullKeys
     }
   }
@@ -4932,8 +4950,10 @@ public extension RimeContext {
           && !existingIndexes.contains($0.index)
           && !existingTexts.contains($0.text)
       }
-      let refillSegments = Self.remainingPreeditSegments(
-        self.rimeContext?.composition.preedit ?? "").segments
+      let refillSegments = Self.displaySegments(
+        preedit: self.rimeContext?.composition.preedit ?? "",
+        candidates: self.suggestions + visibleCandidates)
+        .segments
       let candidates = self.applyRareCharDemotion(
         self.applyDictTierGate(
           self.demoteNonFullPinyinAndEmoji(
@@ -4964,10 +4984,14 @@ public extension RimeContext {
         // 行一排排塞进展开列表、2 字组沉底 (build-174
         // 真机展开与上一版没变化)。影子短词 (index=-4)
         // 作为 prefixWords 保留点选回放语义。
-        let segmentList = Self.remainingPreeditSegments(
-          self.rimeContext?.composition.preedit ?? "").segments
+        let segmentList = Self.displaySegments(
+          preedit: self.rimeContext?.composition.preedit ?? "",
+          candidates: self.suggestions + candidates).segments
+        let effectiveSegments = Self.effectiveSegmentCount(
+          preedit: self.rimeContext?.composition.preedit ?? "",
+          candidates: self.suggestions + candidates)
         if Self.isLongComposition(
-          remainingSegments: segmentList.count) {
+          remainingSegments: effectiveSegments) {
           var base = self.suggestions
           var phraseHead: [CandidateSuggestion] = []
           if let first = base.first, first.index == -1 {
@@ -4984,7 +5008,7 @@ public extension RimeContext {
           let laidOut = Self.sinkEmojiCandidates(
             Self.weChatCandidateLayout(
               exact: exact, prefixWords: prefixWords,
-              remainingSegments: segmentList.count,
+              remainingSegments: effectiveSegments,
               segments: segmentList, expanded: true,
               exemptWords: self.learnedExemptWords(
                 matchingCodes: matchCodes)))
@@ -4993,13 +5017,10 @@ public extension RimeContext {
               old: base, new: laidOut,
               preedit: self.rimeContext?.composition.preedit,
               pinnedTexts: refillPinnedTexts))
-        } else if (1...4).contains(segmentList.count),
-                  segmentList.allSatisfy({ segment in
-                    !segment.isEmpty && segment.allSatisfy {
-                      $0 >= "a" && $0 <= "z"
-                    }
-                  }),
+        } else if (1...4).contains(effectiveSegments),
                   !self.suggestions.contains(where: { $0.index == -4 }) {
+          // 数字段已转字母段 (转不出走码类比较), 短组字
+          // 续抓整表重排不再只认字母段真机失效。
           // 短组字续抓整表重排: 首屏抓取有截止/上限,
           // 精确候选 (zhe 的这) 可能在续抓批次才到,
           // 只尾部追加它永远领不了衔。整表过一遍逐段
@@ -5037,12 +5058,7 @@ public extension RimeContext {
         // 统计里少 rank8/了 rank6 正是这一行。冻结只
         // 保长组字/其它路径的已显示序; 短组字以重排
         // 结果为准 (精确前 3 保证覆盖续抓路径)。
-        let isShortComposition = (1...4).contains(segmentList.count)
-          && segmentList.allSatisfy { segment in
-            !segment.isEmpty && segment.allSatisfy {
-              $0 >= "a" && $0 <= "z"
-            }
-          }
+        let isShortComposition = (1...4).contains(effectiveSegments)
           && !displayedBeforeRefill.contains(where: { $0.index == -4 })
         if !isShortComposition {
           self.suggestions = Self.normalizedHighlight(
@@ -5077,8 +5093,8 @@ public extension RimeContext {
         let refillPreedit =
           self.rimeContext?.composition.preedit ?? ""
         if self.expandedShortWordsInput == fullKeys
-          || Self.remainingPreeditSegments(refillPreedit)
-            .segments.count < 3 {
+          || Self.effectiveSegmentCount(
+            preedit: refillPreedit, candidates: self.suggestions) < 3 {
           self.expandedListCompleteInput = fullKeys
         }
       }
@@ -5233,8 +5249,11 @@ public extension RimeContext {
   /// 注释音节数 >= 剩余段数, 或字数 >= 剩余段数。
   @MainActor
   func isFullCoverageDisplayed(_ suggestion: CandidateSuggestion) -> Bool {
-    let segments = Self.remainingPreeditSegments(
-      rimeContext?.composition.preedit ?? "").segments.count
+    // 有效段数: 无空格数字串段表=1 时 2 字前缀词
+    // 会被误判全覆盖直上屏丢尾巴, 用候选推段数。
+    let segments = Self.effectiveSegmentCount(
+      preedit: rimeContext?.composition.preedit ?? "",
+      candidates: suggestions)
     guard segments > 0 else { return true }
     return Self.isFullCoverageCandidate(
       suggestion, remainingSegments: segments)
@@ -5630,6 +5649,59 @@ public extension RimeContext {
   /// 静默失效。现在匹配码集合 = 完整码 + 剩余输入码, 关系
   /// 放宽到互为前缀 (至少 2 位, 且候选文字还须相等才生效,
   /// 误伤面很小)。overlay 另认拼音首字母码 (nh / 64)。
+  /// 置顶/提升统一码匹配: 存码与当前码相等, 或存码
+  /// 长于当前输入且以当前码为前缀 (打前缀提前露出)。
+  /// 输入已长过存码时不命中——存词只是前缀词, 不许
+  /// 靠置顶/提升劫持全覆盖 (我打 overlay 对 wo'da'zi
+  /// 输入、垃圾对 la'ji'hou'yuan 同类)。显式置顶
+  /// (pinnedCandidateTexts/applyPinnedCandidates) 与
+  /// overlay 提升 (overlayBoostMatches) 共用此口径;
+  /// 抑制/学过豁免仍用宽松互为前缀 (忘掉的词要沉
+  /// 得住, 豁免只免摘除不越级)。
+  static func pinnedCodeMatches(
+    storedCode: String, matchCodes: [String]
+  ) -> Bool {
+    matchCodes.contains {
+      !$0.isEmpty
+        && (storedCode == $0 || storedCode.hasPrefix($0))
+    }
+  }
+
+  /// overlay 提升类内加权 (纯函数可测): 提升词只在
+  /// 同类桶 + 同覆盖长度内排前, 永不挪到全覆盖精确
+  /// 词之前 (旧实现 pinned+boosted+rest 把种子/学习
+  /// 词直接顶首位, 终局分区在数字段 no-op 时就压住
+  /// 我打字/垃圾后院)。类桶/覆盖与终局分区同口径,
+  /// 组内其余相对序稳定。无提升词命中原样返回。
+  static func boostedWithinClass(
+    _ candidates: [CandidateSuggestion],
+    boostedTexts: Set<String>, segments: [String]
+  ) -> [CandidateSuggestion] {
+    guard candidates.contains(where: {
+      boostedTexts.contains($0.text)
+    }) else { return candidates }
+    let segments = displaySegments(
+      segments: segments, candidates: candidates)
+    return candidates.enumerated().sorted {
+      let bucketA = candidateClassBucket(
+        $0.element, segments: segments)
+      let bucketB = candidateClassBucket(
+        $1.element, segments: segments)
+      if bucketA != bucketB { return bucketA < bucketB }
+      let coverageA = candidateCoverageLength(
+        $0.element, segments: segments)
+      let coverageB = candidateCoverageLength(
+        $1.element, segments: segments)
+      if coverageA != coverageB {
+        return coverageA > coverageB
+      }
+      let boostedA = boostedTexts.contains($0.element.text)
+      let boostedB = boostedTexts.contains($1.element.text)
+      if boostedA != boostedB { return boostedA }
+      return $0.offset < $1.offset
+    }.map { $0.element }
+  }
+
   @MainActor
   private func displayStateCodeMatches(storedCode: String, matchCodes: [String]) -> Bool {
     matchCodes.contains { matchCode in
@@ -5653,6 +5725,33 @@ public extension RimeContext {
     // 现建一个 26 项字典。
     let digitInitials = String(initials.compactMap { Self.pinyinInitialDigitMap[$0] })
     return matchCodes.contains(letterInitials) || matchCodes.contains(digitInitials)
+  }
+
+  /// overlay 提升专用匹配 (与显式置顶同口径): 原始码
+  /// 相等/长于输入, 或首字母简拼与当前码全等。旧
+  /// overlayMatches 互为前缀让输入长过 overlay 码时
+  /// 前缀词 (我打/垃圾) 也命中提升并顶首位; 豁免
+  /// 名单仍用 overlayMatches 宽松口径 (只免摘除)。
+  @MainActor
+  private func overlayBoostMatches(
+    _ overlay: PersonalWordOverlay, matchCodes: [String]
+  ) -> Bool {
+    let rawCodes = PersonalDictionaryStore.rawCodes(
+      pinyin: overlay.pinyin)
+    if rawCodes.contains(where: {
+      Self.pinnedCodeMatches(
+        storedCode: $0, matchCodes: matchCodes)
+    }) {
+      return true
+    }
+    let initials = overlay.pinyin.split(separator: " ")
+      .compactMap { $0.first }
+    guard initials.count >= 2 else { return false }
+    let letterInitials = String(initials)
+    let digitInitials = String(
+      initials.compactMap { Self.pinyinInitialDigitMap[$0] })
+    return matchCodes.contains(letterInitials)
+      || matchCodes.contains(digitInitials)
   }
 
   /// 命中当前输入码集合的抑制记录。抑制按方式分开匹配:
@@ -5686,7 +5785,7 @@ public extension RimeContext {
   @MainActor
   private func applyPinnedCandidates(
     _ candidates: [CandidateSuggestion], code: String, moveHighlight: Bool,
-    remainingKeys: String? = nil
+    remainingKeys: String? = nil, preedit: String? = nil
   ) -> [CandidateSuggestion] {
     allDisplayCandidatesSuppressed = false
     defer {
@@ -5711,24 +5810,23 @@ public extension RimeContext {
     // 抑制/降权仍用宽松匹配 (忘掉的词要沉得住)。
     let pinnedTexts = UserDefaults.hamster.pinnedCandidates
       .filter { entry in
-        matchCodes.contains {
-          entry.code == $0 || entry.code.hasPrefix($0)
-        }
+        Self.pinnedCodeMatches(
+          storedCode: entry.code, matchCodes: matchCodes)
       }
       .map { $0.text }
     let suppressed = suppressedEntries(matchCodes: matchCodes)
-    // 覆盖层置顶/提升也在显示层立即生效 (不只靠 custom_phrase
-    // 部署后的引擎权重): 置顶进置顶组, 提升紧随其后。
+    // 覆盖层置顶/提升也在显示层立即生效 (不只靠
+    // custom_phrase 部署后的引擎权重), 但只作类内
+    // 加权: overlay pinned 与 boosted 同组, 匹配与
+    // 显式置顶同口径 (码相等/长于输入/简拼全等),
+    // 排序只在同类桶同覆盖内排前, 永不顶到全覆盖
+    // 精确词之前 (种子/学习不越 class0, build-239)。
     let overlays = PersonalDictionaryStore.loadOverlays()
       .filter { $0.level == .pinned || $0.level == .boosted }
-      .filter { overlayMatches($0, matchCodes: matchCodes) }
-    // overlay pinned 降类内加权: 与 boosted 同组排在
-    // 显式置顶之后, 终局分区仍可把全覆盖精确词提
-    // 到它前面 (种子/学习不越 class0)。
-    let overlayPinnedTexts: [String] = []
-    let overlayBoostedTexts = overlays.map { $0.word }
+      .filter { overlayBoostMatches($0, matchCodes: matchCodes) }
+    let overlayBoostedTexts = Set(overlays.map { $0.word })
     guard !pinnedTexts.isEmpty || !suppressed.isEmpty
-      || !overlayPinnedTexts.isEmpty || !overlayBoostedTexts.isEmpty else { return candidates }
+      || !overlayBoostedTexts.isEmpty else { return candidates }
 
     var rest = candidates
     // 忘记 (permanent) 最先无条件摘: 与置顶/提升同词时忘记
@@ -5758,24 +5856,23 @@ public extension RimeContext {
       demoted = rest.filter { demotedTexts.contains($0.text) }
       rest = rest.filter { !demotedTexts.contains($0.text) }
     }
-    // 置顶挪到最前 (显示层置顶 + 覆盖层置顶, 去重; 已删除/
-    // 已降权的词不在 rest 里, 自然不会被置顶), 覆盖层提升
-    // 紧随置顶组。
+    // 显式置顶挪到最前 (去重; 已删除/已降权的词不在
+    // rest 里, 自然不会被置顶); overlay 提升只在
+    // rest 内类内加权, 不再整组顶到全覆盖词之前。
     var pinned: [CandidateSuggestion] = []
     var pinnedSeen = Set<String>()
-    for text in pinnedTexts + overlayPinnedTexts where pinnedSeen.insert(text).inserted {
+    for text in pinnedTexts where pinnedSeen.insert(text).inserted {
       if let i = rest.firstIndex(where: { $0.text == text }) {
         pinned.append(rest.remove(at: i))
       }
     }
-    var boosted: [CandidateSuggestion] = []
-    var boostedSeen = Set<String>()
-    for text in overlayBoostedTexts where boostedSeen.insert(text).inserted {
-      if let i = rest.firstIndex(where: { $0.text == text }) {
-        boosted.append(rest.remove(at: i))
-      }
-    }
-    let ordered = pinned + boosted + rest + demoted
+    let segments = Self.displaySegments(
+      preedit: (preedit?.isEmpty == false) ? (preedit ?? "") : code,
+      candidates: rest).segments
+    let boostedRest = Self.boostedWithinClass(
+      rest, boostedTexts: overlayBoostedTexts,
+      segments: segments)
+    let ordered = pinned + boostedRest + demoted
     // 引擎候选被显示层摘光 (permanent): 标记空格拦截状态。
     allDisplayCandidatesSuppressed = ordered.isEmpty
     guard ordered.map({ $0.index }) != candidates.map({ $0.index }) else { return candidates }
@@ -6199,6 +6296,68 @@ public extension RimeContext {
     return (0 ... count).reversed().first { reachable[$0] } ?? 0
   }
 
+  /// 左栏拼音表整理 (纯函数可测): 去重/去纯数字;
+  /// 当前段是缩写 (c) 时只留以缩写开头的整音节短的
+  /// 先 (ce 首屏可选, build-238 口径不变); 有整音节
+  /// 可选时滤掉单字母 w/x/y/z (九键 9 键的声母残项,
+  /// 不是音节, 占边栏首屏), a/e/o 是合法单音节保留;
+  /// 当前首段读音 (转换后字母段, 如 96->wo) 置顶,
+  /// 其余长度降序+字母序。过滤滤空时回退未过滤表,
+  /// 组字中边栏永不因过滤变空。
+  static func sidebarPinyinList(
+    _ pinyinList: [String], currentReading: String?
+  ) -> [String] {
+    var seenPinyin = Set<String>()
+    let dedupedPinyinList = pinyinList.filter {
+      !$0.allSatisfy { $0.isNumber }
+        && seenPinyin.insert($0).inserted
+    }
+    let isAbbreviationSegment = currentReading.map {
+      !$0.isEmpty
+        && $0.allSatisfy { $0.isLowercase && $0.isLetter }
+        && pinyinToT9Mapping[$0] == nil
+    } ?? false
+    let abbreviationList = isAbbreviationSegment
+      ? dedupedPinyinList.filter {
+          $0.count > (currentReading?.count ?? 0)
+            && $0.hasPrefix(currentReading ?? "")
+        }
+      : []
+    var sidebarList = abbreviationList.isEmpty
+      ? dedupedPinyinList : abbreviationList
+    if sidebarList.contains(where: { $0.count >= 2 }) {
+      let filtered = sidebarList.filter {
+        !($0.count == 1 && ["w", "x", "y", "z"].contains($0))
+      }
+      if !filtered.isEmpty {
+        sidebarList = filtered
+      }
+    }
+    return sidebarList.sorted(by: {
+      if let currentReading {
+        if $0 == currentReading, $1 != currentReading {
+          return true
+        }
+        if $1 == currentReading, $0 != currentReading {
+          return false
+        }
+      }
+      if isAbbreviationSegment, $0.count != $1.count {
+        return $0.count < $1.count
+      }
+      if $0.count != $1.count {
+        return $0.count > $1.count
+      }
+      if let _ = Int($0) {
+        return false
+      }
+      if let _ = Int($1) {
+        return false
+      }
+      return $0 < $1
+    })
+  }
+
   /// 获取拼音候选列表
   @MainActor
   func getPinyinCandidates() -> [String] {
@@ -6248,8 +6407,9 @@ public extension RimeContext {
     // 生成, 首尾不一致; 现首段推导+首段置顶, 如
     // qing'dan 边栏 qing 第一、lan'... 边栏 lan 第一)。
     if prePinypin.isEmpty {
-      if var firstPinyin = Self.remainingPreeditSegments(
-        preedit.lowercased()).segments.first {
+      if var firstPinyin = Self.displaySegments(
+        preedit: preedit, candidates: suggestions)
+        .segments.first {
         while !firstPinyin.isEmpty {
           if let first = firstPinyin.first, first.isLowercase {
             break
@@ -6312,73 +6472,17 @@ public extension RimeContext {
       lastSidebarRemainder = (remainderOffset, remainderKeys)
     }
 
-    // 首段读音置顶 + 去重 (同码多前缀推导会重复列
-    // 同一拼音): 剩余首段在列表里时排第一, 其余
-    // 长度降序+字母序。
-    let currentReading = Self.remainingPreeditSegments(
-      preedit.lowercased()).segments.first
-    var seenPinyin = Set<String>()
-    let dedupedPinyinList = pinyinList.filter {
-      // 纯数字不是拼音 (T9 映射表里数字项漏进边栏),
-      // 永不显示。
-      !$0.allSatisfy { $0.isNumber }
-        && seenPinyin.insert($0).inserted
-    }
-    // 当前段是缩写 (c 不是整音节) 时边栏是补全列表:
-    // 只留以缩写开头的整音节、短的先 (ce 首屏可选),
-    // 单字母/数字垃圾不进; 整音节段 (qing) 保持同码
-    // 异读列表长音节先的旧口径。
-    // (build-238 左栏回归) 缩写判定只认纯小写字母段:
-    // 组字中途 preedit 常是未切分的数字码串 (如
-    // 52544689826), segments.first 是整串数字, 查不到
-    // 整音节映射会被误判缩写, 再按 hasPrefix(数字串)
-    // 过滤把 trie 推导的音节表滤成空, 边栏回落标点
-    // 且被同串保留逻辑钉死, 拼音选不了 (236 真机)。
-    // 数字段/已提交中文后的数字尾段都走整音节旧口径;
-    // 过滤结果为空时也回退未过滤列表, 组字中边栏
-    // 永不因过滤变空。
-    let isAbbreviationSegment = currentReading.map {
-      !$0.isEmpty
-        && $0.allSatisfy { $0.isLowercase && $0.isLetter }
-        && pinyinToT9Mapping[$0] == nil
-    } ?? false
-    let abbreviationList = isAbbreviationSegment
-      ? dedupedPinyinList.filter {
-          $0.count > (currentReading?.count ?? 0)
-            && $0.hasPrefix(currentReading ?? "")
-        }
-      : []
-    let sidebarList = abbreviationList.isEmpty
-      ? dedupedPinyinList : abbreviationList
-    return sidebarList.sorted(by: {
-      if let currentReading {
-        if $0 == currentReading, $1 != currentReading {
-          return true
-        }
-        if $1 == currentReading, $0 != currentReading {
-          return false
-        }
-      }
-      if isAbbreviationSegment, $0.count != $1.count {
-        return $0.count < $1.count
-      }
-      if $0.count > $1.count {
-        return true
-      }
-
-      if $0.count == $1.count {
-        if let _ = Int($0) {
-          return false
-        }
-
-        if let _ = Int($1) {
-          return false
-        }
-
-        return $0 < $1
-      }
-
-      return false
-    })
+    // 首段读音置顶: currentReading 取转换后首段
+    // (数字段 96 经高亮/首个精确候选注释转 wo, 与
+    // 顶部拼音/分区同源), wo 才能置顶; 旧口径拿
+    // 原始数字段 "96" 比对音节表永远对不上, 边栏
+    // 首位是 w/x/y/z 声母残项。整理/过滤/排序在
+    // sidebarPinyinList 纯函数 (含 w/x/y/z 单字母
+    // 过滤、a/e/o 保留、缩写补全 ce 首屏)。
+    let currentReading = Self.displaySegments(
+      preedit: preedit, candidates: suggestions)
+      .segments.first
+    return Self.sidebarPinyinList(
+      pinyinList, currentReading: currentReading)
   }
 }

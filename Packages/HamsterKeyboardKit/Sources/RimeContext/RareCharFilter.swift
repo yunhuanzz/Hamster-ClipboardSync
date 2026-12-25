@@ -63,6 +63,10 @@ extension RimeContext {
     segments: [String] = []
   ) -> [CandidateSuggestion] {
     guard candidates.count > 1 else { return candidates }
+    // 数字段转字母段再判类 (build-239: 门吃原始数字
+    // 段时类桶全错位, 与终局分区同一口径)。
+    let segments = displaySegments(
+      segments: segments, candidates: candidates)
     func tier(_ candidate: CandidateSuggestion) -> Int {
       guard candidate.index >= 0 || candidate.index == -4,
             !exemptWords.contains(candidate.text) else { return 0 }
@@ -165,6 +169,8 @@ extension RimeContext {
     segments: [String] = []
   ) -> [CandidateSuggestion] {
     guard candidates.count > 1 else { return candidates }
+    let segments = displaySegments(
+      segments: segments, candidates: candidates)
     let tiers = candidates.map {
       admissionTier($0, exemptWords: exemptWords, level: level)
     }
@@ -602,6 +608,22 @@ extension RimeContext {
         return .nonExact
       }
     }
+    // 数字段 (未转字母时): 逐段验读音码——段是音节
+    // 码前缀才算对齐 (简拼段同理), 任一段不对齐且
+    // 码拼串全等是同码异读 sameCode, 不冒充精确。
+    if segments.contains(where: isDigitSegment),
+       syllables.count == segments.count {
+      let aligned = zip(segments, syllables).allSatisfy {
+        segment, syllable in
+        isDigitSegment(segment)
+          ? t9DigitCode(syllable).hasPrefix(segment)
+          : syllable.hasPrefix(segment)
+      }
+      if aligned { return .exact }
+      let joinedCode = syllables.map { t9DigitCode($0) }
+        .joined()
+      return joinedCode == input ? .sameCode : .nonExact
+    }
     let isDigits = input.allSatisfy { $0 >= "2" && $0 <= "9" }
     let code: String
     if isDigits {
@@ -637,6 +659,8 @@ extension RimeContext {
     segments: [String] = []
   ) -> [CandidateSuggestion] {
     guard candidates.count > 1 else { return candidates }
+    let segments = displaySegments(
+      segments: segments, candidates: candidates)
     enum Action {
       case keep
       case cExact
@@ -775,6 +799,8 @@ extension RimeContext {
     segments: [String] = []
   ) -> [CandidateSuggestion] {
     guard candidates.count > 1 else { return candidates }
+    let segments = displaySegments(
+      segments: segments, candidates: candidates)
     func rank(_ candidate: CandidateSuggestion) -> Int {
       guard candidate.index >= 0 || candidate.index == -4,
             !exemptWords.contains(candidate.text),

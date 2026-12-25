@@ -922,6 +922,214 @@ final class FullPinyinRankingTest: XCTestCase {
     XCTAssertEqual(mergedOnce.first?.text, "打清单给我")
   }
 
+  // MARK: - 长组字分组不变量 (2026-12-25 真机
+  // wo'gan'jue'da'yi'hai'shi'bu'liu'chang 展开表
+  // 整句→单字我/喔/握/窝→整句→生僻单字)。
+  // 微信参照: 好整句 1-3 (上限不填组) → 5字<=2 →
+  // 4字<=4 → 3字<=12 → 2字<=12 → 单字 (生僻沉底);
+  // 主条同优先级。数字段/无空格数字串两种真机形态。
+
+  private func longGroupingExact(
+    annotatedSentences: Bool
+  ) -> [CandidateSuggestion] {
+    let sentence = "wo gan jue da yi hai shi bu liu chang"
+    return [
+      highlightedCandidate(
+        "我感觉打字还是不流畅",
+        annotatedSentences ? sentence : "", index: 0),
+      candidate("我", "wo", index: 1),
+      candidate("喔", "wo", index: 2),
+      candidate("握", "wo", index: 3),
+      candidate("窝", "wo", index: 4),
+      candidate("龘", "da", index: 5),
+      candidate(
+        "我感觉打字还是不太流畅",
+        annotatedSentences
+          ? "wo gan jue da yi hai shi bu tai liu chang" : "",
+        index: 6),
+      candidate(
+        "我感觉打字还是不顺畅",
+        annotatedSentences
+          ? "wo gan jue da yi hai shi bu shun chang" : "",
+        index: 7),
+      candidate(
+        "我感觉打字还是不流畅啊",
+        annotatedSentences ? sentence + " a" : "", index: 8),
+      candidate("我感觉打字", "wo gan jue da yi", index: 9),
+      // 异读 5 字不许为凑 5 字组进组 (上限不是配额)。
+      candidate("我感觉打字是", "wo gan jue da shi", index: 10),
+      candidate("我感觉打", "wo gan jue da", index: 11),
+      candidate("我感觉", "wo gan jue", index: 12),
+      // 异读 2 字未核验, 有已核验词组时直接摘除。
+      candidate("我觉", "wo jue", index: 13),
+      candidate("我感", "wo gan", index: 14),
+    ]
+  }
+
+  private func assertLongGrouping(
+    _ laid: [CandidateSuggestion], _ label: String
+  ) {
+    let texts = laid.map { $0.text }
+    func pos(_ text: String) -> Int {
+      texts.firstIndex(of: text) ?? .max
+    }
+    // 整句组 1-3 句打头, 第 4 句摘除不沉单字后。
+    XCTAssertEqual(
+      Array(texts.prefix(3)),
+      ["我感觉打字还是不流畅", "我感觉打字还是不太流畅",
+       "我感觉打字还是不顺畅"], label)
+    XCTAssertFalse(texts.contains("我感觉打字还是不流畅啊"), label)
+    // 5/4/3/2 字组降序, 单字最后, 生僻单字最末。
+    XCTAssertLessThan(pos("我感觉打字"), pos("我感觉打"), label)
+    XCTAssertLessThan(pos("我感觉打"), pos("我感觉"), label)
+    XCTAssertLessThan(pos("我感觉"), pos("我感"), label)
+    XCTAssertLessThan(pos("我感"), pos("我"), label)
+    XCTAssertLessThan(pos("窝"), pos("龘"), label)
+    XCTAssertEqual(texts.last, "龘", label)
+    // 不填组: 异读 5/2 字不进任何组。
+    XCTAssertFalse(texts.contains("我感觉打字是"), label)
+    XCTAssertFalse(texts.contains("我觉"), label)
+    // 单字不与词组交错: 首个单字之后全是单字。
+    if let firstSingle = texts.firstIndex(where: {
+      $0.count == 1
+    }) {
+      XCTAssertTrue(
+        texts[firstSingle...].allSatisfy { $0.count == 1 },
+        label)
+    } else {
+      XCTFail("单字组缺失 \(label)")
+    }
+  }
+
+  func testLongCompositionGroupingDigitPreeditForms() {
+    let shadow = [
+      candidate("我感觉", "wo gan jue", index: -4),
+      candidate("我感", "wo gan", index: -4),
+      candidate("我", "wo", index: -4),
+    ]
+    // 形态一: 空格数字段 (96 426 583 ...)。
+    let digitSegments = [
+      "96", "426", "583", "32", "94",
+      "424", "744", "28", "548", "24264",
+    ]
+    for expanded in [true, false] {
+      assertLongGrouping(
+        RimeContext.weChatCandidateLayout(
+          exact: longGroupingExact(annotatedSentences: true),
+          prefixWords: shadow,
+          remainingSegments: digitSegments.count,
+          segments: digitSegments, expanded: expanded),
+        "digit-segments expanded=\(expanded)")
+    }
+    // 形态二: 无空格数字串 + 整句无注释 (转不出字母
+    // 段), 调用方有效段数 10 不许被压回 1。
+    let unspaced = ["9642658332944247442854824264"]
+    for expanded in [true, false] {
+      assertLongGrouping(
+        RimeContext.weChatCandidateLayout(
+          exact: longGroupingExact(annotatedSentences: false),
+          prefixWords: shadow,
+          remainingSegments: 10,
+          segments: unspaced, expanded: expanded),
+        "unspaced expanded=\(expanded)")
+    }
+    // 有效段数推导: 无空格 + 高亮整句有/无注释都判
+    // 10 段长组字; 短输入不误判。
+    XCTAssertEqual(
+      RimeContext.effectiveSegmentCount(
+        preedit: "9642658332944247442854824264",
+        candidates: longGroupingExact(annotatedSentences: true)),
+      10)
+    XCTAssertEqual(
+      RimeContext.effectiveSegmentCount(
+        preedit: "9642658332944247442854824264",
+        candidates: longGroupingExact(annotatedSentences: false)),
+      10)
+    XCTAssertEqual(
+      RimeContext.effectiveSegmentCount(
+        preedit: "96 32 94",
+        candidates: [highlightedCandidate(
+          "我打字", "wo da zi", index: 0)]),
+      3)
+    // 影子切分段: 无空格数字串用注释码对齐前缀。
+    XCTAssertEqual(
+      RimeContext.shadowSegments(
+        preedit: "9642658332944247442854824264",
+        candidates: longGroupingExact(annotatedSentences: true)),
+      ["wo", "gan", "jue", "da", "yi",
+       "hai", "shi", "bu", "liu", "chang"])
+  }
+
+  func testLongGroupingCapsAreMaximumsNotQuotas() {
+    // 6 个精确 5 字/6 个精确 4 字只收上限 2/4 个;
+    // 没有好 3 字时不拿异读 3 字填组, 2 字直接跟上。
+    let segments = [
+      "wo", "gan", "jue", "da", "yi",
+      "hai", "shi", "bu", "liu", "chang",
+    ]
+    var exact = [highlightedCandidate(
+      "我感觉打字还是不流畅",
+      "wo gan jue da yi hai shi bu liu chang", index: 0)]
+    let fiveTexts = ["我感觉打字", "我感觉打子", "我感觉打自",
+                     "我感觉打紫", "我感觉打资", "我感觉打姿"]
+    for (offset, text) in fiveTexts.enumerated() {
+      exact.append(candidate(
+        text, "wo gan jue da yi", index: 10 + offset))
+    }
+    let fourTexts = ["我感觉打", "我感觉大", "我感觉达",
+                     "我感觉答", "我感觉搭", "我感觉瘩"]
+    for (offset, text) in fourTexts.enumerated() {
+      exact.append(candidate(
+        text, "wo gan jue da", index: 20 + offset))
+    }
+    exact.append(candidate("我觉打", "wo jue da", index: 30))
+    exact.append(candidate("我感", "wo gan", index: 31))
+    exact.append(candidate("我", "wo", index: 32))
+    let laid = RimeContext.weChatCandidateLayout(
+      exact: exact, prefixWords: [],
+      remainingSegments: segments.count,
+      segments: segments, expanded: true)
+    let texts = laid.map { $0.text }
+    XCTAssertEqual(texts.filter { $0.count == 5 }.count, 2)
+    XCTAssertEqual(texts.filter { $0.count == 4 }.count, 4)
+    XCTAssertFalse(texts.contains("我觉打"),
+                   "异读 3 字不许填 3 字组")
+    XCTAssertLessThan(
+      texts.firstIndex(of: "我感") ?? .max,
+      texts.firstIndex(of: "我") ?? .max)
+  }
+
+  func testGroupedInsertMergeRescuesSentenceAfterSingles() {
+    // 已显示倒置表 (整句→单字→整句→生僻单字) 异步
+    // 合并时修复组序; 修复后重合并幂等不跳动。
+    let old = [
+      candidate("我感觉打字还是不流畅", "", index: 0),
+      candidate("我", "wo", index: 1),
+      candidate("喔", "wo", index: 2),
+      candidate("我感觉打字还是不顺畅", "", index: 3),
+      candidate("龘", "da", index: 4),
+    ]
+    let new = [
+      candidate("我感觉打字还是不流畅", "", index: 0),
+      candidate("我感觉打字还是不顺畅", "", index: 3),
+      candidate("我感觉", "wo gan jue", index: -4),
+      candidate("我感", "wo gan", index: -4),
+      candidate("我", "wo", index: 1),
+      candidate("喔", "wo", index: 2),
+      candidate("龘", "da", index: 4),
+    ]
+    let merged = RimeContext.groupedInsertMerge(
+      old: old, new: new)
+    XCTAssertEqual(
+      merged.map { $0.text },
+      ["我感觉打字还是不流畅", "我感觉打字还是不顺畅",
+       "我感觉", "我感", "我", "喔", "龘"])
+    let mergedTwice = RimeContext.groupedInsertMerge(
+      old: merged, new: new)
+    XCTAssertEqual(
+      mergedTwice.map { $0.text }, merged.map { $0.text })
+  }
+
   func testRecencyAndContextLayersDoNotCrossExact() {
     // 近期加权: 刚打过内容, mei'rong'de (3 段) 下内容
     // 注释 2 音节与剩余段不对齐, 不许借近期压全覆盖
@@ -946,6 +1154,264 @@ final class FullPinyinRankingTest: XCTestCase {
       preedit: "mei'rong'de")
     XCTAssertEqual(
       gated.map { $0.text }, ["常用语词", "美容的", "内容"])
+  }
+
+
+  // MARK: - build-239 数字段真机形态 (根因回归)
+  // 真机 preedit 是数字码段 (96 32 94), 旧分区/门
+  // 只认字母段整表 no-op, 评测喂字母段全过。全部
+  // 锚点必须数字段 + 字母段双形态同结论, 评测入口
+  // 喂真机形态 (数字段 preedit / 无 preedit 时按
+  // pinyin 码长切数字段) 同样领衔。高亮 = 引擎首选
+  // (数字段转换源与顶部拼音同源), 禁首词排表首
+  // 模拟 overlay/学习把前缀/异读词顶到显示首位。
+
+  private func highlightedCandidate(
+    _ text: String, _ subtitle: String, index: Int
+  ) -> CandidateSuggestion {
+    CandidateSuggestion(
+      index: index, label: "", text: text,
+      isAutocomplete: true, subtitle: subtitle)
+  }
+
+  func testDigitPreeditAnchorsAllForms() {
+    struct Anchor {
+      let letter: String
+      let digit: String
+      let input: String
+      let pinyin: String
+      let expected: String
+      let candidates: [CandidateSuggestion]
+    }
+    func anchor(
+      _ letter: String, _ digit: String, _ input: String,
+      _ pinyin: String, _ expected: String,
+      _ rows: [(String, String)]
+    ) -> Anchor {
+      Anchor(
+        letter: letter, digit: digit, input: input,
+        pinyin: pinyin, expected: expected,
+        candidates: rows.enumerated().map { offset, row in
+          row.0 == expected
+            ? highlightedCandidate(row.0, row.1, index: offset)
+            : candidate(row.0, row.1, index: offset)
+        })
+    }
+    let anchors: [Anchor] = [
+      anchor("wo'da'zi", "96 32 94", "963294", "wo da zi",
+             "我打字",
+             [("我打", "wo da"), ("我打字", "wo da zi")]),
+      anchor("la'ji'hou'yuan", "52 54 468 9826",
+             "52544689826", "la ji hou yuan", "垃圾后院",
+             [("垃圾", "la ji"),
+              ("垃圾后院", "la ji hou yuan")]),
+      anchor("mei'ci'geng'xin", "634 24 4364 946",
+             "634244364946", "mei ci geng xin", "每次更新",
+             [("每次", "mei ci"),
+              ("每次更新", "mei ci geng xin"),
+              ("没逼格", "mei bi ge")]),
+      anchor("shi'bu'shi", "744 28 744", "74428744",
+             "shi bu shi", "是不是",
+             [("是啊", "shi a"), ("是", "shi"),
+              ("是不是", "shi bu shi")]),
+      anchor("mei'rong'de", "634 7664 33", "634766433",
+             "mei rong de", "美容的",
+             [("内容", "nei rong"),
+              ("内容的", "nei rong de"),
+              ("美容的", "mei rong de")]),
+      anchor("zhi'you'jie'tu", "944 968 543 88",
+             "94496854388", "zhi you jie tu", "只有截图",
+             [("只有", "zhi you"), ("只有截图", "")]),
+      anchor("pin'yin'lan", "746 946 526", "746946526",
+             "pin yin lan", "拼音兰",
+             [("拼音", "pin yin"), ("拼音兰", "")]),
+      anchor("qing'dan'gei'wo", "7464 326 434 96",
+             "746432643496", "qing dan gei wo", "清单给我",
+             [("2", ""), ("清单", "qing dan"),
+              ("清单给我", "qing dan gei wo")]),
+      anchor("wan'quan'mei'you", "926 7826 634 968",
+             "9267826634968", "wan quan mei you", "完全没有",
+             [("HCl", ""), ("完全", "wan quan"),
+              ("完全没有", "wan quan mei you")]),
+      anchor("kan'bu'dao", "526 28 326", "52628326",
+             "kan bu dao", "看不到",
+             [("凵", "kan"), ("看不到", "kan bu dao")]),
+      anchor("c'd", "2 3", "23", "c d", "吃的",
+             [("别的", "bie de"), ("吃饭", "chi fan"),
+              ("吃的", "chi de")]),
+      anchor("mei'you'biao'qian", "634 968 2426 7426",
+             "63496824267426", "mei you biao qian",
+             "没有标签",
+             [("没有", "mei you"),
+              ("没有啊好巧", "mei you a hao qiao"),
+              ("没有标签", "mei you biao qian")]),
+      anchor("shi'pin'jie'd", "744 746 543 3",
+             "7447465433", "shi pin jie d", "视频里的",
+             [("食品街", "shi pin jie"), ("视频里的", "")]),
+      anchor("shao'ba", "7426 22", "742622", "shao ba",
+             "少吧",
+             [("勺把", "shao ba"), ("少吧", "shao ba")]),
+    ]
+    for item in anchors {
+      for preedit in [item.letter, item.digit] {
+        XCTAssertEqual(
+          RimeContext.enforceFullCoverageBeforePrefix(
+            item.candidates, preedit: preedit).first?.text,
+          item.expected,
+          "终局分区 \(preedit) 应 \(item.expected) 首位")
+        XCTAssertEqual(
+          RimeContext.rankFullPinyinCandidates(
+            item.candidates, remainingInput: item.input,
+            preedit: preedit, exemptWords: { [] })
+            .first?.text,
+          item.expected,
+          "全拼分区 \(preedit) 应 \(item.expected) 首位")
+      }
+      // 评测真机形态: 实测数字段 preedit 与无 preedit
+      // 模拟切分两路都领衔, 不再喂字母段。
+      for preedit in [item.digit, nil] as [String?] {
+        XCTAssertEqual(
+          RimeContext.displayOrderedCandidatesForEvaluation(
+            item.candidates, inputDigits: item.input,
+            pinyin: item.pinyin, preedit: preedit)
+            .candidates.first?.text,
+          item.expected,
+          "评测真机形态 \(item.digit) 应 \(item.expected) 首位")
+      }
+    }
+    // 无空格数字串 preedit (963294) 同样切分分区。
+    XCTAssertEqual(
+      RimeContext.enforceFullCoverageBeforePrefix(
+        [candidate("我打", "wo da", index: 0),
+         highlightedCandidate("我打字", "wo da zi", index: 1)],
+        preedit: "963294").first?.text,
+      "我打字")
+  }
+
+  func testDisplaySegmentsConversionAndFallbackClass() {
+    // 数字段经高亮注释转字母段 (与顶部拼音同源)。
+    XCTAssertEqual(
+      RimeContext.displaySegments(
+        preedit: "96 32 94",
+        candidates: [
+          candidate("我打", "wo da", index: 0),
+          highlightedCandidate("我打字", "wo da zi", index: 1),
+        ]).segments,
+      ["wo", "da", "zi"])
+    // 无高亮时首个精确候选注释转换。
+    XCTAssertEqual(
+      RimeContext.displaySegments(
+        preedit: "634 7664 33",
+        candidates: [
+          candidate("内容", "nei rong", index: 0),
+          candidate("美容的", "mei rong de", index: 1),
+        ]).segments,
+      ["mei", "rong", "de"])
+    // 简拼数字段经高亮注释截段转换 (2->c, 3->d)。
+    XCTAssertEqual(
+      RimeContext.displaySegments(
+        preedit: "2 3",
+        candidates: [
+          candidate("别的", "bie de", index: 0),
+          highlightedCandidate("吃的", "chi de", index: 1),
+        ]).segments,
+      ["c", "d"])
+    // 转不出 (无精确注释) 原样数字段 + 码类比较兜底:
+    // 码全等 class0 / 边界前缀 class2 / 不对齐 class3。
+    let digitSegments = ["96", "32", "94"]
+    XCTAssertEqual(
+      RimeContext.candidateClass(
+        candidate("我打字", "wo da zi", index: 0),
+        segments: digitSegments), 0)
+    XCTAssertEqual(
+      RimeContext.candidateClass(
+        candidate("我打", "wo da", index: 0),
+        segments: digitSegments), 2)
+    XCTAssertEqual(
+      RimeContext.candidateClass(
+        candidate("是啊", "shi a", index: 0),
+        segments: ["744", "28", "744"]), 3)
+    XCTAssertEqual(
+      RimeContext.candidateClass(
+        candidate("吃的", "chi de", index: 0),
+        segments: ["2", "3"]), 1)
+  }
+
+  func testOverlayBoostWithinClassAndPinnedCodeMatching() {
+    // overlay 提升永不越全覆盖: 我打提升也不压我打字
+    // (数字段形态同判)。
+    let boosted = RimeContext.boostedWithinClass(
+      [candidate("我打", "wo da", index: 0),
+       highlightedCandidate("我打字", "wo da zi", index: 1)],
+      boostedTexts: ["我打"], segments: ["96", "32", "94"])
+    XCTAssertEqual(boosted.map { $0.text }, ["我打字", "我打"])
+    // 同类桶同覆盖内提升排前 (类内加权保留)。
+    let sameClass = RimeContext.boostedWithinClass(
+      [candidate("勺把", "shao ba", index: 0),
+       candidate("少吧", "shao ba", index: 1)],
+      boostedTexts: ["少吧"], segments: ["shao", "ba"])
+    XCTAssertEqual(sameClass.first?.text, "少吧")
+    // 置顶/提升统一码匹配: 输入长过存码不命中,
+    // 存码长于输入 (打前缀) 与相等命中。
+    XCTAssertFalse(RimeContext.pinnedCodeMatches(
+      storedCode: "9632", matchCodes: ["963294"]))
+    XCTAssertTrue(RimeContext.pinnedCodeMatches(
+      storedCode: "963294", matchCodes: ["9632"]))
+    XCTAssertTrue(RimeContext.pinnedCodeMatches(
+      storedCode: "963294", matchCodes: ["963294"]))
+  }
+
+  func testGatesEatDigitSegments() {
+    // 准入/生僻门吃数字段: 凵不借类桶错位压看不到。
+    let kan = [candidate("凵", "kan", index: 0),
+               candidate("看不到", "kan bu dao", index: 1)]
+    let digitSegments = ["526", "28", "326"]
+    XCTAssertEqual(
+      RimeContext.applyAdmissionGate(
+        kan, exemptWords: [],
+        level: { $0 == "凵" ? 0 : 1 },
+        segments: digitSegments).first?.text,
+      "看不到")
+    XCTAssertEqual(
+      RimeContext.demoteRareCandidates(
+        kan, exemptWords: [],
+        level: { $0 == "凵" ? 0 : 1 },
+        segments: digitSegments).first?.text,
+      "看不到")
+    // 分级门吃数字段: C 级同码异读内容的沉到 A 级
+    // 精确美容的之后, 不冒充精确。
+    let gated = RimeContext.applyDictTierGate(
+      [candidate("内容的", "nei rong de", index: 0),
+       highlightedCandidate("美容的", "mei rong de", index: 1)],
+      remainingInput: "634766433", expanded: false,
+      exemptWords: [],
+      tierOf: { $0 == "内容的" ? .c : .a },
+      segments: ["634", "7664", "33"])
+    XCTAssertEqual(gated.first?.text, "美容的")
+  }
+
+  func testSidebarPinyinListFilterAndTop() {
+    // 有整音节时 w/x/y/z 单字母残项滤掉, 转换后首段
+    // wo 置顶。
+    let wo = RimeContext.sidebarPinyinList(
+      ["w", "x", "y", "z", "yo", "wa", "wo"],
+      currentReading: "wo")
+    XCTAssertEqual(wo.first, "wo")
+    XCTAssertFalse(wo.contains {
+      ["w", "x", "y", "z"].contains($0)
+    })
+    // a/e/o 合法单音节保留。
+    let vowels = RimeContext.sidebarPinyinList(
+      ["a", "e", "o", "ai", "ei"], currentReading: "ai")
+    XCTAssertTrue(vowels.contains("a"))
+    XCTAssertTrue(vowels.contains("e"))
+    XCTAssertTrue(vowels.contains("o"))
+    // c 缩写补全 ce 首屏可选 (前三内), 单字母不进。
+    let abbrev = RimeContext.sidebarPinyinList(
+      ["c", "chang", "chi", "ce", "ca"],
+      currentReading: "c")
+    XCTAssertTrue(abbrev.prefix(3).contains("ce"))
+    XCTAssertFalse(abbrev.contains("c"))
   }
 
   // MARK: - 数据集四份一致性 (quick/full 内嵌 + jsonl)
@@ -1034,6 +1500,22 @@ final class FullPinyinRankingTest: XCTestCase {
        "打清单给我", [], []),
       ("ambiguity_forbidden-hand-wanquanmeiyou", "9267826634968",
        "完全没有", [], ["HCl"]),
+      ("ambiguity_forbidden-hand-meicigengxin", "634244364946",
+       "每次更新", [], ["每次"]),
+      ("ambiguity_forbidden-hand-kanbudao", "52628326",
+       "看不到", [], ["凵"]),
+      ("ambiguity_forbidden-hand-cd", "23",
+       "吃的", [], ["别的"]),
+      ("ambiguity_forbidden-hand-meiyoubiaoqian", "63496824267426",
+       "没有标签", [], ["没有"]),
+      ("ambiguity_forbidden-hand-douyou", "368968",
+       "都有", [], ["豆有吗"]),
+      ("ambiguity_forbidden-hand-jiban", "54226",
+       "几版", [], ["CH\u{2083}OH"]),
+      ("ambiguity_forbidden-hand-lajihouyuan", "52544689826",
+       "垃圾后院", [], ["垃圾"]),
+      ("ambiguity_forbidden-hand-wodazi", "963294",
+       "我打字", [], ["我打"]),
       ("ambiguity_forbidden-hand-pinyinlan", "746946526",
        "拼音兰", ["拼音"], []),
       ("ambiguity_forbidden-hand-dachangju", "322426458",
@@ -1053,7 +1535,7 @@ final class FullPinyinRankingTest: XCTestCase {
                        expected.forbiddenFirst)
       }
     }
-    // forbiddenFirst 只出现在四例禁首手写例上, 不许
+    // forbiddenFirst 只出现在禁首手写例上, 不许
     // 生成例误带 (口径漂移报警)。
     XCTAssertEqual(
       Set(full.filter { !($0.forbiddenFirst ?? []).isEmpty }

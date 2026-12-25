@@ -102,8 +102,11 @@ struct CandidateQualityMetrics: Codable {
   /// quick (1000) / full (5000), 旧记录为 nil。
   var mode: String?
   /// 评测管线版本: nil = 旧原始引擎口径,
-  /// "display-v1" = 显示序主口径。历史只比同管线,
-  /// 换口径不许装进步/退步。
+  /// "display-v1" = 显示序主口径 (字母段喂分区,
+  /// 238 的 .8658 是此口径); "display-v2-device"
+  /// = 真机形态 (数字码 + 引擎原始数字段 preedit
+  /// + 高亮, build-239 起新基线, 数字预计低于
+  /// v1)。历史只比同管线, 换口径不许装进步/退步。
   var evalPipeline: String?
   /// 原始引擎序次指标 (显示序为主指标 top1 等)。
   var rawTop1: Double?
@@ -485,19 +488,32 @@ final class CandidateQualityRunner {
       }
       let rawWords = Rime.shared.candidateListWithIndex(
         index: 0, andCount: 48, deadlineMs: 0)
+      // 真机形态 (display-v2-device): 清组字前抓引擎
+      // 原始 preedit (九键数字码段, 如 "96 32 94") 与
+      // 高亮下标, 原样喂显示管线; 旧口径把数据集
+      // pinyin 拼字母段喂分区, 真机数字段分区 no-op
+      // 时评测照样高分 (238 .8658), 是评测盲区。
+      let engineContext = Rime.shared.context()
+      let rawPreedit = engineContext.composition.preedit
+      let highlightedIndex = engineContext.menu.map {
+        Int($0.pageSize * $0.pageNo
+          + $0.highlightedCandidateIndex)
+      } ?? 0
       Rime.shared.cleanComposition()
       // 显示序主口径: 注释 (comment) 必须保留喂分区,
-      // 旧版只取 text 把注释丢了, 分区无从判类。
+      // 旧版只取 text 把注释丢了, 分区无从判类; 高亮
+      // 标志同真机 (数字段转换源与顶部拼音同源)。
       let rawSuggestions = rawWords.enumerated().map {
         CandidateSuggestion(
           index: $0.offset, label: "\($0.offset + 1)",
           text: $0.element.text, title: $0.element.text,
+          isAutocomplete: $0.offset == highlightedIndex,
           subtitle: $0.element.comment)
       }
       let display = RimeContext
         .displayOrderedCandidatesForEvaluation(
           rawSuggestions, inputDigits: testCase.input,
-          pinyin: testCase.pinyin)
+          pinyin: testCase.pinyin, preedit: rawPreedit)
       tierTableLoaded = display.tierTableLoaded
       let candidates = display.candidates.map { $0.text }
       let rawCandidates = rawWords.map { $0.text }
@@ -531,7 +547,7 @@ final class CandidateQualityRunner {
         rawTopCandidates: Array(rawCandidates.prefix(3)),
         candidateDiagnostics: RimeContext
           .evaluationCandidateDiagnostics(
-            display.candidates, pinyin: testCase.pinyin)))
+            display.candidates, preedit: rawPreedit)))
       if index < 20 || index % 10 == 9
         || index == cases.count - 1 {
         let done = index + 1
@@ -563,7 +579,7 @@ final class CandidateQualityRunner {
         sum + (result.rank.map { 1.0 / Double($0) } ?? 0)
       } / count,
       mode: full ? "full" : "quick",
-      evalPipeline: "display-v1",
+      evalPipeline: "display-v2-device",
       rawTop1: rate { ($0.rawRank ?? Int.max) <= 1 },
       rawTop5: rate { ($0.rawRank ?? Int.max) <= 5 },
       rawTop10: rate { ($0.rawRank ?? Int.max) <= 10 },

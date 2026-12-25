@@ -449,8 +449,10 @@ extension RimeContext {
        prefixShadow == nil, !candidates.isEmpty {
       let remainingKeys = remainingKeysForSnapshot(
         preedit: preedit, fullKeys: inputKeys)
-      let segments = Self.remainingPreeditSegments(preedit)
-        .segments.count
+      // 有效段数: 无空格数字串转不出时用候选推段数,
+      // 长组字影子/分组不因段表只剩 1 段整条失效。
+      let segments = Self.effectiveSegmentCount(
+        preedit: preedit, candidates: candidates)
       if Self.isLongComposition(remainingSegments: segments) {
         // 微信式布局的前缀词影子 (2/3/1 音节): 有按键
         // 积压时跳过, 先把长句布局发出去, 下一版快照
@@ -458,7 +460,8 @@ extension RimeContext {
         if enginePipeline.pendingKeyCount == 0 {
           partialShadow = captureExpandedShortWordShadow(
             preedit: preedit, fullKeys: inputKeys,
-            remainingKeys: remainingKeys, forMainBar: true)
+            remainingKeys: remainingKeys, forMainBar: true,
+            candidates: candidates)
         }
       } else {
         partialShadow = capturePartialWordShadow(

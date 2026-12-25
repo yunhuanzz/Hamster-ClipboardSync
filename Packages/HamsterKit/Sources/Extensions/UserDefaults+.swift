@@ -979,7 +979,7 @@ public extension UserDefaults {
   /// 的抑制不复活)。键盘侧抑制查询入口每键调用, 标记
   /// 检查是一次 bool 读, 不进打字热路径成本。
   public func applyQiziSeedSuppressionsIfNeeded() {
-    let key = "com.ihsiao.apps.Hamster.qiziSeedSuppressionsAppliedV2"
+    let key = "com.ihsiao.apps.Hamster.qiziSeedSuppressionsAppliedV3"
     let current = suppressedCandidates
     guard !bool(forKey: key) || current.isEmpty else { return }
     set(true, forKey: key)

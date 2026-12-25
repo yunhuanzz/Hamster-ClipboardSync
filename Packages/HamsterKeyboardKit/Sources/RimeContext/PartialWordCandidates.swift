@@ -67,6 +67,229 @@ extension RimeContext {
     return (segments, start > preedit.startIndex)
   }
 
+  /// 音节 -> 九键数字码 (每字母一键, 与
+  /// rankFullPinyinCandidates 数字分支同表)。
+  static func t9DigitCode(_ syllable: String) -> String {
+    let map: [Character: Character] = [
+      "a": "2", "b": "2", "c": "2", "d": "3", "e": "3",
+      "f": "3", "g": "4", "h": "4", "i": "4", "j": "5",
+      "k": "5", "l": "5", "m": "6", "n": "6", "o": "6",
+      "p": "7", "q": "7", "r": "7", "s": "7", "t": "8",
+      "u": "8", "v": "8", "w": "9", "x": "9", "y": "9",
+      "z": "9",
+    ]
+    return String(syllable.compactMap { map[$0] })
+  }
+
+  static func isDigitSegment(_ segment: String) -> Bool {
+    !segment.isEmpty && segment.allSatisfy {
+      $0 >= "2" && $0 <= "9"
+    }
+  }
+
+  static func isLetterSegment(_ segment: String) -> Bool {
+    !segment.isEmpty && segment.allSatisfy {
+      $0 >= "a" && $0 <= "z"
+    }
+  }
+
+  /// 统一显示切分 (build-239 根因修复): 九键真机
+  /// preedit 是数字码段 (如 "96 32 94"), 旧终局分区/
+  /// 分级/准入/生僻门只认字母段, 数字段整函数
+  /// no-op, 评测喂字母段却全过——真机与评测两套
+  /// 口径。现所有门共用本函数把数字段转字母段:
+  /// 转换源与顶部显示 (t9UserInputKey) 同源——高亮
+  /// 候选注释优先, 其次首个精确候选 (注释音节数与
+  /// 段数相等且每段是对应音节 T9 码前缀; 或无空格
+  /// 数字串与注释码拼串全等按音节长切分), 转换
+  /// 规则同 t9pinyinToPinyin (段短于码时取注释
+  /// 前缀, 如 "2"->c、"3"->d; 段等于码时取整音节,
+  /// 如 "96"->wo)。高亮候选另认整串声母简拼
+  /// ("23" 高亮吃的 chi'de -> c'd)。转不出时原样
+  /// 返回数字段, candidateClass 走 T9 码类比较
+  /// 兜底 (码全等 class0 / 音节边界前缀 class2 /
+  /// 不对齐 class3), 不再整表 no-op。
+  static func displaySegments(
+    preedit: String, candidates: [CandidateSuggestion]
+  ) -> (segments: [String], hasCommittedPrefix: Bool) {
+    let raw = remainingPreeditSegments(preedit.lowercased())
+    let segments = raw.segments
+    guard segments.contains(where: isDigitSegment) else {
+      return raw
+    }
+    // 候选尝试序: 高亮 (引擎首选, 顶部拼音同源) 在
+    // 前, 其余按表序; 常用语/emoji 联想无注释不参与。
+    let usable = candidates.filter {
+      $0.index != -1 && $0.index != -2
+        && !isEmojiOrSymbolCandidate($0.text)
+    }
+    let highlighted = usable.filter { $0.isAutocomplete }
+    let ordered = highlighted
+      + usable.filter { !$0.isAutocomplete }
+    func converted(
+      _ candidate: CandidateSuggestion,
+      allowAbbreviation: Bool
+    ) -> [String]? {
+      let syllables = normalizedAnnotationSyllables(
+        candidate.subtitle)
+      guard !syllables.isEmpty else { return nil }
+      // 段数相等逐段对齐: 字母段须是音节前缀, 数字
+      // 段须是音节 T9 码前缀 (段长即已打码长)。
+      if syllables.count == segments.count {
+        var result: [String] = []
+        for (segment, syllable) in zip(segments, syllables) {
+          if isLetterSegment(segment) {
+            guard syllable.hasPrefix(segment) else {
+              return nil
+            }
+            result.append(segment)
+          } else if isDigitSegment(segment) {
+            guard t9DigitCode(syllable).hasPrefix(segment)
+            else { return nil }
+            result.append(
+              String(syllable.prefix(segment.count)))
+          } else {
+            return nil
+          }
+        }
+        return result
+      }
+      // 无空格数字串: 注释码拼串与输入全等时按音节
+      // 切分 (963294 + 我打字 wo'da'zi -> wo/da/zi);
+      // 整串声母简拼只认高亮候选 (23 + 吃的 -> c/d,
+      // 非高亮简拼候选不许锁定读法, 类比较兜底保序)。
+      guard segments.allSatisfy(isDigitSegment) else {
+        return nil
+      }
+      let inputDigits = segments.joined()
+      let codes = syllables.map { t9DigitCode($0) }
+      if codes.joined() == inputDigits {
+        return syllables
+      }
+      if allowAbbreviation,
+         syllables.count == inputDigits.count,
+         zip(inputDigits, codes).allSatisfy({
+           $1.first == $0
+         }) {
+        return syllables.map { String($0.prefix(1)) }
+      }
+      return nil
+    }
+    for candidate in ordered {
+      if let result = converted(
+        candidate,
+        allowAbbreviation: candidate.isAutocomplete) {
+        return (result, raw.hasCommittedPrefix)
+      }
+    }
+    return raw
+  }
+
+  /// 已有段表入口 (分级/准入/生僻门): 数字段先按
+  /// 同一口径转字母段再判类, 调用方漏转也不再
+  /// 数字段 no-op。字母段原样返回零成本。
+  static func displaySegments(
+    segments: [String], candidates: [CandidateSuggestion]
+  ) -> [String] {
+    guard segments.contains(where: isDigitSegment) else {
+      return segments
+    }
+    return displaySegments(
+      preedit: segments.joined(separator: " "),
+      candidates: candidates).segments
+  }
+
+  /// 有效剩余段数 (长组字判定口径): 字母段/空格数字
+  /// 段的段数即切分段数, 直接采信; 无空格数字串
+  /// (真机 preedit 可能整串不切分, 如
+  /// wo'gan'jue'...'chang 的 28 位数字一整段) 时
+  /// displaySegments 转不出就只剩 1 段, 长组字布局/
+  /// 影子/分组整条不触发——展开表整句→单字→整句→
+  /// 生僻单字 (2026-12-25 真机)。此时用高亮/首个
+  /// 汉字候选的注释音节数 (无注释用字数) 推段数:
+  /// 注释码拼串须与输入互为前缀 (同码异读高亮句
+  /// 码长相等亦可), 且数字长须够撑音节数 (均码
+  /// >=2 位/音节, 防短输入的长补全误判长组字)。
+  static func effectiveSegmentCount(
+    preedit: String, candidates: [CandidateSuggestion]
+  ) -> Int {
+    let segments = displaySegments(
+      preedit: preedit, candidates: candidates).segments
+    if segments.count >= 2 { return segments.count }
+    let digits = segments.joined().filter { $0.isNumber }
+    guard digits.count >= 10 else { return segments.count }
+    let usable = candidates.filter {
+      $0.index != -1 && $0.index != -2
+        && hasHanCandidateText($0.text)
+        && !isEmojiOrSymbolCandidate($0.text)
+    }
+    let ordered = usable.filter { $0.isAutocomplete }
+      + usable.filter { !$0.isAutocomplete }
+    for candidate in ordered {
+      let syllables = normalizedAnnotationSyllables(
+        candidate.subtitle)
+      let count = syllables.isEmpty
+        ? candidate.text.count : syllables.count
+      guard count >= 5, digits.count >= count * 2 - 2
+      else { continue }
+      if syllables.isEmpty {
+        if candidate.isAutocomplete { return count }
+        continue
+      }
+      let codes = syllables.map { t9DigitCode($0) }.joined()
+      if digits.hasPrefix(codes) || codes.hasPrefix(digits)
+        || (candidate.isAutocomplete
+          && codes.count == digits.count) {
+        return count
+      }
+    }
+    return segments.count
+  }
+
+  /// 影子查询切分段: displaySegments 转出的段表
+  /// 够长直接用 (字母段/空格数字段, 段长即码长);
+  /// 无空格数字串转不出时, 用候选注释音节码逐个
+  /// 对输入数字前缀, 取最长对齐前缀音节表 (高亮
+  /// 候选优先, 非高亮须对齐 >=4 音节才采信, 防
+  /// 异读候选锁定错切分)。影子前缀码长/核验共用。
+  static func shadowSegments(
+    preedit: String, candidates: [CandidateSuggestion]
+  ) -> [String] {
+    let segments = displaySegments(
+      preedit: preedit, candidates: candidates).segments
+    if segments.count >= 3 { return segments }
+    let digits = remainingPreeditSegments(
+      preedit.lowercased()).segments.joined()
+      .filter { $0.isNumber }
+    guard digits.count >= 6 else { return segments }
+    let usable = candidates.filter {
+      $0.index != -1 && $0.index != -2
+        && !isEmojiOrSymbolCandidate($0.text)
+    }
+    let ordered = usable.filter { $0.isAutocomplete }
+      + usable.filter { !$0.isAutocomplete }
+    var best: [String] = []
+    for candidate in ordered {
+      let syllables = normalizedAnnotationSyllables(
+        candidate.subtitle)
+      guard syllables.count >= 3 else { continue }
+      var prefix: [String] = []
+      var consumed = 0
+      for syllable in syllables {
+        let code = t9DigitCode(syllable)
+        guard String(digits.dropFirst(consumed))
+          .hasPrefix(code) else { break }
+        prefix.append(syllable)
+        consumed += code.count
+      }
+      if candidate.isAutocomplete, prefix.count >= 3 {
+        return prefix
+      }
+      if prefix.count > best.count { best = prefix }
+    }
+    return best.count >= 4 ? best : segments
+  }
+
   /// 是否该给短词优先: 分段提交后或整句候选弱时,
   /// 剩余还够长 (至少 4 音节) 才需要分段短词;
   /// 剩余本身就是短词时整句候选即短词, 不影子查询。
@@ -82,8 +305,8 @@ extension RimeContext {
     guard remainingKeys.count >= 6, !candidates.isEmpty else {
       return false
     }
-    let (segments, hasCommittedPrefix) =
-      remainingPreeditSegments(preedit)
+    let (segments, hasCommittedPrefix) = displaySegments(
+      preedit: preedit, candidates: candidates)
     return hasCommittedPrefix && segments.count >= 3
   }
 
@@ -122,7 +345,8 @@ extension RimeContext {
       preedit: preedit, remainingKeys: remainingKeys,
       candidates: candidates)
     else { return nil }
-    let (segments, _) = Self.remainingPreeditSegments(preedit)
+    let segments = Self.shadowSegments(
+      preedit: preedit, candidates: candidates)
     guard let prefixLength = Self.partialWordPrefixLength(
       segments: segments, remainingKeys: remainingKeys)
     else { return nil }
@@ -229,6 +453,10 @@ extension RimeContext {
   ) -> [CandidateSuggestion] {
     // 与短词重名的整句表项去掉, 短词版 (点选只选
     // 这一段) 占前位, 同名两项并存会选错段。
+    // 数字段先转字母段再判类 (调用方传原始段也不
+    // 再整表误判异读)。
+    let segments = displaySegments(
+      segments: segments, candidates: partial + exact)
     let partialTexts = Set(partial.map { $0.text })
     let rest = exact.filter { !partialTexts.contains($0.text) }
     guard !partial.isEmpty else { return exact }
@@ -413,8 +641,122 @@ extension RimeContext {
     let syllables = normalizedAnnotationSyllables(
       candidate.subtitle)
     if syllables.isEmpty {
-      return isUnannotatedParticleAbbreviation(
-        candidate, segments: segments) ? 1 : 2
+      if isUnannotatedParticleAbbreviation(
+        candidate, segments: segments) {
+        return 1
+      }
+      // 数字段无注释尾助词补全: 字数吃满段数、尾字
+      // 助词、末数字段是助词读音码的真前缀 (视频里
+      // 的 shi'pin'jie'd 数字段末段 "3" < de 码 "33")。
+      if segments.count >= 2,
+         candidate.text.count == segments.count,
+         let last = candidate.text.last,
+         let reading = tailParticleReadings[last],
+         let lastSegment = segments.last,
+         isDigitSegment(lastSegment) {
+        let readingCode = t9DigitCode(reading)
+        if lastSegment != readingCode,
+           readingCode.hasPrefix(lastSegment) {
+          return 1
+        }
+      }
+      return 2
+    }
+    // 数字段兜底类比较 (displaySegments 转不出字母
+    // 段时, 如无高亮/无精确候选注释): 注释音节 T9
+    // 码与输入数字比——逐段对齐全等 class0、逐段
+    // 简拼对齐 class1、码拼串全等 class0、音节边界
+    // 前缀 (前缀词吃满整段 / 补全词在音节边界处
+    // 吃满输入) class2、其余不对齐 class3 (是啊
+    // shi'a 码 7442 切在 shi'bu 段中间)。混合段
+    // (部分已转字母) 同理逐段验, 任一段不对齐即
+    // class3, 不许数字段整表 no-op。
+    if segments.contains(where: isDigitSegment) {
+      // 单字多读音注释 (着 zhao zhe 对数字段 943):
+      // 任一读音码与段全等/以段为前缀即对齐。
+      if candidate.text.count == 1, syllables.count > 1,
+         segments.count == 1, let segment = segments.first,
+         isDigitSegment(segment) {
+        let codes = syllables.map { t9DigitCode($0) }
+        if codes.contains(segment) { return 0 }
+        return codes.contains { $0.hasPrefix(segment) }
+          ? 1 : 3
+      }
+      if syllables.count == segments.count {
+        var allExact = true
+        var aligned = true
+        for (segment, syllable) in zip(segments, syllables) {
+          if isLetterSegment(segment) {
+            if syllable == segment { continue }
+            if syllable.hasPrefix(segment) {
+              allExact = false
+            } else {
+              aligned = false
+            }
+          } else if isDigitSegment(segment) {
+            let code = t9DigitCode(syllable)
+            if code == segment { continue }
+            if code.hasPrefix(segment) {
+              allExact = false
+            } else {
+              aligned = false
+            }
+          } else {
+            aligned = false
+          }
+        }
+        if aligned { return allExact ? 0 : 1 }
+        // 段不对齐但码拼串全等是同码异读: 有字母段
+        // 已锁定读法时沉 class3; 纯数字段无读法可
+        // 锁, 码全等即唯一证据按 class0 (见下)。
+        if segments.contains(where: isLetterSegment) {
+          return 3
+        }
+      }
+      guard segments.allSatisfy(isDigitSegment) else {
+        return 3
+      }
+      let inputDigits = segments.joined()
+      let codes = syllables.map { t9DigitCode($0) }
+      let code = codes.joined()
+      if code == inputDigits { return 0 }
+      // 整串声母简拼 (23 的吃的/别的同键): 每位数字
+      // 是对应音节码首位即简拼对齐 class1, 同键异母
+      // 靠表序/高亮转换分, 不在此误杀。
+      if syllables.count == inputDigits.count,
+         syllables.count >= 2,
+         zip(inputDigits, codes).allSatisfy({
+           $1.first == $0
+         }) {
+        return 1
+      }
+      // 音节边界前缀: 候选码是输入真前缀且停在输入
+      // 段边界上 (我打 9632 停在 96|32|94 的第二
+      // 边界), 或输入是候选码真前缀且停在候选音节
+      // 边界上 (补全词我们 96636 对输入 96)。
+      var segmentBoundaries = Set<Int>()
+      var boundaryAcc = 0
+      for segment in segments {
+        boundaryAcc += segment.count
+        segmentBoundaries.insert(boundaryAcc)
+      }
+      if code.count < inputDigits.count,
+         inputDigits.hasPrefix(code),
+         segmentBoundaries.contains(code.count) {
+        return 2
+      }
+      var syllableBoundaries = Set<Int>()
+      boundaryAcc = 0
+      for syllableCode in codes {
+        boundaryAcc += syllableCode.count
+        syllableBoundaries.insert(boundaryAcc)
+      }
+      if inputDigits.count < code.count,
+         code.hasPrefix(inputDigits),
+         syllableBoundaries.contains(inputDigits.count) {
+        return 2
+      }
+      return 3
     }
     // 单字多读音注释 (着 zhao zhe): 任一读音对齐即算。
     if candidate.text.count == 1, syllables.count > 1,
@@ -469,9 +811,21 @@ extension RimeContext {
           candidateClass == 0 || candidateClass == 1,
           let last = candidate.text.last,
           let reading = tailParticleReadings[last],
-          let lastSegment = segments.last,
-          lastSegment.first == reading.first
+          let lastSegment = segments.last
     else { return false }
+    // 数字末段 (转不出字母段时): 助词读音码与末段
+    // 全等 (class0 少吧 22|22) 或以末段为真前缀
+    // (class1 视频里的末段 3) 同样类内领衔。
+    if isDigitSegment(lastSegment) {
+      let readingCode = t9DigitCode(reading)
+      return candidateClass == 0
+        ? readingCode == lastSegment
+        : readingCode != lastSegment
+          && readingCode.hasPrefix(lastSegment)
+    }
+    guard lastSegment.first == reading.first else {
+      return false
+    }
     if candidateClass == 0 { return true }
     if lastSegment != reading,
        reading.hasPrefix(lastSegment) {
@@ -579,18 +933,24 @@ extension RimeContext {
     pinnedTexts: Set<String> = []
   ) -> [CandidateSuggestion] {
     guard candidates.count > 1 else { return candidates }
-    let (segments, hasCommittedPrefix) =
-      remainingPreeditSegments(preedit.lowercased())
-    let letterSegments = !segments.isEmpty
-      && segments.allSatisfy { segment in
-        !segment.isEmpty && segment.allSatisfy {
-          $0 >= "a" && $0 <= "z"
-        }
+    // 统一显示切分: 数字段先转字母段 (高亮/首个精确
+    // 候选注释, 与顶部拼音同源), 转不出走 candidate
+    // Class 的 T9 码类比较兜底。数字段不再整函数
+    // no-op (build-239: 真机 96 32 94 分区失效、
+    // 评测字母段全过是本版根因)。只有无切分段, 或
+    // 数字段且无汉字候选 (英文/纯数字组字) 时才退回
+    // 准入尾沉底 + emoji 不打头的旧兜底。
+    let (segments, hasCommittedPrefix) = displaySegments(
+      preedit: preedit, candidates: candidates)
+    let partitionable = !segments.isEmpty
+      && segments.allSatisfy {
+        isLetterSegment($0) || isDigitSegment($0)
       }
-    guard letterSegments else {
-      // 数字段/无切分: 类序判不出, 只做准入尾沉底
-      // (有汉字候选时 HCl/'2' 类沉绝对尾, 不删) 与
-      // emoji 不打头。无汉字候选时原样 (英文组字)。
+      && !(segments.contains(where: isDigitSegment)
+        && !candidates.contains(where: {
+          hasHanCandidateText($0.text) && $0.index >= 0
+        }))
+    guard partitionable else {
       guard candidates.contains(where: {
         hasHanCandidateText($0.text) && $0.index >= 0
       }) else { return candidates }
@@ -857,15 +1217,26 @@ extension RimeContext {
   /// 个人状态, 锚点例 (每次更新/是不是/美容的等)
   /// 必须与真机一致。设置 App 与键盘扩展共用此函数,
   /// 不许评测侧另写一份分区逻辑。
+  /// build-239 口径修正 (display-v2-device): 评测喂
+  /// 真机形态——数字码 + 引擎原始 preedit (数字码
+  /// 段), 不再把数据集 pinyin 拼成字母 preedit 喂
+  /// 分区 (字母路径 238 的 .8658 是评测特供口径,
+  /// 真机数字段分区当时是 no-op; 新口径数字会降,
+  /// 是新基线, 不与 display-v1 历史比)。调用方传
+  /// 引擎实测 preedit + 高亮标志; 没传时按 pinyin
+  /// 音节码长把 inputDigits 切成数字段模拟真机段
+  /// 形态 (单测/无引擎路径), 仍不喂字母段。
   /// 返回 (显示序候选, 分级表是否加载到)。
   /// 评测导出诊断: 前十候选逐个 class/覆盖/index/
   /// 注释, 真机再现时一份导出分清窄模式/豁免/旧版,
-  /// 不用猜 (build-236 垃圾后院排查教训)。
+  /// 不用猜 (build-236 垃圾后院排查教训)。诊断的
+  /// 切分与分区同源 (displaySegments 转数字段),
+  /// 不再按数据集 pinyin 判类装精确。
   public static func evaluationCandidateDiagnostics(
-    _ candidates: [CandidateSuggestion], pinyin: String
+    _ candidates: [CandidateSuggestion], preedit: String
   ) -> [String] {
-    let segments = pinyin.split(separator: " ")
-      .map { String($0) }.filter { !$0.isEmpty }
+    let segments = displaySegments(
+      preedit: preedit, candidates: candidates).segments
     return candidates.prefix(10).map { candidate in
       let cls = candidateClass(candidate, segments: segments)
         .map { String($0) } ?? "special"
@@ -874,7 +1245,31 @@ extension RimeContext {
       return "\(candidate.text):class\(cls)"
         + "/cov\(coverage)/idx\(candidate.index)"
         + "/sub=\(candidate.subtitle ?? "")"
+        + "/seg=\(segments.joined(separator: "'"))"
     }
+  }
+
+  /// 无引擎实测 preedit 时的真机形态模拟: 按数据集
+  /// pinyin 音节的 T9 码长切 inputDigits 成数字段
+  /// (mei ci geng xin -> 634 24 4364 946; c d -> 2 3)。
+  /// 码长对不上 (简拼例 input 短于全拼码) 时退回整串
+  /// 数字, 分区走无空格精确切分/码类比较兜底。
+  static func deviceDigitPreedit(
+    inputDigits: String, pinyin: String
+  ) -> String {
+    let syllables = pinyin.split(separator: " ")
+      .map { String($0) }.filter { !$0.isEmpty }
+    guard !syllables.isEmpty else { return inputDigits }
+    var segments: [String] = []
+    var rest = inputDigits[...]
+    for syllable in syllables {
+      let length = min(syllable.count, rest.count)
+      guard length > 0 else { return inputDigits }
+      segments.append(String(rest.prefix(length)))
+      rest = rest.dropFirst(length)
+    }
+    return rest.isEmpty
+      ? segments.joined(separator: " ") : inputDigits
   }
 
   /// 评测开始前预载分级表一次 (循环内每例调用靠
@@ -886,16 +1281,19 @@ extension RimeContext {
 
   public static func displayOrderedCandidatesForEvaluation(
     _ raw: [CandidateSuggestion], inputDigits: String,
-    pinyin: String
+    pinyin: String, preedit: String? = nil
   ) -> (candidates: [CandidateSuggestion], tierTableLoaded: Bool) {
-    let segments = pinyin.split(separator: " ")
-      .map { String($0) }.filter { !$0.isEmpty }
-    let preedit = segments.joined(separator: "'")
+    let devicePreedit = preedit.flatMap {
+      $0.isEmpty ? nil : $0
+    } ?? deviceDigitPreedit(
+      inputDigits: inputDigits, pinyin: pinyin)
+    let segments = displaySegments(
+      preedit: devicePreedit, candidates: raw).segments
     let tierLoaded = DictTierStore.shared
       .preloadSynchronouslyForEvaluation()
     var ordered = rankFullPinyinCandidates(
       raw, remainingInput: inputDigits,
-      preedit: preedit.isEmpty ? nil : preedit,
+      preedit: devicePreedit.isEmpty ? nil : devicePreedit,
       exemptWords: { [] })
     ordered = applyDictTierGate(
       ordered, remainingInput: inputDigits, expanded: false,
@@ -909,9 +1307,9 @@ extension RimeContext {
       ordered, exemptWords: [],
       level: { gb2312Level($0) }, segments: segments)
     ordered = sinkEmojiCandidates(ordered)
-    if !preedit.isEmpty {
+    if !devicePreedit.isEmpty {
       ordered = enforceFullCoverageBeforePrefix(
-        ordered, preedit: preedit)
+        ordered, preedit: devicePreedit)
     }
     return (ordered, tierLoaded)
   }
@@ -949,12 +1347,33 @@ extension RimeContext {
   ) -> Bool {
     guard candidate.text.count >= 1, candidate.text.count <= 5,
           segments.count >= candidate.text.count
+            || (segments.count == 1
+              && segments.first.map(isDigitSegment) == true)
     else { return false }
     // 注释归一解析 (去括号/声调/大小写): ［da］qing1
     // 与 da qing 同判; 无注释仍不算已核验全拼。
     let syllables = normalizedAnnotationSyllables(
       candidate.subtitle)
-    return syllables == Array(segments.prefix(candidate.text.count))
+    guard syllables.count == candidate.text.count
+    else { return false }
+    // 无空格数字串: 注释码拼串是输入数字前缀即
+    // 精确前缀 (我感觉 wo'gan'jue 码 96426583 是
+    // 28 位输入前缀); 码拼串与输入全等是整段词。
+    if segments.count == 1, let only = segments.first,
+       isDigitSegment(only) {
+      let codes = syllables.map { t9DigitCode($0) }.joined()
+      return only.hasPrefix(codes)
+    }
+    guard segments.count >= candidate.text.count
+    else { return false }
+    // 数字段比 T9 码、字母段比音节, 同一核验口径
+    // (旧口径数字段比音节全灭, 前缀词组整组进
+    // 未核验沉单字后)。
+    return zip(segments, syllables).allSatisfy { segment, syllable in
+      isDigitSegment(segment)
+        ? t9DigitCode(syllable) == segment
+        : syllable == segment
+    }
   }
 
   /// 影子短词收集核验 (展开填充放宽, 审计 6): 候选
@@ -975,8 +1394,16 @@ extension RimeContext {
     let syllables = normalizedAnnotationSyllables(
       candidate.subtitle)
     let paired = min(syllables.count, syllableCount)
-    for i in 0..<paired where syllables[i] != segments[i] {
-      return false
+    for i in 0..<paired {
+      let segment = segments[i]
+      let syllable = syllables[i]
+      // 数字段比码 (段是码前缀=简拼段对齐), 字母段
+      // 音节须以段为前缀 (c->chi 对齐, wo'shuo 对
+      // wo'shi 的 shuo 不以 shi 为前缀仍拒)。
+      let aligned = isDigitSegment(segment)
+        ? t9DigitCode(syllable).hasPrefix(segment)
+        : syllable.hasPrefix(segment)
+      if !aligned { return false }
     }
     return true
   }
@@ -989,12 +1416,29 @@ extension RimeContext {
   ) -> Bool {
     guard candidate.text.count >= 2, candidate.text.count <= 5,
           segments.count >= candidate.text.count
+            || (segments.count == 1
+              && segments.first.map(isDigitSegment) == true)
     else { return false }
     let syllables = normalizedAnnotationSyllables(
       candidate.subtitle)
     guard syllables.count == candidate.text.count else { return false }
-    return zip(segments, syllables).allSatisfy {
-      $1.hasPrefix($0)
+    // 无空格数字串简拼对齐: 输入前 N 位数字逐个是
+    // 对应音节码首位 (声母键), 且输入长于词长。
+    if segments.count == 1, let only = segments.first,
+       isDigitSegment(only) {
+      guard only.count > candidate.text.count else {
+        return false
+      }
+      return zip(only, syllables).allSatisfy { digit, syllable in
+        t9DigitCode(syllable).first == digit
+      }
+    }
+    guard segments.count >= candidate.text.count
+    else { return false }
+    return zip(segments, syllables).allSatisfy { segment, syllable in
+      isDigitSegment(segment)
+        ? t9DigitCode(syllable).hasPrefix(segment)
+        : syllable.hasPrefix(segment)
     }
   }
 
@@ -1074,26 +1518,79 @@ extension RimeContext {
       default: return 5
       }
     }
-    let additions = new.enumerated()
-      .filter { !keptTexts.contains($0.element.text) }
-      .sorted {
-        let a = groupRank($0.element), b = groupRank($1.element)
-        return a != b ? a < b : $0.offset < $1.offset
-      }.map { $0.element }
-    let wordAdditions = additions.filter { groupRank($0) <= 4 }
-    // 迟到单字 (主条长组字 1 音节起始段, 如打) 进
-    // 单字组尾、emoji 之前, 不沉绝对尾。
-    let singleAdditions = additions.filter { groupRank($0) == 5 }
-    let emojiAdditions = additions.filter { groupRank($0) > 5 }
-    let insertAt = kept.firstIndex {
-      $0.text.count == 1 || isEmojiOrSymbolCandidate($0.text)
-    } ?? kept.count
-    let keptTail = Array(kept[insertAt...])
-    let merged = Array(kept[..<insertAt]) + wordAdditions
-      + keptTail.filter { !isEmojiOrSymbolCandidate($0.text) }
-      + singleAdditions
-      + keptTail.filter { isEmojiOrSymbolCandidate($0.text) }
-      + emojiAdditions
+    // 按组稳定合并: 已显示项组内相对序不变, 新增项
+    // 进所属组尾 (整句新增不许落在 2 字组后、单字
+    // 新增进单字组尾)。已显示表本身分组倒置时
+    // (整句在单字后/生僻单字在常用单字前, 真机
+    // 展开表) 同步修复组序并按上限封顶——封顶是
+    // 最大值不是配额, 不为凑数填垃圾; 分组正常时
+    // 不删已显示项、不挪位置。相关 emoji 已显示项
+    // 沿用前项组别不被沉尾, 新增 emoji 绝对尾。
+    func singleRank(_ candidate: CandidateSuggestion) -> Int {
+      guard candidate.text.count == 1,
+            let character = candidate.text.first,
+            let level = gb2312Level(character)
+      else { return 0 }
+      return level == 1 ? 0 : (level == 2 ? 1 : 2)
+    }
+    var keptRanks: [Int] = []
+    var lastRank = 0
+    for candidate in kept {
+      if isEmojiOrSymbolCandidate(candidate.text) {
+        keptRanks.append(lastRank)
+      } else {
+        lastRank = groupRank(candidate)
+        keptRanks.append(lastRank)
+      }
+    }
+    let keptSingles = kept.filter { groupRank($0) == 5 }
+    let repair = zip(keptRanks, keptRanks.dropFirst())
+      .contains { $0 > $1 }
+      || zip(keptSingles, keptSingles.dropFirst()).contains {
+        singleRank($0) > singleRank($1)
+      }
+    struct MergeItem {
+      let candidate: CandidateSuggestion
+      let rank: Int
+      let single: Int
+      let isAddition: Bool
+      let offset: Int
+    }
+    var items: [MergeItem] = kept.enumerated().map {
+      MergeItem(
+        candidate: $0.element, rank: keptRanks[$0.offset],
+        single: singleRank($0.element),
+        isAddition: false, offset: $0.offset)
+    }
+    for (offset, candidate) in new.enumerated()
+    where !keptTexts.contains(candidate.text) {
+      items.append(MergeItem(
+        candidate: candidate, rank: groupRank(candidate),
+        single: singleRank(candidate),
+        isAddition: true, offset: offset))
+    }
+    items.sort {
+      if $0.rank != $1.rank { return $0.rank < $1.rank }
+      if $0.single != $1.single { return $0.single < $1.single }
+      if $0.isAddition != $1.isAddition {
+        return !$0.isAddition
+      }
+      return $0.offset < $1.offset
+    }
+    if repair {
+      // 上限封顶 (最大值): 整句<=3、5字<=2、4字<=4、
+      // 3字<=12、2字<=12、单字<=12, 超出的是倒置表
+      // 尾部多余整句/垃圾组, 摘除不沉单字后。
+      let caps = [0: 3, 1: 2, 2: 4, 3: 12, 4: 12, 5: 12]
+      var counts: [Int: Int] = [:]
+      items = items.filter { item in
+        guard let cap = caps[item.rank] else { return true }
+        let count = (counts[item.rank] ?? 0) + 1
+        counts[item.rank] = count
+        return count <= cap
+      }
+    }
+    let merged = items.map { $0.candidate }
     // 分组插入后过终局窄分区: class3/4 新增词沉尾,
     // 微信分组 (桶0) 内部序不动。
     return preedit.map {
@@ -1131,6 +1628,16 @@ extension RimeContext {
     expanded: Bool = false,
     exemptWords: Set<String> = []
   ) -> [CandidateSuggestion] {
+    // 数字段转字母段: 整句对齐/短词核验/分级分区
+    // 共用同一口径, 不再拿数字段比注释音节全灭。
+    let segments = displaySegments(
+      segments: segments, candidates: exact + prefixWords)
+    // 段表够长 (>=5) 时段数权威; 无空格数字串转
+    // 不出只剩 1 段时不许把调用方有效段数压回 1
+    // (长组字判定/整句全覆盖全灭的真机根因)。
+    let remainingSegments = segments.count >= 5
+      ? segments.count
+      : max(remainingSegments, segments.count)
     guard isLongComposition(remainingSegments: remainingSegments)
     else { return exact }
     // 准入尾沉底 (审计 3, 旧展开垃圾过滤改沉不删):
@@ -1188,13 +1695,31 @@ extension RimeContext {
       _ candidate: CandidateSuggestion
     ) -> (aligned: Bool, exact: Int) {
       let syllables = annotationSyllables(candidate)
-      guard !segments.isEmpty,
-            syllables.count >= segments.count else {
+      guard !segments.isEmpty else { return (false, 0) }
+      // 无空格数字串: 注释码拼串与输入全等/互为
+      // 前缀即对齐整句, 精确段数按音节数计。
+      if segments.count == 1, let only = segments.first,
+         isDigitSegment(only) {
+        let codes = syllables.map { t9DigitCode($0) }.joined()
+        guard !codes.isEmpty,
+              codes == only || only.hasPrefix(codes)
+                || codes.hasPrefix(only)
+        else { return (false, 0) }
+        return (true, syllables.count)
+      }
+      guard syllables.count >= segments.count else {
         return (false, 0)
       }
       var exact = 0
       for (segment, syllable) in zip(segments, syllables) {
-        if syllable == segment {
+        if isDigitSegment(segment) {
+          let code = t9DigitCode(syllable)
+          if code == segment {
+            exact += 1
+          } else if !code.hasPrefix(segment) {
+            return (false, exact)
+          }
+        } else if syllable == segment {
           exact += 1
         } else if !syllable.hasPrefix(segment) {
           return (false, exact)
@@ -1214,17 +1739,25 @@ extension RimeContext {
     for candidate in alignedSentences where sentences.count < 3 {
       if claim(candidate) { sentences.append(candidate) }
     }
-    if sentences.isEmpty,
+    if sentences.count < 3,
        let highlighted = fulls.first(where: { $0.isAutocomplete }),
        claim(highlighted) {
       sentences.append(highlighted)
     }
-    // 未对齐整句 (不远的呢亲信: de/ne 与切分 di/ni
-    // 九键同键撞码组字垃圾) 不许补满整句组进前排;
-    // 只在无对齐整句时留 1 句兜底, 其余进展开尾部
-    // 未核验组。组字垃圾与词典生僻分开治 (审计 D)。
-    if sentences.isEmpty {
-      for candidate in fulls where sentences.count < 1 {
+    // 整句组上限 3 是最大值不是配额 (微信参照:
+    // 好整句 1-3 句, 没有就不填)。对齐/高亮之外
+    // 只收引擎管线前列 (exact 前 12) 的全覆盖句
+    // 补到至多 3 句——真机展开表第 2/3 句是好句
+    // 却被旧序沉到单字后; 深位未对齐组字垃圾
+    // (不远的呢亲信式撞码句) 与 D 级句不进整句组,
+    // 也不再沉单字后冒充尾部整句, 直接摘除。
+    if sentences.count < 3 {
+      for (offset, candidate) in exact.enumerated()
+      where sentences.count < 3 && offset < 12
+        && isFullCoverageCandidate(
+          candidate, remainingSegments: remainingSegments)
+        && (exemptWords.contains(candidate.text)
+          || DictTierStore.shared.tier(of: candidate.text) != .d) {
         if claim(candidate) { sentences.append(candidate) }
       }
     }
@@ -1237,13 +1770,32 @@ extension RimeContext {
     for candidate in prefixWords + exact
     where candidate.text.count >= 2 && candidate.text.count <= 5
       && !isEmojiOrSymbolCandidate(candidate.text) {
-      // 全拼核验: 注释音节须与剩余段前缀逐个全等;
-      // 简拼段对齐 (段是音节前缀, s'gao 的稍高) 进
-      // 同字数组的后半; 异读 (我说混进 wo'shi) 未核验。
-      if segments.isEmpty
-        || isExactPrefixWord(candidate, segments: segments) {
+      // 全拼核验: 注释音节须与剩余段前缀逐个全等
+      // (数字段比码/无空格比码前缀); 简拼段对齐进
+      // 同字数组后半; 异读未核验。影子词 (index=-4)
+      // 来源即核验: 段表转不出/注释缺失时按来源+
+      // 字数收, 注释可比且异读仍拒。质量门槛按字数:
+      // 5/4 字少用, 只收精确对齐且非 D 级 (影子词
+      // 来源豁免分级), 不为凑组数填简拼/垃圾;
+      // 3/2 字最常用, 精确+简拼对齐都收 (D 级引擎
+      // 词不进组, 学过豁免)。
+      let isShadow = candidate.index == -4
+      let isDTier = !isShadow
+        && !exemptWords.contains(candidate.text)
+        && DictTierStore.shared.tier(of: candidate.text) == .d
+      if isShadow,
+         segments.count < candidate.text.count
+           || isShadowPrefixWord(
+             candidate, segments: segments,
+             syllableCount: candidate.text.count) {
         if claim(candidate) { words.append(candidate) }
-      } else if isAbbreviationAlignedPrefixWord(
+      } else if !isDTier,
+                segments.isEmpty
+                  || isExactPrefixWord(
+                    candidate, segments: segments) {
+        if claim(candidate) { words.append(candidate) }
+      } else if !isDTier, candidate.text.count <= 3,
+                isAbbreviationAlignedPrefixWord(
                   candidate, segments: segments) {
         if claim(candidate) { abbrevWords.append(candidate) }
       } else if claim(candidate) {
@@ -1258,18 +1810,21 @@ extension RimeContext {
       Array((words.filter { $0.text.count == count }
         + abbrevWords.filter { $0.text.count == count }).prefix(cap))
     }
-    // 微信规格分组: 整句 2-3 → 5/4/3/2 字前缀组 →
-    // 单字 → emoji 绝对尾 (2026-12-24 截图规格)。
-    // 每组封顶, 多的进展开续抓尾部不占首屏。
-    // 展开态封顶放宽到填满约 48 (2026-12-24 长句展开
-    // 只有 9 个: 主条封顶 3+4+4+4+6+单字, 展开沿用
-    // 同封顶把续抓全滤掉)。主条封顶不变。
-    let fiveChar = groupedWords(5, cap: expanded ? 8 : 4)
-    let fourChar = groupedWords(4, cap: expanded ? 10 : 4)
-    let threeChar = groupedWords(3, cap: expanded ? 12 : 4)
+    // 微信参照分组 (2026-12-25 用户纠正): 上限是
+    // 最大值不是配额, 不填组——整句<=3、5字<=2
+    // (少用, 不填满)、4字<=4 (成语勉强)、3字<=12、
+    // 2字<=12 (3/2 字最常用占大头), 单字最后。
+    // 某输入没有 4 字/只有 1 个 3 字就空着/只放 1 个,
+    // 其余位置让给后面的好 2 字与单字。主条同优先级
+    // 封顶更小: 5字<=2、4字<=2、3字<=6、2字<=6。
+    let fiveChar = groupedWords(5, cap: 2)
+    let fourChar = groupedWords(4, cap: expanded ? 4 : 2)
+    let threeChar = groupedWords(3, cap: expanded ? 12 : 6)
     let twoChar = groupedWords(2, cap: expanded ? 12 : 6)
-    // 单字垫底: 影子单字在前, 引擎单字随后; emoji
-    // 不进单字组, 单独绝对尾。
+    // 单字垫底: 影子单字在前, 引擎单字随后; 组内
+    // 生僻沉底 (GB2312 一级→二级→集外, 学过豁免,
+    // 同档保传入序), 封顶展开<=12/主条<=6, 生僻
+    // 先被封顶摘掉。emoji 不进单字组, 单独安置。
     var singles: [CandidateSuggestion] = []
     var emojiTail: [CandidateSuggestion] = []
     for candidate in prefixWords + exact {
@@ -1279,20 +1834,37 @@ extension RimeContext {
         if claim(candidate) { singles.append(candidate) }
       }
     }
-    // 未核验词 (简拼/异读, 如 wo'shi'yi 里的我是在
-    // wo'shi'zai) 有全拼词组时直接摘除, 不许一排排
-    // 垃圾 3 字词占展开列表 (build-174 真机: 3 字垃圾
-    // 行占满、2 字组沉底)。一组全拼词都没有时才留
-    // 最多 6 个垫底, 免得候选只剩整句。
+    func singleRank(_ candidate: CandidateSuggestion) -> Int {
+      if exemptWords.contains(candidate.text) { return 0 }
+      guard let character = candidate.text.first,
+            let level = gb2312Level(character)
+      else { return 0 }
+      return level == 1 ? 0 : (level == 2 ? 1 : 2)
+    }
+    singles = Array(singles.enumerated().sorted {
+      let a = singleRank($0.element)
+      let b = singleRank($1.element)
+      return a != b ? a < b : $0.offset < $1.offset
+    }.map { $0.element }.prefix(expanded ? 12 : 6))
+    // 未核验词 (异读/5-4字简拼/D级) 有已核验词组时
+    // 直接摘除, 不为凑展开数量填垃圾行 (旧序展开
+    // 补 12 个未核验排单字后, 整句/垃圾词全在单字
+    // 后冒头)。一组已核验词都没有时才留至多 6 个
+    // 2-5 字未核验按字数降序排单字前兜底; 超 5 字
+    // 未核验长句永不保留 (整句组已封顶 3)。
     let verified = fiveChar + fourChar + threeChar + twoChar
-    // 展开态未核验词排 verified 之后补量 (不占前排),
-    // 主条仍摘除防垃圾行。
     let unverifiedKept = verified.isEmpty
-      ? Array(unverified.prefix(6))
-      : (expanded ? Array(unverified.prefix(12)) : [])
+      ? Array(unverified.filter { $0.text.count <= 5 }
+          .enumerated().sorted {
+            $0.element.text.count != $1.element.text.count
+              ? $0.element.text.count > $1.element.text.count
+              : $0.offset < $1.offset
+          }.map { $0.element }.prefix(6))
+      : []
     // 相关 emoji 进第一行: 整句组之后、词组之前
     // (不在首位); 无关 emoji 摘除, 不进展开任何位置。
-    let chineseTexts = (sentences + verified + singles).map { $0.text }
+    let chineseTexts = (sentences + verified + unverifiedKept
+      + singles).map { $0.text }
     var relevantEmoji: [CandidateSuggestion] = []
     var irrelevantEmoji: [CandidateSuggestion] = []
     for candidate in emojiTail {
@@ -1307,7 +1879,10 @@ extension RimeContext {
       let syllableRelevant = segments.count >= 2
         && subtitleSyllables.count == segments.count
         && zip(segments, subtitleSyllables).allSatisfy {
-          $0 == $1
+          segment, syllable in
+          isDigitSegment(segment)
+            ? t9DigitCode(syllable) == segment
+            : segment == syllable
         }
       if relevantEmoji.count < 2,
          candidate.index == -2 || syllableRelevant
@@ -1317,10 +1892,11 @@ extension RimeContext {
         irrelevantEmoji.append(candidate)
       }
     }
-    // 未核验组字句封顶在已核验词组+单字之后
-    // (unverifiedKept, 展开至多 12); 准入尾绝对尾。
-    let laid = sentences + relevantEmoji + verified + singles
-      + unverifiedKept
+    // 顺序不变量: 好整句 1-3 → 5/4/3/2 字已核验组
+    // (上限封顶不填组) → 单字 (生僻沉底) → 准入尾。
+    // 未核验兜底只在无已核验词时排单字前。
+    let laid = sentences + relevantEmoji + verified
+      + unverifiedKept + singles
       + (chineseTexts.isEmpty ? irrelevantEmoji : [])
       + admissionTail.filter { !seen.contains($0.text) }
     // 兜底: 布局把候选摘空时 (全是长残段且无整句)
@@ -1361,10 +1937,13 @@ extension RimeContext {
     }
     // 长组字走微信式布局: 长句 <=3 + 2-3 字词 + 单字。
     if let preedit {
-      let segments = Self.remainingPreeditSegments(preedit)
-        .segments.count
+      let segmentList = Self.displaySegments(
+        preedit: preedit, candidates: exact + visible).segments
+      // 有效段数判长组字: 无空格数字串转不出时段表
+      // 只剩 1 段, 用候选注释/字数推段数, 分组不失效。
+      let segments = Self.effectiveSegmentCount(
+        preedit: preedit, candidates: exact + visible)
       if Self.isLongComposition(remainingSegments: segments) {
-        let segmentList = Self.remainingPreeditSegments(preedit).segments
         return Self.weChatCandidateLayout(
           exact: exact, prefixWords: visible,
           remainingSegments: segments, segments: segmentList,
@@ -1376,9 +1955,11 @@ extension RimeContext {
     // 拼音): exact 里有字数吃满剩余段的候选时整词
     // 领衔, 短词随后; 学过短词已在 visible 组内加权,
     // 不越过全覆盖首位。
-    let segmentCount = preedit.map {
-      Self.remainingPreeditSegments($0).segments.count
-    } ?? 0
+    let segmentList = preedit.map {
+      Self.displaySegments(
+        preedit: $0, candidates: exact + visible).segments
+    } ?? []
+    let segmentCount = segmentList.count
     let visibleTexts = Set(visible.map { $0.text })
     let hasFullCoverage = segmentCount >= 2 && exact.contains {
       $0.text.count >= segmentCount
@@ -1387,9 +1968,7 @@ extension RimeContext {
     let merged = Self.mergePartialWords(
       visible, into: exact,
       keepWholeFirst: shadow.keepWholeFirst || hasFullCoverage,
-      segments: preedit.map {
-        Self.remainingPreeditSegments($0).segments
-      } ?? [])
+      segments: segmentList)
     return preedit.map {
       Self.enforceFullCoverageBeforePrefix(
         merged, preedit: $0,
@@ -1409,8 +1988,8 @@ extension RimeContext {
     partialWordGeneration += 1
     enginePipeline.setPartialGeneration(partialWordGeneration)
     let generation = partialWordGeneration
-    let segments = Self.remainingPreeditSegments(preedit)
-      .segments.count
+    let segments = Self.effectiveSegmentCount(
+      preedit: preedit, candidates: exact)
     let isLong = Self.isLongComposition(
       remainingSegments: segments)
     guard isLong || Self.shouldShowPartialWords(
@@ -1426,7 +2005,8 @@ extension RimeContext {
             let shadow = isLong
               ? self.captureExpandedShortWordShadow(
                   preedit: preedit, fullKeys: fullKeys,
-                  remainingKeys: remainingKeys, forMainBar: true)
+                  remainingKeys: remainingKeys, forMainBar: true,
+                  candidates: exact)
               : self.capturePartialWordShadow(
                   preedit: preedit, fullKeys: fullKeys,
                   remainingKeys: remainingKeys, candidates: exact)
@@ -1475,9 +2055,15 @@ extension RimeContext {
   /// 列表。点选走既有 partial 回放 (选段+尾巴重敲)。
   func captureExpandedShortWordShadow(
     preedit: String, fullKeys: String, remainingKeys: String,
-    forMainBar: Bool = false
+    forMainBar: Bool = false,
+    candidates: [CandidateSuggestion] = []
   ) -> PartialWordShadow? {
-    let (segments, _) = Self.remainingPreeditSegments(preedit)
+    // 影子切分段: 数字段转字母段/空格数字段直接用,
+    // 无空格数字串用注释码对齐前缀音节表; 旧口径
+    // 拿数字段比注释音节, 影子短词真机被整批滤掉,
+    // 无空格时段数=1 影子整条不查。
+    let segments = Self.shadowSegments(
+      preedit: preedit, candidates: candidates)
     guard segments.count >= 3, remainingKeys.count >= 6 else { return nil }
     let committedKeys = String(fullKeys.dropLast(remainingKeys.count))
     var byLength: [Int: [CandidateSuggestion]] = [:]
@@ -1486,7 +2072,18 @@ extension RimeContext {
     // 主条长组字也含 1 音节起始段 (da'qing'dan'gei'wo
     // 的打与打清单/打清单给同批影子查, 起始段可达;
     // 内部段清单/给我不在此保证, 部分回放只有前缀+尾)。
-    for syllableCount in [4, 3, 2, 1] where segments.count > syllableCount {
+    // 查询序按使用率 3/2/1/4 (3/2 字最常用, 4 字
+    // 成语勉强): 影子查询占串行引擎队列, 后续按键
+    // 排队等 (统计 asyncQueueWait p95 150ms, 而
+    // syncContext p95 20ms/rerank p95 8ms, 队列等待
+    // 不是分区/门成本是影子深度); 有按键积压时
+    // 中途放弃剩余音节查询先交已抓到的, 4 字组
+    // 最先被放弃, 不让整批影子堵下一键。
+    for syllableCount in [3, 2, 1, 4] where segments.count > syllableCount {
+      if syllableCount != 3,
+         enginePipeline.pendingKeyCount > 0 {
+        break
+      }
       guard let prefixLength = Self.partialWordPrefixLength(
         segments: segments, remainingKeys: remainingKeys,
         syllableCount: syllableCount) else { continue }
@@ -1512,9 +2109,13 @@ extension RimeContext {
         Logger.statistics.error("expanded short words: failed to restore input \"\(fullKeys)\"")
         return nil
       }
+      // 抓取上限即分组上限 (最大值不填组): 4字展开
+      // <=4/主条<=2, 3/2字展开<=12/主条<=6, 单字
+      // 展开<=12/主条<=6; 不查 5 音节影子 (5字少用
+      // 不填组, 只收引擎精确 5 字至多 2 个)。
       let takeLimit = forMainBar
-        ? (syllableCount == 4 ? 4 : syllableCount == 3 ? 4 : syllableCount == 2 ? 6 : 3)
-        : (syllableCount == 4 ? 10 : syllableCount == 3 ? 12 : syllableCount == 2 ? 12 : 8)
+        ? (syllableCount == 4 ? 2 : syllableCount == 3 ? 6 : syllableCount == 2 ? 6 : 6)
+        : (syllableCount == 4 ? 4 : syllableCount == 3 ? 12 : syllableCount == 2 ? 12 : 12)
       var collected: [CandidateSuggestion] = []
       for candidate in raw where collected.count < takeLimit {
         // 来源+字数核验, 注释归一解析; 无注释按来源
@@ -1561,6 +2162,7 @@ extension RimeContext {
           expandedShortWordsInFlightInput != fullKeys
     else { return }
     expandedShortWordsInFlightInput = fullKeys
+    let snapshotCandidates = suggestions
     partialWordGeneration += 1
     enginePipeline.setPartialGeneration(partialWordGeneration)
     let generation = partialWordGeneration
@@ -1572,7 +2174,8 @@ extension RimeContext {
          Rime.shared.getInputKeys() == fullKeys {
         shadow = self.captureExpandedShortWordShadow(
           preedit: preedit, fullKeys: fullKeys,
-          remainingKeys: remainingKeys)
+          remainingKeys: remainingKeys,
+          candidates: snapshotCandidates)
       }
       // 成败都回主线程清 in-flight; 只有成功合并才记
       // expandedShortWordsInput (完成), 失败留待重开重试。
@@ -1598,8 +2201,8 @@ extension RimeContext {
         let merged = self.applyPartialWordShadow(
           shadow, into: base, fullKeys: fullKeys, preedit: preedit,
           expanded: true)
-        let segments = Self.remainingPreeditSegments(preedit)
-          .segments.count
+        let segments = Self.effectiveSegmentCount(
+          preedit: preedit, candidates: merged)
         // 冻结只保类内序, 终局分区沉 class3/4。
         let pinned = self.pinnedCandidateTexts(
           matchingCodes: [fullKeys])
