@@ -1099,6 +1099,135 @@ final class FullPinyinRankingTest: XCTestCase {
       texts.firstIndex(of: "我") ?? .max)
   }
 
+  func testSidebarTapTargetAfterPartialCommit() {
+    // que'shi'tai'nan'ban'le 部分选确实后剩余
+    // tai'nan'ban'le (码 82462622653): 边栏逐段点选
+    // 只重切分目标段, 坐标是剩余输入内相对位,
+    // 已提交前缀偏移不进 startPos。
+    func target(
+      _ symbol: String, _ remaining: String,
+      _ segments: [String]
+    ) -> [Int]? {
+      RimeContext.sidebarTapTarget(
+        symbol: symbol, remainingKeys: remaining,
+        segments: segments).map { [$0.startPos, $0.count] }
+    }
+    // 字母形态段表 (preedit 显示读音): 首段 tai。
+    XCTAssertEqual(
+      target("tai", "82462622653",
+             ["tai", "nan", "ban", "le"]), [0, 3])
+    // 数字形态段表同坐标; 过期列表点 man (第二段
+    // 626 的音节) 不许子串误命中锁第二段, 拒绝。
+    XCTAssertEqual(
+      target("tai", "82462622653",
+             ["824", "626", "226", "53"]), [0, 3])
+    XCTAssertNil(
+      target("man", "82462622653",
+             ["824", "626", "226", "53"]))
+    // 锁 tai 后剩余 tai62622653, 边栏 626 组
+    // man/mao/nan/nao 点 man 锁第二段。
+    XCTAssertEqual(
+      target("man", "tai62622653",
+             ["tai", "626", "226", "53"]), [3, 3])
+    XCTAssertEqual(
+      target("nan", "tai62622653",
+             ["tai", "626", "226", "53"]), [3, 3])
+    // 逐段推进: 锁 man 后点 cao (226 组), 再点 ke
+    // (53 组), 每段坐标只落在目标段。
+    XCTAssertEqual(
+      target("cao", "taiman22653",
+             ["tai", "man", "226", "53"]), [6, 3])
+    XCTAssertEqual(
+      target("ke", "taimancao53",
+             ["tai", "man", "cao", "53"]), [9, 2])
+    // 缩写补全 c'd 点 ce 只换首段 1 键; 锁 ta 只换
+    // 824 前 2 键, 尾巴 4 重切分。
+    XCTAssertEqual(target("ce", "23", ["c", "d"]), [0, 1])
+    XCTAssertEqual(
+      target("ta", "824626", ["824", "626"]), [0, 2])
+    // 无空格合并段点 tai 只锁前 3 键。
+    XCTAssertEqual(
+      target("tai", "82462622653", ["82462622653"]),
+      [0, 3])
+    // 段表与剩余码对不上 (快照过期) 拒绝不动引擎。
+    XCTAssertNil(
+      target("tai", "62622653", ["824", "626"]))
+    XCTAssertNil(target("tai", "", ["tai"]))
+    XCTAssertNil(target("", "824", ["824"]))
+  }
+
+  func testSidebarPartialCommitRailSequence() {
+    // 真机精确序列: que'shi'tai'nan'ban'le 点确实
+    // 部分提交 -> 边栏 tai; 点 tai -> 旧实现按选词前
+    // 快照整串重放, 确实被吞边栏回 que; 再点确实 ->
+    // tai 已被重放锁成字母, 边栏跳 626 的 man 组。
+    // 对账后: 已提交前缀码永不进剩余/重放串, 边栏
+    // 永远对准第一个剩余段, 重复部分提交不漂移。
+    let full = "78374482462622653"
+    // 选确实前快照 (offset=0 整串), 选后 preedit
+    // 推出现算 offset=6 (que783+shi744), 对账切掉
+    // 已提交码, 剩余只剩 tai'nan'ban'le 的码。
+    let afterQueshi = RimeContext.reconciledSidebarRemainder(
+      fullKeys: full,
+      snapshot: (offset: 0, remainingKeys: full),
+      currentOffset: 6, hasPreedit: true)
+    XCTAssertEqual(afterQueshi.offset, 6)
+    XCTAssertEqual(afterQueshi.remainingKeys, "82462622653")
+    // 点 tai: 目标段坐标剩余内 (0,3), 绝对 span=6,
+    // 重放串 tai62622653 不含 que/shi 码, 不回 que。
+    let taiTarget = RimeContext.sidebarTapTarget(
+      symbol: "tai",
+      remainingKeys: afterQueshi.remainingKeys,
+      segments: ["tai", "nan", "ban", "le"])
+    XCTAssertEqual(taiTarget?.startPos, 0)
+    XCTAssertEqual(taiTarget?.count, 3)
+    XCTAssertEqual(
+      afterQueshi.offset + (taiTarget?.startPos ?? -1), 6)
+    var replay = afterQueshi.remainingKeys
+    replay.replaceSubrange(
+      replay.startIndex..<replay.index(
+        replay.startIndex, offsetBy: 3), with: "tai")
+    XCTAssertEqual(replay, "tai62622653")
+    XCTAssertFalse(replay.hasPrefix("783744"))
+    // 锁 tai 后边栏对准 626 组: 快照还是旧剩余
+    // 82462622653 (后缀对不上新 input), 对账现算
+    // offset=6 剩余 tai62622653, 点 man 锁第二段。
+    let afterTai = RimeContext.reconciledSidebarRemainder(
+      fullKeys: "783744tai62622653",
+      snapshot: (offset: 6, remainingKeys: "82462622653"),
+      currentOffset: 6, hasPreedit: true)
+    XCTAssertEqual(afterTai.remainingKeys, "tai62622653")
+    let manTarget = RimeContext.sidebarTapTarget(
+      symbol: "man", remainingKeys: afterTai.remainingKeys,
+      segments: ["tai", "626", "226", "53"])
+    XCTAssertEqual(manTarget?.startPos, 3)
+    XCTAssertEqual(manTarget?.count, 3)
+    // 重复部分提交: 再选太 (tai 段提交), preedit
+    // 确实太+626..., 现算 offset=9, 旧快照 offset=6
+    // 不采信, 剩余 62622653 边栏对准 man/nan 组
+    // 首段, 点 nan 坐标 (0,3) 不漂移。
+    let afterTaiCommit =
+      RimeContext.reconciledSidebarRemainder(
+        fullKeys: "783744tai62622653",
+        snapshot: (offset: 6, remainingKeys: "tai62622653"),
+        currentOffset: 9, hasPreedit: true)
+    XCTAssertEqual(afterTaiCommit.offset, 9)
+    XCTAssertEqual(afterTaiCommit.remainingKeys, "62622653")
+    let nanTarget = RimeContext.sidebarTapTarget(
+      symbol: "nan",
+      remainingKeys: afterTaiCommit.remainingKeys,
+      segments: ["626", "226", "53"])
+    XCTAssertEqual(nanTarget?.startPos, 0)
+    XCTAssertEqual(nanTarget?.count, 3)
+    // preedit 失效 (空) 时快照兜底语义不变 (#43)。
+    let fallback = RimeContext.reconciledSidebarRemainder(
+      fullKeys: full,
+      snapshot: (offset: 6, remainingKeys: "82462622653"),
+      currentOffset: full.count, hasPreedit: false)
+    XCTAssertEqual(fallback.offset, 6)
+    XCTAssertEqual(fallback.remainingKeys, "82462622653")
+  }
+
   func testGroupedInsertMergeRescuesSentenceAfterSingles() {
     // 已显示倒置表 (整句→单字→整句→生僻单字) 异步
     // 合并时修复组序; 修复后重合并幂等不跳动。

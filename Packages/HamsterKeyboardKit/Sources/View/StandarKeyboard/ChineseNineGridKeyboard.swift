@@ -470,44 +470,29 @@ public extension ChineseNineGridKeyboard {
     // offset 会算成全长、剩余为空, 重敲只剩被点音节, 剩余输入整个丢掉
     // (天气没了)。快照与当前显示的列表是同一时刻的。
     let (offset, remainingKeys) = rimeContext.sidebarRemainder()
-    var startPos = 0
-    var inputKeys = remainingKeys
-    let inputKeysCount = inputKeys.utf8.count
-
-    if let symbolT9Pinyin = pinyinToT9Mapping[symbol] {
-      while !inputKeys.isEmpty {
-        if inputKeys.hasPrefix(symbolT9Pinyin) {
-          break
-        }
-        startPos += inputKeys.first?.utf8.count ?? 0
-        inputKeys = String(inputKeys.dropFirst())
-      }
-    }
-
-    // 已经选择到输入拼音末尾了
-    if inputKeys.isEmpty, startPos == inputKeysCount, let selectCandidatePinyin = rimeContext.selectCandidatePinyin {
-      startPos = selectCandidatePinyin.1
-    }
-
-    // 缩写补全 (c'd 点 ce): 被替换的是首段的 1 个
-    // 数字键, 不是 ce 的 2 个字母——按 symbol 长度
-    // 替换会把尾段 d 一起吃掉, 组字只剩 ce。替换
-    // 长度 = 当前首段长度 (每字母一键), 尾段保留
-    // 重新切分 (ce + d)。
-    // 首段取转换后字母段 (数字段 96->wo / 2->c, 与
-    // 边栏列表/分区同源); 长度即已打码长, 缩写补全
-    // 替换口径不变, 无空格数字串也不再整串当首段。
-    let firstSegment = RimeContext.displaySegments(
+    // 目标段按段表定位 (第一个未锁定段), 不再拿
+    // 被点音节 T9 码在剩余输入里滑动找子串——部分
+    // 选词后子串会在后面段误命中/同读锁定候选不变
+    // 边栏却推进 (确实后点 tai 边栏变 man/mao/nan/
+    // nao 而 preedit/候选没变)。段表取转换后段
+    // (数字段/字母段与边栏列表/分区同源), 已提交
+    // 前缀偏移由 sidebarRemainder 的 offset 承担,
+    // startPos 是剩余输入内相对坐标。被点音节与
+    // 目标段对不上 = 列表过期, 刷新边栏不动引擎,
+    // 候选不跳不重叠一帧。
+    let segments = RimeContext.displaySegments(
       preedit: rimeContext.rimeContext?.composition.preedit ?? "",
-      candidates: rimeContext.suggestions).segments.first
-    let replaceCount: Int
-    if let firstSegment, startPos == 0,
-       symbol.hasPrefix(firstSegment),
-       firstSegment.count < symbol.count {
-      replaceCount = firstSegment.count
-    } else {
-      replaceCount = symbol.utf8.count
+      candidates: rimeContext.suggestions).segments
+    guard let target = RimeContext.sidebarTapTarget(
+      symbol: symbol, remainingKeys: remainingKeys,
+      segments: segments)
+    else {
+      Logger.statistics.warning("sidebar tap refused stale symbol=\(symbol) offset=\(offset) remaining='\(remainingKeys)' segments=\(segments)")
+      refreshSidebarSymbols(userInputKey: rimeContext.userInputKey)
+      return
     }
+    let startPos = target.startPos
+    let replaceCount = target.count
     Logger.statistics.warning("sidebar tap symbol=\(symbol) offset=\(offset) remaining='\(remainingKeys)' startPos=\(startPos) count=\(replaceCount)")
     let handle = rimeContext.tryHandleReplaceRemainingInputTexts(symbol, startPos: startPos, count: replaceCount)
     Logger.statistics.warning("change input text handle = \(handle)")

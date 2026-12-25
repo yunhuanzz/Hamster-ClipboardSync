@@ -2632,6 +2632,64 @@ public extension RimeContext {
     return true
   }
 
+  /// 边栏点选目标段 (纯函数, 可单测): 边栏列表永远
+  /// 对应剩余输入里第一个未锁定段 (数字段, 或字母
+  /// 形态 preedit 的首段/缩写段), 点选只重切分这一
+  /// 段。旧实现拿被点音节的 T9 码在剩余输入里逐位
+  /// 滑动找子串: 部分选词后 (que'shi'tai'nan'ban'le
+  /// 选确实, 剩余 tai'nan'ban'le) 点 tai 同读锁定
+  /// 候选不变、边栏却推进到 626 的 man/mao/nan/nao,
+  /// 看起来点选没生效; 列表过期时子串还会在后面段
+  /// 误命中 (点 man 锁到第二段) 或找不到整表拒绝。
+  /// 现按段表算坐标: 目标段前各段长即 startPos
+  /// (字母锁定段/数字段长都等于码长), 替换长 =
+  /// min(音节长, 目标段长) (缩写补全 c->ce 只换
+  /// 1 键, 锁 ta 只换 824 前 2 键尾巴重切分);
+  /// 被点音节与目标段码/读音对不上 (过期列表) 返回
+  /// nil, 调用方刷新边栏不动引擎, 不乱锁错段。
+  static func sidebarTapTarget(
+    symbol: String, remainingKeys: String,
+    segments: [String]
+  ) -> (startPos: Int, count: Int)? {
+    guard !symbol.isEmpty, !remainingKeys.isEmpty,
+          !segments.isEmpty,
+          symbol.allSatisfy({ $0 >= "a" && $0 <= "z" })
+    else { return nil }
+    // 目标段: 第一个数字段 (未锁定); 全字母段时
+    // 首段 (字母形态 preedit/缩写段, 剩余码仍数字)。
+    let targetIndex = segments.firstIndex {
+      isDigitSegment($0)
+    } ?? 0
+    let target = segments[targetIndex]
+    let startPos = segments[..<targetIndex]
+      .reduce(0) { $0 + $1.count }
+    guard startPos < remainingKeys.count else { return nil }
+    let symbolCode = t9DigitCode(symbol)
+    let aligned: Bool
+    if isDigitSegment(target) {
+      aligned = symbolCode.hasPrefix(target)
+        || target.hasPrefix(symbolCode)
+    } else {
+      aligned = symbol.hasPrefix(target)
+        || target.hasPrefix(symbol)
+    }
+    guard aligned else { return nil }
+    // 坐标校验: 剩余码在 startPos 处须与目标段同码
+    // (数字段全等/字母段码全等), 段表与剩余码对不
+    // 上 (快照过期) 时拒绝, 不按错坐标替换。
+    let targetCode = isDigitSegment(target)
+      ? target : t9DigitCode(target)
+    let span = String(
+      remainingKeys.dropFirst(startPos).prefix(targetCode.count))
+    let spanCode = span.allSatisfy({ $0.isNumber })
+      ? span : t9DigitCode(span)
+    guard spanCode == targetCode else { return nil }
+    let count = min(symbol.count, target.count)
+    guard count > 0, startPos + count <= remainingKeys.count
+    else { return nil }
+    return (startPos, count)
+  }
+
   /// 未提交的剩余输入在全量输入码中的起始偏移 (已提交部分的码长)。
   /// 提交后 getInputKeys() 仍含已提交前缀 (librime 行为: input 只增不减,
   /// 提交的词只进 preedit), 边栏点选必须从剩余输入开始算, 否则会在已提交
@@ -2672,9 +2730,40 @@ public extension RimeContext {
     return max(0, fullKeys.count - remainingLen)
   }
 
-  /// 边栏点选用的剩余输入: 优先用列表生成时捕获的快照 (#43), 快照无效
-  /// (不存在 / offset 超出当前输入 / 不是当前输入的后缀 / 为空) 时回退
-  /// 到现算。点选扫描与替换都走这里, 两边坐标一致。
+  /// 边栏剩余输入对账 (纯函数, 可单测): 快照 offset
+  /// 必须与当前 preedit 推出的已提交前缀偏移一致才
+  /// 采信。旧校验只看后缀: 部分选词前后引擎输入码
+  /// 不变 (que'shi'tai'nan'ban'le 选确实后 input 仍
+  /// 是整串数字), 选词前的快照 (offset=0, 剩余=整串)
+  /// 后缀校验照样通过, 点 tai 时按整串重放, 已提交
+  /// 的确实被吞、边栏回退 que; 再选确实时 tai 已被
+  /// 上次重放锁成字母, 边栏跳到 626 的 man 组,
+  /// offset 每重放一次漂一段。preedit 有效时以现算
+  /// offset 为准; preedit 失效 (空) 时才用快照兜底
+  /// (#43 旧语义)。
+  static func reconciledSidebarRemainder(
+    fullKeys: String,
+    snapshot: (offset: Int, remainingKeys: String)?,
+    currentOffset: Int,
+    hasPreedit: Bool
+  ) -> (offset: Int, remainingKeys: String) {
+    if hasPreedit, currentOffset <= fullKeys.count {
+      return (currentOffset,
+              String(fullKeys.dropFirst(currentOffset)))
+    }
+    if let snapshot,
+       snapshot.offset <= fullKeys.count,
+       !snapshot.remainingKeys.isEmpty,
+       fullKeys.hasSuffix(snapshot.remainingKeys) {
+      return snapshot
+    }
+    let offset = min(currentOffset, fullKeys.count)
+    return (offset, String(fullKeys.dropFirst(offset)))
+  }
+
+  /// 边栏点选用的剩余输入: 与当前 preedit 对账后
+  /// 的剩余段 (见 reconciledSidebarRemainder), 点选
+  /// 定位与替换共用, 已提交前缀永不进重放串。
   @MainActor
   func sidebarRemainder(
     fullKeys knownFullKeys: String? = nil
@@ -2683,14 +2772,12 @@ public extension RimeContext {
       ?? (hasPendingEngineWork && !enginePipeline.isExecutingMainPhase
         ? enginePipeline.appliedInputKeys
         : Rime.shared.getInputKeys())
-    if let snapshot = lastSidebarRemainder,
-       snapshot.offset <= fullKeys.count,
-       !snapshot.remainingKeys.isEmpty,
-       fullKeys.hasSuffix(snapshot.remainingKeys) {
-      return snapshot
-    }
-    let offset = remainingInputOffset(fullKeys: fullKeys)
-    return (offset, String(fullKeys.dropFirst(offset)))
+    let preedit = rimeContext?.composition.preedit ?? ""
+    return Self.reconciledSidebarRemainder(
+      fullKeys: fullKeys,
+      snapshot: lastSidebarRemainder,
+      currentOffset: remainingInputOffset(fullKeys: fullKeys),
+      hasPreedit: !preedit.isEmpty)
   }
 
   /// 当前 preedit 里已选定的前导文字 (closed 段的中文), 没有返回 ""。
@@ -2735,9 +2822,31 @@ public extension RimeContext {
 
   @MainActor
   private func tryHandleReplaceRemainingInputTextsNow(_ text: String, startPos: Int, count: Int) -> Bool {
-    // 剩余输入优先用边栏快照 (#43), 不要在点选时刻重读可能已失效的 preedit。
+    // 剩余输入与当前 preedit 对账 (sidebarRemainder):
+    // 已提交前缀的码永不进重放串, 否则区间替换失败
+    // 走旧路径整串重敲会把已选的确实吞掉、边栏回
+    // que (真机序列)。startPos 是剩余段相对坐标。
     let remainderInfo = sidebarRemainder()
-    let remaining = remainderInfo.remainingKeys
+    var startPos = startPos
+    var remaining = remainderInfo.remainingKeys
+    var remainderOffset = remainderInfo.offset
+    // 防御层: preedit 有已提交中文而剩余偏移仍是 0
+    // (快照/对账都漏了), 现算偏移切掉已提交码段,
+    // startPos 同步左移; 切完坐标为负说明点的是
+    // 已提交段, 拒绝不动引擎。
+    if remainderOffset == 0, !committedPrefixText().isEmpty {
+      let fullKeys = getInputKeys()
+      let offset = remainingInputOffset(fullKeys: fullKeys)
+      if offset > 0, offset <= fullKeys.count {
+        remaining = String(fullKeys.dropFirst(offset))
+        remainderOffset = offset
+        startPos -= offset
+        guard startPos >= 0 else {
+          Logger.statistics.warning("sidebar tap refused: target inside committed prefix (text='\(text)', offset=\(offset))")
+          return false
+        }
+      }
+    }
     guard startPos >= 0, startPos <= remaining.count else { return false }
     let end = min(startPos + count, remaining.count)
     var newRemaining = remaining
@@ -2763,7 +2872,7 @@ public extension RimeContext {
     // 清组字拼句后重打整句仍找不到; 保组字拼句后重打直接第一)。
     // 坐标: 剩余段在全量输入码中的偏移 + 段内 startPos。替换后
     // 剩余段坐标不变, selectCandidatePinyin 仍按剩余段相对坐标记。
-    let spanPos = remainderInfo.offset + startPos
+    let spanPos = remainderOffset + startPos
     // (Round 20 分段锁定) 边栏点选 = 锁定这个音节: 用带锁定的区间
     // 替换, 把换上的字母钉成一个确切音节。只换字母不锁定会被引擎
     // 按缩写重新切分 (锁 ba 后字母 "ba" 被切成 b+a, 也不高吧被
