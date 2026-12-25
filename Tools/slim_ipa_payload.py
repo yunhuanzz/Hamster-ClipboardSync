@@ -58,6 +58,7 @@ SharedSupport.zip 3.1MiB (essay.txt 占 2.5MiB), 二进制 8.2MiB。
 
 import base64
 import io
+import json
 import pathlib
 import re
 import sys
@@ -442,6 +443,20 @@ def main():
             print(f"slim: remove {assets.relative_to(app)} "
                   f"({assets.stat().st_size / 1e6:.2f}MB)")
             assets.unlink()
+
+    # 6. 候选质量数据集 JSON 压缩空白 (build-248 超 80MB
+    #    上限 6.6KB; 用户已放宽到不超几百 MB 即可, workflow
+    #    上限待改 90MB 前先靠这里守住, 内容不变只去空白)。
+    for name in ("candidate_quality_dataset.json",
+                 "candidate_quality_dataset_full.json"):
+        for target in sorted(app.rglob(name)):
+            data = json.loads(target.read_text(encoding="utf-8"))
+            compact = json.dumps(data, ensure_ascii=False,
+                                 separators=(",", ":")).encode("utf-8")
+            if len(compact) < target.stat().st_size:
+                print(f"slim: minify {target.relative_to(app)} "
+                      f"{target.stat().st_size} -> {len(compact)}")
+                target.write_bytes(compact)
 
     # 最大文件 annotation: 超限时 run 页面直接能看到
     # 包构成, 不用再猜下一刀砍哪。
