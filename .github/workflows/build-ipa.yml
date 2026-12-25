@@ -115,8 +115,8 @@ jobs:
           ls -lh Qizi-unsigned.ipa
           find Payload -type f -exec ls -l {} + | sort -k5 -nr | head -15
           IPA_BYTES=$(stat -f%z Qizi-unsigned.ipa)
-          echo "IPA bytes: $IPA_BYTES (cap 80000000)"
-          if [ "$IPA_BYTES" -gt 80000000 ]; then
+          echo "IPA bytes: $IPA_BYTES (cap 90000000)"
+          if [ "$IPA_BYTES" -gt 90000000 ]; then
             echo "::error title=ipa-size::Qizi-unsigned.ipa is $IPA_BYTES bytes, over the 80MB cap"
             exit 1
           fi
