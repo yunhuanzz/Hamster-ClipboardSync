@@ -875,27 +875,61 @@ extension RimeContext {
   /// 类内门 (生僻/准入/分级) 共用桶径: 与终局分区
   /// 一致——单段窄桶保既有组内序 (bu 精确单字前三),
   /// >=2 段所有模式完整类序, 不再有窄模式豁免口。
+  /// 同码异读全长: 注释音节数吃满段数且音节 T9 码
+  /// 拼串与段码拼串全等 (身子 shen'zi 对切分 shen'zh
+  /// 码同为 743694)。切分读音取自高亮候选, 同码异读
+  /// 不是垃圾: 排精确之后、简拼池之前, 不许被一池
+  /// 简拼对齐词沉到 44 位 (build-245 评测 len2 Top5
+  /// .527 vs 原始 .773, 1286 例被显示管线排差)。
+  /// 没逼格 mei'bi'ge 对 mei'ci'geng'xin 码不等,
+  /// 不在此列照沉。
+  static func isSameCodeFullLength(
+    _ candidate: CandidateSuggestion, segments: [String]
+  ) -> Bool {
+    let syllables = normalizedAnnotationSyllables(
+      candidate.subtitle)
+    // 末段单字母简拼 (shi'pin'jie'd) 不算: 尾助词
+    // 补全 class1 领衔, 同码食品里的不许抢。
+    guard segments.count >= 2,
+          segments.allSatisfy({ $0.count >= 2 }),
+          syllables.count == segments.count,
+          candidate.text.count == segments.count
+    else { return false }
+    let candidateCode = syllables.map { t9DigitCode($0) }
+      .joined()
+    let segmentCode = segments.map {
+      isDigitSegment($0) ? $0 : t9DigitCode($0)
+    }.joined()
+    return !candidateCode.isEmpty
+      && candidateCode == segmentCode
+  }
+
   static func candidateClassBucket(
     _ candidate: CandidateSuggestion, segments: [String]
   ) -> Int {
     guard let cls = candidateClass(candidate, segments: segments)
     else { return 2 }
-    // 单段保旧桶 (精确单字前三等既有组内序); >=2 段
-    // 所有模式类序生效 (build-236 垃圾后院: 窄模式把
-    // class0/1/2 混桶是覆盖倒挂的豁免口, 已分段/长
-    // 组字同样不许短前缀压全覆盖)。
+    // 单段: 精确单字独立首桶保前三 (build-245 评测
+    // len1 显示 Top1 .235 vs 原始 .386, da 的代表/
+    // 答案 class2 压大 class0; 丢首位 40 例全是单段)。
+    // >=2 段所有模式类序生效 (build-236 垃圾后院:
+    // 窄模式把 class0/1/2 混桶是覆盖倒挂的豁免口)。
     if segments.count < 2 {
+      if cls == 0, candidate.text.count == 1 { return 0 }
       switch cls {
-      case 0, 1, 2: return 0
+      case 0, 1, 2: return 1
       case 3: return 2
       default: return 3
       }
     }
     switch cls {
-    case 0, 1: return 0
-    case 2: return 1
-    case 3: return 2
-    default: return 3
+    case 0: return 0
+    case 3:
+      return isSameCodeFullLength(
+        candidate, segments: segments) ? 1 : 4
+    case 1: return 2
+    case 2: return 3
+    default: return 5
     }
   }
 
@@ -933,6 +967,50 @@ extension RimeContext {
     pinnedTexts: Set<String> = []
   ) -> [CandidateSuggestion] {
     guard candidates.count > 1 else { return candidates }
+    // 准入尾/无关 emoji 绝对尾抽取 (build-245 真机:
+    // wo'shi'yi'xia 我试一下后🅿️🅱️占 2-3 位, 展开
+    // P/6/8/S/G/e/D/H/I/F/B/o 整排在单字前)。相关性
+    // 只认前 3 个汉字候选 (旧口径认整表 48 个, 深位
+    // 候选含关键词就判相关, 评测 77 例 emoji 被插到
+    // 第 2 位); 相关 emoji 至多 2 个留表内走第一行
+    // 非首位, 无关 emoji 与非汉字准入尾 (单字母/
+    // 数字/化学式/英文) 一律抽到绝对尾, 单字之后仍
+    // 可达不删。置顶豁免; 无汉字候选 (英文组字) 不抽。
+    if candidates.contains(where: {
+      hasHanCandidateText($0.text) && $0.index >= 0
+    }) {
+      let frontTexts = candidates.filter {
+        hasHanCandidateText($0.text) && $0.index >= 0
+      }.prefix(3).map { $0.text }
+      var relevantKept = 0
+      var tail: [CandidateSuggestion] = []
+      var core: [CandidateSuggestion] = []
+      for candidate in candidates {
+        let isEmoji = candidate.index == -2
+          || isEmojiOrSymbolCandidate(candidate.text)
+        if isEmoji, !pinnedTexts.contains(candidate.text) {
+          let relevant = candidate.index == -2
+            || isRelevantEmoji(
+              candidate, chineseTexts: frontTexts)
+          if relevant, relevantKept < 2 {
+            relevantKept += 1
+            core.append(candidate)
+          } else {
+            tail.append(candidate)
+          }
+        } else if isNonHanAdmissionTail(candidate.text),
+                  !pinnedTexts.contains(candidate.text) {
+          tail.append(candidate)
+        } else {
+          core.append(candidate)
+        }
+      }
+      if !tail.isEmpty {
+        return enforceFullCoverageBeforePrefix(
+          core, preedit: preedit, pinnedTexts: pinnedTexts)
+          + tail
+      }
+    }
     // 统一显示切分: 数字段先转字母段 (高亮/首个精确
     // 候选注释, 与顶部拼音同源), 转不出走 candidate
     // Class 的 T9 码类比较兜底。数字段不再整函数
@@ -996,14 +1074,26 @@ extension RimeContext {
       // 选词的下一步, <=4 段时与整句同桶且排序优先
       // (见 sortedBody), 普通前缀词不享此待遇。
       if segments.count < 2 {
+        // 精确单字独立首桶 (da 大不被代表/答案压,
+        // de 的/地/得前三); 其余合规词次桶。
+        if cls == 0, candidates[offset].text.count == 1 {
+          return 0
+        }
         switch cls {
-        case 0, 1, 2: return 0
+        case 0, 1, 2: return 1
         case 3: return 2
         default: return 3
         }
       }
       switch cls {
-      case 0, 1: return 0
+      case 0: return 0
+      case 3:
+        // 同码异读全长排精确后、简拼池前 (身子/江西/
+        // 协议不被 shen'zh/liang'zh 简拼池沉底);
+        // 非同码异读照沉。
+        return isSameCodeFullLength(
+          candidates[offset], segments: segments) ? 1 : 4
+      case 1: return 2
       case 2:
         if hasCommittedPrefix, segments.count <= 4,
            candidates[offset].index == -4 {
@@ -1011,9 +1101,8 @@ extension RimeContext {
         }
         return unverifiedSink
           && isUnverifiedFullLength(
-            candidates[offset], segments: segments) ? 2 : 1
-      case 3: return 3
-      default: return 4
+            candidates[offset], segments: segments) ? 4 : 3
+      default: return 5
       }
     }
     func isPinned(_ offset: Int) -> Bool {
@@ -1030,12 +1119,12 @@ extension RimeContext {
     let phraseOffsets = candidates.indices.filter {
       candidates[$0].index == -1 && !isPinned($0)
     }
-    // 完整模式 emoji 抽出重插 (第一行非首位); 窄模式
-    // emoji 留在桶0保微信分组位, 只纠正打头。
-    let emojiOffsets = fullMode
-      ? candidates.indices.filter {
-          isEmoji($0) && !isPinned($0)
-        } : []
+    // 相关 emoji 全模式抽出重插第一行非首位 (无关已
+    // 在入口抽绝对尾)。旧窄模式 emoji 留 body 且
+    // bucket nil=0, 长组字展开 emoji 压词组/单字前。
+    let emojiOffsets = candidates.indices.filter {
+      isEmoji($0) && !isPinned($0)
+    }
     let specialOffsets = Set(
       pinnedOffsets + phraseOffsets + emojiOffsets)
     let bodyOffsets = candidates.indices.filter {
@@ -1116,6 +1205,14 @@ extension RimeContext {
        pinnedOffsets.first != 0 {
       triggered = true
     }
+    if !triggered, !emojiOffsets.isEmpty {
+      // emoji 不在第一行非首位 (打头或沉在词组后)
+      // 都触发重插; 已在 2-4 位不扰动冻结序。
+      let emojiPositions = emojiOffsets
+      if emojiPositions.contains(where: { $0 == 0 || $0 > 3 }) {
+        triggered = true
+      }
+    }
     if !triggered, !fullMode {
       // 窄模式 emoji 打头 (在首个汉字候选之前) 纠正。
       if let firstHan = candidates.firstIndex(where: {
@@ -1172,7 +1269,7 @@ extension RimeContext {
     let phrase = phraseOffsets.map { candidates[$0] }
     if !hasClass0 { result += phrase }
     var assembled = sortedBody
-    if fullMode, !emojiOffsets.isEmpty {
+    if !emojiOffsets.isEmpty {
       let class0Count = bodyOffsets.filter {
         effectiveClass($0) == 0
       }.count
@@ -1863,8 +1960,10 @@ extension RimeContext {
       : []
     // 相关 emoji 进第一行: 整句组之后、词组之前
     // (不在首位); 无关 emoji 摘除, 不进展开任何位置。
-    let chineseTexts = (sentences + verified + unverifiedKept
-      + singles).map { $0.text }
+    // 相关性只认整句+前排已核验词, 不认整表 (深位
+    // 单字/词组含关键词误判相关, 🅿️🅱️ 进展开前排)。
+    let chineseTexts = (sentences + verified).prefix(3)
+      .map { $0.text }
     var relevantEmoji: [CandidateSuggestion] = []
     var irrelevantEmoji: [CandidateSuggestion] = []
     for candidate in emojiTail {

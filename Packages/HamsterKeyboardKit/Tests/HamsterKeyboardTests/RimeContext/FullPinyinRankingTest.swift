@@ -459,7 +459,10 @@ final class FullPinyinRankingTest: XCTestCase {
        candidate("美容的", "mei rong de", index: 2)],
       preedit: "mei'rong'de")
     XCTAssertEqual(meiRongDe.first?.text, "美容的")
-    XCTAssertEqual(meiRongDe.last?.text, "内容的")
+    // 内容的同码异读全长排精确后、异读前缀内容前
+    // (build-246: 不被简拼池沉底, 也不越精确)。
+    XCTAssertEqual(meiRongDe.map { $0.text },
+                   ["美容的", "内容的", "内容"])
     let digitTail = RimeContext.enforceFullCoverageBeforePrefix(
       [candidate("2", "", index: 0),
        candidate("请单给我", "qing dan gei wo", index: 1)],
@@ -1568,6 +1571,79 @@ final class FullPinyinRankingTest: XCTestCase {
   private struct DatasetMirror: Decodable {
     let version: Int
     let cases: [DatasetCaseMirror]
+  }
+
+
+  // build-245 真机+评测: 🅿️🅱️ 无关 emoji 占 2-3 位,
+  // 展开单字母/数字整排在单字前; len1 精确单字被
+  // 2 字词压 (da 代表压大); 同码异读全长被简拼池
+  // 沉到 44 位 (身子/协议)。相关 emoji 第一行非首位
+  // 不回归 (笑哭😂)。
+  func testAdmissionTailEmojiSingleAndSameCode() {
+    func item(_ text: String, _ sub: String, _ index: Int)
+      -> CandidateSuggestion {
+      CandidateSuggestion(
+        index: index, label: "", text: text, subtitle: sub)
+    }
+    let woShi = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("我试一下", "wo shi yi xia", 0),
+       item("🅿️", "", 1), item("🅱️", "", 2),
+       item("我十一", "wo shi yi", 3),
+       item("我是", "wo shi", 4)],
+      preedit: "wo'shi'yi'xia")
+    XCTAssertEqual(woShi.map { $0.text },
+                   ["我试一下", "我十一", "我是", "🅿️", "🅱️"])
+    let expanded = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("我试一下发长裤怎么样",
+            "wo shi yi xia fa chang ku zen me yang", 0),
+       item("P", "", 1), item("6", "", 2), item("8", "", 3),
+       item("S", "", 4), item("我", "wo", 5),
+       item("窝", "wo", 6), item("e", "", 7)],
+      preedit: "wo'shi'yi'xia'fa'chang'ku'zen'me'yang")
+    XCTAssertEqual(
+      Array(expanded.prefix(3)).map { $0.text },
+      ["我试一下发长裤怎么样", "我", "窝"])
+    XCTAssertEqual(
+      Array(expanded.suffix(5)).map { $0.text },
+      ["P", "6", "8", "S", "e"])
+    let da = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("代表", "dai biao", 0), item("答案", "da an", 1),
+       item("大", "da", 2), item("打", "da", 3)],
+      preedit: "da")
+    XCTAssertEqual(Array(da.prefix(2)).map { $0.text },
+                   ["大", "打"])
+    let shenZi = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("甚至", "shen zhi", 0), item("深圳", "shen zhen", 1),
+       item("慎重", "shen zhong", 2),
+       item("身子", "shen zi", 3)],
+      preedit: "shen'zh")
+    XCTAssertEqual(shenZi.first?.text, "身子")
+    let xieYi = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("这种", "zhe zhong", 0), item("这只", "zhe zhi", 1),
+       item("协议", "xie yi", 2)],
+      preedit: "zhe'zh")
+    XCTAssertEqual(xieYi.first?.text, "协议")
+    // 没逼格码不等不借同码上位, 每次更新仍领衔。
+    let meiCi = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("没逼格", "mei bi ge", 0),
+       item("每次", "mei ci", 1),
+       item("每次更新", "mei ci geng xin", 2)],
+      preedit: "mei'ci'geng'xin")
+    XCTAssertEqual(meiCi.map { $0.text },
+                   ["每次更新", "每次", "没逼格"])
+    // 相关 emoji 第一行非首位保留。
+    let xiaoKu = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("笑哭", "xiao ku", 0), item("小哭", "xiao ku", 1),
+       item("😂", "", 2)],
+      preedit: "xiao'ku")
+    XCTAssertEqual(xiaoKu.map { $0.text },
+                   ["笑哭", "😂", "小哭"])
+    // 视频里的尾助词领衔不被同码食品里的抢。
+    let shiPin = RimeContext.enforceFullCoverageBeforePrefix(
+      [item("食品里的", "shi pin li de", 0),
+       item("视频里的", "", 1)],
+      preedit: "shi'pin'jie'd")
+    XCTAssertEqual(shiPin.first?.text, "视频里的")
   }
 
   func testCandidateQualityDatasetCountsAndSync() throws {

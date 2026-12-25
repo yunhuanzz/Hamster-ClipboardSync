@@ -4424,7 +4424,8 @@ public extension RimeContext {
     guard !chinese.isEmpty else {
       return candidates + admissionTail
     }
-    let chineseTexts = chinese.map { $0.text }
+    // 相关性只认前 3 个中文候选, 不认整表深位命中。
+    let chineseTexts = chinese.prefix(3).map { $0.text }
     var relevant: [CandidateSuggestion] = []
     for candidate in candidates
     where isEmojiOrSymbolCandidate(candidate.text) {
