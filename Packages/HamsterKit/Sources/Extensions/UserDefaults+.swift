@@ -612,6 +612,16 @@ public extension UserDefaults {
     set { set(newValue, forKey: Self.consistencyRecorderEnabledKey) }
   }
 
+  /// 一致性记录导出含学习快照 (记录器子开关, 默认关):
+  /// 开 = trace 附带记录开始时的学习基线 (记忆词日志/
+  /// 联想/上下文频次/置顶抑制覆盖层/引擎 userdb), 供
+  /// Linux 对比器导入同基线重放。快照含打字内容, 仅
+  /// 本机手动导出。删除记录器时一并摘除本键。
+  public var consistencyRecorderSnapshotEnabled: Bool {
+    get { bool(forKey: Self.consistencyRecorderSnapshotEnabledKey) }
+    set { set(newValue, forKey: Self.consistencyRecorderSnapshotEnabledKey) }
+  }
+
   /// 是否启用剪贴板同步 (默认关闭)
   var clipboardSyncEnabled: Bool {
     get { bool(forKey: Self.clipboardSyncEnabledKey) }
@@ -977,6 +987,28 @@ public extension UserDefaults {
         || (matchCode.count >= 2 && stored.hasPrefix(matchCode))
         || (stored.count >= 2 && matchCode.hasPrefix(stored))
     }
+  }
+
+  /// exact 全覆盖豁免 (2026-12-26 真机: 打 da 候选没有
+  /// 「大」): 种子/永久抑制 (dai, 大) 本意是 dai 输入时
+  /// 「大」作前缀部分候选抢占全拼前位要压掉, 但双向前缀
+  /// 匹配让 da (32) 也命中 stored 324, exact 候选被摘。
+  /// 规则: 候选自身读音与当前剩余输入 exact 全覆盖 (由
+  /// 调用方按候选注释核验, exactReadingCode 为读音字母
+  /// 串) 且 stored 码规范形不等于该 exact 码时, 这条
+  /// 抑制对该候选不生效——用户把读音打全了就是明确要它。
+  /// stored 码等于 exact 码 (在 exact 输入下真忘记/降权,
+  /// 含另一布局同读音码) 照常抑制; 部分/简拼覆盖
+  /// (dai 下的大、nh 下的你好) 候选读音不等于当前输入,
+  /// 调用方不传 exactReadingCode, 前缀抑制照常。比较用
+  /// 规范形: stored 记在九键码 (32) 或字母码 (da) 都与
+  /// exact 读音 da 对得上, 不因布局不同漏豁免/误豁免。
+  public static func suppressionExactExempt(
+    storedCode: String, exactReadingCode: String
+  ) -> Bool {
+    let exact = canonicalCandidateCode(exactReadingCode)
+    guard !exact.isEmpty else { return false }
+    return canonicalCandidateCode(storedCode) != exact
   }
 
   /// 抑制列表, 最多保留 1000 条 (最近操作在前)。超限时先
@@ -1770,6 +1802,7 @@ extension UserDefaults {
   private static let inputStatisticsEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsEnabled"
   private static let inputStatisticsClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsClearEpoch"
   private static let consistencyRecorderEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.consistencyRecorderEnabled"
+  private static let consistencyRecorderSnapshotEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.consistencyRecorderSnapshotEnabled"
   private static let clipboardSyncEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncEnabled"
   private static let clipboardSyncServerURLKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncServerURL"
   private static let clipboardSyncUsernameKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncUsername"

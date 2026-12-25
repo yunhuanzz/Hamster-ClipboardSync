@@ -930,8 +930,13 @@ extension RimeContext {
     _ shadow: PartialWordShadow,
     into exact: [CandidateSuggestion], fullKeys: String
   ) -> [CandidateSuggestion] {
+    // exact 豁免: 整音节影子候选读音 exact 全覆盖剩余
+    // 码 (shadow.prefixKeys), 异码抑制不摘 (与首屏同
+    // 口径); stored 码等于 exact 码的真忘记照常摘。
     let visible = shadow.candidates.filter {
-      !isPermanentlySuppressed(text: $0.text, code: fullKeys)
+      !isPermanentlySuppressed(
+        candidate: $0, codes: [fullKeys],
+        targetCode: shadow.prefixKeys)
     }
     guard !visible.isEmpty else { return exact }
     for candidate in visible {
@@ -2430,9 +2435,14 @@ extension RimeContext {
     preedit: String? = nil,
     expanded: Bool = false
   ) -> [CandidateSuggestion] {
+    // exact 豁免: 短词影子候选读音 exact 全覆盖前缀码
+    // 时异码抑制不摘 (长组字里的大作前缀词, 不被
+    // (dai, 大) 连带过滤); 逐条判, exact 码真忘记
+    // 记录仍摘。前缀码与完整码两路匹配合并一查。
     let filtered = shadow.candidates.filter {
-      !isPermanentlySuppressed(text: $0.text, code: shadow.prefixKeys)
-        && !isPermanentlySuppressed(text: $0.text, code: fullKeys)
+      !isPermanentlySuppressed(
+        candidate: $0, codes: [shadow.prefixKeys, fullKeys],
+        targetCode: shadow.prefixKeys)
     }
     guard !filtered.isEmpty else { return exact }
     // 短词组内先按会话近期加权 (刚打过的短词打头),

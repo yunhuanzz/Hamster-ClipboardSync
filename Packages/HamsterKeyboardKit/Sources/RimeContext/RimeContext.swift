@@ -5275,8 +5275,25 @@ public extension RimeContext {
         matchCodes.append(remainingKeys)
       }
       let suppressed = self.suppressedEntries(matchCodes: matchCodes)
-      let removedTexts = Set(
-        suppressed.filter { $0.mode == .permanent || $0.mode == .hidden }.map { $0.text })
+      // 续抓抑制逐候选判 exact 豁免 (与首屏
+      // applyPinnedCandidates 同口径: 深页里的 exact
+      // 候选不被异码抑制摘掉, da 展开里的大)。
+      let suppressedByText = Dictionary(
+        grouping: suppressed.filter {
+          $0.mode == .permanent || $0.mode == .hidden
+        }, by: { $0.text })
+      let exactTargetCode = remainingKeys.isEmpty
+        ? fullKeys : remainingKeys
+      func refillSuppressed(_ candidate: CandidateSuggestion) -> Bool {
+        guard let entries = suppressedByText[candidate.text] else {
+          return false
+        }
+        return entries.contains {
+          Self.suppressionApplies(
+            entry: $0, candidate: candidate,
+            targetCode: exactTargetCode)
+        }
+      }
       let existingIndexes = Set(self.suggestions.map { $0.index })
       let existingTexts = Set(self.suggestions.map { $0.text })
       // 续抓准入 (2026-12-26 真机展开整排 wa/li/ba/
@@ -5293,7 +5310,7 @@ public extension RimeContext {
         Self.hasHanCandidateText($0.text)
       }
       let visibleCandidates = box.raw.filter {
-        !removedTexts.contains($0.text)
+        !refillSuppressed($0)
           && !existingIndexes.contains($0.index)
           && !existingTexts.contains($0.text)
           && !(refillHasHan
@@ -6146,6 +6163,65 @@ public extension RimeContext {
       .contains { $0.mode == .permanent && $0.text == text }
   }
 
+  /// 候选自身读音 exact 全覆盖目标输入时返回读音字母串,
+  /// 否则 nil。读音取候选注释音节 (subtitle), 音节数须
+  /// 与字数相等才可核验 (无注释/注释含英文 gloss/非汉字
+  /// 候选一律 nil, 抑制照常, 不猜读音)。目标纯字母时
+  /// 读音须逐字相等 (mihao 不冒充 nihao 的 exact);
+  /// 目标含数字 (九键码/锁定段混合) 时比九键规范形
+  /// (da 对 32、de dao 对 33326)。部分/简拼覆盖
+  /// (dai 下的大 da、nh 下的你好 nihao) 读音与目标
+  /// 不等, 返回 nil。
+  static func exactReadingCode(
+    candidate: CandidateSuggestion, targetCode: String
+  ) -> String? {
+    guard Self.hasHanCandidateText(candidate.text) else { return nil }
+    let syllables = Self.normalizedAnnotationSyllables(candidate.subtitle)
+    guard syllables.count == candidate.text.count else { return nil }
+    let reading = syllables.joined()
+    let target = UserDefaults.normalizedCandidateCode(targetCode)
+    guard !target.isEmpty else { return nil }
+    if target.allSatisfy({ $0.isLetter }) {
+      return reading == target ? reading : nil
+    }
+    return UserDefaults.canonicalCandidateCode(reading)
+      == UserDefaults.canonicalCandidateCode(target) ? reading : nil
+  }
+
+  /// 一条已命中码匹配的抑制记录是否对该候选生效:
+  /// exact 全覆盖且 stored 码不等于 exact 码时豁免
+  /// (见 UserDefaults.suppressionExactExempt, da 的大
+  /// 不被 (dai, 大) 摘、33326 的得到不被 (33, 得到)
+  /// 摘); 其余照常生效。逐条判: 同词另有 exact 码
+  /// 记录 (真忘记) 时那条不豁免, 候选仍被摘。
+  static func suppressionApplies(
+    entry: UserDefaults.SuppressedCandidate,
+    candidate: CandidateSuggestion, targetCode: String
+  ) -> Bool {
+    guard let reading = exactReadingCode(
+      candidate: candidate, targetCode: targetCode)
+    else { return true }
+    return !UserDefaults.suppressionExactExempt(
+      storedCode: entry.code, exactReadingCode: reading)
+  }
+
+  /// 候选版 permanent 查询 (影子合并用): codes 是抑制
+  /// 码匹配集合 (前缀码+完整码), targetCode 是候选
+  /// 读音须 exact 全覆盖的输入 (影子前缀码/剩余码)。
+  /// 常用语补全无候选读音可核验, 仍走 text/code 版:
+  /// 补全本身是部分输入的旁路展示, exact 输入的同词
+  /// 由引擎候选路给出并在此豁免, 不靠补全顶回。
+  @MainActor
+  func isPermanentlySuppressed(
+    candidate: CandidateSuggestion, codes: [String], targetCode: String
+  ) -> Bool {
+    suppressedEntries(matchCodes: codes).contains {
+      $0.mode == .permanent && $0.text == candidate.text
+        && Self.suppressionApplies(
+          entry: $0, candidate: candidate, targetCode: targetCode)
+    }
+  }
+
   @MainActor
   private func applyPinnedCandidates(
     _ candidates: [CandidateSuggestion], code: String, moveHighlight: Bool,
@@ -6158,12 +6234,18 @@ public extension RimeContext {
     }
     guard !code.isEmpty, !candidates.isEmpty else { return candidates }
     var matchCodes = [code]
+    // exact 豁免的目标输入: 候选对应的是剩余输入 (已选
+    // 前段后) 或前缀候选码, 不是含已选段的完整码。
+    var exactTargetCode = code
     if !isShowingPrefixCandidates {
       // 调用方已算过剩余输入时直接复用 (不跟手: 旧实现
       // 每键在这里再读一次 getInputKeys + 后缀校验)。
       let remaining = remainingKeys ?? sidebarRemainder().remainingKeys
-      if !remaining.isEmpty, remaining != code {
-        matchCodes.append(remaining)
+      if !remaining.isEmpty {
+        exactTargetCode = remaining
+        if remaining != code {
+          matchCodes.append(remaining)
+        }
       }
     }
     // 显式置顶严格口径与终局分区 pinnedCandidateTexts
@@ -6193,32 +6275,49 @@ public extension RimeContext {
       || !overlayBoostedTexts.isEmpty else { return candidates }
 
     var rest = candidates
-    // 忘记 (permanent) 最先无条件摘: 与置顶/提升同词时忘记
+    // 抑制逐候选判 (exact 豁免, 2026-12-26 da 无大):
+    // 只对词面命中抑制表的候选算读音核验, 其余候选
+    // 零成本; 同词多条记录逐条判, 任一条生效即抑制。
+    let suppressedByText = Dictionary(
+      grouping: suppressed, by: { $0.text })
+    func suppressionApplies(
+      _ candidate: CandidateSuggestion,
+      mode: UserDefaults.SuppressionMode
+    ) -> Bool {
+      guard let entries = suppressedByText[candidate.text] else {
+        return false
+      }
+      return entries.contains {
+        $0.mode == mode
+          && Self.suppressionApplies(
+            entry: $0, candidate: candidate,
+            targetCode: exactTargetCode)
+      }
+    }
+    // 忘记 (permanent) 最先摘: 与置顶/提升同词时忘记
     // 赢 (forget/pin 入口已互清, 这里是双保险, 防旧数据
-    // 两边都有)。摘完可能一个候选都不剩: 此时引擎高亮还停
-    // 在被忘词上, 空格送进引擎会把它 commit 上屏并重新
-    // 学习——allDisplayCandidatesSuppressed 标记此状态,
+    // 两边都有); exact 全覆盖且 stored 码不等于 exact
+    // 码的候选豁免不摘 (da 的大)。摘完可能一个候选都
+    // 不剩: 此时引擎高亮还停在被忘词上, 空格送进引擎
+    // 会把它 commit 上屏并重新学习——
+    // allDisplayCandidatesSuppressed 标记此状态,
     // tryHandleInputCode 吞掉空格 (见该处)。
-    // Set 查表 (不跟手): 候选上限 100, 数组 contains 是
-    // 100 × 抑制条数的线性扫, 每键一遍。
-    let permanentTexts = Set(suppressed.filter { $0.mode == .permanent }.map { $0.text })
-    if !permanentTexts.isEmpty {
-      rest = rest.filter { !permanentTexts.contains($0.text) }
+    if suppressed.contains(where: { $0.mode == .permanent }) {
+      rest = rest.filter { !suppressionApplies($0, mode: .permanent) }
     }
     // 删除 (hidden) 再摘: 与置顶同词时删除赢。唯一候选
     // 保留规则在 permanent 摘完之后评估 (剩一个 hidden
     // 候选时仍给用户留词可选)。
-    let hiddenTexts = Set(suppressed.filter { $0.mode == .hidden }.map { $0.text })
-    if !hiddenTexts.isEmpty, rest.count > 1 {
-      let visible = rest.filter { !hiddenTexts.contains($0.text) }
+    if rest.count > 1,
+       suppressed.contains(where: { $0.mode == .hidden }) {
+      let visible = rest.filter { !suppressionApplies($0, mode: .hidden) }
       if !visible.isEmpty { rest = visible }
     }
     // 降权 (demoted) 沉底, 相对顺序保持引擎原序。
-    let demotedTexts = Set(suppressed.filter { $0.mode == .demoted }.map { $0.text })
     var demoted: [CandidateSuggestion] = []
-    if !demotedTexts.isEmpty {
-      demoted = rest.filter { demotedTexts.contains($0.text) }
-      rest = rest.filter { !demotedTexts.contains($0.text) }
+    if suppressed.contains(where: { $0.mode == .demoted }) {
+      demoted = rest.filter { suppressionApplies($0, mode: .demoted) }
+      rest = rest.filter { !suppressionApplies($0, mode: .demoted) }
     }
     // 显式置顶挪到最前 (去重; 已删除/已降权的词不在
     // rest 里, 自然不会被置顶); overlay 提升只在

@@ -154,12 +154,89 @@ public enum TestRecorderSchema {
     public var notes: [String]
   }
 
+  /// 学习快照单个原始载荷: name 为文件名 / defaults 键 /
+  /// userdb 相对路径, base64 为原始字节。原始载荷而非
+  /// 结构化重编码: 两端存储格式本就相同 (JSON 文件/
+  /// defaults Data/LevelDB 目录), 原样搬运零转换误差,
+  /// 哈希逐字节可验。journal 文件内即词/码/拼音/次数/
+  /// 时间条目, context-freq 同理。
+  public struct SnapshotPayload: Codable {
+    public var name: String
+    public var sha256: String
+    public var base64: String
+  }
+
+  public struct SessionRecencyEntry: Codable {
+    public var text: String
+    public var commitIndex: Int
+    /// 提交时刻 epoch 毫秒 (整数, 两端哈希口径一致)。
+    public var atMs: Int
+  }
+
+  /// 学习基线快照 (子开关开时附带, 默认关)。冻结协议
+  /// 不变: 记录期间学习写入冻结, 快照 = 记录开始时
+  /// 基线 (中途开子开关则为开启时刻, baseline 标注)。
+  /// userdb 取真目录 (记录期间引擎写临时副本, 真目录
+  /// 静止; 若开记录后未重启键盘、引擎仍指真目录,
+  /// LevelDB 文件可能在写, 逐文件哈希仍可验完整性,
+  /// 一致性为尽力而为, missing/notes 如实标注)。
+  public struct LearningSnapshot: Codable {
+    public var version: Int
+    public var capturedAt: String
+    /// recording-start / mid-session-enable
+    public var baseline: String
+    /// App Group 根文件: learned-words.json /
+    /// context-freq.json; Rime 目录 custom_phrase*.txt。
+    public var files: [SnapshotPayload]
+    /// 共享 defaults 原始 Data (联想/置顶/抑制/覆盖层);
+    /// 整数值键名带 #int 后缀, 载荷为十进制文本。
+    public var defaults: [SnapshotPayload]
+    /// 引擎 userdb 目录内文件, name 为相对路径
+    /// (如 t9.userdb/000123.ldb)。
+    public var userdb: [SnapshotPayload]
+    public var sessionRecency: [SessionRecencyEntry]
+    public var sessionCommitCounter: Int
+    /// 取不到/超限跳过的部分及原因, 不编造不静默。
+    public var missing: [String]
+    /// 全部载荷原始字节总和 (base64 前)。
+    public var totalBytes: Int
+    /// 见 computeSnapshotHash; 与 header.learning.
+    /// snapshotHash 相同, 对比器双验。
+    public var snapshotHash: String
+  }
+
   public struct Trace: Codable {
     public var schemaVersion: Int
     public var kind: String
     public var header: Header
     public var initialState: State
     public var steps: [Step]
+    /// 子开关开时附带; 旧 trace 无此字段解码为 nil。
+    public var learningSnapshot: LearningSnapshot?
+  }
+
+  /// 快照总哈希 (纯函数, sha256 由调用方注入以便
+  /// Linux 单测): 对排序后的
+  /// "类别:name:payloadSha256" 行 + sessionRecency
+  /// "text|commitIndex|atMs" 行拼串取 sha256。
+  /// Python 对比器同口径复算。
+  public static func computeSnapshotHash(
+    files: [SnapshotPayload], defaults: [SnapshotPayload],
+    userdb: [SnapshotPayload],
+    sessionRecency: [SessionRecencyEntry],
+    sessionCommitCounter: Int,
+    sha256: (Data) -> String
+  ) -> String {
+    var lines: [String] = []
+    for p in files { lines.append("file:\(p.name):\(p.sha256)") }
+    for p in defaults { lines.append("defaults:\(p.name):\(p.sha256)") }
+    for p in userdb { lines.append("userdb:\(p.name):\(p.sha256)") }
+    for e in sessionRecency {
+      lines.append("recency:\(e.text)|\(e.commitIndex)|\(e.atMs)")
+    }
+    lines.append("recencyCounter:\(sessionCommitCounter)")
+    lines.sort()
+    return sha256(Data(lines.joined(separator: "\n").utf8))
   }
 
   /// 段表 -> digitSpan/locked/target 推导 (纯函数)。
@@ -305,6 +382,22 @@ public final class TestRecorder {
   private var commits = TestRecorderCommitTracker()
   private weak var context: RimeContext?
   private var stepsSinceFlush = 0
+  /// 学习快照 (子开关开时): 会话开始后台捕获文件/
+  /// defaults/userdb 原始载荷, sessionRecency 首个 op
+  /// 时从 context 取 (内存态), flush 时合并算总哈希。
+  /// captureQueue 串行: 捕获任务先入队, flush 编码任务
+  /// 后入队, 天然等捕获完成, 不阻塞按键。
+  private let snapshotQueue = DispatchQueue(
+    label: "qizi.test-recorder.snapshot", qos: .utility)
+  private var snapshotCaptureStarted = false
+  /// 会话代次: 旧会话的后台捕获不回填新会话。
+  private var snapshotSessionToken = 0
+  private var capturedSnapshot: TestRecorderSchema.LearningSnapshot?
+  private var capturedSessionRecency:
+    ([TestRecorderSchema.SessionRecencyEntry], Int)?
+
+  public static let snapshotTotalCapBytes = 24 * 1024 * 1024
+  public static let snapshotFileCapBytes = 8 * 1024 * 1024
 
   private struct PendingStep {
     var operationId: Int
@@ -326,6 +419,10 @@ public final class TestRecorder {
     UserDefaults.hamster.consistencyRecorderEnabled
   }
 
+  public var isSnapshotEnabled: Bool {
+    UserDefaults.hamster.consistencyRecorderSnapshotEnabled
+  }
+
   // MARK: 会话
 
   /// 开关边沿处理: 关->开起新会话 (清缓冲/提交累积),
@@ -343,9 +440,44 @@ public final class TestRecorder {
       awaitingSettle = [:]
       commits.reset()
       stepsSinceFlush = 0
+      snapshotCaptureStarted = false
+      snapshotSessionToken += 1
+      capturedSnapshot = nil
+      capturedSessionRecency = nil
+      if isSnapshotEnabled {
+        startSnapshotCaptureLocked(baseline: "recording-start")
+      }
     } else if !isEnabled && sessionActive {
       sessionActive = false
       flushLocked(final: true)
+    } else if sessionActive && isSnapshotEnabled
+      && !snapshotCaptureStarted {
+      // 中途开子开关: 学习写入仍冻结, 此刻捕获仍是
+      // 基线 (custom_phrase 显式编辑与 sessionRecency
+      // 衰减除外), baseline 如实标注。
+      startSnapshotCaptureLocked(baseline: "mid-session-enable")
+    }
+  }
+
+  /// 后台捕获学习基线原始载荷 (文件/defaults/userdb)。
+  /// 调用时持 lock; 实际读文件在 snapshotQueue, 结果
+  /// 回填 capturedSnapshot (sessionRecency 另行合并)。
+  private func startSnapshotCaptureLocked(baseline: String) {
+    snapshotCaptureStarted = true
+    let token = snapshotSessionToken
+    snapshotQueue.async { [weak self] in
+      let snapshot = Self.captureLearningSnapshot(baseline: baseline)
+      guard let self else { return }
+      self.lock.lock()
+      // 会话已结束/已换新会话时旧捕获作废: 以
+      // snapshotCaptureStarted 与 capturedSnapshot 为准,
+      // 新会话开始时两者已重置, 这里只在仍等待时回填。
+      if self.snapshotCaptureStarted
+        && self.snapshotSessionToken == token
+        && self.capturedSnapshot == nil {
+        self.capturedSnapshot = snapshot
+      }
+      self.lock.unlock()
     }
   }
 
@@ -366,6 +498,17 @@ public final class TestRecorder {
     syncSessionLocked()
     guard sessionActive else { return nil }
     self.context = context
+    if snapshotCaptureStarted && capturedSessionRecency == nil {
+      // sessionRecency 是内存态, 首个 op 前取基线
+      // (记录期间 recordSessionRecency 冻结, 不再变;
+      // 衰减按 atMs 在重放侧算)。
+      capturedSessionRecency = (
+        context.sessionRecentCommits.map {
+          .init(text: $0.text, commitIndex: $0.commitIndex,
+                atMs: Int($0.at.timeIntervalSince1970 * 1000))
+        },
+        context.sessionCommitCounter)
+    }
     if opCallDepth > 0, var pending = pendingStep {
       // 嵌套调用 (如空格路径内调 selectCandidate):
       // 不新建步, 内部调用记进当前步 executedCalls。
@@ -615,15 +758,39 @@ public final class TestRecorder {
     let truncated = steps.truncated
     let startedAt = sessionStartedAt
     let schemaId = context?.currentSchema?.schemaId ?? "unknown"
-    DispatchQueue.global(qos: .utility).async {
+    let recency = capturedSessionRecency
+    let wantSnapshot = snapshotCaptureStarted
+    // snapshotQueue 串行: 捕获任务在前, 编码在后,
+    // 天然等捕获回填; 不阻塞按键路径。
+    snapshotQueue.async { [weak self] in
+      var snapshot: TestRecorderSchema.LearningSnapshot?
+      if wantSnapshot {
+        self?.lock.lock()
+        snapshot = self?.capturedSnapshot
+        self?.lock.unlock()
+        if var snap = snapshot {
+          if let recency {
+            snap.sessionRecency = recency.0
+            snap.sessionCommitCounter = recency.1
+          }
+          snap.snapshotHash = TestRecorderSchema.computeSnapshotHash(
+            files: snap.files, defaults: snap.defaults,
+            userdb: snap.userdb,
+            sessionRecency: snap.sessionRecency,
+            sessionCommitCounter: snap.sessionCommitCounter,
+            sha256: ClipboardSyncService.sha256)
+          snapshot = snap
+        }
+      }
       let trace = TestRecorderSchema.Trace(
         schemaVersion: 1,
         kind: "qizi-consistency-trace",
         header: Self.makeHeader(
           startedAt: startedAt, schemaId: schemaId,
-          truncated: truncated),
+          truncated: truncated, snapshot: snapshot),
         initialState: initialState,
-        steps: snapshotSteps)
+        steps: snapshotSteps,
+        learningSnapshot: snapshot)
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys]
       guard let data = try? encoder.encode(trace),
@@ -701,7 +868,8 @@ public final class TestRecorder {
   // MARK: 导出头 (flush 后台队列算, 不进热路径)
 
   private static func makeHeader(
-    startedAt: Date, schemaId: String, truncated: Bool
+    startedAt: Date, schemaId: String, truncated: Bool,
+    snapshot: TestRecorderSchema.LearningSnapshot? = nil
   ) -> TestRecorderSchema.Header {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime]
@@ -740,8 +908,12 @@ public final class TestRecorder {
         suppressions: InputStatisticsStore.currentSuppressedWords().count,
         // 种子标记 qiziSeedMemoryAppliedV4, 升版同步改这里。
         seedVersion: "V4",
-        snapshotHash: (journalHash?.isEmpty == false) ? journalHash : nil,
-        snapshotIncluded: false),
+        // 有快照时 snapshotHash = 快照总哈希 (与
+        // learningSnapshot.snapshotHash 相同, 对比器双验);
+        // 无快照退回旧口径 journal 文件哈希。
+        snapshotHash: snapshot?.snapshotHash
+          ?? ((journalHash?.isEmpty == false) ? journalHash : nil),
+        snapshotIncluded: snapshot != nil),
       resources: resourceHashes(),
       resourceContents: resourceCustomContents(),
       truncated: truncated,
@@ -752,6 +924,9 @@ public final class TestRecorder {
         "resourceContents含*.custom.yaml配置内容(对比器对齐环境)",
         "userdb 临时副本自键盘下次启动生效",
         "settled=false步finalState为中间态, 对比器跳过状态对比",
+        snapshot != nil
+          ? "learningSnapshot含学习基线原始载荷(记忆词/联想/上下文/置顶抑制/userdb), 仅本机手动导出"
+          : "未附学习快照(子开关关), 排序差异可能源于学习状态",
       ])
   }
 
@@ -829,6 +1004,166 @@ public final class TestRecorder {
       result[name] = text
     }
     return result
+  }
+
+  // MARK: 学习快照捕获 (snapshotQueue 后台, 不进热路径)
+
+  /// 捕获学习基线原始载荷。格式选 trace 内嵌而非 zip:
+  /// 沿用现有单文件导出/分享路径, 对比器一次解析;
+  /// 代价 base64 膨胀 1/3, 以总上限 24MB 封顶 (超限
+  /// 先弃 userdb 并标注 missing, 其余小载荷保留)。
+  /// sessionRecency 内存态不在此取 (首个 op 合并)。
+  private static func captureLearningSnapshot(
+    baseline: String
+  ) -> TestRecorderSchema.LearningSnapshot {
+    var missing: [String] = []
+    var total = 0
+    func payload(name: String, data: Data)
+      -> TestRecorderSchema.SnapshotPayload? {
+      if data.count > snapshotFileCapBytes {
+        missing.append("\(name): \(data.count) 字节超单文件上限跳过")
+        return nil
+      }
+      total += data.count
+      return .init(
+        name: name, sha256: ClipboardSyncService.sha256(data),
+        base64: data.base64EncodedString())
+    }
+    func filePayload(name: String, url: URL?)
+      -> TestRecorderSchema.SnapshotPayload? {
+      guard let url, let data = try? Data(contentsOf: url) else {
+        missing.append("\(name): 文件不存在或读不到")
+        return nil
+      }
+      return payload(name: name, data: data)
+    }
+
+    let container = FileManager.default.containerURL(
+      forSecurityApplicationGroupIdentifier:
+        HamsterConstants.appGroupName)
+    var files: [TestRecorderSchema.SnapshotPayload] = []
+    // 记忆词日志 (词/码/拼音/次数/时间) + 上下文频次:
+    // App Group 容器根, 与两 Store 的 fileURL 同口径。
+    for name in ["learned-words.json", "context-freq.json"] {
+      if let p = filePayload(
+        name: name, url: container?.appendingPathComponent(name)) {
+        files.append(p)
+      }
+    }
+    // custom_phrase 影响个人词排序, 与 custom.yaml 一并
+    // 对齐环境 (显式编辑不冻结, 中途改动 baseline 标注)。
+    let userDataRoots = [
+      FileManager.appGroupUserDataDirectoryURL,
+      FileManager.sandboxUserDataDirectory,
+    ]
+    for name in ["custom_phrase.txt", "custom_phrase_t9.txt"] {
+      let url = userDataRoots
+        .map { $0.appendingPathComponent(name) }
+        .first { FileManager.default.fileExists(atPath: $0.path) }
+      if let p = filePayload(name: name, url: url) {
+        files.append(p)
+      }
+    }
+
+    // 共享 defaults 原始 Data: 联想/置顶/抑制/覆盖层/
+    // 待忘记。键名与 UserDefaults+ 私有常量同值, 改键
+    // 必须同步这里 (对比器按同键装入模拟器 defaults)。
+    var defaults: [TestRecorderSchema.SnapshotPayload] = []
+    let defaultsKeys = [
+      "com.ihsiao.apps.Hamster.UserDefault.keys.learnedAssociations",
+      "com.ihsiao.apps.Hamster.UserDefault.keys.pinnedCandidates",
+      "com.ihsiao.apps.Hamster.UserDefault.keys.suppressedCandidates",
+      "com.ihsiao.apps.Hamster.UserDefault.keys.pendingForgetCandidates",
+      "com.ihsiao.apps.Hamster.UserDefault.keys.personalWordOverlays",
+    ]
+    for key in defaultsKeys {
+      if let data = UserDefaults.hamster.data(forKey: key),
+         let p = payload(name: key, data: data) {
+        defaults.append(p)
+      } else {
+        missing.append("defaults \(key): 无数据 (空表不附)")
+      }
+    }
+    // 上下文清空代次 (整数): 载荷为十进制文本, 键名
+    // #int 后缀供对比器区分装入方式。
+    let epochKey =
+      "com.ihsiao.apps.Hamster.UserDefault.keys.contextFreqClearEpoch"
+    if let p = payload(
+      name: epochKey + "#int",
+      data: Data("\(UserDefaults.hamster.integer(forKey: epochKey))".utf8)) {
+      defaults.append(p)
+    }
+
+    // 引擎 userdb: 取真目录 (记录期间引擎写临时副本,
+    // 真目录静止 = 基线; 未重启键盘时引擎仍指真目录,
+    // LevelDB 可能在写, 逐文件哈希可验, 一致性尽力
+    // 而为)。禁止热复制的替代: 不复制目录, 只读文件
+    // 字节进快照; 读不到逐个标注。
+    var userdb: [TestRecorderSchema.SnapshotPayload] = []
+    let userdbRoot = userDataRoots.first { root in
+      (try? FileManager.default.contentsOfDirectory(
+        atPath: root.path))?.contains {
+          $0.hasSuffix(".userdb")
+        } ?? false
+    }
+    if let userdbRoot,
+       let enumerator = FileManager.default.enumerator(
+         at: userdbRoot, includingPropertiesForKeys: [.fileSizeKey]) {
+      var urls: [URL] = []
+      for case let url as URL in enumerator {
+        let rel = url.path.replacingOccurrences(
+          of: userdbRoot.path + "/", with: "")
+        if rel.contains(".userdb/") || rel.hasSuffix(".userdb.txt") {
+          urls.append(url)
+        }
+      }
+      // CURRENT/MANIFEST 先读, 日志最后读: 写并发时
+      // LevelDB 靠日志恢复, 顺序降低不一致窗口。
+      urls.sort {
+        let rank: (URL) -> Int = {
+          $0.lastPathComponent.hasSuffix(".log") ? 2
+            : ($0.lastPathComponent == "CURRENT" ? 0 : 1)
+        }
+        return (rank($0), $0.path) < (rank($1), $1.path)
+      }
+      for url in urls {
+        let rel = url.path.replacingOccurrences(
+          of: userdbRoot.path + "/", with: "")
+        guard let data = try? Data(contentsOf: url) else {
+          missing.append("userdb \(rel): 读不到")
+          continue
+        }
+        if total + data.count > snapshotTotalCapBytes {
+          missing.append(
+            "userdb: 总量超 \(snapshotTotalCapBytes) 字节上限, "
+              + "剩余文件跳过 (首个 \(rel))")
+          break
+        }
+        if let p = payload(name: rel, data: data) {
+          userdb.append(p)
+        }
+      }
+      if userdb.isEmpty {
+        missing.append("userdb: 目录内无可读文件")
+      }
+    } else {
+      missing.append("userdb: 真目录下无 *.userdb (未学习或无完全访问)")
+    }
+
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    var snapshot = TestRecorderSchema.LearningSnapshot(
+      version: 1,
+      capturedAt: formatter.string(from: Date()),
+      baseline: baseline,
+      files: files, defaults: defaults, userdb: userdb,
+      sessionRecency: [], sessionCommitCounter: 0,
+      missing: missing, totalBytes: total, snapshotHash: "")
+    snapshot.snapshotHash = TestRecorderSchema.computeSnapshotHash(
+      files: files, defaults: defaults, userdb: userdb,
+      sessionRecency: [], sessionCommitCounter: 0,
+      sha256: ClipboardSyncService.sha256)
+    return snapshot
   }
 
   // MARK: 引擎 userdb 临时副本 (startNow 调用)

@@ -29,3 +29,7 @@ package/
 # VueJS
 /Packages/HamsterFileServer/Front/node_modules
 /Packages/HamsterFileServer/Front/dist/*
+# 一致性 trace/学习快照含真实输入内容, 永不进 git
+qizi-consistency-*.json
+*.trace.json
+*learning-snapshot*.json

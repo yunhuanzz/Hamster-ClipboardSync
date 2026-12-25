@@ -79,6 +79,35 @@ final class SuppressedCandidateTest: XCTestCase {
     XCTAssertNil(decoded.first?.updatedAt)
   }
 
+  func testExactExemptDifferentStoredCode() {
+    // (dai, 大): da exact 全覆盖, stored 324 != 32, 豁免。
+    XCTAssertTrue(UserDefaults.suppressionExactExempt(
+      storedCode: "dai", exactReadingCode: "da"))
+    // (33, 得到): de dao exact, stored 33 != 33326, 豁免。
+    XCTAssertTrue(UserDefaults.suppressionExactExempt(
+      storedCode: "33", exactReadingCode: "dedao"))
+    // 简拼记录 (nh, 你好) 在 nihao exact 下同样豁免:
+    // 抑制只管部分/简拼覆盖, 打全读音是明确要它。
+    XCTAssertTrue(UserDefaults.suppressionExactExempt(
+      storedCode: "nh", exactReadingCode: "nihao"))
+  }
+
+  func testExactExemptSameStoredCodeStillSuppresses() {
+    // exact 输入下真忘记: stored 码等于 exact 码不豁免,
+    // 记在任一布局都一样 (规范形比较)。
+    XCTAssertFalse(UserDefaults.suppressionExactExempt(
+      storedCode: "da", exactReadingCode: "da"))
+    XCTAssertFalse(UserDefaults.suppressionExactExempt(
+      storedCode: "32", exactReadingCode: "da"))
+    XCTAssertFalse(UserDefaults.suppressionExactExempt(
+      storedCode: "64426", exactReadingCode: "nihao"))
+    XCTAssertFalse(UserDefaults.suppressionExactExempt(
+      storedCode: "ni'hao", exactReadingCode: "nihao"))
+    // exact 读音为空不豁免 (调用方核验失败的兜底)。
+    XCTAssertFalse(UserDefaults.suppressionExactExempt(
+      storedCode: "dai", exactReadingCode: ""))
+  }
+
   func testPermanentModeRawValueForExport() {
     // 统计导出 suppressedWords 的 mode 直接取 rawValue。
     XCTAssertEqual(UserDefaults.SuppressionMode.permanent.rawValue, "permanent")

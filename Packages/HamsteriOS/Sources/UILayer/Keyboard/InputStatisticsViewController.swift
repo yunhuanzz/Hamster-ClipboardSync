@@ -84,9 +84,10 @@ class InputStatisticsViewController: NibLessViewController {
 
     contentStack.addArrangedSubview(makeSection(
       title: "一致性测试记录",
-      footer: "临时测试功能, 默认关。开启期间键盘会记录每次按键、选词和内部状态 (含你打的内容) 到本机文件, 仅存本机、不上传; 同时冻结学习写入 (已有记忆照常参与排序, 不新增/不更新, 关掉自动恢复)。导出文件还会附带 *.custom.yaml 配置内容 (词库选择等生成型配置, 供开发侧对齐环境; 不含词库本体, 但若你在配置里写了自定义内容会一并导出)。引擎词典隔离自收起键盘再弹出后生效。打完一段后收起键盘, 回这里导出 Trace 发给开发侧重放对比。关掉开关会清掉引擎临时副本, 已导出的文件不受影响。",
+      footer: "临时测试功能, 默认关。开启期间键盘会记录每次按键、选词和内部状态 (含你打的内容) 到本机文件, 仅存本机、不上传; 同时冻结学习写入 (已有记忆照常参与排序, 不新增/不更新, 关掉自动恢复)。导出文件还会附带 *.custom.yaml 配置内容 (词库选择等生成型配置, 供开发侧对齐环境; 不含词库本体, 但若你在配置里写了自定义内容会一并导出)。引擎词典隔离自收起键盘再弹出后生效。打完一段后收起键盘, 回这里导出 Trace 发给开发侧重放对比。关掉开关会清掉引擎临时副本, 已导出的文件不受影响。「导出含学习快照」默认关: 打开后导出的 Trace 还会附带记录开始时的学习基线 (记忆词、联想、上下文频次、置顶/抑制、引擎词典), 含你打过的内容, 仅存本机、由你手动导出, 供开发侧用同一学习状态重放对比; 不开则排序差异可能源于学习状态无法定性。",
       rows: [
         makeRecorderToggleRow(),
+        makeRecorderSnapshotToggleRow(),
         makeButtonRow(title: "导出一致性 Trace",
                       action: #selector(exportTraceTapped(_:))),
       ]))
@@ -424,6 +425,26 @@ class InputStatisticsViewController: NibLessViewController {
 
     let row = UIStackView(
       arrangedSubviews: [makeTitleLabel("一致性测试记录"), toggle])
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 12
+    row.isLayoutMarginsRelativeArrangement = true
+    row.layoutMargins = UIEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+    return row
+  }
+
+  private func makeRecorderSnapshotToggleRow() -> UIView {
+    let toggle = QiziToggle()
+    toggle.setOn(UserDefaults.hamster.consistencyRecorderSnapshotEnabled,
+                 animated: false)
+    toggle.accessibilityLabel = "导出含学习快照"
+    toggle.addAction(UIAction { [weak toggle] _ in
+      guard let toggle else { return }
+      UserDefaults.hamster.consistencyRecorderSnapshotEnabled = toggle.isOn
+    }, for: .valueChanged)
+
+    let row = UIStackView(
+      arrangedSubviews: [makeTitleLabel("导出含学习快照"), toggle])
     row.axis = .horizontal
     row.alignment = .center
     row.spacing = 12
