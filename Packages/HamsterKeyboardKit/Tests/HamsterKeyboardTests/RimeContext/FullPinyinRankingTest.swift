@@ -675,6 +675,34 @@ final class FullPinyinRankingTest: XCTestCase {
       "打清单给我", "打清单给", "打清单", "打",
       "大清单给我", "读清单给我", "2",
     ])
+    // build-236 真机 la'ji'hou'yuan 垃圾压垃圾后院:
+    // 已分段 (窄模式) 普通前缀词不许压全覆盖整句;
+    // 无注释整句同理靠覆盖降序。影子短词 -4 例外
+    // 保分段选词优先 (上例是/是不是)。
+    let segmentedFull = RimeContext
+      .enforceFullCoverageBeforePrefix(
+        [item("垃圾", "la ji", 0),
+         item("垃圾后院", "la ji hou yuan", 1),
+         item("垃圾候选", "la ji hou xuan", 2)],
+        preedit: "我la'ji'hou'yuan")
+    XCTAssertEqual(segmentedFull.first?.text, "垃圾后院")
+    let segmentedUnannotated = RimeContext
+      .enforceFullCoverageBeforePrefix(
+        [item("垃圾", "la ji", 0),
+         item("垃圾后院", "", 1)],
+        preedit: "我la'ji'hou'yuan")
+    XCTAssertEqual(
+      segmentedUnannotated.first?.text, "垃圾后院")
+    // >=5 段长组字同理: 前缀词沉到全覆盖整句后,
+    // 覆盖降序排前缀组。
+    let longFull = RimeContext
+      .enforceFullCoverageBeforePrefix(
+        [item("垃圾", "la ji", 0),
+         item("垃圾后院的人", "la ji hou yuan de ren", 1),
+         item("垃圾后院", "la ji hou yuan", 2)],
+        preedit: "la'ji'hou'yuan'de'ren")
+    XCTAssertEqual(longFull.first?.text, "垃圾后院的人")
+    XCTAssertEqual(longFull.last?.text, "垃圾")
   }
 
   func testTailParticleTightening() {

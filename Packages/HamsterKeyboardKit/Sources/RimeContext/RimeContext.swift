@@ -4079,28 +4079,17 @@ public extension RimeContext {
         storedCode == $0 || storedCode.hasPrefix($0)
       }
     }
-    var texts = Set(
+    // 只认用户显式置顶 (长按置顶写入 pinnedCandidates)
+    // 且码相等/长于当前输入, 才许越全覆盖。覆盖层
+    // overlay 的 pinned 级 (种子/学习/个人词库导入)
+    // 降为类内加权 (applyPinnedCandidates 的 boosted
+    // 组), 不再进终局分区豁免名单——build-236 垃圾
+    // 后院排查: overlay pinned 与显式置顶同权是
+    // 豁免口之一, 种子词不许压全覆盖整句。
+    return Set(
       UserDefaults.hamster.pinnedCandidates
         .filter { pinCodeMatches($0.code) }
         .map { $0.text })
-    for overlay in PersonalDictionaryStore.loadOverlays()
-    where overlay.level == .pinned {
-      // 全码同上口径; 首字母简拼只认与当前码全等
-      // (打 nh 露出你好), 输入长过简拼码不再劫持。
-      let initials = overlay.pinyin.split(separator: " ")
-        .compactMap { $0.first }
-      let letterInitials = String(initials)
-      let digitInitials = String(
-        initials.compactMap { Self.pinyinInitialDigitMap[$0] })
-      if PersonalDictionaryStore.rawCodes(pinyin: overlay.pinyin)
-          .contains(where: pinCodeMatches)
-        || (initials.count >= 2
-          && (codes.contains(letterInitials)
-            || codes.contains(digitInitials))) {
-        texts.insert(overlay.word)
-      }
-    }
-    return texts
   }
 
   /// 同码记忆提权 (2026-12-23 统计: 简介/简洁同码两次
@@ -5714,8 +5703,18 @@ public extension RimeContext {
         matchCodes.append(remaining)
       }
     }
+    // 显式置顶严格口径与终局分区 pinnedCandidateTexts
+    // 统一: 码相等或置顶码长于当前输入才挪首位; 输入
+    // 已长过置顶码 (la'ji 置顶后继续打 hou'yuan) 不
+    // 再互为前缀命中劫持全覆盖 (旧 displayStateCode
+    // Matches 互为前缀与分区口径不对称, build-236)。
+    // 抑制/降权仍用宽松匹配 (忘掉的词要沉得住)。
     let pinnedTexts = UserDefaults.hamster.pinnedCandidates
-      .filter { displayStateCodeMatches(storedCode: $0.code, matchCodes: matchCodes) }
+      .filter { entry in
+        matchCodes.contains {
+          entry.code == $0 || entry.code.hasPrefix($0)
+        }
+      }
       .map { $0.text }
     let suppressed = suppressedEntries(matchCodes: matchCodes)
     // 覆盖层置顶/提升也在显示层立即生效 (不只靠 custom_phrase
@@ -5723,8 +5722,11 @@ public extension RimeContext {
     let overlays = PersonalDictionaryStore.loadOverlays()
       .filter { $0.level == .pinned || $0.level == .boosted }
       .filter { overlayMatches($0, matchCodes: matchCodes) }
-    let overlayPinnedTexts = overlays.filter { $0.level == .pinned }.map { $0.word }
-    let overlayBoostedTexts = overlays.filter { $0.level == .boosted }.map { $0.word }
+    // overlay pinned 降类内加权: 与 boosted 同组排在
+    // 显式置顶之后, 终局分区仍可把全覆盖精确词提
+    // 到它前面 (种子/学习不越 class0)。
+    let overlayPinnedTexts: [String] = []
+    let overlayBoostedTexts = overlays.map { $0.word }
     guard !pinnedTexts.isEmpty || !suppressed.isEmpty
       || !overlayPinnedTexts.isEmpty || !overlayBoostedTexts.isEmpty else { return candidates }
 

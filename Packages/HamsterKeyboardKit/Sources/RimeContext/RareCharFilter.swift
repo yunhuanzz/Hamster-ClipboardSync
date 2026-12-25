@@ -373,13 +373,39 @@ extension RimeContext {
     }
 
     static func loadFromBundle() -> DictTierIndex? {
+      // 主 App 副本被瘦身剥掉 (只留键盘 appex 一份省
+      // 体积), 评测在主 App 跑时去 PlugIns 的 appex
+      // 里找同一份表, 不复制第二份进包。键盘扩展内
+      // Bundle.module 直接命中, 不走这条扫描。
+      func appexResourceURLs(
+        _ name: String, _ ext: String
+      ) -> [URL] {
+        let plugIns = Bundle.main.bundleURL
+          .appendingPathComponent("PlugIns")
+        guard let appexes = try? FileManager.default
+          .contentsOfDirectory(
+            at: plugIns, includingPropertiesForKeys: nil)
+        else { return [] }
+        var urls: [URL] = []
+        for appex in appexes
+        where appex.pathExtension == "appex" {
+          guard let walker = FileManager.default.enumerator(
+            at: appex, includingPropertiesForKeys: nil)
+          else { continue }
+          for case let url as URL in walker
+          where url.lastPathComponent == "\(name).\(ext)" {
+            urls.append(url)
+          }
+        }
+        return urls
+      }
       func resourceText(_ name: String) -> String? {
         let candidates = [
           Bundle.module.url(forResource: name, withExtension: "txt"),
           Bundle.module.url(
             forResource: name, withExtension: "txt",
             subdirectory: "Resources"),
-        ]
+        ] + appexResourceURLs(name, "txt").map { Optional($0) }
         for url in candidates {
           if let url, let text = try? String(
             contentsOf: url, encoding: .utf8) {
@@ -399,7 +425,7 @@ extension RimeContext {
             Bundle.module.url(
               forResource: name, withExtension: ext,
               subdirectory: "Resources"),
-          ]
+          ] + appexResourceURLs(name, ext).map { Optional($0) }
           for url in candidates {
             guard let url,
                   let data = try? Data(contentsOf: url)
@@ -459,6 +485,13 @@ extension RimeContext {
     private let lock = NSLock()
     private var index: DictTierIndex?
     private var loadStarted = false
+    /// 加载失败也缓存 (build-236 真机评测卡死根因:
+    /// 主 App 分级表被瘦身剥掉, loadFromBundle 返回
+    /// nil 后 index 仍 nil 且 loadStarted=true, 每例
+    /// preload 都走等待分支睡满 200x50ms=10 秒,
+    /// 1000 例要近 3 小时)。失败一次记死, 后续
+    /// preload/tier 立即 fail-open, 不再重复等/读盘。
+    private var loadFailed = false
 
     /// 评测用同步预载: 键盘路径懒加载 fail-open, 评测
     /// 若不等加载完, 前几百例分级门等于没开、指标随
@@ -468,16 +501,23 @@ extension RimeContext {
     func preloadSynchronouslyForEvaluation() -> Bool {
       lock.lock()
       if index != nil { lock.unlock(); return true }
+      if loadFailed { lock.unlock(); return false }
       if loadStarted {
-        // 后台加载中: 等它落位 (评测队列, 不堵按键)。
+        // 后台加载中: 等它落位 (评测队列, 不堵按键);
+        // 失败落位同样立即返回, 不睡满上限。
         lock.unlock()
         for _ in 0..<200 {
           Thread.sleep(forTimeInterval: 0.05)
           lock.lock()
           let ready = index != nil
+          let failed = loadFailed
           lock.unlock()
           if ready { return true }
+          if failed { return false }
         }
+        lock.lock()
+        loadFailed = true
+        lock.unlock()
         return false
       }
       loadStarted = true
@@ -485,6 +525,7 @@ extension RimeContext {
       let decoded = DictTierIndex.loadFromBundle()
       lock.lock()
       index = decoded
+      loadFailed = decoded == nil
       lock.unlock()
       return decoded != nil
     }
@@ -494,6 +535,7 @@ extension RimeContext {
       lock.lock()
       let loaded = index
       let shouldStart = loaded == nil && !loadStarted
+        && !loadFailed
       if shouldStart { loadStarted = true }
       lock.unlock()
       if let loaded { return loaded.tier(of: word) }
@@ -503,6 +545,7 @@ extension RimeContext {
           guard let self else { return }
           self.lock.lock()
           self.index = decoded
+          self.loadFailed = decoded == nil
           self.lock.unlock()
         }
       }

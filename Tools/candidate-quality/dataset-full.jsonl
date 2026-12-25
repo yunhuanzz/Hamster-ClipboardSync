@@ -912,7 +912,7 @@
 {"id": "ambiguity_forbidden-hand-meiyoubiaoqian", "category": "ambiguity_forbidden", "input": "63496824267426", "pinyin": "mei you biao qian", "expected": "没有标签", "forbidden": [], "forbiddenFirst": ["没有"]}
 {"id": "ambiguity_forbidden-hand-douyou", "category": "ambiguity_forbidden", "input": "368968", "pinyin": "dou you", "expected": "都有", "forbidden": [], "forbiddenFirst": ["豆有吗"]}
 {"id": "ambiguity_forbidden-hand-jiban", "category": "ambiguity_forbidden", "input": "54226", "pinyin": "ji ban", "expected": "几版", "forbidden": [], "forbiddenFirst": ["CH₃OH"]}
-{"id": "ambiguity_forbidden-015", "category": "ambiguity_forbidden", "input": "5394", "pinyin": "ke yi", "expected": "可以", "forbidden": []}
+{"id": "ambiguity_forbidden-hand-lajihouyuan", "category": "ambiguity_forbidden", "input": "52544689826", "pinyin": "la ji hou yuan", "expected": "垃圾后院", "forbidden": [], "forbiddenFirst": ["垃圾"]}
 {"id": "ambiguity_forbidden-016", "category": "ambiguity_forbidden", "input": "634968", "pinyin": "mei you", "expected": "没有", "forbidden": []}
 {"id": "ambiguity_forbidden-017", "category": "ambiguity_forbidden", "input": "94343", "pinyin": "zhe ge", "expected": "这个", "forbidden": []}
 {"id": "ambiguity_forbidden-018", "category": "ambiguity_forbidden", "input": "6243", "pinyin": "na ge", "expected": "那个", "forbidden": []}

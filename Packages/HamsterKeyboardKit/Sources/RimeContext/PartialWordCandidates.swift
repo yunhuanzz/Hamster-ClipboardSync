@@ -519,17 +519,27 @@ extension RimeContext {
   }
 
   /// 类内门 (生僻/准入/分级) 共用桶径: 与终局分区
-  /// 一致——2-4 段完整类序, 单段/长组字窄桶
-  /// (class0/1/2 同桶保既有组内序, 如 bu 精确单字
-  /// 前三+不同+布; class3/4 沉底)。
+  /// 一致——单段窄桶保既有组内序 (bu 精确单字前三),
+  /// >=2 段所有模式完整类序, 不再有窄模式豁免口。
   static func candidateClassBucket(
     _ candidate: CandidateSuggestion, segments: [String]
   ) -> Int {
     guard let cls = candidateClass(candidate, segments: segments)
     else { return 2 }
-    if (2...4).contains(segments.count) { return cls }
+    // 单段保旧桶 (精确单字前三等既有组内序); >=2 段
+    // 所有模式类序生效 (build-236 垃圾后院: 窄模式把
+    // class0/1/2 混桶是覆盖倒挂的豁免口, 已分段/长
+    // 组字同样不许短前缀压全覆盖)。
+    if segments.count < 2 {
+      switch cls {
+      case 0, 1, 2: return 0
+      case 3: return 2
+      default: return 3
+      }
+    }
     switch cls {
-    case 0, 1, 2: return 0
+    case 0, 1: return 0
+    case 2: return 1
     case 3: return 2
     default: return 3
     }
@@ -617,14 +627,33 @@ extension RimeContext {
       || (hasCommittedPrefix && segments.count >= 3)
     func bucket(_ offset: Int) -> Int {
       guard let cls = effectiveClass(offset) else { return 0 }
-      if fullMode { return cls }
+      // 单段保旧窄桶; >=2 段取消窄模式覆盖豁免
+      // (build-236 la'ji'hou'yuan 垃圾压垃圾后院:
+      // 已分段/>=5 段时 class0/1/2 混桶且不比覆盖,
+      // 短前缀靠旧序留在首位)。长组字微信分组靠
+      // 桶序+类内覆盖降序实现 (整句>5/4/3/2>单字),
+      // 不靠混桶。已分段影子短词 (-4) 是用户分段
+      // 选词的下一步, <=4 段时与整句同桶且排序优先
+      // (见 sortedBody), 普通前缀词不享此待遇。
+      if segments.count < 2 {
+        switch cls {
+        case 0, 1, 2: return 0
+        case 3: return 2
+        default: return 3
+        }
+      }
       switch cls {
-      case 0, 1, 2:
+      case 0, 1: return 0
+      case 2:
+        if hasCommittedPrefix, segments.count <= 4,
+           candidates[offset].index == -4 {
+          return 0
+        }
         return unverifiedSink
           && isUnverifiedFullLength(
-            candidates[offset], segments: segments) ? 1 : 0
-      case 3: return 2
-      default: return 3
+            candidates[offset], segments: segments) ? 2 : 1
+      case 3: return 3
+      default: return 4
       }
     }
     func isPinned(_ offset: Int) -> Bool {
@@ -663,8 +692,8 @@ extension RimeContext {
         break
       }
     }
-    if !triggered, fullMode {
-      // 同桶覆盖倒置也触发 (每次 2 段压每次更新 4 段):
+    if !triggered, segments.count >= 2 {
+      // 同桶覆盖倒置也触发 (所有模式, 窄模式同理): (每次 2 段压每次更新 4 段):
       // 前面出现短覆盖、后面有同桶长覆盖即倒置。尾助词
       // 领衔项覆盖吃满段数, 不会被这条误触发打乱。
       var minCoverageByBucket: [Int: Int] = [:]
@@ -680,8 +709,8 @@ extension RimeContext {
           minCoverageByBucket[b] ?? coverage, coverage)
       }
     }
-    if !triggered, fullMode {
-      // 类内子序倒置也触发: 尾助词领衔 (勺把在少吧
+    if !triggered, segments.count >= 2 {
+      // 类内子序倒置也触发 (所有模式):: 尾助词领衔 (勺把在少吧
       // 前), 以及 class2 内未核验全长句须在精确前缀
       // 前 (只有截图>只有、拼音兰>拼音, 旧终局不变量;
       // 未核验全长仍在 class0/1 已核验之后)。
@@ -741,7 +770,15 @@ extension RimeContext {
     let sortedBody = bodyOffsets.sorted {
       let a = bucket($0), b = bucket($1)
       if a != b { return a < b }
-      if fullMode {
+      // 已分段影子短词优先于同桶整句 (分段选词的
+      // 下一步是选下一段短词); 仅 -4 影子来源, 普通
+      // 前缀词 (垃圾) 不在此列, 照覆盖降序沉到整句后。
+      if hasCommittedPrefix, segments.count <= 4 {
+        let shadowA = candidates[$0].index == -4
+        let shadowB = candidates[$1].index == -4
+        if shadowA != shadowB { return shadowA }
+      }
+      if segments.count >= 2 {
         // 类内先比覆盖长度 (长覆盖先, 覆盖单调: 任一类
         // 内短前缀不许压长全长, 学习/近期/上下文只能在
         // 同覆盖内排), 再比子序: class0/1 尾助词领衔;
@@ -821,6 +858,32 @@ extension RimeContext {
   /// 必须与真机一致。设置 App 与键盘扩展共用此函数,
   /// 不许评测侧另写一份分区逻辑。
   /// 返回 (显示序候选, 分级表是否加载到)。
+  /// 评测导出诊断: 前十候选逐个 class/覆盖/index/
+  /// 注释, 真机再现时一份导出分清窄模式/豁免/旧版,
+  /// 不用猜 (build-236 垃圾后院排查教训)。
+  public static func evaluationCandidateDiagnostics(
+    _ candidates: [CandidateSuggestion], pinyin: String
+  ) -> [String] {
+    let segments = pinyin.split(separator: " ")
+      .map { String($0) }.filter { !$0.isEmpty }
+    return candidates.prefix(10).map { candidate in
+      let cls = candidateClass(candidate, segments: segments)
+        .map { String($0) } ?? "special"
+      let coverage = candidateCoverageLength(
+        candidate, segments: segments)
+      return "\(candidate.text):class\(cls)"
+        + "/cov\(coverage)/idx\(candidate.index)"
+        + "/sub=\(candidate.subtitle ?? "")"
+    }
+  }
+
+  /// 评测开始前预载分级表一次 (循环内每例调用靠
+  /// 失败缓存兜底, 这里显式一次更清楚)。
+  @discardableResult
+  public static func preloadTierTableForEvaluation() -> Bool {
+    DictTierStore.shared.preloadSynchronouslyForEvaluation()
+  }
+
   public static func displayOrderedCandidatesForEvaluation(
     _ raw: [CandidateSuggestion], inputDigits: String,
     pinyin: String

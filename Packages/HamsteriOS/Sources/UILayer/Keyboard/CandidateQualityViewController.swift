@@ -77,6 +77,9 @@ struct CandidateQualityCaseResult: Codable {
   /// 显示序)。旧结果无此字段解码为 nil。
   var rawRank: Int?
   var rawTopCandidates: [String]?
+  /// 前十候选 class/覆盖/index/注释诊断 (导出排查
+  /// 窄模式/豁免/生成, 旧结果无此字段)。
+  var candidateDiagnostics: [String]?
   /// 通过 = 名次 <= 5 且前十无 forbidden 且首位无
   /// forbiddenFirst。
   var passed: Bool {
@@ -124,6 +127,8 @@ struct CandidateQualityDiagnostic: Codable {
   /// 词库分级表在主 App 是否加载到 (瘦身剥资源时
   /// false, 分级门在评测里 fail-open, 明示不装)。
   var tierTableLoaded: Bool?
+  /// 全程耗时秒 (慢例排查; 旧结果无此字段)。
+  var elapsedSeconds: Double?
 }
 
 struct CandidateQualityLastRun: Codable {
@@ -456,12 +461,19 @@ final class CandidateQualityRunner {
           + "再回来跑; 还不行把这行发我。"))
     }
 
+    // 分级表只预载一次 (build-236 卡死根因: 每例
+    // preload, 主 App 表被瘦身剥掉时每例睡满 10 秒
+    // 等一个永远不来的加载; 现失败缓存+appex 找表,
+    // 这里再把预载提到循环外双保险)。
+    let runStartedAt = Date()
+    let tierPreloaded = RimeContext
+      .preloadTierTableForEvaluation()
     var results: [CandidateQualityCaseResult] = []
     results.reserveCapacity(cases.count)
     var forbiddenHitTotal = 0
     var top10SlotTotal = 0
     var emptyCandidateCases = 0
-    var tierTableLoaded = false
+    var tierTableLoaded = tierPreloaded
     for (index, testCase) in cases.enumerated() {
       if isCancelled {
         cleanup()
@@ -516,8 +528,12 @@ final class CandidateQualityRunner {
         forbiddenFirstHits: firstHits,
         rawRank: rawCandidates.firstIndex(of: testCase.expected)
           .map { $0 + 1 },
-        rawTopCandidates: Array(rawCandidates.prefix(3))))
-      if index % 10 == 9 || index == cases.count - 1 {
+        rawTopCandidates: Array(rawCandidates.prefix(3)),
+        candidateDiagnostics: RimeContext
+          .evaluationCandidateDiagnostics(
+            display.candidates, pinyin: testCase.pinyin)))
+      if index < 20 || index % 10 == 9
+        || index == cases.count - 1 {
         let done = index + 1
         let total = cases.count
         DispatchQueue.main.async { progress(done, total) }
@@ -564,7 +580,9 @@ final class CandidateQualityRunner {
         probeEcho: probeResult.echo,
         probeTopCandidates: probeResult.top,
         emptyCandidateCases: emptyCandidateCases,
-        tierTableLoaded: tierTableLoaded)))
+        tierTableLoaded: tierTableLoaded,
+        elapsedSeconds: Date()
+          .timeIntervalSince(runStartedAt))))
   }
 
   /// 临时用户目录: 复制 sandbox 用户数据, 排除
@@ -676,6 +694,7 @@ final class CandidateQualityViewController: NibLessViewController {
   private var lastRun: CandidateQualityLastRun?
   private var isRunning = false
   private var progressDone = 0
+  private var runStartedAt: Date?
   private var progressTotal = 0
   private var errorText: String?
   /// nil = 还没手动展开/收起过, 用默认 (有失败的组展开)。
@@ -763,6 +782,7 @@ final class CandidateQualityViewController: NibLessViewController {
     errorText = nil
     progressDone = 0
     progressTotal = fullMode ? 5000 : 1000
+    runStartedAt = Date()
     render()
     runner.run(full: fullMode, progress: { [weak self] done, total in
       guard let self, self.isRunning else { return }
@@ -771,8 +791,21 @@ final class CandidateQualityViewController: NibLessViewController {
       // 只更新进度控件, 不整页重建 (逐例卡重建会卡)。
       self.progressView?.progress = total > 0
         ? Float(done) / Float(total) : 0
+      // ETA 按已跑均速估; 超过 3 分钟明示异常可取消
+      // 导出诊断, 不许无声卡着 (build-236 教训)。
+      var etaText = ""
+      if done > 0, let started = self.runStartedAt {
+        let elapsed = Date().timeIntervalSince(started)
+        let eta = elapsed / Double(done)
+          * Double(max(total - done, 0))
+        etaText = " · 已用 \(Int(elapsed)) 秒"
+          + " · 预计还需约 \(Int(eta.rounded())) 秒"
+        if elapsed > 180, done < total / 2 {
+          etaText += " (异常慢, 可取消后把这行发我)"
+        }
+      }
       self.progressLabel?.text =
-        "正在跑 \(done)/\(total) 例…逐键喂引擎, 可能要一会儿, 可以取消。"
+        "正在跑 \(done)/\(total) 例\(etaText), 可以取消。"
     }, completion: { [weak self] result in
       guard let self else { return }
       self.isRunning = false
