@@ -8,42 +8,31 @@
 import HamsterUIKit
 import UIKit
 
-/// 垂直划动符号列表。两种形态共用一列:
-/// - symbols: 默认符号态, 独立白键格有间隔, 底部一格是
-///   自定义入口 (虚线圈+, 用户选定 A), 符号区只占上 3/4
-///   滚动, 滚到底以最后一个符号为底, 无空白可拖;
-/// - pinyin: 中文组字拼音边栏, 素面整列, 不出现自定义格,
-///   不抢音节位 (边栏不高亮的旧口径不变)。
+/// 垂直划动符号列表。两种形态共用一列, 都是整列合并
+/// 白底长条+格间发丝线 (254 独立气泡格用户否决, 恢复
+/// 之前样子):
+/// - symbols: 默认符号态, 自定义入口 (虚线圈+ 黑色) 是
+///   列表最后一格随滚动, 滑到底才见 (3 个符号时恰为
+///   第 4 格可见), 不固定钉底;
+/// - pinyin: 中文组字拼音边栏, 不出现自定义格, 不抢
+///   音节位 (边栏不高亮的旧口径不变)。
 class SymbolsVerticalView: NibLessView {
   enum Mode { case symbols, pinyin }
 
   private(set) var mode: Mode = .symbols
-  /// 底格自定义入口点击 (宿主打开符号栏编辑面板)。
-  var onCustomTap: (() -> Void)?
+  /// 末格自定义入口点击 (宿主打开符号栏编辑面板)。
+  var onCustomTap: (() -> Void)? {
+    didSet { symbolsVerticalListView.onCustomTap = onCustomTap }
+  }
 
   private let modeBox = SymbolColumnModeBox()
 
-  /// 底格: 白键面与符号格同宽同高 (列高 1/4), 图标
-  /// 虚线圈+ 自绘, 按下换按下底色, 无文字。
-  private lazy var customButton: UIButton = {
-    let button = UIButton(type: .custom)
-    button.translatesAutoresizingMaskIntoConstraints = false
-    button.accessibilityLabel = "自定义符号栏"
-    button.layer.cornerRadius = style.cornerRadius
-    button.layer.cornerCurve = .continuous
-    button.setImage(Self.dashedPlusImage(color: style.foregroundColor ?? .label), for: .normal)
-    button.addAction(UIAction { [weak self] _ in self?.onCustomTap?() }, for: .touchUpInside)
-    return button
-  }()
-
-  private var listBottomToCustom: NSLayoutConstraint!
-  private var listBottomToSelf: NSLayoutConstraint!
 
   static func dashedPlusImage(color: UIColor) -> UIImage {
     let size = CGSize(width: 30, height: 30)
     return UIGraphicsImageRenderer(size: size).image { ctx in
       let cg = ctx.cgContext
-      cg.setStrokeColor(color.withAlphaComponent(0.65).cgColor)
+      cg.setStrokeColor(color.cgColor) // 黑色实线圈 (用户: 不要灰色); 深色下 foreground 为白
       cg.setLineWidth(1.7)
       cg.setLineCap(.round)
       cg.setLineDash(phase: 0, lengths: [3.6, 3.4])
@@ -59,9 +48,6 @@ class SymbolsVerticalView: NibLessView {
     guard mode != newMode else { return }
     mode = newMode
     modeBox.showsCustomCell = newMode == .symbols
-    customButton.isHidden = newMode != .symbols
-    listBottomToCustom.isActive = newMode == .symbols
-    listBottomToSelf.isActive = newMode != .symbols
     symbolsVerticalListView.applyMode(newMode)
     setNeedsLayout()
   }
@@ -121,29 +107,10 @@ class SymbolsVerticalView: NibLessView {
 
   override func constructViewHierarchy() {
     addSubview(symbolsVerticalListView)
-    addSubview(customButton)
-    // 键面上下内缩 3.5 与符号格间隔一致: 按钮本体
-    // 缩进, 外层 1/4 格区透明露画布。
   }
 
   override func activateViewConstraints() {
-    // 符号格纵向内缩 3.5, 底格键面同样上下内缩 3.5
-    // 才能与符号格间隔一致: 按钮本体占列高 1/4,
-    // 键面由按钮背景画在内缩区 (见 layoutSubviews)。
-    listBottomToCustom = symbolsVerticalListView.bottomAnchor.constraint(equalTo: customButton.topAnchor, constant: -3.5)
-    listBottomToSelf = symbolsVerticalListView.bottomAnchor.constraint(equalTo: bottomAnchor)
-    NSLayoutConstraint.activate([
-      symbolsVerticalListView.topAnchor.constraint(equalTo: topAnchor),
-      symbolsVerticalListView.leadingAnchor.constraint(equalTo: leadingAnchor),
-      symbolsVerticalListView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      listBottomToCustom,
-      customButton.leadingAnchor.constraint(equalTo: leadingAnchor),
-      customButton.trailingAnchor.constraint(equalTo: trailingAnchor),
-      // 键面上下各内缩 3.5: 与符号格 7pt 间隔一致,
-      // 底边不贴列底 (容器 insets 之外再留半个间隔)。
-      customButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3.5),
-      customButton.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 0.25, constant: -7),
-    ])
+    symbolsVerticalListView.fillSuperview()
   }
 
   func setupView() {
@@ -152,17 +119,12 @@ class SymbolsVerticalView: NibLessView {
   }
 
   override func setupAppearance() {
-    // 符号态每格自带白键面+间隔, 整列底影会把间隔填成
-    // 整块 (旧「挤在一整块白格」观感), 只在拼音素面态画。
-    shapeLayer.fillColor = mode == .pinyin ? style.shadowColor.cgColor : UIColor.clear.cgColor
     if self.oldFrame != self.frame, self.frame != .zero {
       self.oldFrame = self.frame
+      // 底部阴影边框
+      self.shapeLayer.fillColor = style.shadowColor.cgColor
       self.shapeLayer.path = underPath.cgPath
     }
-    customButton.backgroundColor = style.keyBackgroundColor ?? style.backgroundColor
-    customButton.layer.cornerRadius = style.cornerRadius
-    customButton.setImage(
-      Self.dashedPlusImage(color: style.foregroundColor ?? .label), for: .normal)
   }
 
   override func layoutSubviews() {
@@ -228,6 +190,7 @@ private class SymbolsVerticalListView: UICollectionView {
   private let dataBuilder: InitDataBuilder
   private let modeBox: SymbolColumnModeBox
   private(set) var mode: SymbolsVerticalView.Mode = .symbols
+  var onCustomTap: (() -> Void)?
 
   public var diffalbeDataSource: UICollectionViewDiffableDataSource<Int, String>!
 
@@ -243,22 +206,34 @@ private class SymbolsVerticalListView: UICollectionView {
     // 列高 1/4, 与三行按键区等分对齐; 超出 4 个的符号/拼音
     // 音节纵向滚动看, 格高不随个数变化。分隔线由 cell 自绘
     // 发丝线 (见 SymbolCell.showsSeparator), 不再用 list 配置。
-    let layout = UICollectionViewCompositionalLayout(sectionProvider: { [modeBox] _, _ in
-      // 符号态列表只占上 3/4 (底 1/4 是自定义格), 格高
-      // 仍是列高 1/4 = 列表高 1/3; 拼音态整列 1/4。
-      // 内容高 = 符号数×格高, ≤3 个恰好填满不可滚,
-      // >3 个滚到底末符号贴自定义格上沿, 无空白。
+    let layout = UICollectionViewCompositionalLayout(sectionProvider: { [modeBox] _, env in
+      // 每格高恒为列高 1/4 (绝对值, 免 group 相对换算):
+      // 一格一组纵向排, 内容高=(符号数+自定义格)×格高,
+      // 3 符号+自定义恰填满, 多了滚动滑到底见自定义格,
+      // 末格为底无空白。拼音态无自定义格。
+      let cellHeight = env.container.effectiveContentSize.height / 4
       let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
         widthDimension: .fractionalWidth(1),
-        heightDimension: .fractionalHeight(modeBox.showsCustomCell ? 1.0 / 3.0 : 0.25)))
+        heightDimension: .absolute(cellHeight)))
       let group = NSCollectionLayoutGroup.vertical(
         layoutSize: NSCollectionLayoutSize(
           widthDimension: .fractionalWidth(1),
-          heightDimension: .fractionalHeight(1)),
+          heightDimension: .absolute(cellHeight)),
         subitems: [item])
       let section = NSCollectionLayoutSection(group: group)
       section.contentInsets = .zero
       section.interGroupSpacing = .zero
+      if modeBox.showsCustomCell {
+        // 自定义格 = section footer 随内容滚动 (不 pin),
+        // 永远是列表最后一格。
+        let footer = NSCollectionLayoutBoundarySupplementaryItem(
+          layoutSize: NSCollectionLayoutSize(
+            widthDimension: .fractionalWidth(1),
+            heightDimension: .absolute(cellHeight)),
+          elementKind: UICollectionView.elementKindSectionFooter,
+          alignment: .bottom)
+        section.boundarySupplementaryItems = [footer]
+      }
       return section
     })
     self.dataBuilder = dataBuilder
@@ -278,22 +253,18 @@ private class SymbolsVerticalListView: UICollectionView {
 
     setupAppearance()
 
-    // 圆角与键帽一致 (连续圆角), 裁掉格子底色溢出
+    // 圆角与键帽一致 (连续圆角), 裁掉格子底色溢出:
+    // 整列合并白底长条, 两态都裁。
     self.layer.cornerRadius = style.cornerRadius
     self.layer.cornerCurve = .continuous
-    // 符号态格间间隔要露出画布, 不能裁成整块圆角白底;
-    // 拼音态整列素面才裁圆角。applyMode 里切换。
-    self.clipsToBounds = false
+    self.clipsToBounds = true
   }
 
   func applyMode(_ newMode: SymbolsVerticalView.Mode) {
     mode = newMode
-    clipsToBounds = newMode == .pinyin
-    backgroundColor = newMode == .pinyin ? style.backgroundColor : .clear
-    layer.borderWidth = newMode == .pinyin && style.borderColor != nil ? 1 : 0
+    backgroundColor = style.backgroundColor
+    layer.borderWidth = style.borderColor != nil ? 1 : 0
     collectionViewLayout.invalidateLayout()
-    // 格面形态 (白键/素面) 在 cell 配置里按 mode 分,
-    // 已显示的格子要重配。
     diffalbeDataSource.apply(diffalbeDataSource.snapshot(), animatingDifferences: false)
   }
 
@@ -303,10 +274,10 @@ private class SymbolsVerticalListView: UICollectionView {
   }
 
   func setupAppearance() {
-    self.backgroundColor = mode == .pinyin ? style.backgroundColor : .clear
+    self.backgroundColor = style.backgroundColor
     if let color = style.borderColor {
       self.layer.borderColor = color.cgColor
-      self.layer.borderWidth = mode == .pinyin ? 1 : 0
+      self.layer.borderWidth = 1
     }
 
     dataBuilder(self.diffalbeDataSource)
@@ -315,35 +286,76 @@ private class SymbolsVerticalListView: UICollectionView {
   func setStyle(_ style: NonStandardKeyboardStyle) {
     self.style = style
     self.layer.cornerRadius = style.cornerRadius
-
     setupAppearance()
+    // 自定义格图标色随 style: 失效布局+重套快照触发
+    // supplementary 重配。
+    collectionViewLayout.invalidateLayout()
+    diffalbeDataSource.apply(diffalbeDataSource.snapshot(), animatingDifferences: false)
   }
 
   // MARK: - Functional
 
   func symbolCellRegistration() -> UICollectionView.CellRegistration<SymbolCell, String> {
     UICollectionView.CellRegistration { [unowned self] cell, indexPath, item in
-      // 发丝分隔线只画在格与格之间: 每屏第 4 格与列表末格
-      // 底边不画, 免得贴着列底圆角多一条线。
-      if mode == .symbols {
-        // 独立白键格: 纵向内缩 3.5 形成 7pt 间隔, 字号
-        // 与键面符号同档 20 (旧 15 在整块底上显小)。
-        cell.updateWithSymbol(
-          item, style: style, showsKeyBackground: true,
-          fontSize: 20,
-          keyFaceInsets: UIEdgeInsets(top: 3.5, left: 0, bottom: 3.5, right: 0))
-      } else {
-        let count = diffalbeDataSource.snapshot().numberOfItems
-        let showsSeparator = indexPath.item % 4 != 3 && indexPath.item != count - 1
-        cell.updateWithSymbol(item, style: style, showsSeparator: showsSeparator)
-      }
+      // 合并长条: 格透明透白底, 格间发丝线。符号态底线
+      // 全画 (下方不是符号就是自定义格); 拼音态旧口径:
+      // 每屏第 4 格与末格不画, 免贴列底圆角多一条。
+      let count = diffalbeDataSource.snapshot().numberOfItems
+      let showsSeparator = mode == .symbols
+        || (indexPath.item % 4 != 3 && indexPath.item != count - 1)
+      cell.updateWithSymbol(item, style: style, showsSeparator: showsSeparator)
     }
   }
 
   func makeDataSource() -> UICollectionViewDiffableDataSource<Int, String> {
     let cellRegistration = symbolCellRegistration()
-    return UICollectionViewDiffableDataSource(collectionView: self) { collectionView, indexPath, item in
-      collectionView.dequeueConfiguredReusableCell(using: cellRegistration, for: indexPath, item: item)
+    let footerRegistration = UICollectionView.SupplementaryRegistration<CustomSymbolFooterView>(
+      elementKind: UICollectionView.elementKindSectionFooter
+    ) { [unowned self] view, _, _ in
+      view.configure(
+        image: SymbolsVerticalView.dashedPlusImage(
+          color: style.foregroundColor ?? .label)
+      ) { [weak self] in self?.onCustomTap?() }
     }
+    let dataSource = UICollectionViewDiffableDataSource<Int, String>(
+      collectionView: self
+    ) { collectionView, indexPath, item in
+      collectionView.dequeueConfiguredReusableCell(
+        using: cellRegistration, for: indexPath, item: item)
+    }
+    dataSource.supplementaryViewProvider = { collectionView, _, indexPath in
+      collectionView.dequeueConfiguredReusableSupplementary(
+        using: footerRegistration, for: indexPath)
+    }
+    return dataSource
+  }
+}
+
+/// 列表最后一格: 虚线圈+ 黑色图标, 整格可点, 无分隔线
+/// (上方符号格的发丝线即与它的分界)。
+private final class CustomSymbolFooterView: UICollectionReusableView {
+  private let button = UIButton(type: .custom)
+  private var onTap: (() -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    button.translatesAutoresizingMaskIntoConstraints = false
+    button.accessibilityLabel = "自定义符号栏"
+    button.addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
+    addSubview(button)
+    NSLayoutConstraint.activate([
+      button.topAnchor.constraint(equalTo: topAnchor),
+      button.bottomAnchor.constraint(equalTo: bottomAnchor),
+      button.leadingAnchor.constraint(equalTo: leadingAnchor),
+      button.trailingAnchor.constraint(equalTo: trailingAnchor),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func configure(image: UIImage, onTap: @escaping () -> Void) {
+    button.setImage(image, for: .normal)
+    self.onTap = onTap
   }
 }

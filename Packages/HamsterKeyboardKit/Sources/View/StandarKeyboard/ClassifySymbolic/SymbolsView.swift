@@ -30,7 +30,7 @@ class SymbolsView: UICollectionView {
       // 旧 SeparatorCollectionViewFlowLayout 会在每行下面画一条横线。
       let layout = UICollectionViewFlowLayout()
       layout.scrollDirection = .vertical
-      // 编辑入口已搬到符号栏底格 (A+P2), 符号菜单不再
+      // 编辑入口已搬到符号栏末格 (A+P2), 符号菜单不再
       // 留页脚入口, 免得两个入口改同一列。
       return layout
     }()

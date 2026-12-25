@@ -143,7 +143,7 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
 
     setupKeyboardView()
 
-    // 符号列底格自定义入口 (A+P2): 默认符号态才出现,
+    // 符号列末格自定义入口 (A+P2): 默认符号态才出现,
     // 组字拼音边栏态隐藏 (refreshSidebarSymbols 切 mode)。
     symbolsListView.onCustomTap = { [weak self] in
       guard let self else { return }
@@ -222,7 +222,7 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     }
     sidebarInputKey = userInputKey
     // 拼音边栏态整列素面无自定义格; 默认符号态独立
-    // 白键格+底格入口。mode 没变时 setMode 直接返回。
+    // 合并长条+末格入口。mode 没变时 setMode 直接返回。
     symbolsListView.setMode(isPinyinRail ? .pinyin : .symbols)
     // 去重保序: diffable snapshot item 标识重复会
     // 渲染重复/重叠行 (ai/ai bi/bi ci/ci 真机), 入口

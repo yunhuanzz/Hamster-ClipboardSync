@@ -130,7 +130,7 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
 
     setupKeyboardView()
 
-    // 符号列底格自定义入口 (A+P2), 默认选中数字段;
+    // 符号列末格自定义入口 (A+P2), 默认选中数字段;
     // 保存后重刷符号列快照即时生效。
     symbolsListView.onCustomTap = { [weak self] in
       guard let self else { return }

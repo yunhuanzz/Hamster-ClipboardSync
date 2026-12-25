@@ -2,14 +2,18 @@
 //  SymbolBarEditorView.swift
 //
 //  符号栏自定义面板 (用户选定 A+P2, 2026-12-26):
-//  符号列底格虚线圈+ 打开, 中文/数字分段 (默认跟打开
+//  符号列末格虚线圈+ 打开, 中文/数字分段 (默认跟打开
 //  来源), 剪贴板风格: 淡画布+半透明白卡+主题色胶囊
 //  (selectedTintBackground 同剪贴板 token, 换主题色跟随)。
 //  行 = 删除圆钮 + 符号 pill + 拖柄, 无符号中文注释,
 //  无快捷添加。取消不保存, 完成才落盘 (三处持久化同
-//  旧数字符号编辑)。添加输入: 面板收缩露按键, 输入经
-//  QiziPhraseEditorRouter 进添加框 (同常用语编辑), 点
-//  「添加」回面板; 路由 owner 令牌, 关闭/完成/取消必关。
+//  旧数字符号编辑)。添加输入: 面板收缩为顶栏(返回+
+//  标题)+添加框一条露按键, 输入经 QiziPhraseEditorRouter
+//  进添加框 (同常用语编辑), 点「添加」回全高面板;
+//  路由 owner 令牌, 关闭/完成/取消必关。
+//  255 修 254 显示不全: 全链等式约束 (顶栏40→卡→
+//  添加框52→恢复默认30→底) 定死每段高度, 按钮定高
+//  定宽, 卡不再靠 table 内在高塌陷。
 //
 
 import HamsterKit
@@ -39,8 +43,20 @@ final class SymbolBarEditorView: NibLessView {
   private var symbols: [String] { drafts[segment] ?? [] }
 
   private lazy var cancelButton = makePill("取消", filled: false) { [weak self] in
-    self?.close(saved: false)
+    guard let self else { return }
+    // 添加态左钮是「返回」回面板 (保留已输入), 非添加态取消关闭。
+    if adding { endAdding() } else { close(saved: false) }
   }
+  private lazy var addingTitle: UILabel = {
+    let label = UILabel()
+    label.text = "添加符号"
+    label.font = .systemFont(ofSize: 16, weight: .semibold)
+    label.textColor = QiziTheme.ink(dark: dark)
+    label.textAlignment = .center
+    label.isHidden = true
+    label.translatesAutoresizingMaskIntoConstraints = false
+    return label
+  }()
   private lazy var doneButton = makePill("完成", filled: true) { [weak self] in
     guard let self else { return }
     persist()
@@ -126,7 +142,7 @@ final class SymbolBarEditorView: NibLessView {
       addLabel.trailingAnchor.constraint(lessThanOrEqualTo: addButton.leadingAnchor, constant: -10),
       addButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
       addButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-      card.heightAnchor.constraint(equalToConstant: 48),
+      card.heightAnchor.constraint(equalToConstant: 52),
     ])
     let tap = UITapGestureRecognizer(
       target: self, action: #selector(addCardTapped))
@@ -150,8 +166,12 @@ final class SymbolBarEditorView: NibLessView {
   }()
 
   private var heightConstraint: NSLayoutConstraint?
+  /// 添加态: 添加框直接挂顶栏下 (卡/恢复默认隐藏)。
   private var addCardTopToHeader: NSLayoutConstraint?
-  private var addCardTopToSelf: NSLayoutConstraint?
+  /// 全高态链: 卡→添加框→恢复默认→底, 添加态整组停用
+  /// 免与收缩高度打架被系统乱拆约束 (254 显示不全根因
+  /// 之一: 链不闭合+隐藏视图仍占约束)。
+  private var fullChainConstraints: [NSLayoutConstraint] = []
 
   init(keyboardContext: KeyboardContext, source: Segment) {
     self.keyboardContext = keyboardContext
@@ -191,6 +211,10 @@ final class SymbolBarEditorView: NibLessView {
     button.clipsToBounds = true
     button.contentEdgeInsets = UIEdgeInsets(top: 10, left: 18, bottom: 10, right: 18)
     button.translatesAutoresizingMaskIntoConstraints = false
+    // 定高定最小宽: 不靠 intrinsic+insets 猜 (254 顶栏
+    // 取消/完成与添加钮在真机没显示出来)。
+    button.heightAnchor.constraint(equalToConstant: 40).isActive = true
+    button.widthAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
     button.addAction(UIAction { _ in action() }, for: .touchUpInside)
     return button
   }
@@ -202,14 +226,18 @@ final class SymbolBarEditorView: NibLessView {
     clipsToBounds = true
     addSubview(cancelButton)
     addSubview(segmented)
+    addSubview(addingTitle)
     addSubview(doneButton)
     addSubview(cardView)
     addSubview(addCard)
     addSubview(restoreButton)
     addCardTopToHeader = addCard.topAnchor.constraint(
-      equalTo: cardView.bottomAnchor, constant: 10)
-    addCardTopToSelf = addCard.topAnchor.constraint(
-      equalTo: topAnchor, constant: 4)
+      equalTo: cancelButton.bottomAnchor, constant: 10)
+    fullChainConstraints = [
+      addCard.topAnchor.constraint(equalTo: cardView.bottomAnchor, constant: 10),
+      restoreButton.topAnchor.constraint(equalTo: addCard.bottomAnchor, constant: 2),
+      restoreButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+    ]
     NSLayoutConstraint.activate([
       cancelButton.topAnchor.constraint(equalTo: topAnchor, constant: 10),
       cancelButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
@@ -218,17 +246,21 @@ final class SymbolBarEditorView: NibLessView {
       segmented.topAnchor.constraint(equalTo: topAnchor, constant: 10),
       segmented.leadingAnchor.constraint(equalTo: cancelButton.trailingAnchor, constant: 10),
       segmented.trailingAnchor.constraint(equalTo: doneButton.leadingAnchor, constant: -10),
-      segmented.heightAnchor.constraint(equalTo: cancelButton.heightAnchor),
+      segmented.heightAnchor.constraint(equalToConstant: 40),
+      addingTitle.centerXAnchor.constraint(equalTo: centerXAnchor),
+      addingTitle.centerYAnchor.constraint(equalTo: cancelButton.centerYAnchor),
       cardView.topAnchor.constraint(equalTo: cancelButton.bottomAnchor, constant: 10),
       cardView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
       cardView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-      addCardTopToHeader!, 
+      // 卡最小高: 至少露 3 行 (3×44+16), 全高链下实际
+      // 吃掉顶栏与添加框之间全部剩余高度, 列表内滚动。
+      cardView.heightAnchor.constraint(greaterThanOrEqualToConstant: 148),
       addCard.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
       addCard.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-      restoreButton.topAnchor.constraint(equalTo: addCard.bottomAnchor, constant: 4),
+      restoreButton.heightAnchor.constraint(equalToConstant: 30),
       restoreButton.centerXAnchor.constraint(equalTo: centerXAnchor),
-      restoreButton.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -6),
     ])
+    NSLayoutConstraint.activate(fullChainConstraints)
   }
 
   /// 宿主钉 top/leading/trailing 后调: 全高覆盖键盘区;
@@ -244,16 +276,18 @@ final class SymbolBarEditorView: NibLessView {
   @objc private func addCardTapped() {
     guard !adding else { return }
     adding = true
-    // 收缩成顶部一条 (占工具栏区), 键盘全露出来打字;
-    // 添加框+添加钮留在条里, 点添加回全高面板。
+    // 收缩为顶栏+添加框 (124pt) 露出按键打字, 顶栏保留:
+    // 左「返回」回面板, 中标题, 添加框带「添加」钮。
+    // 不再整面板只剩一条输入框压键盘 (254 图4)。
     cardView.isHidden = true
     restoreButton.isHidden = true
-    cancelButton.isHidden = true
     doneButton.isHidden = true
     segmented.isHidden = true
-    addCardTopToHeader?.isActive = false
-    addCardTopToSelf?.isActive = true
-    heightConstraint?.constant = 56
+    addingTitle.isHidden = false
+    cancelButton.setTitle("返回", for: .normal)
+    NSLayoutConstraint.deactivate(fullChainConstraints)
+    addCardTopToHeader?.isActive = true
+    heightConstraint?.constant = 124
     QiziPhraseEditorRouter.begin(owner: routerOwner, insert: { [weak self] text in
       guard let self, adding else { return }
       addText += text
@@ -279,11 +313,12 @@ final class SymbolBarEditorView: NibLessView {
     QiziPhraseEditorRouter.end(owner: routerOwner)
     cardView.isHidden = false
     restoreButton.isHidden = false
-    cancelButton.isHidden = false
     doneButton.isHidden = false
     segmented.isHidden = false
-    addCardTopToSelf?.isActive = false
-    addCardTopToHeader?.isActive = true
+    addingTitle.isHidden = true
+    cancelButton.setTitle("取消", for: .normal)
+    addCardTopToHeader?.isActive = false
+    NSLayoutConstraint.activate(fullChainConstraints)
     if fullHeightValue > 0 { heightConstraint?.constant = fullHeightValue }
     updateAddLabel()
     UIView.animate(withDuration: 0.22) { self.superview?.layoutIfNeeded() }
@@ -507,12 +542,15 @@ extension SymbolBarEditorView {
       })
     }
     container.addSubview(editor)
+    container.layoutIfNeeded()
     NSLayoutConstraint.activate([
       editor.topAnchor.constraint(equalTo: container.topAnchor),
       editor.leadingAnchor.constraint(equalTo: container.leadingAnchor),
       editor.trailingAnchor.constraint(equalTo: container.trailingAnchor),
     ])
-    editor.installHeight(fullHeight: container.bounds.height)
+    // bounds 未布局时为 0 会把面板压没: 兜底 340。
+    editor.installHeight(
+      fullHeight: container.bounds.height >= 240 ? container.bounds.height : 340)
     UIView.animate(withDuration: 0.2) { editor.alpha = 1 }
   }
 }
