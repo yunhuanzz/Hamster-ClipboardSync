@@ -1,6 +1,7 @@
 {
-  "build": 258,
+  "build": 259,
   "changed": [
+    "259: 修258编译错 SymbolsVerticalView 重复 lastBoundsSize/layoutSubviews 声明去重(合并残留); 其余258内容不变",
     "258: 符号B(19pt小图标点按跳设置黑白页,键盘内编辑器退役)+展开收起越界闪退修复+剪贴板删除复活/菜单失效修复+常用语空态盖按键修复+长按发送换行+组字藏临时气泡+harness五件(符号组合deadline/首段长音节影子/数字段拼音兜底/边栏长度字母序/userdb degraded误报)+统计种子V5+候选质量第一批(A档哈希表/low档,同码异读非A沉容错尾,展开单字封顶12/非一级4,base二字低频降B)",
     "257默认切分修复: exact全覆盖候选决定段表(符号/大饼干/这显然), 锁段影子恢复重锁不丢锁; 38426526符号栏rank6默认显示仍dui'bo'lan半修",
     "257符号列/面板真机修复(256深色否决, 预览确认)+记录器伪影修复: 符号列格高改fractionalHeight(0.25)相对比例+bounds变化invalidate(不再隔好几格/自定义上方留空, 竖列滑到底末格自定义不变); 面板取消/完成定宽64+分段定宽168居中+chip定宽56符号居中+行高38(不再靠右/挤没/宽丑只露2行); 添加态顶一条返回+输入+添加+横向预览条(现有pill+虚线落点可滑)面板100pt按键全露; 记录器committedTotal基线归零+快照补chain+userdb取临时副本; 单字修复下一版; 256闪退0xdead10cc修复: userdb LevelDB锁常驻, 引擎启动前user/shared目录树+记录器副本降保护等级completeUntilFirstUserAuthentication, 锁屏挂起不再被杀",

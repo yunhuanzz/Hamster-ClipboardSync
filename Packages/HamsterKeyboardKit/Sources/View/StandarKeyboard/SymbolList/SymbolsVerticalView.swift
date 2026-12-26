@@ -276,15 +276,6 @@ private class SymbolsVerticalListView: UICollectionView {
     }
   }
 
-  private var lastBoundsSize: CGSize = .zero
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    if bounds.size != lastBoundsSize {
-      lastBoundsSize = bounds.size
-      collectionViewLayout.invalidateLayout()
-    }
-  }
-
   func applyMode(_ newMode: SymbolsVerticalView.Mode) {
     mode = newMode
     backgroundColor = style.backgroundColor
