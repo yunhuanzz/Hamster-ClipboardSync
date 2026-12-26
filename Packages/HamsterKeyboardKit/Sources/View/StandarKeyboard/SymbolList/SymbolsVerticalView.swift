@@ -211,14 +211,18 @@ private class SymbolsVerticalListView: UICollectionView {
       // 一格一组纵向排, 内容高=(符号数+自定义格)×格高,
       // 3 符号+自定义恰填满, 多了滚动滑到底见自定义格,
       // 末格为底无空白。拼音态无自定义格。
-      let cellHeight = env.container.effectiveContentSize.height / 4
+      // 257: 格高改相对比例绑定容器实际高度。256 用
+      // effectiveContentSize 绝对值, 首次布局容器高未定型
+      // 时算死错误格高, 符号隔好几格/自定义上方留空,
+      // 切模式或滑动才恢复。fractional 随 bounds 走。
+      _ = env
       let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
         widthDimension: .fractionalWidth(1),
-        heightDimension: .absolute(cellHeight)))
+        heightDimension: .fractionalHeight(1)))
       let group = NSCollectionLayoutGroup.vertical(
         layoutSize: NSCollectionLayoutSize(
           widthDimension: .fractionalWidth(1),
-          heightDimension: .absolute(cellHeight)),
+          heightDimension: .fractionalHeight(0.25)),
         subitems: [item])
       let section = NSCollectionLayoutSection(group: group)
       section.contentInsets = .zero
@@ -229,7 +233,7 @@ private class SymbolsVerticalListView: UICollectionView {
         let footer = NSCollectionLayoutBoundarySupplementaryItem(
           layoutSize: NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1),
-            heightDimension: .absolute(cellHeight)),
+            heightDimension: .fractionalHeight(0.25)),
           elementKind: UICollectionView.elementKindSectionFooter,
           alignment: .bottom)
         section.boundarySupplementaryItems = [footer]
@@ -258,6 +262,15 @@ private class SymbolsVerticalListView: UICollectionView {
     self.layer.cornerRadius = style.cornerRadius
     self.layer.cornerCurve = .continuous
     self.clipsToBounds = true
+  }
+
+  private var lastBoundsSize: CGSize = .zero
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if bounds.size != lastBoundsSize {
+      lastBoundsSize = bounds.size
+      collectionViewLayout.invalidateLayout()
+    }
   }
 
   func applyMode(_ newMode: SymbolsVerticalView.Mode) {

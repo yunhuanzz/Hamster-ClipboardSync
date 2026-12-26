@@ -31,6 +31,33 @@ public extension FileManager {
     )
   }
 
+  /// 把目录树文件保护等级降到 completeUntilFirstUserAuthentication。
+  ///
+  /// 256 闪退 (0xdead10cc): librime userdb 是 LevelDB, 打开后
+  /// 常驻持有 LOCK 文件锁, 键盘收起不 shutdown (重启冷启动
+  /// 代价大)。锁屏挂起时若 userdb 文件是 Complete 保护等级
+  /// (拷贝/部署带入的旧文件可能如此), RunningBoard 直接
+  /// SIGKILL 键盘扩展。引擎启动前把 user/shared 目录树统一
+  /// 降到首次解锁后可用: 锁屏仍可持有锁, 不再被杀; 首次
+  /// 解锁前不可读, 安全性不低于默认等级。只改属性不碰内容,
+  /// 失败逐个跳过不阻断启动。
+  static func applyUntilFirstUserAuthenticationProtection(roots: [URL]) {
+    let fm = FileManager.default
+    let attrs: [FileAttributeKey: Any] = [
+      .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+    ]
+    for root in roots {
+      guard fm.fileExists(atPath: root.path) else { continue }
+      try? fm.setAttributes(attrs, ofItemAtPath: root.path)
+      guard let enumerator = fm.enumerator(
+        at: root, includingPropertiesForKeys: nil,
+        options: []) else { continue }
+      for case let url as URL in enumerator {
+        try? fm.setAttributes(attrs, ofItemAtPath: url.path)
+      }
+    }
+  }
+
   /// 拷贝文件夹
   /// override: 当目标文件夹存在时，是否覆盖
   /// src: 拷贝源 URL

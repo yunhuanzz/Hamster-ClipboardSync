@@ -87,7 +87,7 @@ final class SymbolBarEditorView: NibLessView {
     table.backgroundColor = .clear
     table.separatorColor = QiziTheme.hairline(dark: dark)
     table.separatorInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-    table.rowHeight = 44
+    table.rowHeight = 38
     table.dataSource = self
     table.delegate = self
     table.dragDelegate = self
@@ -142,7 +142,6 @@ final class SymbolBarEditorView: NibLessView {
       addLabel.trailingAnchor.constraint(lessThanOrEqualTo: addButton.leadingAnchor, constant: -10),
       addButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
       addButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-      card.heightAnchor.constraint(equalToConstant: 52),
     ])
     let tap = UITapGestureRecognizer(
       target: self, action: #selector(addCardTapped))
@@ -165,9 +164,27 @@ final class SymbolBarEditorView: NibLessView {
     return button
   }()
 
+  /// 257 添加态横向预览条: 现有符号 pill + 虚线新符号
+  /// 落点, 可左右滑; 只在添加态显示。
+  private lazy var previewScroll: UIScrollView = {
+    let scroll = UIScrollView()
+    scroll.showsHorizontalScrollIndicator = false
+    scroll.isHidden = true
+    scroll.translatesAutoresizingMaskIntoConstraints = false
+    return scroll
+  }()
+  private lazy var previewStack: UIStackView = {
+    let stack = UIStackView()
+    stack.axis = .horizontal
+    stack.spacing = 8
+    stack.alignment = .center
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    return stack
+  }()
+  private var addCardHeight: NSLayoutConstraint?
+  private var addingConstraints: [NSLayoutConstraint] = []
   private var heightConstraint: NSLayoutConstraint?
   /// 添加态: 添加框直接挂顶栏下 (卡/恢复默认隐藏)。
-  private var addCardTopToHeader: NSLayoutConstraint?
   /// 全高态链: 卡→添加框→恢复默认→底, 添加态整组停用
   /// 免与收缩高度打架被系统乱拆约束 (254 显示不全根因
   /// 之一: 链不闭合+隐藏视图仍占约束)。
@@ -214,7 +231,7 @@ final class SymbolBarEditorView: NibLessView {
     // 定高定最小宽: 不靠 intrinsic+insets 猜 (254 顶栏
     // 取消/完成与添加钮在真机没显示出来)。
     button.heightAnchor.constraint(equalToConstant: 40).isActive = true
-    button.widthAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
+    button.widthAnchor.constraint(equalToConstant: 64).isActive = true // 257 定宽: 最小宽会被系统拉宽推走分段/挤没完成
     button.addAction(UIAction { _ in action() }, for: .touchUpInside)
     return button
   }
@@ -231,9 +248,22 @@ final class SymbolBarEditorView: NibLessView {
     addSubview(cardView)
     addSubview(addCard)
     addSubview(restoreButton)
-    addCardTopToHeader = addCard.topAnchor.constraint(
-      equalTo: cancelButton.bottomAnchor, constant: 10)
+    addSubview(previewScroll)
+    previewScroll.addSubview(previewStack)
+    addCardHeight = addCard.heightAnchor.constraint(equalToConstant: 52)
+    addCardHeight?.isActive = true
+    // 257 添加态: 顶一条 返回+输入框+添加, 下方预览条,
+    // 面板总高 100 只盖工具栏区, 按键整排全露。
+    addingConstraints = [
+      addCard.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+      addCard.leadingAnchor.constraint(equalTo: cancelButton.trailingAnchor, constant: 10),
+      previewScroll.topAnchor.constraint(equalTo: addCard.bottomAnchor, constant: 8),
+      previewScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+      previewScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+      previewScroll.heightAnchor.constraint(equalToConstant: 36),
+    ]
     fullChainConstraints = [
+      addCard.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
       addCard.topAnchor.constraint(equalTo: cardView.bottomAnchor, constant: 10),
       restoreButton.topAnchor.constraint(equalTo: addCard.bottomAnchor, constant: 2),
       restoreButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
@@ -244,8 +274,8 @@ final class SymbolBarEditorView: NibLessView {
       doneButton.topAnchor.constraint(equalTo: topAnchor, constant: 10),
       doneButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
       segmented.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-      segmented.leadingAnchor.constraint(equalTo: cancelButton.trailingAnchor, constant: 10),
-      segmented.trailingAnchor.constraint(equalTo: doneButton.leadingAnchor, constant: -10),
+      segmented.centerXAnchor.constraint(equalTo: centerXAnchor),
+      segmented.widthAnchor.constraint(equalToConstant: 168),
       segmented.heightAnchor.constraint(equalToConstant: 40),
       addingTitle.centerXAnchor.constraint(equalTo: centerXAnchor),
       addingTitle.centerYAnchor.constraint(equalTo: cancelButton.centerYAnchor),
@@ -255,10 +285,14 @@ final class SymbolBarEditorView: NibLessView {
       // 卡最小高: 至少露 3 行 (3×44+16), 全高链下实际
       // 吃掉顶栏与添加框之间全部剩余高度, 列表内滚动。
       cardView.heightAnchor.constraint(greaterThanOrEqualToConstant: 148),
-      addCard.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
       addCard.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
       restoreButton.heightAnchor.constraint(equalToConstant: 30),
       restoreButton.centerXAnchor.constraint(equalTo: centerXAnchor),
+      previewStack.topAnchor.constraint(equalTo: previewScroll.topAnchor),
+      previewStack.bottomAnchor.constraint(equalTo: previewScroll.bottomAnchor),
+      previewStack.leadingAnchor.constraint(equalTo: previewScroll.leadingAnchor),
+      previewStack.trailingAnchor.constraint(equalTo: previewScroll.trailingAnchor),
+      previewStack.heightAnchor.constraint(equalTo: previewScroll.heightAnchor),
     ])
     NSLayoutConstraint.activate(fullChainConstraints)
   }
@@ -283,11 +317,14 @@ final class SymbolBarEditorView: NibLessView {
     restoreButton.isHidden = true
     doneButton.isHidden = true
     segmented.isHidden = true
-    addingTitle.isHidden = false
+    addingTitle.isHidden = true
     cancelButton.setTitle("返回", for: .normal)
     NSLayoutConstraint.deactivate(fullChainConstraints)
-    addCardTopToHeader?.isActive = true
-    heightConstraint?.constant = 124
+    NSLayoutConstraint.activate(addingConstraints)
+    addCardHeight?.constant = 44
+    previewScroll.isHidden = false
+    rebuildPreview()
+    heightConstraint?.constant = 100
     QiziPhraseEditorRouter.begin(owner: routerOwner, insert: { [weak self] text in
       guard let self, adding else { return }
       addText += text
@@ -317,7 +354,9 @@ final class SymbolBarEditorView: NibLessView {
     segmented.isHidden = false
     addingTitle.isHidden = true
     cancelButton.setTitle("取消", for: .normal)
-    addCardTopToHeader?.isActive = false
+    NSLayoutConstraint.deactivate(addingConstraints)
+    previewScroll.isHidden = true
+    addCardHeight?.constant = 52
     NSLayoutConstraint.activate(fullChainConstraints)
     if fullHeightValue > 0 { heightConstraint?.constant = fullHeightValue }
     updateAddLabel()
@@ -345,6 +384,56 @@ final class SymbolBarEditorView: NibLessView {
       addLabel.textColor = QiziTheme.ink(dark: dark)
     }
     addButton.alpha = addText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1
+    if adding { rebuildPreview() }
+  }
+
+  private func rebuildPreview() {
+    previewStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    for symbol in symbols {
+      previewStack.addArrangedSubview(previewPill(symbol, dashed: false))
+    }
+    let landing = addText.trimmingCharacters(in: .whitespacesAndNewlines)
+    previewStack.addArrangedSubview(previewPill(landing.isEmpty ? "+" : landing, dashed: true))
+    // 滑到落点可见
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      let overflow = previewScroll.contentSize.width - previewScroll.bounds.width
+      if overflow > 0 { previewScroll.setContentOffset(CGPoint(x: overflow, y: 0), animated: false) }
+    }
+  }
+
+  private func previewPill(_ text: String, dashed: Bool) -> UIView {
+    let pill = UIView()
+    pill.translatesAutoresizingMaskIntoConstraints = false
+    pill.layer.cornerRadius = 16
+    pill.layer.cornerCurve = .continuous
+    let label = UILabel()
+    label.text = text
+    label.font = .systemFont(ofSize: 16)
+    label.textAlignment = .center
+    label.translatesAutoresizingMaskIntoConstraints = false
+    pill.addSubview(label)
+    NSLayoutConstraint.activate([
+      pill.widthAnchor.constraint(equalToConstant: 48),
+      pill.heightAnchor.constraint(equalToConstant: 32),
+      label.centerXAnchor.constraint(equalTo: pill.centerXAnchor),
+      label.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
+    ])
+    if dashed {
+      pill.backgroundColor = .clear
+      let shape = CAShapeLayer()
+      shape.path = UIBezierPath(roundedRect: CGRect(x: 0.75, y: 0.75, width: 46.5, height: 30.5), cornerRadius: 15).cgPath
+      shape.fillColor = UIColor.clear.cgColor
+      shape.strokeColor = QiziTheme.selectedTintIcon(dark: dark).cgColor
+      shape.lineWidth = 1.5
+      shape.lineDashPattern = [4, 3]
+      pill.layer.addSublayer(shape)
+      label.textColor = QiziTheme.selectedTintIcon(dark: dark)
+    } else {
+      pill.backgroundColor = QiziTheme.selectedTintBackground(dark: dark)
+      label.textColor = QiziTheme.selectedTintIcon(dark: dark)
+    }
+    return pill
   }
 
   private func close(saved: Bool) {
@@ -487,10 +576,10 @@ private final class SymbolBarEditorCell: UITableViewCell {
       minusButton.heightAnchor.constraint(equalToConstant: 28),
       chipView.leadingAnchor.constraint(equalTo: minusButton.trailingAnchor, constant: 14),
       chipView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-      chipView.heightAnchor.constraint(equalToConstant: 38),
-      chipView.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
-      chipLabel.leadingAnchor.constraint(equalTo: chipView.leadingAnchor, constant: 14),
-      chipLabel.trailingAnchor.constraint(equalTo: chipView.trailingAnchor, constant: -14),
+      chipView.heightAnchor.constraint(equalToConstant: 32),
+      chipView.widthAnchor.constraint(equalToConstant: 56), // 257 定宽窄 pill, 符号居中 (256 被拉满整行)
+      chipLabel.leadingAnchor.constraint(equalTo: chipView.leadingAnchor, constant: 4),
+      chipLabel.trailingAnchor.constraint(equalTo: chipView.trailingAnchor, constant: -4),
       chipLabel.centerYAnchor.constraint(equalTo: chipView.centerYAnchor),
       dragLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
       dragLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),

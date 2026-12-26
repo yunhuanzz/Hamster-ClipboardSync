@@ -724,6 +724,13 @@ extension RimeContext {
         coalescible = false
       }
     }
+    // 当前输入含字母+数字 (边栏已锁段) 时整串
+    // replaceInput 会丢段锁 (已锁 an 被重切 a'n),
+    // 回退逐键喂保留锁。
+    if current.contains(where: { $0.isLowercase }),
+       current.contains(where: { $0.isNumber }) {
+      coalescible = false
+    }
     if coalescible, edited == current {
       return true
     }

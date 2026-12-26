@@ -151,6 +151,9 @@ public enum TestRecorderSchema {
     /// 文案已明示。
     public var resourceContents: [String: String]?
     public var truncated: Bool
+    /// 录制起点文档已有提交基线: committedTotal 只计
+    /// 会话内增量 (已扣此基线), 对比器据此知旧口径。
+    public var baselineCommitted: String?
     public var notes: [String]
   }
 
@@ -196,6 +199,15 @@ public enum TestRecorderSchema {
     public var userdb: [SnapshotPayload]
     public var sessionRecency: [SessionRecencyEntry]
     public var sessionCommitCounter: Int
+    /// previousCommit 全链 (联想链内存态): sessionRecency
+    /// 表按序 + previousCommitText 收尾, atMs 为提交时刻。
+    /// 旧 trace 无此字段解码 nil。
+    public var previousCommitChain: [SessionRecencyEntry]?
+    public var previousCommitText: String?
+    public var previousCommitAtMs: Int?
+    /// userdb 热复制一致性存疑原因 (空/nil=未检出);
+    /// 对比器降级归因不判真分歧。
+    public var snapshotDegraded: [String]?
     /// 取不到/超限跳过的部分及原因, 不编造不静默。
     public var missing: [String]
     /// 全部载荷原始字节总和 (base64 前)。
@@ -225,6 +237,10 @@ public enum TestRecorderSchema {
     userdb: [SnapshotPayload],
     sessionRecency: [SessionRecencyEntry],
     sessionCommitCounter: Int,
+    previousCommitChain: [SessionRecencyEntry]? = nil,
+    previousCommitText: String? = nil,
+    previousCommitAtMs: Int? = nil,
+    snapshotDegraded: [String]? = nil,
     sha256: (Data) -> String
   ) -> String {
     var lines: [String] = []
@@ -235,8 +251,70 @@ public enum TestRecorderSchema {
       lines.append("recency:\(e.text)|\(e.commitIndex)|\(e.atMs)")
     }
     lines.append("recencyCounter:\(sessionCommitCounter)")
+    for e in previousCommitChain ?? [] {
+      lines.append("prevChain:\(e.text)|\(e.atMs)")
+    }
+    if let previousCommitText {
+      lines.append(
+        "prevCommit:\(previousCommitText)|\(previousCommitAtMs ?? 0)")
+    }
+    for r in snapshotDegraded ?? [] {
+      lines.append("degraded:\(r)")
+    }
     lines.sort()
     return sha256(Data(lines.joined(separator: "\n").utf8))
+  }
+
+  /// userdb 文件名级一致性检查 (纯函数, 对比器同口径):
+  /// MANIFEST 编号与最新 ldb 编号差 >100 或 log 编号
+  /// 小于 MANIFEST = 热复制窗口内目录被改写/真目录与
+  /// 临时副本混读存疑, 标 degraded 降级归因。
+  public static func userdbDegradedReasons(
+    names: [String]
+  ) -> [String] {
+    var byDir: [String: [String]] = [:]
+    for name in names {
+      let parts = name.split(separator: "/")
+      guard parts.count >= 2, let last = parts.last else { continue }
+      let dir = parts.dropLast().joined(separator: "/")
+      byDir[dir, default: []].append(String(last))
+    }
+    func pad(_ n: Int) -> String {
+      let s = String(n)
+      return String(repeating: "0", count: max(0, 6 - s.count)) + s
+    }
+    func num(_ file: String, _ ext: String) -> Int? {
+      guard file.hasSuffix(ext) else { return nil }
+      return Int(file.dropLast(ext.count))
+    }
+    var reasons: [String] = []
+    for dir in byDir.keys.sorted() {
+      let files = byDir[dir] ?? []
+      var manifest: Int?
+      var ldb: Int?
+      var log: Int?
+      for f in files {
+        if f.hasPrefix("MANIFEST-"),
+           let n = Int(f.dropFirst("MANIFEST-".count)) {
+          manifest = max(manifest ?? n, n)
+        }
+        if let n = num(f, ".ldb") { ldb = max(ldb ?? n, n) }
+        if let n = num(f, ".log") { log = max(log ?? n, n) }
+      }
+      guard let manifest else { continue }
+      if let ldb, manifest - ldb > 100 {
+        reasons.append(
+          dir + ": MANIFEST-" + pad(manifest)
+            + " 与最新 ldb " + pad(ldb) + ".ldb 编号差 "
+            + String(manifest - ldb) + " (热复制一致性存疑)")
+      }
+      if let log, log < manifest {
+        reasons.append(
+          dir + ": log 编号 " + pad(log)
+            + " 小于 MANIFEST-" + pad(manifest))
+      }
+    }
+    return reasons
   }
 
   /// 段表 -> digitSpan/locked/target 推导 (纯函数)。
@@ -324,6 +402,29 @@ public struct TestRecorderRingBuffer<Element> {
 public struct TestRecorderCommitTracker {
   public private(set) var total = ""
   public private(set) var seq = 0
+  /// 录制起点基线 (initialState 首捕获时 total): 文档
+  /// 已有内容不算会话提交, reportedTotal 只计增量。
+  public private(set) var baseline = ""
+  private var baselineMarked = false
+
+  public mutating func markBaseline() {
+    guard !baselineMarked else { return }
+    baselineMarked = true
+    baseline = total
+  }
+
+  /// 会话内增量: total 与基线的公共前缀之后部分
+  /// (退格删进基线再打新字时公共前缀口径仍成立)。
+  public var reportedTotal: String {
+    var i = total.startIndex
+    var j = baseline.startIndex
+    while i < total.endIndex, j < baseline.endIndex,
+          total[i] == baseline[j] {
+      i = total.index(after: i)
+      j = baseline.index(after: j)
+    }
+    return String(total[i...])
+  }
 
   public init() {}
 
@@ -345,6 +446,8 @@ public struct TestRecorderCommitTracker {
   public mutating func reset() {
     total = ""
     seq = 0
+    baseline = ""
+    baselineMarked = false
   }
 }
 
@@ -395,6 +498,9 @@ public final class TestRecorder {
   private var capturedSnapshot: TestRecorderSchema.LearningSnapshot?
   private var capturedSessionRecency:
     ([TestRecorderSchema.SessionRecencyEntry], Int)?
+  private var capturedMemoryBaseline: (
+    chain: [TestRecorderSchema.SessionRecencyEntry],
+    previousText: String?, previousAtMs: Int?)?
 
   public static let snapshotTotalCapBytes = 24 * 1024 * 1024
   public static let snapshotFileCapBytes = 8 * 1024 * 1024
@@ -444,6 +550,7 @@ public final class TestRecorder {
       snapshotSessionToken += 1
       capturedSnapshot = nil
       capturedSessionRecency = nil
+      capturedMemoryBaseline = nil
       if isSnapshotEnabled {
         startSnapshotCaptureLocked(baseline: "recording-start")
       }
@@ -498,17 +605,7 @@ public final class TestRecorder {
     syncSessionLocked()
     guard sessionActive else { return nil }
     self.context = context
-    if snapshotCaptureStarted && capturedSessionRecency == nil {
-      // sessionRecency 是内存态, 首个 op 前取基线
-      // (记录期间 recordSessionRecency 冻结, 不再变;
-      // 衰减按 atMs 在重放侧算)。
-      capturedSessionRecency = (
-        context.sessionRecentCommits.map {
-          .init(text: $0.text, commitIndex: $0.commitIndex,
-                atMs: Int($0.at.timeIntervalSince1970 * 1000))
-        },
-        context.sessionCommitCounter)
-    }
+    captureMemoryBaselineLocked(context)
     if opCallDepth > 0, var pending = pendingStep {
       // 嵌套调用 (如空格路径内调 selectCandidate):
       // 不新建步, 内部调用记进当前步 executedCalls。
@@ -534,6 +631,7 @@ public final class TestRecorder {
     }
     finalizePendingLocked()
     if initialState == nil {
+      commits.markBaseline()
       initialState = captureStateLocked(context)
     }
     nextOperationId += 1
@@ -545,8 +643,41 @@ public final class TestRecorder {
       tMs: Int(Date().timeIntervalSince(sessionStartedAt) * 1000),
       op: op,
       executedCalls: [.init(call: call, args: args, result: "")],
-      committedTotalAtStart: commits.total)
+      committedTotalAtStart: commits.reportedTotal)
     return id
+  }
+
+  /// 内存态基线捕获 (sessionRecency + previousCommit
+  /// 全链/联想链): 最早见到 context 时取 (beginOp 或
+  /// 候选发布), 不等首个 op 定稿——previousCommitText
+  /// 记录期间会变, 晚取就把会话内提交当基线。
+  /// sessionRecency 记录期间冻结不变, 空表多为键盘
+  /// 新会话/只打过单字标点, flush 时 missing 如实标注。
+  @MainActor
+  private func captureMemoryBaselineLocked(_ context: RimeContext) {
+    guard snapshotCaptureStarted, capturedSessionRecency == nil
+    else { return }
+    let recency = context.sessionRecentCommits.map {
+      TestRecorderSchema.SessionRecencyEntry(
+        text: $0.text, commitIndex: $0.commitIndex,
+        atMs: Int($0.at.timeIntervalSince1970 * 1000))
+    }
+    capturedSessionRecency = (recency, context.sessionCommitCounter)
+    var chain = recency
+    if let prev = context.previousCommitText,
+       chain.last?.text != prev {
+      chain.append(.init(
+        text: prev, commitIndex: context.sessionCommitCounter,
+        atMs: context.previousCommitAt.map {
+          Int($0.timeIntervalSince1970 * 1000)
+        } ?? 0))
+    }
+    capturedMemoryBaseline = (
+      chain: chain,
+      previousText: context.previousCommitText,
+      previousAtMs: context.previousCommitAt.map {
+        Int($0.timeIntervalSince1970 * 1000)
+      })
   }
 
   public func endOp() {
@@ -614,6 +745,8 @@ public final class TestRecorder {
     syncSessionLocked()
     guard sessionActive else { return }
     self.context = context
+    captureMemoryBaselineLocked(context)
+    if initialState == nil { commits.markBaseline() }
     let state = captureStateLocked(context)
     if initialState == nil { initialState = state }
     let owner = executingOperationId ?? currentOperationId
@@ -725,7 +858,7 @@ public final class TestRecorder {
     if pending.op["type"] == "expandCandidates" {
       finalState.expandedCandidates = finalState.candidates
     }
-    finalState.committedTotal = commits.total
+    finalState.committedTotal = commits.reportedTotal
     finalState.committedDelta = commits.delta(
       since: pending.committedTotalAtStart)
     finalState.lastCommitSeq = commits.seq
@@ -773,6 +906,8 @@ public final class TestRecorder {
     let startedAt = sessionStartedAt
     let schemaId = context?.currentSchema?.schemaId ?? "unknown"
     let recency = capturedSessionRecency
+    let memoryBaseline = capturedMemoryBaseline
+    let baselineCommitted = commits.baseline
     let wantSnapshot = snapshotCaptureStarted
     // snapshotQueue 串行: 捕获任务在前, 编码在后,
     // 天然等捕获回填; 不阻塞按键路径。
@@ -786,12 +921,30 @@ public final class TestRecorder {
           if let recency {
             snap.sessionRecency = recency.0
             snap.sessionCommitCounter = recency.1
+            if recency.0.isEmpty {
+              snap.missing.append(
+                "sessionRecency: 捕获时内存表为空 "
+                  + "(键盘新会话或只提交过单字/标点), "
+                  + "counter=\(recency.1)")
+            }
           }
+          if let memoryBaseline {
+            snap.previousCommitChain = memoryBaseline.chain
+            snap.previousCommitText = memoryBaseline.previousText
+            snap.previousCommitAtMs = memoryBaseline.previousAtMs
+          }
+          let degraded = TestRecorderSchema
+            .userdbDegradedReasons(names: snap.userdb.map { $0.name })
+          snap.snapshotDegraded = degraded.isEmpty ? nil : degraded
           snap.snapshotHash = TestRecorderSchema.computeSnapshotHash(
             files: snap.files, defaults: snap.defaults,
             userdb: snap.userdb,
             sessionRecency: snap.sessionRecency,
             sessionCommitCounter: snap.sessionCommitCounter,
+            previousCommitChain: snap.previousCommitChain,
+            previousCommitText: snap.previousCommitText,
+            previousCommitAtMs: snap.previousCommitAtMs,
+            snapshotDegraded: snap.snapshotDegraded,
             sha256: ClipboardSyncService.sha256)
           snapshot = snap
         }
@@ -801,7 +954,8 @@ public final class TestRecorder {
         kind: "qizi-consistency-trace",
         header: Self.makeHeader(
           startedAt: startedAt, schemaId: schemaId,
-          truncated: truncated, snapshot: snapshot),
+          truncated: truncated, snapshot: snapshot,
+          baselineCommitted: baselineCommitted),
         initialState: initialState,
         steps: snapshotSteps,
         learningSnapshot: snapshot)
@@ -864,7 +1018,7 @@ public final class TestRecorder {
       selectedSyllables: derived.segments
         .filter { $0.locked }.map { $0.syllable },
       committedDelta: "",
-      committedTotal: commits.total,
+      committedTotal: commits.reportedTotal,
       remainingDigits: remainingKeys,
       remainingPinyin: remainingPinyin,
       sidebar: sidebar,
@@ -883,7 +1037,8 @@ public final class TestRecorder {
 
   private static func makeHeader(
     startedAt: Date, schemaId: String, truncated: Bool,
-    snapshot: TestRecorderSchema.LearningSnapshot? = nil
+    snapshot: TestRecorderSchema.LearningSnapshot? = nil,
+    baselineCommitted: String = ""
   ) -> TestRecorderSchema.Header {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime]
@@ -931,6 +1086,7 @@ public final class TestRecorder {
       resources: resourceHashes(),
       resourceContents: resourceCustomContents(),
       truncated: truncated,
+      baselineCommitted: baselineCommitted,
       notes: [
         "uiCandidates=显示候选前6近似",
         "rawCandidates=引擎当前页",
@@ -1114,7 +1270,16 @@ public final class TestRecorder {
     // 而为)。禁止热复制的替代: 不复制目录, 只读文件
     // 字节进快照; 读不到逐个标注。
     var userdb: [TestRecorderSchema.SnapshotPayload] = []
-    let userdbRoot = userDataRoots.first { root in
+    // 引擎实际目录优先: 记录开启后引擎指临时副本,
+    // 副本含历次记录会话学习, 与真目录已漂移; 快照取
+    // 真目录会与引擎排序状态对不上 (254 写/我们跟
+    // 残余分歧根因候选)。副本存在且含 userdb 时取副本,
+    // 否则真目录 (未重启键盘引擎仍指真目录)。
+    let recorderCopy = container?.appendingPathComponent(
+      "consistency-recorder-userdata", isDirectory: true)
+    let userdbRoots = [recorderCopy].compactMap { $0 }
+      + userDataRoots
+    let userdbRoot = userdbRoots.first { root in
       (try? FileManager.default.contentsOfDirectory(
         atPath: root.path))?.contains {
           $0.hasSuffix(".userdb")
@@ -1172,6 +1337,8 @@ public final class TestRecorder {
       baseline: baseline,
       files: files, defaults: defaults, userdb: userdb,
       sessionRecency: [], sessionCommitCounter: 0,
+      previousCommitChain: nil, previousCommitText: nil,
+      previousCommitAtMs: nil, snapshotDegraded: nil,
       missing: missing, totalBytes: total, snapshotHash: "")
     snapshot.snapshotHash = TestRecorderSchema.computeSnapshotHash(
       files: files, defaults: defaults, userdb: userdb,
@@ -1198,10 +1365,13 @@ public final class TestRecorder {
     let copy = container.appendingPathComponent(
       "consistency-recorder-userdata", isDirectory: true)
     if FileManager.default.fileExists(atPath: copy.path) {
+      // 0xdead10cc 防护: 副本 userdb 同样降保护等级。
+      FileManager.applyUntilFirstUserAuthenticationProtection(roots: [copy])
       return copy
     }
     do {
       try FileManager.default.copyItem(at: realDirectory, to: copy)
+      FileManager.applyUntilFirstUserAuthenticationProtection(roots: [copy])
       return copy
     } catch {
       return realDirectory

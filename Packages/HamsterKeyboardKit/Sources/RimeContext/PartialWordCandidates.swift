@@ -126,6 +126,37 @@ extension RimeContext {
     let highlighted = usable.filter { $0.isAutocomplete }
     let ordered = highlighted
       + usable.filter { !$0.isAutocomplete }
+    // 默认切分单一口径 (2026-12-26): 纯数字剩余且前
+    // 排有 exact 全覆盖候选 (注释音节码拼串==输入、
+    // 音节数==字数) 时, 段表取其读音, 不再让高亮候
+    // 选的替代切分 (黛比你好 dai'bi'ni'hao 压大饼干
+    // dai'bing'gan、对岸 dui'an 压符号 fu'hao) 决定
+    // 段表再反过来压 exact 组头。多个 exact 切分取
+    // 音节数少者 (全拼长词优先), 同音节数取引擎序
+    // 靠前者 (符号 raw2 先于对岸 raw14); 影子候选
+    // (-4) 按其在表内位置排在引擎候选之后, 同为影
+    // 子保持影子生成序 (这显然先于谢显然)。含字母
+    // 段 (用户已锁) 不走此路, 锁定读音不被默认切
+    // 分越过。
+    if segments.allSatisfy(isDigitSegment) {
+      let inputDigits = segments.joined()
+      var best: (syllables: [String], rank: Int)?
+      for (position, candidate) in usable.prefix(10).enumerated() {
+        guard let syllables = exactFullCoverageSyllables(
+          candidate, totalDigits: inputDigits) else { continue }
+        let rank = candidate.index >= 0
+          ? candidate.index : 1000 + position
+        if let current = best,
+           (current.syllables.count, current.rank)
+             <= (syllables.count, rank) {
+          continue
+        }
+        best = (syllables, rank)
+      }
+      if let best {
+        return (best.syllables, raw.hasCommittedPrefix)
+      }
+    }
     func converted(
       _ candidate: CandidateSuggestion,
       allowAbbreviation: Bool
@@ -334,6 +365,52 @@ extension RimeContext {
     return length
   }
 
+  /// 已锁段区间 (fullKeys 坐标): 剩余输入前导字母即
+  /// 用户边栏锁定的音节串, 段界取当前段表。影子查
+  /// 询整串替换输入会让 librime AdjustLockedSpans
+  /// 丢弃重叠锁 (2026-12-26 六例: 锁 xian/an 后展
+  /// 开影子整串换入换出, an 锁丢失, 再锁 zhe 时 an
+  /// 被重切 a'n); 影子恢复完整输入后必须按原区间
+  /// 逐段重锁, 已锁段不重切不变式才成立。段表与
+  /// 前导字母对不齐时返回空 (不猜段界)。
+  static func lockedSegmentSpans(
+    preedit: String, fullKeys: String, remainingKeys: String,
+    candidates: [CandidateSuggestion]
+  ) -> [(startPos: Int, text: String)] {
+    let lockedLetters = remainingKeys.prefix {
+      $0 >= "a" && $0 <= "z"
+    }.count
+    guard lockedLetters > 0,
+          fullKeys.hasSuffix(remainingKeys) else { return [] }
+    let segments = displaySegments(
+      preedit: preedit, candidates: candidates).segments
+    let offset = fullKeys.count - remainingKeys.count
+    var covered = 0
+    var spans: [(startPos: Int, text: String)] = []
+    for segment in segments where covered < lockedLetters {
+      guard isLetterSegment(segment) else { return [] }
+      spans.append((offset + covered, segment))
+      covered += segment.count
+    }
+    guard covered == lockedLetters else { return [] }
+    return spans
+  }
+
+  /// 影子恢复完整输入后逐段重锁 (仅输入已确认恢复
+  /// 为 fullKeys 时调用; 每段一次重译, 只在有已锁
+  /// 段时发生)。
+  func relockSegmentSpans(
+    _ spans: [(startPos: Int, text: String)], fullKeys: String
+  ) {
+    guard !spans.isEmpty,
+          Rime.shared.getInputKeys() == fullKeys else { return }
+    for span in spans {
+      _ = Rime.shared.lockInputSpan(
+        span.text, startPos: span.startPos,
+        count: span.text.count)
+    }
+  }
+
   /// 短词影子查询 (后台引擎队列段): 换前缀查引擎取
   /// 2-3 字候选, 查完恢复完整输入。调用方保证独占
   /// 引擎且输入仍是 fullKeys。
@@ -355,6 +432,9 @@ extension RimeContext {
     let committedKeys = String(
       fullKeys.dropLast(remainingKeys.count))
     let prefixFullInput = committedKeys + prefixKeys
+    let lockedSpans = Self.lockedSegmentSpans(
+      preedit: preedit, fullKeys: fullKeys,
+      remainingKeys: remainingKeys, candidates: candidates)
     guard Rime.shared.replaceInputKeys(
       prefixFullInput, startPos: 0, count: fullKeys.count)
     else { return nil }
@@ -369,6 +449,7 @@ extension RimeContext {
       Logger.statistics.error("partial words: failed to restore input \"\(fullKeys)\" after shadow query.")
       return nil
     }
+    relockSegmentSpans(lockedSpans, fullKeys: fullKeys)
     var result: [CandidateSuggestion] = []
     var selections: [UUID: PartialWordSelection] = [:]
     var seenTexts = Set<String>()
@@ -416,6 +497,7 @@ extension RimeContext {
           _ = Rime.shared.replaceInputKeys(
             fullKeys, startPos: 0, count: current.count)
         }
+        relockSegmentSpans(lockedSpans, fullKeys: fullKeys)
         var singles: [CandidateSuggestion] = []
         for candidate in rawSingle where singles.count < 2 {
           guard candidate.text.count == 1,
@@ -696,47 +778,84 @@ extension RimeContext {
       == totalDigits
   }
 
-  /// 默认整音节切分证据 (顶部显示/边栏当前段用):
-  /// 剩余纯数字、首 3 位有完整音节, 表内第一个注
-  /// 释码拼串与剩余全等且首音节是该完整音节的候
-  /// 选, 其注释即默认切分 (5483393684 九的问题 ->
-  /// jiu'de'wen'ti, 不是引擎简拼切分 k'hu'de'wen'ti;
-  /// 946 心 -> xin)。剩余含字母 = 边栏已锁定, 返回
-  /// nil 不覆盖用户选择。无证据 nil, 调用方退回原
-  /// preedit/段表口径。
+  /// exact 全覆盖核验 (默认切分类修复 B 层共用):
+  /// 注释音节数 == 字数且逐音节九键码拼串与剩余
+  /// 总码全等, 不限首音节码长 (符号 fu'hao 首音节
+  /// 2 码、带饼干 dai'bing'gan 首音节 3 码同判)。
+  /// 单字多读音任一读音码与总码全等即 exact。
+  /// 返回核验通过的音节表 (单字返回命中的读音)。
+  static func exactFullCoverageSyllables(
+    _ candidate: CandidateSuggestion, totalDigits: String
+  ) -> [String]? {
+    guard hasHanCandidateText(candidate.text),
+          !totalDigits.isEmpty
+    else { return nil }
+    let syllables = normalizedAnnotationSyllables(
+      candidate.subtitle)
+    guard !syllables.isEmpty else { return nil }
+    if candidate.text.count == 1 {
+      return syllables.first {
+        t9DigitCode($0) == totalDigits
+      }.map { [$0] }
+    }
+    guard syllables.count == candidate.text.count,
+          syllables.map({ t9DigitCode($0) }).joined()
+            == totalDigits
+    else { return nil }
+    return syllables
+  }
+
+  /// 候选是否 exact 全覆盖剩余段总码 (段表口径:
+  /// 数字段原样、字母段转九键码后拼串比对)。
+  static func isExactFullCoverageCandidate(
+    _ candidate: CandidateSuggestion, segments: [String]
+  ) -> Bool {
+    guard !segments.isEmpty,
+          segments.allSatisfy({
+            isDigitSegment($0) || isLetterSegment($0)
+          })
+    else { return false }
+    let totalDigits = segments.map {
+      isDigitSegment($0) ? $0 : t9DigitCode($0)
+    }.joined()
+    return exactFullCoverageSyllables(
+      candidate, totalDigits: totalDigits) != nil
+  }
+
+  /// 默认切分证据 (顶部显示/边栏当前段用, A 层):
+  /// 剩余纯数字时, 前排 (前 5 个汉字候选内) 第一个
+  /// exact 全覆盖候选的注释即默认切分——证据必须
+  /// 在 class0 组头附近, 显示与首候选读音同源。
+  /// 旧口径扫全表找首 3 码完整音节证据, 深位证据
+  /// (38426 对岸 dui'an 第 27 位) 压过首候选冬天
+  /// 定格显示, 三方不一致; 且只认首 3 码完整音节,
+  /// 2 码首音节 exact (符号 fu'hao) 永无证据身份。
+  /// 证据不在前排返回 nil, 调用方退回段表口径
+  /// (与候选分区同源), 不显深位证据切分。剩余含
+  /// 字母 = 边栏已锁定, 返回 nil 不覆盖用户选择。
   static func defaultFullParseSyllables(
     remainingKeys: String,
     candidates: [CandidateSuggestion]
   ) -> [String]? {
-    guard remainingKeys.count >= 3,
+    guard remainingKeys.count >= 2,
           remainingKeys.allSatisfy({
             $0 >= "2" && $0 <= "9"
           })
     else { return nil }
-    let complete = completeSyllables(
-      forDigitCode: String(remainingKeys.prefix(3)))
-    guard !complete.isEmpty else { return nil }
-    let completeSet = Set(complete)
+    var hanSeen = 0
     for candidate in candidates
     where (candidate.index >= 0 || candidate.index == -4)
-      && hasHanCandidateText(candidate.text) {
+      && hasHanCandidateText(candidate.text)
+      && !isEmojiOrSymbolCandidate(candidate.text) {
+      hanSeen += 1
+      if hanSeen > 5 { return nil }
       // -4 整音节影子整句同为证据 (注释码拼串与剩余
-      // 全等才过下面核验, 短词影子码长不足自然落选);
+      // 全等才过核验, 短词影子码长不足自然落选);
       // 不认它则候选/边栏已 jiu 口径、顶部仍 k'hu。
-      let syllables = normalizedAnnotationSyllables(
-        candidate.subtitle)
-      guard let first = syllables.first,
-            completeSet.contains(first)
-      else { continue }
-      if candidate.text.count == 1 {
-        if remainingKeys.count == 3 { return [first] }
-        continue
+      if let syllables = exactFullCoverageSyllables(
+        candidate, totalDigits: remainingKeys) {
+        return syllables
       }
-      guard syllables.count == candidate.text.count,
-            syllables.map({ t9DigitCode($0) }).joined()
-              == remainingKeys
-      else { continue }
-      return syllables
     }
     return nil
   }
@@ -750,34 +869,50 @@ extension RimeContext {
     fullParseShadowCacheLock.unlock()
   }
 
-  /// 默认整音节影子查询触发 (2026-12-25 真机 250:
-  /// 5483393684 默认 k'hu'de'wen'ti 客户的问题首位,
-  /// 248 声称默认整音节未修好)。根因: defaultFull
-  /// ParseSyllables/isDefaultFullSyllableCandidate
-  /// 都只认候选表内已有证据——946 心 xin、943 这
-  /// zhe 本就在引擎菜单里, 提升即可; 长串整音节组
-  /// 合候选 (旧的问题 jiu'de'wen'ti) 根本没被引擎
-  /// 生成 (引擎按简拼切分 k'hu 生成候选), 分区无
-  /// 可提升, 边栏/顶部也无证据改口径。触发条件:
-  /// 剩余纯数字 >=6 码、首 3 位有完整音节、preedit
-  /// 首段只吃 <3 码 (简拼首
-  /// 段)。满足时按完整音节逐个影子查询 (锁首音节
-  /// 换输入串查全覆盖候选再恢复, 与短词影子同款),
-  /// 结果以 -4 回放候选并入 exact 表走终局分区:
-  /// 整音节全覆盖 class0 压简拼对齐 class1 (客户的
-  /// 问题仍在表内次位, 用户真想打简拼长句可点选/
-  /// 边栏锁 k, 不覆盖其选择——剩余含字母不触发)。
-  static func fullParseShadowSyllables(
+  /// 影子首段读法 (音节 + 吃码长): 边栏前 3 替代
+  /// 读法口径——首 3 码完整音节在前、首 2 码完整
+  /// 音节随后 (38426526: dui/du/fu; 9439426726:
+  /// xie/zhe/xi; 3242464426: dai/da/fa), 锁 span
+  /// 码长随读法 (fu/da 吃 2 码, dui/dai 吃 3 码)。
+  /// 读法序先按边栏序, 再用表内 exact 前缀词证据
+  /// 调整主读法: 某读法有 exact 前缀词候选 (注释
+  /// 码是剩余码真前缀、字数 >=2) 在表内靠前, 该
+  /// 切分在引擎原始序里证据更强 (9439426726 这招
+  /// zhe'zhao raw31 在写照 xie'zhao raw32 前 ->
+  /// zhe 为主读法; 5483393684 旧的 jiu'de 在留的
+  /// liu'de 前 -> jiu 为主读法)。无证据读法保持
+  /// 边栏序排后。触发: 剩余纯数字 >=6 码、段数
+  /// >=3、preedit 首段吃码 <=3; 前排已有 exact
+  /// 全覆盖候选时不查 (默认切分已 exact 领衔,
+  /// 3242464426 带饼干/每次更新/我打字零影子成本,
+  /// 替代切分靠边栏锁定, 不为它每键多查 3 次)。
+  /// 剩余含字母 = 用户已锁定, 不触发不覆盖选择。
+  static func fullParseShadowReadings(
     preedit: String, remainingKeys: String,
     candidates: [CandidateSuggestion]
-  ) -> [String]? {
+  ) -> [(syllable: String, codeLength: Int)]? {
     guard remainingKeys.count >= 6,
           remainingKeys.allSatisfy({ $0 >= "2" && $0 <= "9" }),
           !candidates.isEmpty
     else { return nil }
-    let complete = completeSyllables(
-      forDigitCode: String(remainingKeys.prefix(3)))
-    guard !complete.isEmpty else { return nil }
+    // 前排 exact 已领衔: 默认切分成立, 不查影子。
+    if defaultFullParseSyllables(
+      remainingKeys: remainingKeys,
+      candidates: candidates) != nil {
+      return nil
+    }
+    var readings: [(syllable: String, codeLength: Int)] = []
+    for codeLength in [3, 2] {
+      let code = String(remainingKeys.prefix(codeLength))
+      for syllable in (t9ToPinyinMapping[code] ?? [])
+      where syllable.count >= 2
+        && syllable.allSatisfy({ $0.isLowercase })
+        && !readings.contains(where: { $0.syllable == syllable }) {
+        readings.append((syllable, codeLength))
+      }
+    }
+    readings = Array(readings.prefix(3))
+    guard !readings.isEmpty else { return nil }
     // 首段简拼判定认 preedit 原始段 (63 63 32... 首
     // 段 2 码): displaySegments 会拿深位证据候选注
     // 释把段表转成整音节 (men'de'bian'hua), 但该证
@@ -795,27 +930,74 @@ extension RimeContext {
     else { return nil }
     let firstCodeLength = isDigitSegment(first)
       ? first.count : t9DigitCode(first).count
-    guard firstCodeLength < 3 else { return nil }
-    // 不因表内已有整音节证据跳过: 证据候选可能被
-    // 词库分级/布局丢弃不进显示表 (门的超话 raw1
-    // 被丢、默认退回 me'me 实测), 跳过则默认口径
-    // 无证据可依。影子命中与表内重名会被 seenTexts
-    // 过滤, 已显示证据时影子只补同 parse 其他句。
-    return complete
+    guard firstCodeLength <= 3 else { return nil }
+    // exact 前缀词证据序: 读法 -> 表内首个 exact
+    // 前缀词候选位置 (无证据 = 大数保边栏序)。
+    func evidenceRank(_ syllable: String) -> Int {
+      for (offset, candidate) in candidates.enumerated()
+      where candidate.index >= 0
+        && candidate.text.count >= 2
+        && hasHanCandidateText(candidate.text) {
+        let annotation = normalizedAnnotationSyllables(
+          candidate.subtitle)
+        guard annotation.first == syllable,
+              annotation.count == candidate.text.count
+        else { continue }
+        let code = annotation.map { t9DigitCode($0) }.joined()
+        if code.count < remainingKeys.count,
+           remainingKeys.hasPrefix(code) {
+          return offset
+        }
+      }
+      return Int.max
+    }
+    // 前缀截断读法 (du 之于 dui、xi 之于 xie、da
+    // 之于 dai) 是同一首段的短读, 替代切分价值低
+    // 于异首音节读法 (fu 之于 dui): 无证据时排后,
+    // 保底名额先给异切分 (38426526 fu 须在 du 前,
+    // 否则组合素材读法被 deadline 饿死)。
+    func isPrefixTruncation(_ syllable: String) -> Bool {
+      readings.contains {
+        $0.syllable.count > syllable.count
+          && $0.syllable.hasPrefix(syllable)
+      }
+    }
+    let ordered = readings.enumerated().sorted {
+      let rankA = evidenceRank($0.element.syllable)
+      let rankB = evidenceRank($1.element.syllable)
+      if rankA != rankB { return rankA < rankB }
+      let truncA = isPrefixTruncation($0.element.syllable)
+      let truncB = isPrefixTruncation($1.element.syllable)
+      if truncA != truncB { return !truncA }
+      return $0.offset < $1.offset
+    }.map { $0.element }
+    return ordered
   }
 
-  /// 默认整音节影子查询 (后台快照段/同步抓取共用,
-  /// 调用方保证独占引擎): 每个完整音节锁首段查一
-  /// 次, 只收注释码拼串与剩余全等、首音节为该完整
-  /// 音节的全覆盖候选, 总数封顶 3 (长句组上限)。
-  /// 点选复用 -4 回放: 换成锁定输入串按文字核对选
-  /// 引擎下标, 尾巴为空。查完恢复原输入, 恢复失败
-  /// 整批作废不合并 (宁可维持原表)。
+  /// 默认切分影子查询 (后台快照段/同步抓取共用,
+  /// 调用方保证独占引擎): 边栏前 3 读法逐个锁首
+  /// 段查一次, 只收注释码拼串与剩余全等、首音节
+  /// 为该读法的 exact 全覆盖候选。配额: 主读法
+  /// (证据序首位) 至多 3 个领衔 (5483393684 酒/
+  /// 就/旧的问题保前三), 其余读法各保底 1 个
+  /// (9439426726 zhe 主读法后 xie 仍进前列, 不被
+  /// 主读法填满封顶饿死——旧总封顶 3 是这显然
+  /// 缺席根因), 总数封顶 5。尾段组合至多再补 1
+  /// 个 (见下), 总封顶 6。后台总 deadline 100ms (三读法+组合 Linux harness 实测约 100ms, 75ms 会把组合查询饿死):
+  /// 前两读法保底必查 (单查询 Linux harness 实测
+  /// 20-50ms, deadline 太紧会把保底读法饿死成
+  /// 旧 bug), 第三读法/组合超时弃, 不无限加查询
+  /// 拖候选出字; 单读法 fetch deadline 8ms 同旧。
+  /// 有按键积压时调用方整批跳过影子, 延迟只影响
+  /// 停手后的 settled 快照。
+  /// 点选复用 -4 回放: 换成锁定输入串按文字核对
+  /// 选引擎下标, 尾巴为空。查完恢复原输入, 恢复
+  /// 失败整批作废不合并 (宁可维持原表)。
   func captureFullParseShadow(
     preedit: String, fullKeys: String, remainingKeys: String,
     candidates: [CandidateSuggestion]
   ) -> PartialWordShadow? {
-    guard let syllables = Self.fullParseShadowSyllables(
+    guard let readings = Self.fullParseShadowReadings(
       preedit: preedit, remainingKeys: remainingKeys,
       candidates: candidates)
     else { return nil }
@@ -826,34 +1008,42 @@ extension RimeContext {
     if let cached { return cached }
     if negative { return nil }
     let start = ProcessInfo.processInfo.systemUptime
+    let deadlineMs = 100.0
+    func elapsedMs() -> Double {
+      (ProcessInfo.processInfo.systemUptime - start) * 1000
+    }
     var replaceMs = 0.0
     var fetchMs = 0.0
     var restoreMs = 0.0
     let committedKeys = String(
       fullKeys.dropLast(remainingKeys.count))
-    var result: [CandidateSuggestion] = []
     var selections: [UUID: PartialWordSelection] = [:]
     var seenTexts = Set(candidates.map { $0.text })
     // 锁首段走边栏点选同款 lockInputSpan (只重译剩
     // 余段, 已选前缀保留); 整串 replaceInput 两次整
     // 句重译是候选滞后大头 (harness 实测 replace 占
     // 影子耗时八成), 只作锁定 API 不可用时回退。恢
-    // 复同理区间换回首 3 位数字, 核对不符再整串恢复。
+    // 复同理区间换回首段数字, 核对不符再整串恢复。
     func replaceWholeInput(_ input: String) -> Bool {
       if Rime.shared.replaceInput(input) { return true }
       let current = Rime.shared.getInputKeys()
       return Rime.shared.replaceInputKeys(
         input, startPos: 0, count: current.count)
     }
-    for syllable in syllables where result.count < 3 {
+    // 单读法查询: 锁首段 -> 抓取 -> 恢复。恢复失败
+    // 返回 nil 整批作废; 锁定失败返回空表跳过该读法。
+    func queryReading(
+      _ syllable: String, codeLength: Int
+    ) -> [CandidateSuggestion]? {
       let shadowRemaining = syllable
-        + String(remainingKeys.dropFirst(3))
+        + String(remainingKeys.dropFirst(codeLength))
       let shadowFullInput = committedKeys + shadowRemaining
       let replaceStart = ProcessInfo.processInfo.systemUptime
       let locked = Rime.shared.lockInputSpan(
-        syllable, startPos: committedKeys.count, count: 3)
+        syllable, startPos: committedKeys.count,
+        count: codeLength)
       guard locked || replaceWholeInput(shadowFullInput)
-      else { continue }
+      else { return [] }
       replaceMs += (ProcessInfo.processInfo.systemUptime
         - replaceStart) * 1000
       let fetchStart = ProcessInfo.processInfo.systemUptime
@@ -866,8 +1056,9 @@ extension RimeContext {
       var current = Rime.shared.getInputKeys()
       if locked, current == shadowFullInput {
         _ = Rime.shared.replaceInputSpan(
-          String(remainingKeys.prefix(3)),
-          startPos: committedKeys.count, count: syllable.count)
+          String(remainingKeys.prefix(codeLength)),
+          startPos: committedKeys.count,
+          count: syllable.count)
         current = Rime.shared.getInputKeys()
       }
       if current != fullKeys, !replaceWholeInput(fullKeys) {
@@ -876,27 +1067,277 @@ extension RimeContext {
       }
       restoreMs += (ProcessInfo.processInfo.systemUptime
         - restoreStart) * 1000
-      for candidate in raw where result.count < 3 {
+      return raw
+    }
+    // 逐读法收集 exact 候选 (暂不截断, 配额组装时定)。
+    var perReading: [[CandidateSuggestion]] = []
+    // 尾段组合素材: 首个满足条件的读法 fetch 里
+    // exact 前缀词 + 未被 exact 全覆盖代表的尾段
+    // 读法 (38426526 fu 读法: 符号 fu'hao exact
+    // 前缀、尾段 526 读法 kan/kao 已被符号看/考
+    // 代表、lan 未代表 -> 组合符号+栏。符号栏不
+    // 在词典且 lan 同音字被 max_homophones 剪出
+    // 词图, 锁 fu/hao/lan 深抓 48 仍无, 组合是
+    // 唯一生成路)。至多组合 1 个、至多多查 1 次。
+    var composition: (
+      prefixText: String, prefixSyllables: [String],
+      tailReading: String, tailDigits: String,
+      reading: String,
+      prefixRank: Int, representedCount: Int)? = nil
+    for reading in readings {
+      if perReading.count >= 2, elapsedMs() > deadlineMs {
+        break
+      }
+      guard let raw = queryReading(
+        reading.syllable, codeLength: reading.codeLength)
+      else { return nil }
+      let shadowFullInput = committedKeys + reading.syllable
+        + String(remainingKeys.dropFirst(reading.codeLength))
+      var hits: [CandidateSuggestion] = []
+      var representedTailReadings = Set<String>()
+      var prefixWord: (text: String, syllables: [String],
+                       tailDigits: String, rank: Int)? = nil
+      var exactHitInfos: [(text: String, annotation: [String],
+                           rank: Int)] = []
+      for (rawOffset, candidate) in raw.enumerated() {
         guard candidate.text.count >= 2,
-              Self.hasHanCandidateText(candidate.text),
-              !seenTexts.contains(candidate.text)
+              Self.hasHanCandidateText(candidate.text)
         else { continue }
         let annotation = Self.normalizedAnnotationSyllables(
           candidate.subtitle)
         guard annotation.count == candidate.text.count,
-              annotation.first == syllable,
-              annotation.map({ Self.t9DigitCode($0) }).joined()
-                == remainingKeys
+              annotation.first == reading.syllable
         else { continue }
-        seenTexts.insert(candidate.text)
-        let suggestion = CandidateSuggestion(
-          index: -4, label: "", text: candidate.text,
-          title: candidate.text, isAutocomplete: false,
-          subtitle: candidate.subtitle)
-        selections[suggestion.id] = PartialWordSelection(
-          prefixFullInput: shadowFullInput,
-          engineIndex: candidate.index, tailKeys: "")
-        result.append(suggestion)
+        let code = annotation.map {
+          Self.t9DigitCode($0)
+        }.joined()
+        if code == remainingKeys {
+          if let last = annotation.last {
+            representedTailReadings.insert(last)
+          }
+          exactHitInfos.append(
+            (candidate.text, annotation, rawOffset))
+          guard !seenTexts.contains(candidate.text)
+          else { continue }
+          seenTexts.insert(candidate.text)
+          let suggestion = CandidateSuggestion(
+            index: -4, label: "", text: candidate.text,
+            title: candidate.text, isAutocomplete: false,
+            subtitle: candidate.subtitle)
+          selections[suggestion.id] = PartialWordSelection(
+            prefixFullInput: shadowFullInput,
+            engineIndex: candidate.index, tailKeys: "")
+          hits.append(suggestion)
+        } else if prefixWord == nil,
+                  code.count < remainingKeys.count,
+                  remainingKeys.hasPrefix(code),
+                  code.count * 2 >= remainingKeys.count {
+          // exact 前缀词吃掉至少一半剩余码, 尾段只剩
+          // 一个音节段时才作组合素材 (防任意拼凑)。
+          let tail = String(
+            remainingKeys.dropFirst(code.count))
+          if (2...4).contains(tail.count),
+             t9ToPinyinMapping[tail] != nil {
+            prefixWord = (
+              candidate.text, annotation, tail, rawOffset)
+          }
+        }
+      }
+      perReading.append(hits)
+      // 组合素材两路: fetch 内 exact 前缀词本身, 或
+      // exact hits 共享同一前缀词+两种尾读法 (符号看/
+      // 符号考 -> 前缀符号, 尾读法 kan/kao 已代表,
+      // lan 未代表; 前缀词本身常在 fetch 深度外,
+      // 符号 raw22 > fetch8)。跨读法比素材位置,
+      // 只组合最强一个, 防弱读法抢名额拼垃圾词。
+      var materials: [(text: String, syllables: [String],
+                       tailDigits: String, rank: Int,
+                       represented: Set<String>)] = []
+      if let prefixWord {
+        materials.append((
+          prefixWord.text, prefixWord.syllables,
+          prefixWord.tailDigits, prefixWord.rank,
+          representedTailReadings))
+      }
+      var groups: [String: (text: String,
+                            syllables: [String],
+                            rank: Int,
+                            represented: Set<String>)] = [:]
+      for info in exactHitInfos
+      where info.text.count >= 3
+        && info.annotation.count == info.text.count {
+        let prefixText = String(info.text.dropLast())
+        let prefixSyllables = Array(info.annotation.dropLast())
+        let key = prefixText + "|"
+          + prefixSyllables.joined(separator: " ")
+        var group = groups[key] ?? (
+          prefixText, prefixSyllables, info.rank, [])
+        group.rank = min(group.rank, info.rank)
+        if let last = info.annotation.last {
+          group.represented.insert(last)
+        }
+        groups[key] = group
+      }
+      for group in groups.values
+      where group.represented.count >= 2 {
+        let prefixCode = group.syllables.map {
+          Self.t9DigitCode($0)
+        }.joined()
+        guard prefixCode.count < remainingKeys.count,
+              remainingKeys.hasPrefix(prefixCode),
+              prefixCode.count * 2 >= remainingKeys.count
+        else { continue }
+        let tail = String(
+          remainingKeys.dropFirst(prefixCode.count))
+        guard (2...4).contains(tail.count),
+              t9ToPinyinMapping[tail] != nil else { continue }
+        materials.append((
+          group.text, group.syllables, tail, group.rank,
+          group.represented))
+      }
+      // 素材强度: 已代表尾读法越多, 前缀词与尾段
+      // 组合证据越强 (符号 kan/kao/lao 三代表胜都好
+      // kan/lao 两代表, 缺的 lan 正是被剪掉的读法);
+      // 同强度比素材位置。
+      for material in materials.sorted(by: {
+        if $0.represented.count != $1.represented.count {
+          return $0.represented.count > $1.represented.count
+        }
+        return $0.rank < $1.rank
+      }) {
+        guard composition == nil
+                || material.represented.count
+                     > composition!.representedCount
+                || (material.represented.count
+                      == composition!.representedCount
+                    && material.rank < composition!.prefixRank)
+        else { continue }
+        let tailReadings = (t9ToPinyinMapping[
+          material.tailDigits] ?? []).filter {
+          $0.count >= 2
+            && $0.allSatisfy { $0.isLowercase }
+        }
+        if tailReadings.count <= 4,
+           material.represented.count >= 2,
+           let tailReading = tailReadings.first(where: {
+             !material.represented.contains($0)
+           }) {
+          composition = (
+            material.text, material.syllables,
+            tailReading, material.tailDigits,
+            reading.syllable, material.rank,
+            material.represented.count)
+          break
+        }
+      }
+    }
+    // 配额组装: 主读法至多 3, 其余读法各保底 1,
+    // 总封顶 5; 主读法不足 3 时余位按读法序补。
+    var result: [CandidateSuggestion] = []
+    if let primary = perReading.first {
+      result += primary.prefix(3)
+    }
+    for hits in perReading.dropFirst() {
+      if let first = hits.first { result.append(first) }
+    }
+    if result.count < 5 {
+      for hits in perReading.dropFirst() {
+        for hit in hits.dropFirst()
+        where result.count < 5
+          && !result.contains(where: { $0.id == hit.id }) {
+          result.append(hit)
+        }
+      }
+    }
+    result = Array(result.prefix(5))
+    // 尾段组合: 锁尾段读法查其首选单字, 与 exact
+    // 前缀词拼成 exact 全覆盖候选。回放输入为全
+    // 锁定音节串, 引擎菜单无此组合词时点选走直
+    // 上屏显示文字 (resolveSelectGate 既有路径),
+    // 显示什么上屏什么。deadline 内才查。
+    if let composition, elapsedMs() <= deadlineMs {
+      // 区间替换剩余段查尾段读法 (整串替换会丢已选
+      // 前缀区间的段锁), 恢复同理区间换回。
+      let replaceStart = ProcessInfo.processInfo.systemUptime
+      let spanReplaced = Rime.shared.replaceInputKeys(
+        composition.tailReading,
+        startPos: committedKeys.count,
+        count: remainingKeys.count)
+      if spanReplaced
+           || replaceWholeInput(
+             committedKeys + composition.tailReading) {
+        replaceMs += (ProcessInfo.processInfo.systemUptime
+          - replaceStart) * 1000
+        let fetchStart = ProcessInfo.processInfo.systemUptime
+        let raw = candidateListLimit(
+          index: 0, highlightIndex: -1, count: 24,
+          deadlineMs: 8, minCount: 3, trackFetchEnd: false)
+        fetchMs += (ProcessInfo.processInfo.systemUptime
+          - fetchStart) * 1000
+        let restoreStart = ProcessInfo.processInfo.systemUptime
+        var restored = false
+        if spanReplaced {
+          _ = Rime.shared.replaceInputKeys(
+            remainingKeys, startPos: committedKeys.count,
+            count: composition.tailReading.count)
+          restored = Rime.shared.getInputKeys() == fullKeys
+        }
+        if !restored {
+          restored = replaceWholeInput(fullKeys)
+        }
+        restoreMs += (ProcessInfo.processInfo.systemUptime
+          - restoreStart) * 1000
+        guard restored else {
+          Logger.statistics.error("fullparse shadow: failed to restore input \"\(fullKeys)\" after composition query.")
+          return nil
+        }
+        // 尾字按学习记忆计数选 (与显示层学习加权同
+        // 口径: lan 原始菜单蓝居首, 种子/学习里栏
+        // count2 显示居首, 组合须拼符号栏不是符号蓝);
+        // 无记忆时保持引擎原始序。
+        let tailCodes = Set([
+          composition.tailDigits, composition.tailReading,
+        ].map { UserDefaults.canonicalCandidateCode($0) })
+        var learnedCounts: [String: Int] = [:]
+        for entry in LearnedWordJournal.load()
+        where entry.word.count == 1
+          && tailCodes.contains(
+            UserDefaults.canonicalCandidateCode(entry.code)) {
+          learnedCounts[entry.word] = max(
+            learnedCounts[entry.word] ?? 0, entry.count)
+        }
+        let tailChar = raw.enumerated()
+          .filter {
+            $0.element.text.count == 1
+              && Self.hasHanCandidateText($0.element.text)
+              && Self.normalizedAnnotationSyllables(
+                   $0.element.subtitle)
+                   .contains(composition.tailReading)
+          }
+          .sorted {
+            let countA = learnedCounts[$0.element.text] ?? 0
+            let countB = learnedCounts[$1.element.text] ?? 0
+            return countA != countB
+              ? countA > countB : $0.offset < $1.offset
+          }
+          .first?.element
+        if let tailChar {
+          let text = composition.prefixText + tailChar.text
+          if !seenTexts.contains(text) {
+            seenTexts.insert(text)
+            let syllables = composition.prefixSyllables
+              + [composition.tailReading]
+            let suggestion = CandidateSuggestion(
+              index: -4, label: "", text: text,
+              title: text, isAutocomplete: false,
+              subtitle: syllables.joined(separator: " "))
+            selections[suggestion.id] = PartialWordSelection(
+              prefixFullInput: committedKeys
+                + syllables.joined(),
+              engineIndex: -1, tailKeys: "")
+            result.append(suggestion)
+          }
+        }
       }
     }
     fullParseShadowCacheLock.lock()
@@ -910,7 +1351,7 @@ extension RimeContext {
     }
     fullParseShadowCacheLock.unlock()
     guard !result.isEmpty else { return nil }
-    Logger.statistics.info("fullparse shadow: remaining=\(remainingKeys) syllables=\(syllables) hits=\(result.map { $0.text }) ms=\((ProcessInfo.processInfo.systemUptime - start) * 1000) replaceMs=\(replaceMs) fetchMs=\(fetchMs) restoreMs=\(restoreMs)")
+    Logger.statistics.info("fullparse shadow: remaining=\(remainingKeys) readings=\(readings.map { $0.syllable }) hits=\(result.map { $0.text }) ms=\(elapsedMs()) replaceMs=\(replaceMs) fetchMs=\(fetchMs) restoreMs=\(restoreMs)")
     let shadow = PartialWordShadow(
       candidates: result, selections: selections,
       prefixKeys: remainingKeys, keepWholeFirst: false)
@@ -1013,6 +1454,19 @@ extension RimeContext {
     // false), 这么/这个恢复简拼对齐领衔。
     if fullSyllableDefault,
        isDefaultFullSyllableCandidate(
+         candidate, segments: segments) {
+      return 0
+    }
+    // exact 全覆盖 class0 (B 层): 注释音节码拼串与
+    // 剩余总码全等且音节数 == 字数, 不限首音节码
+    // 长、不看段表怎么切——符号 fu'hao 对段表
+    // d'tian 旧判 class3 沉 25-35 名, 带饼干/这显
+    // 然同理。段表只决定同档内序。用户边栏锁定
+    // (fullSyllableDefault false) 时不越其选择,
+    // 异读 exact 照旧按段表判 class3。
+    if fullSyllableDefault,
+       candidate.text.count >= 2,
+       isExactFullCoverageCandidate(
          candidate, segments: segments) {
       return 0
     }
@@ -1228,7 +1682,9 @@ extension RimeContext {
     // 码, 覆盖按全段计; 按字数计会被简拼逐段全等
     // 5 字句以长覆盖压过, 默认口径与首选不一致。
     if isDefaultFullSyllableCandidate(
-      candidate, segments: segments) {
+      candidate, segments: segments)
+      || isExactFullCoverageCandidate(
+        candidate, segments: segments) {
       return segments.count
     }
     return min(candidate.text.count, segments.count)
@@ -1555,8 +2011,14 @@ extension RimeContext {
         }
         guard cls == 0 || cls == 1 else { continue }
         if fullSyllableDefault, cls == 0 {
-          if isDefaultFullSyllableCandidate(
-            candidates[offset], segments: segments) {
+          // 与段表 (默认切分) 逐音节全等的 exact 须在
+          // class0 组头: 显示切分=首候选读音不变量。
+          // 替代切分 exact 只进组不领衔 (黛比你好之于
+          // dai'bing'gan、对岸之于 fu'hao)。
+          if normalizedAnnotationSyllables(
+               candidates[offset].subtitle) == segments,
+             isExactFullCoverageCandidate(
+               candidates[offset], segments: segments) {
             if seenNonDefaultClass0 {
               triggered = true
               break
@@ -1640,14 +2102,25 @@ extension RimeContext {
             // 否则简拼变体靠引擎序/分级占首位、默认
             // 口径与首选不一致。用户锁定简拼段时
             // fullSyllableDefault 关, 不越其选择。
-            if fullSyllableDefault, cls == 0,
-               isDefaultFullSyllableCandidate(
-                 candidates[offset], segments: segments) {
-              return 0
+            if fullSyllableDefault, cls == 0 {
+              // 段表对齐 exact 组头 (显示=首候选读音),
+              // 替代切分 exact/default 随后, 尾助词再后。
+              if normalizedAnnotationSyllables(
+                   candidates[offset].subtitle) == segments,
+                 isExactFullCoverageCandidate(
+                   candidates[offset], segments: segments) {
+                return 0
+              }
+              if isDefaultFullSyllableCandidate(
+                   candidates[offset], segments: segments)
+                   || isExactFullCoverageCandidate(
+                     candidates[offset], segments: segments) {
+                return 1
+              }
             }
             return isTailParticleLead(
               candidates[offset], segments: segments,
-              candidateClass: cls) ? 1 : 2
+              candidateClass: cls) ? 2 : 3
           }
           if cls == 2 {
             return isUnverifiedFullLength(
@@ -2184,6 +2657,7 @@ extension RimeContext {
     let fulls = exact.filter {
       isFullCoverageCandidate($0, remainingSegments: remainingSegments)
         || isDefaultFullSyllableCandidate($0, segments: segments)
+        || isExactFullCoverageCandidate($0, segments: segments)
     }
     func annotationSyllables(_ candidate: CandidateSuggestion) -> [String] {
       normalizedAnnotationSyllables(candidate.subtitle)
@@ -2206,7 +2680,9 @@ extension RimeContext {
       // 组封顶 3 被简拼变体填满、整音节句被词组核验
       // 当异读丢弃 (们的变化实测)。
       if isDefaultFullSyllableCandidate(
-        candidate, segments: segments) {
+        candidate, segments: segments)
+        || isExactFullCoverageCandidate(
+          candidate, segments: segments) {
         return (true, segments.count + 1)
       }
       guard !segments.isEmpty else { return (false, 0) }
@@ -2587,6 +3063,11 @@ extension RimeContext {
       preedit: preedit, candidates: candidates)
     guard segments.count >= 3, remainingKeys.count >= 6 else { return nil }
     let committedKeys = String(fullKeys.dropLast(remainingKeys.count))
+    // 整串换入换出会丢已锁段 (六例 an 被重切 a'n),
+    // 循环结束后按原区间重锁。
+    let lockedSpans = Self.lockedSegmentSpans(
+      preedit: preedit, fullKeys: fullKeys,
+      remainingKeys: remainingKeys, candidates: candidates)
     var byLength: [Int: [CandidateSuggestion]] = [:]
     var selections: [UUID: PartialWordSelection] = [:]
     var seenTexts = Set<String>()
@@ -2628,6 +3109,7 @@ extension RimeContext {
          !Rime.shared.replaceInputKeys(
            fullKeys, startPos: 0, count: current.count) {
         Logger.statistics.error("expanded short words: failed to restore input \"\(fullKeys)\"")
+        relockSegmentSpans(lockedSpans, fullKeys: fullKeys)
         return nil
       }
       // 抓取上限即分组上限 (最大值不填组): 4字展开
@@ -2657,6 +3139,7 @@ extension RimeContext {
       }
       byLength[syllableCount] = collected
     }
+    relockSegmentSpans(lockedSpans, fullKeys: fullKeys)
     // 按字数从多到少: 4 字、3 字、2 字、单字。
     let result = (byLength[4] ?? []) + (byLength[3] ?? [])
       + (byLength[2] ?? []) + (byLength[1] ?? [])

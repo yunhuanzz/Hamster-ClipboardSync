@@ -84,11 +84,23 @@ public class RimeContext {
   /// T9拼音，将用户T9拼音输入还原为正常的拼音
   @MainActor
   public var t9UserInputKey: String {
-    // 3 位码整音节默认切分 (946 xin / 943 zhe): 引擎
-    // preedit 是简拼切分 zh'm/z'ge, 高亮注释转换只认
-    // 数字段救不回顶部显示。剩余纯数字 3 位且有完整
-    // 音节时顶部直接显默认整音节 (已提交前导保留);
-    // 剩余含字母 = 边栏已锁定, 显用户选择不覆盖。
+    // 默认切分单一事实源 (A 层): 顶部显示与候选
+    // 分区/段表同源派生, 不再各选各的切分。
+    // 1) 前排 exact 全覆盖证据 (符号 fu'hao/各自
+    //    ge'zi/带饼干 dai'bing'gan): 显示 = 首候选
+    //    读音, 逐音节码拼串 == 剩余输入。
+    // 2) 3 位码整音节默认 (946 xin / 943 zhe): 引擎
+    //    preedit 是简拼切分 zh'm/z'ge, 整音节单字
+    //    证据定默认读音。
+    // 3) 段表口径 (displaySegments, 与分区/边栏
+    //    remainingPinyin 同源): 段表全字母才显,
+    //    含锁定读法 (剩余含字母 = 边栏已锁定, 显
+    //    用户选择不覆盖)。
+    // 4) 硬转回退须码对齐校验 (t9pinyinToPinyin
+    //    内验): 4394 旧口径拿引擎高亮各种 ge zhong
+    //    硬截断出 ge'zh 残段, 与段表 ge'zi/首候选
+    //    各自脱钩; 校验不过宁可显段表/数字段, 永
+    //    不显码不对齐的碎裂拼音。
     let remaining = sidebarRemainder().remainingKeys
     if let syllables = Self.defaultFullParseSyllables(
       remainingKeys: remaining, candidates: suggestions) {
@@ -99,13 +111,29 @@ public class RimeContext {
       remainingKeys: remaining, candidates: suggestions) {
       return committedPrefixText() + syllable
     }
-    var preview = rimeContext?.composition.preedit ?? ""
+    let preedit = rimeContext?.composition.preedit ?? ""
+    let segments = Self.displaySegments(
+      preedit: preedit, candidates: suggestions).segments
+    if !segments.isEmpty,
+       segments.allSatisfy({ Self.isLetterSegment($0) }) {
+      return committedPrefixText()
+        + segments.joined(separator: "'")
+    }
+    var preview = preedit
     if let highlightIndex = rimeContext?.menu.highlightedCandidateIndex,
        let candidates = rimeContext?.menu.candidates,
        highlightIndex < candidates.count
     {
       let candidate = candidates[Int(highlightIndex)]
       preview = preview.t9pinyinToPinyin(comment: candidate.comment ?? "")
+    }
+    // 硬转结果仍含数字段 (校验不过退回数字) 时显
+    // 段表口径 (数字段原样), 不再 replaceT9pinyin
+    // 把数字逐位映射成假拼音。
+    if preview.contains(where: { $0.isNumber }),
+       !segments.isEmpty {
+      return committedPrefixText()
+        + segments.joined(separator: "'")
     }
     return preview.replaceT9pinyin
   }
@@ -806,6 +834,16 @@ public extension RimeContext {
     // 靠待重编标记触发 fullCheck (见 TypoCorrection)。
     let pendingRecompile = TypoCorrection.consumePendingRecompile()
     let needFullCheck = patchChanged || pendingRecompile || forceFullCheck
+
+    // 0xdead10cc 防护: userdb LevelDB 锁常驻, 启动前把
+    // user/shared 目录树保护等级降到首次解锁后可用,
+    // 锁屏挂起不再被 RunningBoard 杀 (见 FileManager+)。
+    FileManager.applyUntilFirstUserAuthenticationProtection(roots: [
+      FileManager.appGroupUserDataDirectoryURL,
+      FileManager.appGroupSharedSupportDirectoryURL,
+      FileManager.sandboxUserDataDirectory,
+      FileManager.sandboxSharedSupportDirectory,
+    ])
 
     // 启动
     Rime.shared.start(Rime.createTraits(
@@ -3905,12 +3943,21 @@ public extension RimeContext {
         } else if code == digits, !code.isEmpty {
           if candidate.text.count == 1 {
             exactSingles.append(candidate)
-          } else if syllablesOf(candidate).count
-                      == segments.count,
-                    segments.count >= 2,
-                    !segmentAligned(candidate) {
-            // 数字同码异读 (内容 的): 不进精确词组,
-            // 沉 rest, 终局分区再按 class3 沉底。
+          } else if segments.count >= 2,
+                    segments.allSatisfy({
+                      pinyinToT9Mapping[$0] != nil
+                    }),
+                    syllablesOf(candidate) != segments {
+            // 段表已是完整音节切分 (dai'bing'gan/
+            // mei'rong'de) 时, exact 异切分候选
+            // (黛比你好 dai'bi'ni'hao/内容 的) 不是
+            // 默认切分: 不进精确词组领衔, 沉 rest
+            // 排在段表对齐 exact 之后 (终局分区 B 层
+            // 仍判 class0 进前组, 只不在组头)。段表
+            // 含简拼段 (d'tian) 时默认切分未定, 各
+            // exact 切分同进精确词组按引擎序排
+            // (符号 fu'hao raw2 领衔, 不被段对齐
+            // 评分把 dui/du 切分顶到前面)。
             rest.append(candidate)
           } else {
             exactWords.append(candidate)
