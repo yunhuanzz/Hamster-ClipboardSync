@@ -47,6 +47,10 @@ public enum SettingsSubView: String {
   /// 语音输入页面 (长按空格听写: 引擎/权限/豆包 Key/长按时长)
   case voiceInput
 
+  /// 符号栏页面 (258 B: 键盘符号列末格跳转, URL 带
+  /// source=chinese|numeric 默认分段跟来源)
+  case symbolBar
+
   /// 关于页面
   case about
 

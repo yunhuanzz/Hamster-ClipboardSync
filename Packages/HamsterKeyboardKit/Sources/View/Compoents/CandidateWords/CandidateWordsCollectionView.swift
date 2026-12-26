@@ -319,7 +319,25 @@ public class CandidateWordsCollectionView: UICollectionView {
   }
 
   func changeLayout(_ state: CandidateBarView.State) {
+    // 257 闪退修复 (NSRangeException index 3 beyond
+    // [0..2], FlowLayout frameForItemAtIndexPath):
+    // candidatesViewState 在 combine 里先于本函数切换,
+    // displayedCandidates() 的条数随之变 (展开快照 ->
+    // 收起 suggestions, 联想/清空时常只剩 2-3 条), 但
+    // collectionView 内部缓存的 item 数还是旧表条数。
+    // 收起路径旧实现不 reloadData 就 setCollectionViewLayout,
+    // 布局过渡按旧 indexPath (如 item 3) 向新 section
+    // 数组 (只有 3 条) 要 frame, 直接越界 abort。
+    // 修法: 换布局前先同步状态 + invalidate + reloadData,
+    // 让内部 item 数与数据源一致, 再换布局; 展开路径
+    // 原本 reload 在前, 一并统一。reloadData 是同步
+    // 更新缓存计数的, 之后过渡查询的 indexPath 必在界内。
+    // (258 手工套 crash-257 patch: 256 展开注释使
+    // patch 上下文漂移 apply 失败, 内容等价。)
+    candidatesViewState = state
     if state.isCollapse() {
+      collectionViewLayout.invalidateLayout()
+      reloadData()
       setCollectionViewLayout(self.horizontalLayout, animated: false) { [unowned self] _ in
         self.alwaysBounceHorizontal = true
         self.alwaysBounceVertical = false
@@ -333,6 +351,7 @@ public class CandidateWordsCollectionView: UICollectionView {
       rimeContext.loadMoreCandidatesForExpandedView()
       expandedSnapshotInput = rimeContext.userInputKey
       expandedSnapshot = rimeContext.suggestions
+      collectionViewLayout.invalidateLayout()
       reloadData()
       setCollectionViewLayout(self.verticalLayout, animated: false) { [unowned self] _ in
         self.alwaysBounceHorizontal = false

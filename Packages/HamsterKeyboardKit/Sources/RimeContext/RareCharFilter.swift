@@ -91,9 +91,11 @@ extension RimeContext {
     // 许常用异读词借生僻门越过精确。特殊项保原位桶。
     return candidates.enumerated().sorted {
       let classA = candidateClassBucket(
-        $0.element, segments: segments)
+        $0.element, segments: segments,
+        exemptWords: exemptWords)
       let classB = candidateClassBucket(
-        $1.element, segments: segments)
+        $1.element, segments: segments,
+        exemptWords: exemptWords)
       if classA != classB { return classA < classB }
       let tierA = tiers[$0.offset], tierB = tiers[$1.offset]
       return tierA != tierB ? tierA < tierB : $0.offset < $1.offset
@@ -189,9 +191,11 @@ extension RimeContext {
     // 沉绝对尾。类内相对序稳定。
     return candidates.enumerated().sorted {
       let classA = candidateClassBucket(
-        $0.element, segments: segments)
+        $0.element, segments: segments,
+        exemptWords: exemptWords)
       let classB = candidateClassBucket(
-        $1.element, segments: segments)
+        $1.element, segments: segments,
+        exemptWords: exemptWords)
       if classA != classB { return classA < classB }
       let rareA = tiers[$0.offset] == .rare
       let rareB = tiers[$1.offset] == .rare
@@ -228,21 +232,30 @@ extension RimeContext {
   }
 }
 
-// MARK: - 词库全量分级运行时门 (2026-12-24)
+// MARK: - 词库全量分级运行时门 (2026-12-24, 候选质量
+// 第一批 2026-12-26 扩 A 表 + low 档)
 //
-// 全量词典逐词分级 (Tools/candidate-quality/tier_dicts.py,
-// 报告 dict-tier-report-20261224.md): 词级 A 362,504 /
-// B 484,340 / C 1,019,201 / D 4,540。运行时只带 C/D 两张
-// hash 表 + 碰撞例外表 (2.76MB); B 表 1.4MB 不带, B 词按
-// 正常权重排 (与 A 同档), 省包体积, 降权收益放弃并明示。
-// 未知词/用户词不在表中 = A, 天然豁免; 学过词显式豁免。
+// 全量词典逐词分级 (Tools/candidate-quality/tier_dicts.py):
+// base 二字低权重 (wt<500) 重分级 B 后词级 A 318,337 /
+// B 528,507 / C 1,019,201 / D 4,540。运行时带 A/C/D 三张
+// hash 表 + 碰撞例外表 (文本版约 3.75MB); 不带 B 表——
+// 不在 A/C/D 表中的词 (B 条目或无条目组字拼凑, 如蓝兹)
+// 合并为 low 档 (低频/拼凑), 两者处置相同。A 表比 B 表
+// 小且同时让拼凑词可见。学过/置顶豁免; 补充词典/常用语
+// 等特殊项不判 (index 门)。
 //
-// 语义 (只搬动 C/D, A/B 相对序与位置一律不动, 不冲掉
+// 语义 (只搬动 low/C/D, A 相对序与位置一律不动, 不冲掉
 // 全拼分区/尾助词补全/置顶等已调好的序):
-// - C 且与剩余输入精确全等 (exact): 沉到全部 A exact 之后
-//   (bucket1), 不沉到前缀/部分候选之下——整句 exact 长匹配
-//   靠长度赢前缀短词, 全局沉底会误伤 (报告 prefix 池略降)。
-// - C 且非 exact (简拼/补全/异读): 沉尾部 (bucket3)。
+// - low 且 2-3 字精确对齐全覆盖 (class0/1, exactness
+//   exact): 沉到全部 A exact 之后、A 前缀词之前 (仍在
+//   已核验组内, 保底可达; 无 A exact 时不搬, 无好词的
+//   码烂词相对序不变)。>=4 字整句不判常用度 (合法拼句
+//   多不在词典); 2-3 字替代切分整句 (字数<段数且段数
+//   >=4, 先不做/这显然) 同样不判。low 非 exact 不在本门
+//   搬 (同码异读走终局分区容错尾, 前缀短词走布局组内序)。
+// - C 且与剩余输入精确全等 (exact): 沉到全部 A exact 与
+//   low exact 之后, 不沉到前缀/部分候选之下。
+// - C 且非 exact (简拼/补全/异读): 沉尾部。
 // - C 且精确程度判不出 (无注释/音节数与字数不符): 不动,
 //   fail-open, 防整句生成候选被误沉。
 // - D: 主条路径直接摘除; 展开续抓只沉尾不摘 (打全了展开
@@ -250,21 +263,30 @@ extension RimeContext {
 // 本门排在生僻准入门之前: 生僻 C exact 随后仍被准入门
 // 沉到展开尾部, 不被本门捞回前排。
 //
-// 资源加载: 首次调用在后台队列解码 (2.7MB base64 +
-// 101.9 万 varint), 加载完成前 fail-open 按 A 排, 不在
-// 按键路径同步解码抢帧; 资源缺失/损坏同样 fail-open。
+// 资源加载: 首次调用在后台队列解码, 加载完成前
+// fail-open 按 A 排, 不在按键路径同步解码抢帧; 资源
+// 缺失/损坏同样 fail-open。A 表缺失 (旧包) 时 low 档
+// 不存在, 非 C/D 全按 A, 与旧行为一致。
 
 extension RimeContext {
   enum DictTier {
     case a
+    /// B 条目或无条目拼凑 (不在 A/C/D 表中)。
+    case low
     case c
     case d
   }
 
-  /// C/D hash 索引: FNV-1a 32(UTF-8 词) 排序集 +
-  /// 碰撞例外表 (例外先查, 精确)。格式见
+  /// A/C/D hash 索引: FNV-1a 32(UTF-8 词) 排序集 +
+  /// 碰撞例外表 (例外先查, 精确)。查序例外 -> D -> C
+  /// -> A -> low。格式见
   /// Tools/candidate-quality/tier_format.md。
   struct DictTierIndex {
+    let aHashes: [UInt32]
+    /// A 表 hash 右移截断位数 (同 C 表口径: 文本版 0
+    /// 全精度, 打包 Rice 版可截断; 截断只会把极少数
+    /// low 误判 A 放行, 不误沉 A, 学过豁免兜底)。
+    let aShift: Int
     let cHashes: [UInt32]
     /// C 表 hash 右移截断位数 (打包 Rice 版为 4, 即
     /// 28 位比对, 非 C 词约 0.38% 误判沉底, 学过豁免;
@@ -274,13 +296,30 @@ extension RimeContext {
     let exceptions: [String: DictTier]
 
     func tier(of word: String) -> DictTier {
+      // A 表缺失 (旧包兼容): low 档不存在, 非 C/D 全
+      // 按 A (含例外表里的 A/B 词), 与旧行为一致。
+      if aHashes.isEmpty {
+        if let tier = exceptions[word],
+           tier == .c || tier == .d {
+          return tier
+        }
+        let hash = Self.fnv1a32(word)
+        if Self.contains(dHashes, hash) { return .d }
+        if Self.contains(cHashes, hash >> UInt32(cShift)) {
+          return .c
+        }
+        return .a
+      }
       if let tier = exceptions[word] { return tier }
       let hash = Self.fnv1a32(word)
       if Self.contains(dHashes, hash) { return .d }
       if Self.contains(cHashes, hash >> UInt32(cShift)) {
         return .c
       }
-      return .a
+      if Self.contains(aHashes, hash >> UInt32(aShift)) {
+        return .a
+      }
+      return .low
     }
 
     static func fnv1a32(_ word: String) -> UInt32 {
@@ -462,22 +501,29 @@ extension RimeContext {
       let cHashes = cDecoded.hashes
       let dHashes = resourceHashes("tier_d_hashes").hashes
       guard !cHashes.isEmpty, !dHashes.isEmpty else { return nil }
+      // A 表可缺失 (旧包): 缺失时 tier() fail-open 全 A
+      // (C/D 照常), 不让整表加载失败。
+      let aDecoded = resourceHashes("tier_a_hashes")
       var exceptions: [String: DictTier] = [:]
       if let text = resourceText("tier_exceptions") {
         for line in text.split(separator: "\n")
         where !line.hasPrefix("#") {
           let parts = line.split(separator: "\t")
           guard parts.count == 2 else { continue }
-          // 例外表里的 A/B 词 hash 撞进 C/D 集, 必须
-          // 显式判 A 挡住; C/D 例外同理精确判。
+          // 例外表按真 tier 精确判: A 词 hash 撞进 C/D
+          // 集显式判 A 挡住; B 词撞进 A/C/D 集判 low;
+          // C/D 例外同理。旧例外表 B 词在 A 表缺失时由
+          // tier() 的旧包分支按 A 处理, 不误沉。
           switch parts[1] {
           case "C": exceptions[String(parts[0])] = .c
           case "D": exceptions[String(parts[0])] = .d
+          case "B": exceptions[String(parts[0])] = .low
           default: exceptions[String(parts[0])] = .a
           }
         }
       }
       return DictTierIndex(
+        aHashes: aDecoded.hashes, aShift: aDecoded.shift,
         cHashes: cHashes, cShift: cDecoded.shift,
         dHashes: dHashes, exceptions: exceptions)
     }
@@ -648,7 +694,7 @@ extension RimeContext {
   }
 
   /// 分级门 (纯函数可测, tier 判定可注入):
-  /// 只搬动 C/D, 其余候选相对序与位置不动。
+  /// 只搬动 low/C/D, A 候选相对序与位置不动。
   /// expanded=true 时 D 只沉尾不摘除。
   static func applyDictTierGate(
     _ candidates: [CandidateSuggestion],
@@ -663,6 +709,7 @@ extension RimeContext {
       segments: segments, candidates: candidates)
     enum Action {
       case keep
+      case lowExact
       case cExact
       case cTail
       case dTail
@@ -694,9 +741,31 @@ extension RimeContext {
       switch tierOf(candidate.text) {
       case .a:
         actions.append(.keep)
-        // A 同码异读 (sameCode) 不算 A exact, C 精确
-        // 不许被它压住 (审计 4)。
-        isAExact.append(exactness == .exact)
+        // A exact 含同码替代读法 exact 全覆盖 (死活
+        // si'huo 之于 qi'huo 切分): low 对齐 exact 沉到
+        // 它之后, 不靠段表对齐子序压 A 真词。审计 4 的
+        // C 精确不被 A 同码压住由 C 组排 low 组后保序:
+        // C exact 仍在全部 A exact 之后。
+        isAExact.append(
+          exactness == .exact || exactness == .sameCode)
+      case .low:
+        isAExact.append(false)
+        // 2-3 字精确全覆盖 (对齐 exact 或同码替代
+        // sameCode, 艺博馆 yi'bo'guan 之于 zhao'huan
+        // 切分) 的低频/拼凑短词沉 A exact 后; >=4 字
+        // 整句与 2-3 字替代切分整句 (字数<段数且段数
+        // >=4, 先不做) 不判常用度, 合法拼句不在词典
+        // 不等于烂词。low 前缀/无注释不在本门搬, 终局
+        // 分区/布局组内序另行安置, 保底相对沉底不删除。
+        if (2...3).contains(candidate.text.count),
+           exactness == .exact || exactness == .sameCode,
+           segments.count <= 3
+             || segments.count == candidate.text.count {
+          actions.append(.lowExact)
+          hasAction = true
+        } else {
+          actions.append(.keep)
+        }
       case .c:
         isAExact.append(false)
         switch exactness {
@@ -734,10 +803,12 @@ extension RimeContext {
         .map { $0.element }
     }
     let core = group(.keep)
-    let cExact = group(.cExact)
+    // low exact 在 C exact 之前 (B/拼凑优于 C exact-only)。
+    let sunkExact = group(.lowExact) + group(.cExact)
     let tail = group(.cTail) + group(.dTail)
-    // C exact 插到最后一个 A exact 之后; 名单里没有
-    // A exact 时不搬 (保持原位, 不凭空提前/沉底)。
+    // low/C exact 插到最后一个 A exact 之后 (A 前缀词
+    // 之前); 名单里没有 A exact 时不搬 (保持原位, 无
+    // 好词的码保底可达, 不凭空提前/沉底)。
     var insertIndex: Int?
     var coreIndex = 0
     for (offset, action) in actions.enumerated() where action == .keep {
@@ -745,14 +816,15 @@ extension RimeContext {
       coreIndex += 1
     }
     var result: [CandidateSuggestion]
-    if let insertIndex, !cExact.isEmpty {
-      result = Array(core[..<insertIndex]) + cExact
+    if let insertIndex, !sunkExact.isEmpty {
+      result = Array(core[..<insertIndex]) + sunkExact
         + Array(core[insertIndex...])
     } else {
-      // 无 A exact 可参照: C exact 按原相对位并回 core。
+      // 无 A exact 可参照: low/C exact 按原相对位并回 core。
       result = candidates.enumerated()
         .filter {
           actions[$0.offset] == .keep
+            || actions[$0.offset] == .lowExact
             || actions[$0.offset] == .cExact
         }
         .map { $0.element }
@@ -788,10 +860,12 @@ extension RimeContext {
   }
 
   /// 长组字布局前的分级分区: exact/prefixWords 各自
-  /// 稳定分区 A/B -> C -> D, 组内相对序不变, 布局的
-  /// 长度分组封顶自然先取 A。非展开态 D 直接摘除
-  /// (摘空则保留沉尾); 展开态 D 沉尾仍可达。
-  /// 学过词豁免由调用方传入 (布局是静态函数)。
+  /// 类内稳定分区 A -> low(2-3字) -> C -> D, 组内相对
+  /// 序不变, 布局的长度分组封顶自然先取 A、low 短词
+  /// 组内靠后。>=4 字 low 不判 (整句/成语拼句不在词典
+  /// 不等于烂词)。非展开态 D 直接摘除 (摘空则保留沉
+  /// 尾); 展开态 D 沉尾仍可达。学过词豁免由调用方
+  /// 传入 (布局是静态函数)。
   static func dictTierPartitionForLayout(
     _ candidates: [CandidateSuggestion],
     expanded: Bool,
@@ -806,11 +880,13 @@ extension RimeContext {
             !exemptWords.contains(candidate.text),
             !isEmojiOrSymbolCandidate(candidate.text)
       else { return 0 }
-      if isNonHanAdmissionTail(candidate.text) { return 3 }
+      if isNonHanAdmissionTail(candidate.text) { return 4 }
       switch DictTierStore.shared.tier(of: candidate.text) {
       case .a: return 0
-      case .c: return 1
-      case .d: return 2
+      case .low:
+        return (2...3).contains(candidate.text.count) ? 1 : 0
+      case .c: return 2
+      case .d: return 3
       }
     }
     let ranks = candidates.map(rank)
@@ -821,7 +897,7 @@ extension RimeContext {
     // 纯 tier 分区 (旧口径)。
     let partitioned: [CandidateSuggestion]
     if segments.isEmpty {
-      partitioned = [0, 1, 2, 3].flatMap { group in
+      partitioned = [0, 1, 2, 3, 4].flatMap { group in
         candidates.enumerated()
           .filter { ranks[$0.offset] == group }
           .map { $0.element }
@@ -829,9 +905,11 @@ extension RimeContext {
     } else {
       partitioned = candidates.enumerated().sorted {
         let classA = candidateClassBucket(
-          $0.element, segments: segments)
+          $0.element, segments: segments,
+          exemptWords: exemptWords)
         let classB = candidateClassBucket(
-          $1.element, segments: segments)
+          $1.element, segments: segments,
+          exemptWords: exemptWords)
         if classA != classB { return classA < classB }
         let rankA = ranks[$0.offset], rankB = ranks[$1.offset]
         return rankA != rankB ? rankA < rankB : $0.offset < $1.offset
@@ -839,9 +917,9 @@ extension RimeContext {
     }
     if expanded { return partitioned }
     // 主条摘 D 非精确; D 精确 (class0/1) 不直接摘除,
-    // 准入尾沉尾不删 (rank3 保留在尾)。
+    // 准入尾沉尾不删 (rank4 保留在尾)。
     let withoutD = partitioned.filter { candidate in
-      guard rank(candidate) == 2 else { return true }
+      guard rank(candidate) == 3 else { return true }
       guard !segments.isEmpty,
             let cls = candidateClass(
               candidate, segments: segments)

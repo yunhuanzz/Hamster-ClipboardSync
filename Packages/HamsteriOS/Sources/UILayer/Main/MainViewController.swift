@@ -31,6 +31,8 @@ protocol SubViewControllerFactory {
   func makeBackupHubViewController() -> BackupHubViewController
   /// 语音输入页
   func makeVoiceSettingsViewController() -> VoiceSettingsViewController
+  /// 符号栏页 (258 B)
+  func makeSymbolBarSettingsViewController() -> SymbolBarSettingsViewController
 }
 
 open class MainViewController: UISplitViewController {
@@ -76,6 +78,9 @@ open class MainViewController: UISplitViewController {
 
   private lazy var voiceSettingsViewController: VoiceSettingsViewController
     = subViewControllerFactory.makeVoiceSettingsViewController()
+
+  private lazy var symbolBarSettingsViewController: SymbolBarSettingsViewController
+    = subViewControllerFactory.makeSymbolBarSettingsViewController()
 
   private lazy var primaryNavigationViewController: UINavigationController = {
     let vc = UINavigationController(rootViewController: settingsViewController)
@@ -186,6 +191,8 @@ extension MainViewController {
       presentBackupHubViewController()
     case .voiceInput:
       presentVoiceSettingsViewController()
+    case .symbolBar:
+      presentSymbolBarSettingsViewController()
     case .main:
       presentMainViewController()
     default:
@@ -247,6 +254,13 @@ extension MainViewController {
 
   func presentVoiceSettingsViewController() {
     presentViewController(voiceSettingsViewController)
+  }
+
+  func presentSymbolBarSettingsViewController() {
+    // 打开前按来源定默认分段 + 草稿重读 (返回未保存不残留)。
+    symbolBarSettingsViewController.prepare(
+      source: mainViewModel.pendingSymbolBarSource)
+    presentViewController(symbolBarSettingsViewController)
   }
 
   private func presentViewController(_ vc: UIViewController) {

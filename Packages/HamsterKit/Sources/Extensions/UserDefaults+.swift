@@ -1592,6 +1592,19 @@ public extension UserDefaults {
     set { set(Array(newValue.prefix(Self.clipboardHistoryMaxCount)), forKey: Self.clipboardHistoryKey) }
   }
 
+  /// 上次因同步完成把当前剪贴板记进历史时的 changeCount。
+  /// 与 clipboardLastSeenChangeCount 分开: 那个管读剪贴板
+  /// 横幅门, 这个管记历史去重——changeCount 没变就不重复
+  /// 记, 否则删掉的顶部条目 (当前剪贴板) 每秒被复活。
+  /// -1 表示从未记过。
+  public var clipboardHistoryRecordedChangeCount: Int {
+    get {
+      guard object(forKey: Self.clipboardHistoryRecordedChangeCountKey) != nil else { return -1 }
+      return integer(forKey: Self.clipboardHistoryRecordedChangeCountKey)
+    }
+    set { set(newValue, forKey: Self.clipboardHistoryRecordedChangeCountKey) }
+  }
+
   /// 记录一条剪贴板文本到历史 (去重、置顶、截断到 20 条)
   func recordClipboardHistory(_ text: String) {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1844,6 +1857,7 @@ extension UserDefaults {
   // MARK: - 剪贴板历史 / 常用语
 
   private static let clipboardHistoryKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardHistory"
+  private static let clipboardHistoryRecordedChangeCountKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardHistoryRecordedChangeCount"
   private static let clipboardHistoryMaxCount = 20
   private static let commonPhrasesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.commonPhrases"
   private static let commonPhrasesBuiltinsRemovedMigrationKey = "com.ihsiao.apps.Hamster.UserDefault.keys.commonPhrasesBuiltinsRemoved"

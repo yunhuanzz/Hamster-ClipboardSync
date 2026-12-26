@@ -818,6 +818,7 @@ class KeyboardToolbarView: NibLessView {
         // 联想链走完、栏收起后回到“没输入”态, 粘贴提示按老逻辑恢复
         // (折叠态在时不恢复提示行, 第 17 轮反馈修)。
         if !showCandidateBar, self.rimeContext.userInputKey.isEmpty {
+          self.restoreTransientBubbles()
           if self.tempCopyText == nil {
             self.hideTempCopyIcon()
             self.showClipboardChipFromCache()
@@ -836,6 +837,7 @@ class KeyboardToolbarView: NibLessView {
           self.hideTempCopyIconKeepingFold()
           self.collapsePasteRowToTempIconIfNeeded()
           self.hideClipboardChip()
+          self.hideTransientBubblesKeepingState()
           // 有输入/联想出现时文档要么已变、要么将变: 撤回快照作废
           // (hideUndoIfDocumentChanged 用光标前文字比对, 不会误伤
           // 删除批次自己的回声)。
@@ -868,6 +870,7 @@ class KeyboardToolbarView: NibLessView {
     // 未输入时用缓存展示粘贴提示 (绝不读剪贴板, 打字不再弹"粘贴自xxx"横幅);
     // 开始输入后工具栏隐藏, 提示随之隐藏并折叠 (第 17 轮第 5 项)。
     if isEmpty {
+      restoreTransientBubbles()
       // 折叠态在时不恢复提示行 (第 17 轮反馈修): 打字后
       // 提示行不再弹出来。
       // (build #51 反馈: 打字时图标藏起来, 输入清空后才回到工具栏。)
@@ -887,6 +890,7 @@ class KeyboardToolbarView: NibLessView {
       self.hideTempCopyIconKeepingFold()
       self.collapsePasteRowToTempIconIfNeeded()
       self.hideClipboardChip()
+      hideTransientBubblesKeepingState()
     }
 
     // 检测是否启用内嵌编码
@@ -2140,7 +2144,7 @@ class KeyboardToolbarView: NibLessView {
     #if canImport(UIKit)
       guard !commonFunctionBar.isHidden else {
         // 工具栏隐藏 (打字中): 文字提示行直接收掉; 图片提示行折成
-        // 右侧临时图标 (图片图标打字时不藏, 仍是临时粘贴入口)。
+        // 右侧临时图标 (组字期间图标藏起, 上屏/清空后请回)。
         // 剪贴板里没图片了才收掉临时图标。
         if isPasteRowShowingImage {
           hideImagePasteRow(fold: true)
@@ -2180,7 +2184,7 @@ class KeyboardToolbarView: NibLessView {
     #if canImport(UIKit)
       guard !commonFunctionBar.isHidden else {
         // 工具栏隐藏 (打字中): 与 refreshClipboardChip 的早退同款——
-        // 图片行折成右侧临时图标 (打字时不藏), 没图片才收掉临时图标。
+        // 图片行折成右侧临时图标 (组字期间藏起), 没图片才收掉临时图标。
         if isPasteRowShowingImage {
           hideImagePasteRow(fold: true)
         } else if !UIPasteboard.general.hasImages {
@@ -2329,7 +2333,7 @@ class KeyboardToolbarView: NibLessView {
 
   /// 图片提示行正在展示时用户开始打字: 把提示行折成右侧临时图片图标
   /// (与文字行的 collapsePasteRowToTempIconIfNeeded 同款)。
-  /// 图片图标打字时不藏 (showTempImageIcon 直接亮出来)。
+  /// 组字期间图标藏起不压候选, 上屏/清空后请回。
   private func collapseImagePasteRowToTempIconIfNeeded() {
     guard isPasteRowVisible, isPasteRowShowingImage else { return }
     hideImagePasteRow(fold: true)
@@ -2431,11 +2435,59 @@ class KeyboardToolbarView: NibLessView {
     hideTempCopyIconKeepingFold()
   }
 
+  /// 组字/候选栏展示期间临时气泡 (复制/图片/撤回) 一律不展示:
+  /// 它们锚在拼音行高度, 会压住候选栏 (2026-12-26 反馈: 打
+  /// ying'gai 时图片图标压候选)。只藏视觉, 折叠态/快照都保留,
+  /// 上屏或清空、工具栏回来后由 restoreTransientBubbles 请回。
+  /// 旧口径图片图标打字时不藏 (2026-11-27), 本次反馈推翻。
+  private var transientBubblesSuppressed: Bool {
+    commonFunctionBar.isHidden
+      || !rimeContext.userInputKey.isEmpty
+      || !rimeContext.phraseCompletionInput.isEmpty
+  }
+
+  /// 只藏三类临时气泡的视觉, 不清任何状态 (折叠内容/图片
+  /// changeCount/撤回快照都留着, 恢复时按状态请回)。
+  private func hideTransientBubblesKeepingState() {
+    tempCopyButton.isHidden = true
+    tempImageButton.isHidden = true
+    undoDeleteButton.isHidden = true
+    updateTransientButtonsLayout()
+  }
+
+  /// 工具栏回来 (上屏/清空/联想收起) 后按保留的状态请回气泡:
+  /// 复制看折叠态未过期, 图片看折叠记录仍是当前剪贴板且未被
+  /// 忽略, 撤回看快照还在。过期/已忽略的不复活。
+  private func restoreTransientBubbles() {
+    guard !transientBubblesSuppressed else { return }
+    if tempCopyText != nil,
+       UserDefaults.hamster.tempCopyFoldedChangeCount == currentPasteboardChangeCount {
+      showTempCopyIcon()
+    }
+    #if canImport(UIKit)
+      if UIPasteboard.general.hasImages,
+         UserDefaults.hamster.tempImageFoldedChangeCount == currentPasteboardChangeCount,
+         UserDefaults.hamster.tempImageDismissedChangeCount != currentPasteboardChangeCount {
+        tempImageChangeCount = currentPasteboardChangeCount
+        showTempImageIcon()
+      }
+    #endif
+    if undoDeleteText != nil {
+      showUndoDeleteButton()
+    }
+    updateTransientButtonsLayout()
+  }
+
   /// 显示临时复制图标 (只在工具栏展示时调用: 输入为空, build #51 反馈
   /// 规定打字时不展示; 候选栏是后加的子视图, 需提到最前才不会被盖住)。
   /// 纵向锚点与横向排布按当前状态落一次 (见 updateTempCopyVerticalAnchor
   /// 与 updateTransientButtonsLayout)。
   private func showTempCopyIcon() {
+    guard !transientBubblesSuppressed else {
+      tempCopyButton.isHidden = true
+      updateTransientButtonsLayout()
+      return
+    }
     tempCopyButton.isHidden = false
     bringSubviewToFront(tempCopyButton)
     updateTempCopyVerticalAnchor()
@@ -2468,11 +2520,16 @@ class KeyboardToolbarView: NibLessView {
   // MARK: - 临时图片提示 (仿微信输入法)
 
   /// 显示临时图片图标 (剪贴板里有图片时调用)。
-  /// 与临时复制图标的区别: 图片图标打字时也不藏起来——用户打字没粘贴,
-  /// 图标就是那个"临时的图片粘贴框"入口, 随时能点开 (用户 2026-11-27 要求)。
-  /// 纵向与临时复制图标对齐, 横向按当前状态落一次
-  /// (见 updateTransientButtonsLayout)。
+  /// 组字/候选栏展示期间不亮 (2026-12-26 反馈压候选, 推翻
+  /// 2026-11-27 打字不藏的旧口径): 折叠态保留, 工具栏回来
+  /// 后 restoreTransientBubbles 请回。纵向与临时复制图标对齐,
+  /// 横向按当前状态落一次 (见 updateTransientButtonsLayout)。
   private func showTempImageIcon() {
+    guard !transientBubblesSuppressed else {
+      tempImageButton.isHidden = true
+      updateTransientButtonsLayout()
+      return
+    }
     tempImageButton.isHidden = false
     bringSubviewToFront(tempImageButton)
     updateTransientButtonsLayout()
@@ -2596,6 +2653,11 @@ class KeyboardToolbarView: NibLessView {
 
   /// 显示临时撤回图标 (钉在右侧固定工具组左侧, 或临时复制图标左侧)。
   private func showUndoDeleteButton() {
+    guard !transientBubblesSuppressed else {
+      undoDeleteButton.isHidden = true
+      updateTransientButtonsLayout()
+      return
+    }
     undoDeleteButton.isHidden = false
     bringSubviewToFront(undoDeleteButton)
     updateTransientButtonsLayout()
@@ -2785,17 +2847,23 @@ class KeyboardToolbarView: NibLessView {
       self?.insertPanelText(text)
       self?.dismissTextListPanel()
     }
-    panel.onDeleteClipboardItem = { [weak self] index in
+    panel.onDeleteClipboardItem = { [weak self] index, text in
       var history = UserDefaults.hamster.clipboardHistory
-      guard history.indices.contains(index) else { return }
-      history.remove(at: index)
+      // 下标与文本双核对: 同步可能在菜单打开期间重排,
+      // 原下标文本对不上就按文本找, 绝不删错条/静默不删。
+      let target = (history.indices.contains(index) && history[index] == text)
+        ? index : history.firstIndex(of: text)
+      guard let target else { return }
+      history.remove(at: target)
       UserDefaults.hamster.clipboardHistory = history
       self?.refreshClipboardPhrasesPanel()
     }
-    panel.onDeletePhrase = { [weak self] index in
+    panel.onDeletePhrase = { [weak self] index, text in
       var phrases = UserDefaults.hamster.commonPhrases
-      guard phrases.indices.contains(index) else { return }
-      phrases.remove(at: index)
+      let target = (phrases.indices.contains(index) && phrases[index] == text)
+        ? index : phrases.firstIndex(of: text)
+      guard let target else { return }
+      phrases.remove(at: target)
       UserDefaults.hamster.commonPhrases = phrases
       self?.refreshClipboardPhrasesPanel()
     }
@@ -2829,8 +2897,18 @@ class KeyboardToolbarView: NibLessView {
       #if canImport(UIKit)
         // 第 17 轮第 7 项: 经统一门读剪贴板——内容没变时用缓存记历史,
         // 不重读 UIPasteboard、不弹"粘贴自xxx"横幅。
-        if let text = ClipboardSyncService.cachedPasteboardText() {
-          UserDefaults.hamster.recordClipboardHistory(text)
+        // 只在剪贴板真的变了 (changeCount 变) 时记历史:
+        // 旧版每秒同步完成都把当前剪贴板重新置顶记一遍,
+        // 删掉顶部条目 (正是当前剪贴板) 一秒内就被复活,
+        // 看着像点删除没反应; 底下旧条目不是当前剪贴板
+        // 所以删得掉。删后 changeCount 不变, 不再复活;
+        // 重新复制同一文本 changeCount 会变, 照常记。
+        let changeCount = UIPasteboard.general.changeCount
+        if changeCount != UserDefaults.hamster.clipboardHistoryRecordedChangeCount {
+          UserDefaults.hamster.clipboardHistoryRecordedChangeCount = changeCount
+          if let text = ClipboardSyncService.cachedPasteboardText() {
+            UserDefaults.hamster.recordClipboardHistory(text)
+          }
         }
       #endif
       self?.refreshClipboardPhrasesPanel()

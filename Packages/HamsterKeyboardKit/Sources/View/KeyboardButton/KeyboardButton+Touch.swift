@@ -447,6 +447,19 @@ public extension KeyboardButton {
       keyboardContext.setKeyboardType(.chineseNineGrid)
       return
     }
+    // 发送键长按换行: 认领本次按压, 松手不再触发发送
+    // release (长按默认不抑制 release, 不认领会换行后
+    // 松手又把消息发出去)。换行动作与长按震动仍走
+    // 下面 actionHandler.handle(.longPress) 统一路径,
+    // 震动强度跟用户设置一致。九键/26键/英文/数字/
+    // 自定义布局的发送键都是 .primary(.send) 同一
+    // action, 一处认领全覆盖。
+    if item.action == .primary(.send) {
+      shouldApplyReleaseAction = false
+      swipeGestureHandle = nil
+      repeatDate = nil
+      repeatTimer.stop()
+    }
     // 空格长按不需要应用 release
     shouldApplyReleaseAction = shouldApplyReleaseAction && item.action != .space
     Logger.statistics.debug("longPressAction()")

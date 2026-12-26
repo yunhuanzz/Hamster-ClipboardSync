@@ -20,7 +20,7 @@ class SymbolsVerticalView: NibLessView {
   enum Mode { case symbols, pinyin }
 
   private(set) var mode: Mode = .symbols
-  /// 末格自定义入口点击 (宿主打开符号栏编辑面板)。
+  /// 末格自定义入口点击 (258 B: 宿主跳设置 App 符号栏页)。
   var onCustomTap: (() -> Void)? {
     didSet { symbolsVerticalListView.onCustomTap = onCustomTap }
   }
@@ -28,18 +28,21 @@ class SymbolsVerticalView: NibLessView {
   private let modeBox = SymbolColumnModeBox()
 
 
+  /// 自定义入口图标 (258 B 方案黑/白确认): 19pt 细虚线
+  /// 圈+ (旧 30pt/线宽 1.7 太大, 与符号字号约 17pt
+  /// 不成比例)。整格仍可点, 只是图标缩小。
   static func dashedPlusImage(color: UIColor) -> UIImage {
-    let size = CGSize(width: 30, height: 30)
+    let size = CGSize(width: 19, height: 19)
     return UIGraphicsImageRenderer(size: size).image { ctx in
       let cg = ctx.cgContext
-      cg.setStrokeColor(color.cgColor) // 黑色实线圈 (用户: 不要灰色); 深色下 foreground 为白
-      cg.setLineWidth(1.7)
+      cg.setStrokeColor(color.cgColor) // 黑色虚线圈 (用户: 不要灰色); 深色下 foreground 为白
+      cg.setLineWidth(1.2)
       cg.setLineCap(.round)
-      cg.setLineDash(phase: 0, lengths: [3.6, 3.4])
-      cg.strokeEllipse(in: CGRect(x: 3.5, y: 3.5, width: 23, height: 23))
+      cg.setLineDash(phase: 0, lengths: [2.6, 2.4])
+      cg.strokeEllipse(in: CGRect(x: 1.1, y: 1.1, width: 16.8, height: 16.8))
       cg.setLineDash(phase: 0, lengths: [])
-      cg.move(to: CGPoint(x: 15, y: 10)); cg.addLine(to: CGPoint(x: 15, y: 20))
-      cg.move(to: CGPoint(x: 10, y: 15)); cg.addLine(to: CGPoint(x: 20, y: 15))
+      cg.move(to: CGPoint(x: 9.5, y: 6.2)); cg.addLine(to: CGPoint(x: 9.5, y: 12.8))
+      cg.move(to: CGPoint(x: 6.2, y: 9.5)); cg.addLine(to: CGPoint(x: 12.8, y: 9.5))
       cg.strokePath()
     }.withRenderingMode(.alwaysOriginal)
   }
@@ -262,6 +265,15 @@ private class SymbolsVerticalListView: UICollectionView {
     self.layer.cornerRadius = style.cornerRadius
     self.layer.cornerCurve = .continuous
     self.clipsToBounds = true
+  }
+
+  private var lastBoundsSize: CGSize = .zero
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if bounds.size != lastBoundsSize {
+      lastBoundsSize = bounds.size
+      collectionViewLayout.invalidateLayout()
+    }
   }
 
   private var lastBoundsSize: CGSize = .zero

@@ -325,7 +325,9 @@ extension RimeContext {
                 pinnedTexts: self.pinnedCandidateTexts(
                   matchingCodes: [fullKeys]),
                 remainingKeys: self.sidebarRemainder(
-                  fullKeys: fullKeys).remainingKeys))
+                  fullKeys: fullKeys).remainingKeys,
+                exemptTexts: self.learnedExemptWords(
+                  matchingCodes: [fullKeys])))
             self.alignEngineHighlightToDisplayFirst()
             TypingDiagnostics.noteToleranceShown(count: toAppend.count)
           }

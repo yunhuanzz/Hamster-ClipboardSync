@@ -205,8 +205,9 @@ public enum TestRecorderSchema {
     public var previousCommitChain: [SessionRecencyEntry]?
     public var previousCommitText: String?
     public var previousCommitAtMs: Int?
-    /// userdb 热复制一致性存疑原因 (空/nil=未检出);
-    /// 对比器降级归因不判真分歧。
+    /// userdb 热复制一致性存疑原因 (空/nil=未检出; 引用
+    /// 完整性口径, 见 userdbDegradedReasons); 对比器降级
+    /// 归因不判真分歧。
     public var snapshotDegraded: [String]?
     /// 取不到/超限跳过的部分及原因, 不编造不静默。
     public var missing: [String]
@@ -265,58 +266,183 @@ public enum TestRecorderSchema {
     return sha256(Data(lines.joined(separator: "\n").utf8))
   }
 
-  /// userdb 文件名级一致性检查 (纯函数, 对比器同口径):
-  /// MANIFEST 编号与最新 ldb 编号差 >100 或 log 编号
-  /// 小于 MANIFEST = 热复制窗口内目录被改写/真目录与
-  /// 临时副本混读存疑, 标 degraded 降级归因。
+  /// userdb 热复制一致性检查 (纯函数, 对比器同口径)。
+  ///
+  /// LevelDB 全部文件 (MANIFEST/.log/.ldb) 共用一个递增
+  /// 文件号计数器; librime 未开 reuse_logs, 每次 DB::Open
+  /// 必新建 MANIFEST+log 各吃一个号, ldb 只在 memtable
+  /// flush/compaction 时产生。故 MANIFEST 编号远大于 ldb
+  /// 编号是「常开少写」库的正常形态 (supplemental userdb
+  /// 实测差 784、last_seq=5), 编号差本身不判 degraded
+  /// (旧判据 manifest-ldb>100 因此长期误报)。
+  ///
+  /// 真不一致只看引用完整性: CURRENT 指向的 MANIFEST 在
+  /// 快照内且可解析、MANIFEST 引用的 live ldb 齐全且大小
+  /// 对齐、MANIFEST 声明的 WAL (.log) 在快照内。缺任一 =
+  /// 热复制撕裂/混代, 标 degraded 降级归因。多余的
+  /// obsolete 文件忽略 (LevelDB 打开时自清)。
   public static func userdbDegradedReasons(
-    names: [String]
+    payloads: [(name: String, data: Data)]
   ) -> [String] {
-    var byDir: [String: [String]] = [:]
-    for name in names {
-      let parts = name.split(separator: "/")
+    var byDir: [String: [String: Data]] = [:]
+    for p in payloads {
+      let parts = p.name.split(separator: "/")
       guard parts.count >= 2, let last = parts.last else { continue }
       let dir = parts.dropLast().joined(separator: "/")
-      byDir[dir, default: []].append(String(last))
+      guard dir.hasSuffix(".userdb") else { continue }
+      byDir[dir, default: [:]][String(last)] = p.data
     }
     func pad(_ n: Int) -> String {
       let s = String(n)
       return String(repeating: "0", count: max(0, 6 - s.count)) + s
     }
-    func num(_ file: String, _ ext: String) -> Int? {
-      guard file.hasSuffix(ext) else { return nil }
-      return Int(file.dropLast(ext.count))
-    }
     var reasons: [String] = []
     for dir in byDir.keys.sorted() {
-      let files = byDir[dir] ?? []
-      var manifest: Int?
-      var ldb: Int?
-      var log: Int?
-      for f in files {
-        if f.hasPrefix("MANIFEST-"),
-           let n = Int(f.dropFirst("MANIFEST-".count)) {
-          manifest = max(manifest ?? n, n)
+      let files = byDir[dir] ?? [:]
+      guard let current = files["CURRENT"] else {
+        reasons.append(dir + ": CURRENT 缺失或不可读")
+        continue
+      }
+      let target = (String(data: current, encoding: .utf8) ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !target.isEmpty, let manifestData = files[target] else {
+        reasons.append(
+          dir + ": CURRENT 指向 " + (target.isEmpty ? "(空)" : target)
+            + " 不在快照内")
+        continue
+      }
+      guard let parsed = leveldbManifestLiveFiles(manifestData) else {
+        reasons.append(dir + ": " + target + " 解析失败 (截断/撕裂)")
+        continue
+      }
+      for num in parsed.live.keys.sorted() {
+        let size = parsed.live[num] ?? -1
+        let ldbName = pad(num) + ".ldb"
+        // 老库可能用 .sst 后缀, 两者都认。
+        let actual = files[ldbName] ?? files[pad(num) + ".sst"]
+        guard let actual else {
+          reasons.append(
+            dir + ": MANIFEST 引用的 " + ldbName + " 不在快照内")
+          continue
         }
-        if let n = num(f, ".ldb") { ldb = max(ldb ?? n, n) }
-        if let n = num(f, ".log") { log = max(log ?? n, n) }
+        if actual.count != size {
+          reasons.append(
+            dir + ": " + ldbName + " 大小 " + String(actual.count)
+              + " 与 MANIFEST 声明 " + String(size) + " 不符")
+        }
       }
-      guard let manifest else { continue }
-      if let ldb, manifest - ldb > 100 {
-        reasons.append(
-          dir + ": MANIFEST-" + pad(manifest)
-            + " 与最新 ldb " + pad(ldb) + ".ldb 编号差 "
-            + String(manifest - ldb) + " (热复制一致性存疑)")
-      }
-      if let log, log < manifest {
-        reasons.append(
-          dir + ": log 编号 " + pad(log)
-            + " 小于 MANIFEST-" + pad(manifest))
+      for (num, tag) in [(parsed.logNumber, "WAL"),
+                         (parsed.prevLog, "prev WAL")] {
+        if let num, num != 0, files[pad(num) + ".log"] == nil {
+          reasons.append(
+            dir + ": MANIFEST 声明的 " + tag + " " + pad(num)
+              + ".log 不在快照内")
+        }
       }
     }
     return reasons
   }
 
+  /// 解析 LevelDB MANIFEST (log 格式的 VersionEdit 序列),
+  /// 返回 live 文件 {文件号: 大小} 与 WAL 编号; 解析失败
+  /// 返回 nil。只取编号/大小, 不看键内容。
+  static func leveldbManifestLiveFiles(
+    _ data: Data
+  ) -> (live: [Int: Int], logNumber: Int?, prevLog: Int?)? {
+    let bytes = [UInt8](data)
+    // log 帧: 32KB 块, 记录头 crc32c(4)+len(2 LE)+type(1);
+    // type 1=full 2=first 3=middle 4=last, 块尾零填充跳过。
+    var records: [[UInt8]] = []
+    var pending: [UInt8]?
+    var i = 0
+    while i + 7 <= bytes.count {
+      let blockLeft = 32768 - (i % 32768)
+      if blockLeft < 7 {
+        i += blockLeft
+        continue
+      }
+      let len = Int(bytes[i + 4]) | (Int(bytes[i + 5]) << 8)
+      let type = bytes[i + 6]
+      if len == 0 && type == 0 {
+        i += blockLeft
+        continue
+      }
+      guard i + 7 + len <= bytes.count else { return nil }
+      let payload = Array(bytes[(i + 7)..<(i + 7 + len)])
+      i += 7 + len
+      switch type {
+      case 1:
+        records.append(payload)
+      case 2:
+        pending = payload
+      case 3:
+        guard pending != nil else { return nil }
+        pending! += payload
+      case 4:
+        guard pending != nil else { return nil }
+        pending! += payload
+        records.append(pending!)
+        pending = nil
+      default:
+        return nil
+      }
+    }
+    guard pending == nil, !records.isEmpty else { return nil }
+
+    var live: [Int: Int] = [:]
+    var logNumber: Int?
+    var prevLog: Int?
+    for rec in records {
+      var j = 0
+      func varint() -> Int? {
+        var result = 0
+        var shift = 0
+        while true {
+          guard j < rec.count, shift <= 63 else { return nil }
+          let byte = rec[j]
+          j += 1
+          result |= Int(byte & 0x7F) << shift
+          if byte & 0x80 == 0 { return result }
+          shift += 7
+        }
+      }
+      while j < rec.count {
+        guard let tag = varint() else { return nil }
+        switch tag {
+        case 1:  // comparator
+          guard let n = varint() else { return nil }
+          j += n
+        case 2:
+          guard let v = varint() else { return nil }
+          logNumber = v
+        case 3, 4:  // next_file / last_sequence
+          guard varint() != nil else { return nil }
+        case 5:  // compact_pointer: level + key
+          guard varint() != nil, let n = varint() else { return nil }
+          j += n
+        case 6:  // deleted_file: level + number
+          guard varint() != nil, let num = varint() else { return nil }
+          live[num] = nil
+        case 7:  // new_file: level/number/size/两键
+          guard varint() != nil, let num = varint(),
+                let size = varint() else { return nil }
+          for _ in 0..<2 {
+            guard let n = varint() else { return nil }
+            j += n
+          }
+          live[num] = size
+        case 9:
+          guard let v = varint() else { return nil }
+          prevLog = v
+        default:
+          return nil
+        }
+        guard j <= rec.count else { return nil }
+      }
+      guard j == rec.count else { return nil }
+    }
+    return (live, logNumber, prevLog)
+  }
   /// 段表 -> digitSpan/locked/target 推导 (纯函数)。
   /// locked 口径与 sidebarTapTarget/模拟器一致: remainingKeys
   /// 前导字母覆盖的段为已锁定; 全字母剩余 = 未锁定
@@ -934,7 +1060,11 @@ public final class TestRecorder {
             snap.previousCommitAtMs = memoryBaseline.previousAtMs
           }
           let degraded = TestRecorderSchema
-            .userdbDegradedReasons(names: snap.userdb.map { $0.name })
+            .userdbDegradedReasons(payloads: snap.userdb.compactMap {
+              p in Data(base64Encoded: p.base64).map {
+                (name: p.name, data: $0)
+              }
+            })
           snap.snapshotDegraded = degraded.isEmpty ? nil : degraded
           snap.snapshotHash = TestRecorderSchema.computeSnapshotHash(
             files: snap.files, defaults: snap.defaults,

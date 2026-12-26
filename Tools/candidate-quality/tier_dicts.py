@@ -2,12 +2,22 @@
 """Tier Qizi dictionary entries A/B/C/D and emit compact runtime hash sets.
 
 Tiers (word-level tier = best entry tier across sources; runtime looks up words):
-  A normal            - no penalty
-  B lowered           - weight x0.1 in ranking
-  C exact-only        - only on exact full-pinyin match, sunk below A/B
+  A normal            - no penalty (runtime tier_a_hashes.txt)
+  B lowered           - low-frequency / composed-absent runtime tier:
+                        no B hash file is shipped; a word absent from
+                        the A/C/D sets (B entry or no dictionary entry
+                        at all, i.e. composed拼凑) is runtime "low"
+  C exact-only        - only on exact full-pinyin match, sunk below A
   D suppressed-default- excluded from default generation/partial input;
                         policy suggestion: reachable only via exact full
                         input + explicit candidate expansion
+
+Short-word commonness (2026-12-26 candidate-quality batch 1): base
+two-char entries below BASE_TWO_CHAR_LOW_WEIGHT are B, not A. The base
+dictionary is the only two-char source and its wt>=50 tail is dense
+with person/place names and cold words (彭玉166/僧院163/烹刑152 were
+A, indistinguishable from 朋友365101 at runtime). Professional
+protection below still lifts exact professional terms back to A.
 
 Signals: source trust (base > ext > tencent raw), weight, length,
 char commonness (approx 一级字: chars in base wt>=1000 words + top-3500
@@ -17,8 +27,11 @@ anomalies (very-rare/non-BMP chars, repeated-char spam, particle-tail
 fragments, digit strings, very long floor-weight phrases).
 
 Runtime data: FNV-1a 32 hash of UTF-8 word bytes, sorted unique hashes,
-delta unsigned-LEB128 varint, base64 text. Lookup order D > C > B > A,
-with an explicit exceptions file for hash collisions that would otherwise
+delta unsigned-LEB128 varint, base64 text, for tiers A/C/D. Lookup
+order: exceptions, then D, then C, then A, else low (B or absent).
+If tier_a_hashes.txt is missing (old bundle) the runtime fails open:
+low does not exist and non-C/D words rank as A, as before. An explicit
+exceptions file covers hash collisions that would otherwise
 misclassify a word (computed exactly at build time, checked first).
 See tier_format.md emitted alongside for the Swift decoder.
 """
@@ -47,6 +60,10 @@ PRO_KEYWORDS = """数控 加工中心 车床 铣床 磨床 钻床 镗床 机床 
 PRO_RE = re.compile("|".join(map(re.escape, sorted(PRO_KEYWORDS, key=len, reverse=True))))
 PRO_EXACT = set(PRO_KEYWORDS) | set(PRO_HAND)
 TIER_ORDER = {"A": 0, "B": 1, "C": 2, "D": 3}
+# Base two-char entries below this weight are B (low), not A.
+# Chosen by harness eval of the 200 vs 500 variants (batch1-report.md);
+# --base-two-char-threshold overrides it for that comparison.
+BASE_TWO_CHAR_LOW_WEIGHT = 500
 SOURCES = ("base", "ext", "tencent", "8105", "others")
 
 
@@ -90,7 +107,8 @@ def decode_hash_set(b64):
     return hashes
 
 
-def classify(r, common, known, word_srcs):
+def classify(r, common, known, word_srcs,
+             base_two_char_threshold=BASE_TWO_CHAR_LOW_WEIGHT):
     w, wt, src = r["word"], r["wt"], r["src"]
     L = len(w)
     pro = bool(PRO_RE.search(w)) or bool(re.search(r"[A-Za-z0-9]", w))
@@ -164,6 +182,8 @@ def classify(r, common, known, word_srcs):
             tier, reason = "B", "tencent_raw_midlow"
         elif src == "ext" and wt < 100:
             tier, reason = "B", "ext_midlow"
+        elif src == "base" and L == 2 and wt < base_two_char_threshold:
+            tier, reason = "B", "base_two_char_low"
         elif src == "base" and wt < 50:
             tier, reason = "B", "base_low"
         elif L >= 5 and wt < 1000:
@@ -201,6 +221,9 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--tiers-tsv", required=True, help="word<TAB>tier for eval tool")
     ap.add_argument("--dump-entries", default=None, help="optional per-entry TSV dump")
+    ap.add_argument("--base-two-char-threshold", type=int,
+                    default=BASE_TWO_CHAR_LOW_WEIGHT,
+                    help="base two-char entries below this weight are B")
     args = ap.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
 
@@ -217,7 +240,9 @@ def main():
             word_srcs[r["word"]].add(src)
             allrows.append(r)
     for r in allrows:
-        r["tier"], r["reason"], r["pro"] = classify(r, common, known, word_srcs)
+        r["tier"], r["reason"], r["pro"] = classify(
+            r, common, known, word_srcs,
+            base_two_char_threshold=args.base_two_char_threshold)
 
     # Word-level tier = best entry tier (runtime lookup is by word).
     word_tier, word_best = {}, {}
@@ -237,7 +262,7 @@ def main():
     # Runtime hash sets + collision exceptions.
     words_by_tier = {t: [w for w, x in word_tier.items() if x == t] for t in "ABCD"}
     hash_sets, file_info = {}, {}
-    for t in "BCD":
+    for t in "ACD":
         hashes, b64 = encode_hash_set(words_by_tier[t])
         assert decode_hash_set(b64) == hashes, f"roundtrip failed tier {t}"
         hash_sets[t] = set(hashes)
@@ -253,9 +278,9 @@ def main():
     exceptions = []
     for w, t in word_tier.items():
         h = fnv1a32(w)
-        # lookup order D > C > B > A
+        # lookup order: exceptions > D > C > A > low (B/absent)
         looked = "D" if h in hash_sets["D"] else "C" if h in hash_sets["C"] \
-            else "B" if h in hash_sets["B"] else "A"
+            else "A" if h in hash_sets["A"] else "B"
         if looked != t:
             exceptions.append((w, t, looked))
     exc_path = os.path.join(args.out_dir, "tier_exceptions.txt")
@@ -277,7 +302,7 @@ def main():
             continue
         h = fnv1a32(w)
         looked = "D" if h in hash_sets["D"] else "C" if h in hash_sets["C"] \
-            else "B" if h in hash_sets["B"] else "A"
+            else "A" if h in hash_sets["A"] else "B"
         assert looked == t, (w, t, looked)
 
     rng = random.Random(20261224)
@@ -304,8 +329,9 @@ def main():
         runtime_files=file_info,
         runtime_cd_bytes=file_info["C"]["bytes"] + file_info["D"]["bytes"]
         + file_info["exceptions"]["bytes"],
-        runtime_bcd_bytes=sum(file_info[t]["bytes"] for t in "BCD")
+        runtime_acd_bytes=sum(file_info[t]["bytes"] for t in "ACD")
         + file_info["exceptions"]["bytes"],
+        base_two_char_threshold=args.base_two_char_threshold,
         lookup_verification="all words roundtrip-verified (exceptions + D>C>B>A hash lookup)",
         samples={t: sample([r for r in allrows if r["tier"] == t]) for t in "ABCD"},
         highest_weight_C=[dict(word=r["word"], src=r["src"], wt=r["wt"], reason=r["reason"],
@@ -335,7 +361,8 @@ def main():
         "entries_total", "unique_words", "entry_tier_by_source", "word_tier_counts",
         "reason_counts", "pro_entries", "pro_entry_tiers", "pro_word_tiers",
         "latin_digit_entries", "overlap_words", "runtime_files",
-        "runtime_cd_bytes", "runtime_bcd_bytes", "probes")},
+        "runtime_cd_bytes", "runtime_acd_bytes",
+         "base_two_char_threshold", "probes")},
         ensure_ascii=False, indent=1))
 
 

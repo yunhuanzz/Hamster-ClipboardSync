@@ -143,16 +143,20 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
 
     setupKeyboardView()
 
-    // 符号列末格自定义入口 (A+P2): 默认符号态才出现,
-    // 组字拼音边栏态隐藏 (refreshSidebarSymbols 切 mode)。
+    // 符号列末格自定义入口 (258 B 方案): 默认符号态才
+    // 出现, 组字拼音边栏态隐藏 (refreshSidebarSymbols
+    // 切 mode)。点按不再开键盘内面板, 跳设置 App 符号
+    // 栏页 (hamster:// scheme + source=chinese 默认中文
+    // 段; 与工具栏「设置」格同一 openUrl 通道)。保存后
+    // 符号列下次弹出读新表 (viewWillAppear 按 plist
+    // mtime 重读配置)。
     symbolsListView.onCustomTap = { [weak self] in
       guard let self else { return }
-      SymbolBarEditorView.present(
-        in: self, keyboardContext: keyboardContext, source: .chinese
-      ) { [weak self] in
-        guard let self else { return }
-        refreshSidebarSymbols(userInputKey: rimeContext.userInputKey)
-      }
+      actionHandler.handle(
+        .release,
+        on: .url(
+          URL(string: HamsterConstants.appURL + "/symbolBar?source=chinese"),
+          id: "openSymbolBarSettings"))
     }
 
     combine()

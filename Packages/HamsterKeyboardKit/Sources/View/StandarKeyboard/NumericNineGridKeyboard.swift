@@ -130,21 +130,17 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
 
     setupKeyboardView()
 
-    // 符号列末格自定义入口 (A+P2), 默认选中数字段;
-    // 保存后重刷符号列快照即时生效。
+    // 符号列末格自定义入口 (258 B 方案): 点按跳设置
+    // App 符号栏页, source=numeric 默认数字段 (与中文
+    // 九键同一 openUrl 通道)。保存后符号列下次弹出读
+    // 新表 (viewWillAppear 按 plist mtime 重读配置)。
     symbolsListView.onCustomTap = { [weak self] in
       guard let self else { return }
-      SymbolBarEditorView.present(
-        in: self, keyboardContext: keyboardContext, source: .numeric
-      ) { [weak self] in
-        guard let self else { return }
-        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(
-          keyboardContext.symbolsOfNumericNineGridKeyboard, toSection: 0)
-        symbolsListView.diffalbeDataSource.apply(
-          snapshot, animatingDifferences: false)
-      }
+      actionHandler.handle(
+        .release,
+        on: .url(
+          URL(string: HamsterConstants.appURL + "/symbolBar?source=numeric"),
+          id: "openSymbolBarSettings"))
     }
   }
 

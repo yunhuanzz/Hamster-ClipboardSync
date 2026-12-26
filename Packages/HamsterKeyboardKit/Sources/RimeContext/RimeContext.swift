@@ -99,8 +99,13 @@ public class RimeContext {
     // 4) 硬转回退须码对齐校验 (t9pinyinToPinyin
     //    内验): 4394 旧口径拿引擎高亮各种 ge zhong
     //    硬截断出 ge'zh 残段, 与段表 ge'zi/首候选
-    //    各自脱钩; 校验不过宁可显段表/数字段, 永
-    //    不显码不对齐的碎裂拼音。
+    //    各自脱钩; 校验不过不显码不对齐的碎裂拼音。
+    // 5) 末环音节回退 (2026-12-26 324346462 真机
+    //    拼音栏 3'24346'462): 前四环全落空时按音节
+    //    表 DP 切剩余数字码显音节, 永不裸显数字段;
+    //    读音取舍认前排候选注释证据。仅剩余码无合
+    //    法音节切分 (或单键无候选) 时保留数字段——
+    //    无切分证据造读音比显数字更假。
     let remaining = sidebarRemainder().remainingKeys
     if let syllables = Self.defaultFullParseSyllables(
       remainingKeys: remaining, candidates: suggestions) {
@@ -127,13 +132,22 @@ public class RimeContext {
       let candidate = candidates[Int(highlightIndex)]
       preview = preview.t9pinyinToPinyin(comment: candidate.comment ?? "")
     }
-    // 硬转结果仍含数字段 (校验不过退回数字) 时显
-    // 段表口径 (数字段原样), 不再 replaceT9pinyin
-    // 把数字逐位映射成假拼音。
-    if preview.contains(where: { $0.isNumber }),
-       !segments.isEmpty {
-      return committedPrefixText()
-        + segments.joined(separator: "'")
+    // 硬转结果仍含数字段 (校验不过退回数字) 时走
+    // 末环音节回退, 不再 replaceT9pinyin 把数字逐
+    // 位映射成假拼音, 也不裸显数字段 (324346462
+    // 旧口径在此显 3'24346'462 定格)。回退切不出
+    // 合法音节才显段表数字段 (无证据不造读音)。
+    if preview.contains(where: { $0.isNumber }) {
+      if let syllables = Self.phoneticFallbackSyllables(
+        remainingKeys: remaining, segments: segments,
+        candidates: suggestions) {
+        return committedPrefixText()
+          + syllables.joined(separator: "'")
+      }
+      if !segments.isEmpty {
+        return committedPrefixText()
+          + segments.joined(separator: "'")
+      }
     }
     return preview.replaceT9pinyin
   }
@@ -3368,8 +3382,17 @@ public extension RimeContext {
       return
     }
 
-    // 注意赋值顺序
-    self.userInputKey = userInputText
+    // userInputKey 发布推迟到 suggestions 落定后
+    // (2026-12-26 324346462 拼音栏数字段定格根因):
+    // 工具栏 sink 同步读 t9UserInputKey 派生拼音行,
+    // 旧序先发 userInputKey 时 suggestions 还是上
+    // 一键的表、preedit/剩余已是新串, 派生拿旧候
+    // 选转新数字段全落空回退 3'24346'462, 之后
+    // suggestions 更新不再触发拼音行重读, 数字段
+    // 定格 (定格态派生本身正确 da'gei'ni'ma)。
+    // commitText 仍须在 userInputKey 发布前赋值
+    // (VC sink 读它), 故此处先落 commitText, 两条
+    // 组字路径都在 setEngineSuggestions 后发布。
     self.commitText = commitText
     // 边栏快照保鲜 (Bug A 的另一半): 每次同步都用刚读的 preedit 重算
     // 剩余输入。只在列表生成时捕获 (#43) 不够: 两次点选之间的一次选词
@@ -3423,12 +3446,19 @@ public extension RimeContext {
         // 打头, 有 class0 时排其后)。
         let pinnedTexts = pinnedCandidateTexts(
           matchingCodes: [prefixCandidateInput])
+        let exemptTexts = learnedExemptWords(
+          matchingCodes: [prefixCandidateInput, sidebarFullKeys])
         self.setEngineSuggestions(
           Self.enforceFullCoverageBeforePrefix(
             self.withPhraseCandidate(
               phraseCandidate, prependedTo: pinnedPrefix),
-            preedit: userInputText, pinnedTexts: pinnedTexts),
-          preedit: userInputText, pinnedTexts: pinnedTexts)
+            preedit: userInputText, pinnedTexts: pinnedTexts,
+            exemptTexts: exemptTexts),
+          preedit: userInputText, pinnedTexts: pinnedTexts,
+          exemptTexts: exemptTexts)
+        // suggestions 落定后才发布 userInputKey, 拼音
+        // 行同步派生读到同帧候选 (见上方赋值顺序注)。
+        self.userInputKey = userInputText
         return
       }
     }
@@ -3558,20 +3588,27 @@ public extension RimeContext {
     // 前置重排。置顶按码匹配后声明越级。
     let pinnedTexts = pinnedCandidateTexts(
       matchingCodes: [sidebarFullKeys, remainingKeys])
+    let exemptTexts = learnedExemptWords(
+      matchingCodes: [sidebarFullKeys, remainingKeys])
     let enforced = Self.enforceFullCoverageBeforePrefix(
       self.withPhraseCandidate(
         phraseCandidate, prependedTo: withEmoji),
       preedit: userInputText, pinnedTexts: pinnedTexts,
-      remainingKeys: remainingKeys)
+      remainingKeys: remainingKeys, exemptTexts: exemptTexts)
     self.setEngineSuggestions(
       enforced, preedit: userInputText,
-      pinnedTexts: pinnedTexts, remainingKeys: remainingKeys)
+      pinnedTexts: pinnedTexts, remainingKeys: remainingKeys,
+      exemptTexts: exemptTexts)
     // 重排/置顶后显示首位可能不是引擎 #1: 把引擎高亮对齐到
     // 显示首位, 空格上屏的才是用户看到的首选 (只改高亮,
     // 不提交不学习; 已对齐时无操作)。
     TypingDiagnostics.measure(TypingDiagnostics.noteAlignHighlight) {
       alignEngineHighlightToDisplayFirst()
     }
+    // suggestions/高亮落定后才发布 userInputKey:
+    // 工具栏/展开面板 sink 同步读 t9UserInputKey,
+    // 必须与本帧候选同源 (324346462 数字段定格)。
+    self.userInputKey = userInputText
     // 展开列表预取防抖 (停顿 220ms 才后台补满, 见
     // scheduleExpandedCandidatePrefetch): 打开展开即
     // 完整表, 不在展开态里延迟刷新底部行。
@@ -5526,7 +5563,9 @@ public extension RimeContext {
             phraseHead + Self.stabilizedMerge(
               old: base, new: laidOut,
               preedit: self.rimeContext?.composition.preedit,
-              pinnedTexts: refillPinnedTexts))
+              pinnedTexts: refillPinnedTexts,
+              exemptTexts: self.learnedExemptWords(
+                matchingCodes: matchCodes)))
         } else if (1...4).contains(effectiveSegments),
                   !self.suggestions.contains(where: { $0.index == -4 }) {
           // 数字段已转字母段 (转不出走码类比较), 短组字
@@ -5575,7 +5614,9 @@ public extension RimeContext {
             Self.stabilizedMerge(
               old: displayedBeforeRefill, new: self.suggestions,
               preedit: self.rimeContext?.composition.preedit,
-              pinnedTexts: refillPinnedTexts))
+              pinnedTexts: refillPinnedTexts,
+              exemptTexts: self.learnedExemptWords(
+                matchingCodes: matchCodes)))
         }
         // 续抓终局类分区: 迟到精确插回精确组, 冻结只
         // 保类内序; 常用语/准入尾/emoji 一并安置。
@@ -5584,9 +5625,32 @@ public extension RimeContext {
             self.suggestions,
             preedit: self.rimeContext?.composition.preedit ?? "",
             pinnedTexts: refillPinnedTexts,
-            remainingKeys: remainingKeys))
+            remainingKeys: remainingKeys,
+            exemptTexts: self.learnedExemptWords(
+              matchingCodes: matchCodes)))
+        // 展开单字封顶 (候选质量第一批 S3): 短组字展开
+        // 单字<=12、非一级<=4, 精确单字前3优先保留。
+        // 合并段统一封, 续抓深页单字不整段填尾。
+        self.suggestions = Self.normalizedHighlight(
+          Self.capExpandedSingles(
+            self.suggestions, segments: segmentList,
+            exemptWords: self.learnedExemptWords(
+              matchingCodes: matchCodes)
+              .union(refillPinnedTexts)))
         self.alignEngineHighlightToDisplayFirst()
         self.noteCandidatePageFlip()
+      } else {
+        // 本轮无新候选合并 (引擎耗尽/全被过滤) 时展开
+        // 表同样封顶单字, 不让首屏单字排原样进展开。
+        let segmentList = Self.displaySegments(
+          preedit: self.rimeContext?.composition.preedit ?? "",
+          candidates: self.suggestions).segments
+        self.suggestions = Self.normalizedHighlight(
+          Self.capExpandedSingles(
+            self.suggestions, segments: segmentList,
+            exemptWords: self.learnedExemptWords(
+              matchingCodes: matchCodes)
+              .union(refillPinned)))
       }
       // 过滤后没补够且引擎还有: 自动续抓, 不等用户滚到底
       // 再触发 (展开列表一次补满)。两道止损 (2026-12-26
@@ -6216,9 +6280,11 @@ public extension RimeContext {
       segments: segments, candidates: candidates)
     return candidates.enumerated().sorted {
       let bucketA = candidateClassBucket(
-        $0.element, segments: segments)
+        $0.element, segments: segments,
+        exemptWords: boostedTexts)
       let bucketB = candidateClassBucket(
-        $1.element, segments: segments)
+        $1.element, segments: segments,
+        exemptWords: boostedTexts)
       if bucketA != bucketB { return bucketA < bucketB }
       let coverageA = candidateCoverageLength(
         $0.element, segments: segments)
@@ -6613,7 +6679,8 @@ public extension RimeContext {
     _ candidates: [CandidateSuggestion],
     preedit: String? = nil,
     pinnedTexts: Set<String> = [],
-    remainingKeys: String? = nil
+    remainingKeys: String? = nil,
+    exemptTexts: Set<String> = []
   ) {
     // sinkEmoji (无关 emoji 摘除/单字准入尾沉底) 之后
     // 再过终局分区, 防 emoji 重插越过中文精确或常用
@@ -6625,7 +6692,8 @@ public extension RimeContext {
       preedit.map {
         Self.enforceFullCoverageBeforePrefix(
           sunk, preedit: $0, pinnedTexts: pinnedTexts,
-          remainingKeys: remainingKeys)
+          remainingKeys: remainingKeys,
+          exemptTexts: exemptTexts)
       } ?? sunk)
     setExternalSuggestionsKindIfChanged(.none)
   }
@@ -6915,13 +6983,15 @@ public extension RimeContext {
   }
 
   /// 左栏拼音表整理 (纯函数可测): 去重/去纯数字;
-  /// 当前段是缩写 (c) 时只留以缩写开头的整音节短的
-  /// 先 (ce 首屏可选, build-238 口径不变); 有整音节
-  /// 可选时滤掉单字母 w/x/y/z (九键 9 键的声母残项,
-  /// 不是音节, 占边栏首屏), a/e/o 是合法单音节保留;
-  /// 当前首段读音 (转换后字母段, 如 96->wo) 置顶,
-  /// 其余长度降序+字母序。过滤滤空时回退未过滤表,
-  /// 组字中边栏永不因过滤变空。
+  /// 当前段是缩写 (c) 时只留以缩写开头的整音节;
+  /// 有整音节可选时滤掉单字母 w/x/y/z (九键 9 键的
+  /// 声母残项, 不是音节, 占边栏首屏), a/e/o 是合法
+  /// 单音节保留。排序用户确认版 (2026-12-26): 一律
+  /// 音节长度降序、同长度字母序 (326: dan/dao/fan,
+  /// da/fa, d/e/f), 当前段读音不再置顶、缩写补全
+  /// 不再短的先, 不加频率/常用词权重 (后续再考虑)。
+  /// 过滤滤空时回退未过滤表, 组字中边栏永不因过滤
+  /// 变空。
   static func sidebarPinyinList(
     _ pinyinList: [String], currentReading: String?
   ) -> [String] {
@@ -6952,25 +7022,8 @@ public extension RimeContext {
       }
     }
     return sidebarList.sorted(by: {
-      if let currentReading {
-        if $0 == currentReading, $1 != currentReading {
-          return true
-        }
-        if $1 == currentReading, $0 != currentReading {
-          return false
-        }
-      }
-      if isAbbreviationSegment, $0.count != $1.count {
-        return $0.count < $1.count
-      }
       if $0.count != $1.count {
         return $0.count > $1.count
-      }
-      if let _ = Int($0) {
-        return false
-      }
-      if let _ = Int($1) {
-        return false
       }
       return $0 < $1
     })
@@ -7033,9 +7086,9 @@ public extension RimeContext {
     }
 
     // 拼写区非数字情况: 边栏列表由剩余首段推导
-    // (审计 7: 旧实现取末段 wo 置顶、列表却按首段
-    // 生成, 首尾不一致; 现首段推导+首段置顶, 如
-    // qing'dan 边栏 qing 第一、lan'... 边栏 lan 第一)。
+    // (审计 7: 旧实现取末段 wo、列表却按首段生成,
+    // 首尾不一致; 现统一首段推导, 排序见
+    // sidebarPinyinList 长度降序+字母序)。
     if prePinypin.isEmpty {
       if var firstPinyin = Self.displaySegments(
         preedit: preedit, candidates: suggestions)
@@ -7064,11 +7117,10 @@ public extension RimeContext {
           pinyinList.append(contentsOf: pinyinToT9Mapping.keys
             .filter { $0.hasPrefix(abbrev) && $0 != abbrev }
             .sorted {
-              // 短补全先 (c -> ca/ce/ci/cu/cha...):
-              // ce 这类两字母全音节必须首屏可选, 长音节
-              // chang/chuang 排后面滚得到。
+              // 与边栏排序同规则: 长度降序+字母序
+              // (用户确认版 2026-12-26, 不再短补全先)。
               $0.count != $1.count
-                ? $0.count < $1.count : $0 < $1
+                ? $0.count > $1.count : $0 < $1
             })
         }
       }
@@ -7102,18 +7154,13 @@ public extension RimeContext {
       lastSidebarRemainder = (remainderOffset, remainderKeys)
     }
 
-    // 首段读音置顶: currentReading 取转换后首段
-    // (数字段 96 经高亮/首个精确候选注释转 wo, 与
-    // 顶部拼音/分区同源), wo 才能置顶; 旧口径拿
-    // 原始数字段 "96" 比对音节表永远对不上, 边栏
-    // 首位是 w/x/y/z 声母残项。整理/过滤/排序在
-    // sidebarPinyinList 纯函数 (含 w/x/y/z 单字母
-    // 过滤、a/e/o 保留、缩写补全 ce 首屏)。
-    // 当前段 = 第一个未锁定段 (剩余码前导字母覆盖
-    // 的段已锁定): 锁 yin 后边栏是 bi 段备选
-    // ai/bi/ci/a, currentReading 须是 bi 置顶高亮,
-    // 旧口径取首段 yin 不在表内, ci/bi 沉到 ai 后
-    // (build-245 真机 ai/bi/ci/a)。
+    // currentReading = 第一个未锁定段的转换后读音
+    // (与顶部拼音/分区同源), 只供 sidebarPinyinList
+    // 判缩写段过滤, 不再置顶排序 (用户确认版
+    // 2026-12-26: 长度降序+字母序)。整理/过滤/排序
+    // 在 sidebarPinyinList 纯函数 (含 w/x/y/z 单字母
+    // 过滤、a/e/o 保留)。剩余码前导字母覆盖的段已
+    // 锁定: 锁 yin 后边栏是 bi 段备选 ai/bi/ci/a。
     let railSegments = Self.displaySegments(
       preedit: preedit, candidates: suggestions).segments
     let lockedLetters = remainderKeys.prefix {
@@ -7134,19 +7181,12 @@ public extension RimeContext {
        reading.allSatisfy({ $0.isNumber }) {
       currentReading = nil
     }
-    // 3 位码整音节默认切分: 剩余纯数字 946/943 时
-    // 边栏当前段是 xin/zhe 置顶 (旧口径 currentReading
-    // 取简拼首段 zh/z 不在表内, 边栏 xi/xie 占顶、
-    // xin 垫底、zhe 第二)。完整音节确保在表内,
-    // 其余完整音节次之、短前缀音节随后 (sidebar
-    // PinyinList 长度降序)。剩余含字母 = 已锁定,
-    // defaultFullSyllable 返回 nil 不覆盖。
-    // 默认整音节切分当前段置顶: 946 xin / 943 zhe /
-    // 5483393684 jiu (引擎简拼切分 zh'm/z'ge/k'hu
-    // 的首段不是当前段)。证据候选注释首音节即当前
-    // 段, 首 3 位完整音节确保在表内。剩余含字母 =
-    // 已锁定, 两函数都返回 nil 不覆盖。仅置顶顺序,
-    // 无高亮/灰底/加粗 (用户纠正)。
+    // 默认整音节切分 (946 xin / 943 zhe /
+    // 5483393684 jiu): 证据候选注释首音节即当前段,
+    // 首 3 位完整音节确保在表内 (集合完整, 排序仍
+    // 长度降序+字母序, 当前段不置顶)。剩余含字母 =
+    // 已锁定, 两函数都返回 nil 不覆盖。无高亮/灰底/
+    // 加粗 (用户纠正)。
     if let syllables = Self.defaultFullParseSyllables(
       remainingKeys: remainderKeys, candidates: suggestions),
        let first = syllables.first {

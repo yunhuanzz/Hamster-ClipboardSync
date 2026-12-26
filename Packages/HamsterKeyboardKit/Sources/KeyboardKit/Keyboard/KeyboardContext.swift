@@ -314,6 +314,12 @@ public class KeyboardContext: ObservableObject {
    */
   public var hamsterConfiguration: HamsterConfiguration?
 
+  /// 上次读 build/hamster.plist 时的文件修改时间 (258:
+  /// 符号栏编辑搬到设置 App 后, 键盘下次弹出要读新表;
+  /// 只在 mtime 变了才重读解码, 平时弹出零开销——plist
+  /// 全量解码约 28ms, 不能每次弹出都付)。
+  private var hamsterConfigurationPlistMtime: Date?
+
   /**
    Create a context instance.
 
@@ -349,6 +355,7 @@ public class KeyboardContext: ObservableObject {
       // plist 格式大约 28.48 ms/ 27.59 ms
       let data = try Data(contentsOf: FileManager.appGroupUserDataDirectoryURL.appendingPathComponent("/build/hamster.plist"))
       self.hamsterConfiguration = try PropertyListDecoder().decode(HamsterConfiguration.self, from: data)
+      self.hamsterConfigurationPlistMtime = Self.hamsterPlistMtime()
     } catch {
       Logger.statistics.error("load build/hamster.yaml error: \(error.localizedDescription)")
     }
@@ -381,11 +388,34 @@ public class KeyboardContext: ObservableObject {
     do {
       let data = try Data(contentsOf: FileManager.appGroupUserDataDirectoryURL.appendingPathComponent("/build/hamster.plist"))
       self.hamsterConfiguration = try PropertyListDecoder().decode(HamsterConfiguration.self, from: data)
+      hamsterConfigurationPlistMtime = Self.hamsterPlistMtime()
       return true
     } catch {
       Logger.statistics.error("reload build/hamster.plist error: \(error.localizedDescription)")
       return false
     }
+  }
+
+  private static func hamsterPlistMtime() -> Date? {
+    let path = FileManager.appGroupUserDataDirectoryURL
+      .appendingPathComponent("/build/hamster.plist").path
+    return (try? FileManager.default.attributesOfItem(atPath: path))?[
+      .modificationDate] as? Date
+  }
+
+  /// plist 被外部 (设置 App 保存符号栏/其它设置, 或部署)
+  /// 改过才重读 (258 B: 符号列下次弹出读新表)。键盘内
+  /// 工具菜单改设置是同步写同一 plist 的, 重读到的与
+  /// 内存一致, 不覆盖新值; mtime 没变直接返回, 弹出
+  /// 路径只多一次 stat。配置为 nil 时走原 reload 路。
+  func reloadHamsterConfigurationIfChanged() {
+    guard hamsterConfiguration != nil else {
+      reloadHamsterConfiguration()
+      return
+    }
+    guard let mtime = Self.hamsterPlistMtime(),
+          mtime != hamsterConfigurationPlistMtime else { return }
+    reloadHamsterConfiguration()
   }
 
   var handleInputModeBuilder: ((_ from: UIView, _ with: UIEvent) -> Void)?

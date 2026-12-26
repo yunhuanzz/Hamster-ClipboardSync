@@ -424,4 +424,8 @@ extension HamsterAppDependencyContainer: SubViewControllerFactory {
   func makeVoiceSettingsViewController() -> VoiceSettingsViewController {
     VoiceSettingsViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
   }
+
+  func makeSymbolBarSettingsViewController() -> SymbolBarSettingsViewController {
+    SymbolBarSettingsViewController(keyboardSettingsViewModel: keyboardSettingsViewModel)
+  }
 }

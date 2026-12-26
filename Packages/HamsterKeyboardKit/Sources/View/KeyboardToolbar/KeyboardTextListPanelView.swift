@@ -47,13 +47,13 @@ class KeyboardTextListPanelView: NibLessView {
   /// 长按不再是删除 (删除仍在卡片右上角 ⋮ 菜单里)。
   var onExpandClipboardItem: ((String) -> Void)?
   /// 剪贴板页删一条时的回调 (由调用方从存储中删除并刷新列表, 面板保持打开)。
-  var onDeleteClipboardItem: ((Int) -> Void)?
+  var onDeleteClipboardItem: ((Int, String) -> Void)?
   /// 剪贴板页 ⋮→+ 常用语时的回调 (由调用方把文本加入 commonPhrases 并刷新列表)。
   var onAddClipboardToPhrases: ((String) -> Void)?
   /// 选中常用语页的一条时的回调 (由调用方把文本输入到输入框并关闭面板)。
   var onSelectPhrase: ((String) -> Void)?
   /// 常用语页删一条时的回调 (由调用方从存储中删除并刷新列表, 面板保持打开)。
-  var onDeletePhrase: ((Int) -> Void)?
+  var onDeletePhrase: ((Int, String) -> Void)?
   /// 常用语页内联编辑保存 (下标 nil = 新增): 由调用方写
   /// App Group commonPhrases 并刷新列表。编辑就在本面板里,
   /// 不再有「管理常用语」入口/独立面板 (2026-12-24 用户定)。
@@ -371,13 +371,32 @@ class KeyboardTextListPanelView: NibLessView {
   }
 
   /// 刷新当前页的列表与空态 (切段 / 数据变化时调用)。
+  private var lastRenderedPage: Page?
+  private var lastRenderedItems: [String]?
+
   private func reloadCurrentPage() {
     emptyLabel.text = currentPage == .clipboard ? "暂无剪贴板内容" : "暂无常用语"
     emptyHintLabel.text = currentPage == .clipboard
       ? "复制内容后会出现在这里" : "点「+ 新增」添加, 直接用键盘打字"
     emptyIconView.image = QiziIcons.image(
       currentPage == .clipboard ? QiziIcons.clipboardLine : QiziIcons.phrasesLine, size: 26)
-    emptyStackView.isHidden = !currentItems.isEmpty
+    // 编辑态面板缩成顶部编辑条、按键区露出: 空态必须
+    // 一直藏着。同步每秒一拍会经 onSyncFinished 走到
+    // 这里刷新, 只按数据判空会把 beginPhraseEditing
+    // 藏掉的空态重新显示, 浮在按键上 (2026-12-26
+    // 真机: 常用语为空点新增, 暂无常用语盖住按键)。
+    // 剪贴板页同路: 编辑中 currentPage 恒为常用语,
+    // 出编辑态 isPhraseEditing 已先置 false 再刷新,
+    // 空态照常回来。
+    emptyStackView.isHidden = isPhraseEditing || !currentItems.isEmpty
+    // 同步每秒一拍都会走到这里: 数据没变就别 reloadData,
+    // 否则 cell 每秒被重建复用, ⋮ 菜单打开期间锚点 cell
+    // 可能已代表另一行, 删除按 cell 反查就会静默失效。
+    if lastRenderedPage == currentPage, lastRenderedItems == currentItems {
+      return
+    }
+    lastRenderedPage = currentPage
+    lastRenderedItems = currentItems
     tableView.reloadData()
   }
 
@@ -451,11 +470,17 @@ class KeyboardTextListPanelView: NibLessView {
   /// ⋮ 菜单点下时按当前 cell 反查行号: 列表在菜单打开期间被同步刷新重排过
   /// 也能拿到最新行号; 再用建菜单时记下的文本比对一次, 对不上就什么都不做
   /// (宁可不执行, 也不对错一条——剪贴板里可能有重复文本)。
-  private func resolveRow(for cell: UITableViewCell, expectedText: String) -> Int? {
-    guard let indexPath = tableView.indexPath(for: cell) else { return nil }
+  private func resolveRow(capturedRow: Int, expectedText: String) -> Int? {
+    // 不按 cell 反查: 同步刷新 reloadData 后 cell 会被复用到
+    // 别的行, indexPath(for:) 拿到的行文本对不上就静默不删
+    // (真机: 上边条目点删除没反应)。按建菜单时捕获的行+文本
+    // 定位: 原行文本还在就用原行 (重复文本删对那条), 被同步
+    // 重排挤走就按文本找现位置, 找不到才放弃。
     let items = currentItems
-    guard items.indices.contains(indexPath.row), items[indexPath.row] == expectedText else { return nil }
-    return indexPath.row
+    if items.indices.contains(capturedRow), items[capturedRow] == expectedText {
+      return capturedRow
+    }
+    return items.firstIndex(of: expectedText)
   }
 
   /// 点卡片右上角 ⋮: 弹出自定义菜单 (第 17 轮反馈修, 替代系统 UIMenu)。
@@ -466,7 +491,7 @@ class KeyboardTextListPanelView: NibLessView {
   /// 剪贴板页: [+ 常用语, 删除] (粘贴没必要——点卡片就是粘贴);
   /// 常用语页: [编辑, 删除] (粘贴同样没必要)。
   /// 行号不在建菜单时定死, 点下时按 cell 反查最新行号 (见 resolveRow)。
-  private func showMoreMenu(for cell: KeyboardTextListCardCell, text: String) {
+  private func showMoreMenu(for cell: KeyboardTextListCardCell, row capturedRow: Int, text: String) {
     // 同一行的菜单已开着: 再点 ⋮ 就收掉 (开关)。
     if moreMenuView != nil, moreMenuAnchorCell === cell {
       dismissMoreMenu()
@@ -477,28 +502,32 @@ class KeyboardTextListPanelView: NibLessView {
     switch currentPage {
     case .clipboard:
       rows = [
-        .init(title: "+ 常用语", systemImageName: QiziIcons.plus, isDestructive: false) { [weak self, weak cell] in
-          guard let self, let cell, self.resolveRow(for: cell, expectedText: text) != nil else { return }
+        .init(title: "+ 常用语", systemImageName: QiziIcons.plus, isDestructive: false) { [weak self] in
+          guard let self else { return }
           self.dismissMoreMenu()
+          guard self.resolveRow(capturedRow: capturedRow, expectedText: text) != nil else { return }
           self.onAddClipboardToPhrases?(text)
         },
-        .init(title: "删除", systemImageName: QiziIcons.trash, isDestructive: true) { [weak self, weak cell] in
-          guard let self, let cell, let row = self.resolveRow(for: cell, expectedText: text) else { return }
+        .init(title: "删除", systemImageName: QiziIcons.trash, isDestructive: true) { [weak self] in
+          guard let self else { return }
           self.dismissMoreMenu()
-          self.onDeleteClipboardItem?(row)
+          guard let row = self.resolveRow(capturedRow: capturedRow, expectedText: text) else { return }
+          self.onDeleteClipboardItem?(row, text)
         },
       ]
     case .phrases:
       rows = [
-        .init(title: "编辑", systemImageName: QiziIcons.pencil, isDestructive: false) { [weak self, weak cell] in
-          guard let self, let cell, let row = self.resolveRow(for: cell, expectedText: text) else { return }
+        .init(title: "编辑", systemImageName: QiziIcons.pencil, isDestructive: false) { [weak self] in
+          guard let self else { return }
           self.dismissMoreMenu()
+          guard let row = self.resolveRow(capturedRow: capturedRow, expectedText: text) else { return }
           self.beginPhraseEditing(index: row)
         },
-        .init(title: "删除", systemImageName: QiziIcons.trash, isDestructive: true) { [weak self, weak cell] in
-          guard let self, let cell, let row = self.resolveRow(for: cell, expectedText: text) else { return }
+        .init(title: "删除", systemImageName: QiziIcons.trash, isDestructive: true) { [weak self] in
+          guard let self else { return }
           self.dismissMoreMenu()
-          self.onDeletePhrase?(row)
+          guard let row = self.resolveRow(capturedRow: capturedRow, expectedText: text) else { return }
+          self.onDeletePhrase?(row, text)
         },
       ]
     }
@@ -921,8 +950,9 @@ extension KeyboardTextListPanelView: UITableViewDataSource {
       self?.onSelectExtractedItem?(itemText)
     }
     // ⋮ 点按弹出自定义菜单 (挂在面板上, 列表刷新也关不掉它; 第 17 轮反馈修)。
+    let capturedRow = indexPath.row
     cardCell.onMoreButtonTap = { [weak self] cell in
-      self?.showMoreMenu(for: cell, text: text)
+      self?.showMoreMenu(for: cell, row: capturedRow, text: text)
     }
     return cardCell
   }

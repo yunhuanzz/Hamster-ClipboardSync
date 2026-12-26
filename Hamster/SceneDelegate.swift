@@ -28,7 +28,11 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate, UISceneDelegate {
       // url.lastPathComponent 获取 `URL` 中 `/a/b` 中最后一个 b
       let components = url.lastPathComponent
       if let subView = SettingsSubView(rawValue: components) {
-        HamsterAppDependencyContainer.shared.mainViewModel.navigation(subView)
+        // 符号栏路由带来源段 (258 B): symbolBar?source=chinese|numeric
+        let source = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+          .queryItems?.first(where: { $0.name == "source" })?.value
+        HamsterAppDependencyContainer.shared.mainViewModel
+          .navigation(subView, symbolBarSource: source)
       }
     }
 
@@ -58,7 +62,11 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate, UISceneDelegate {
       // url.lastPathComponent 获取 `URL` 中 `/a/b` 中最后一个 b
       let components = url.lastPathComponent
       if let subView = SettingsSubView(rawValue: components) {
-        HamsterAppDependencyContainer.shared.mainViewModel.navigation(subView)
+        // 符号栏路由带来源段 (258 B): symbolBar?source=chinese|numeric
+        let source = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+          .queryItems?.first(where: { $0.name == "source" })?.value
+        HamsterAppDependencyContainer.shared.mainViewModel
+          .navigation(subView, symbolBarSource: source)
       }
     }
   }

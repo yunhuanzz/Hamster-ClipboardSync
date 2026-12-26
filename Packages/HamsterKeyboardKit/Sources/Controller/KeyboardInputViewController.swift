@@ -106,6 +106,10 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 统计关时不启, 见 TypingDiagnostics)。
     TypingDiagnostics.startFrameMonitor()
     setupRIME()
+    // 设置 App 改过的配置下次弹出读新表 (258 B 符号栏):
+    // plist mtime 变了才重读, 没变只一次 stat; 须在
+    // viewWillSetupKeyboard 建符号列之前。
+    keyboardContext.reloadHamsterConfigurationIfChanged()
     // 震动/声音设置刷新 (第 14 轮第 2 项): 若启动瞬间 plist 没读到,
     // 设置会被缓存为 .noFeedback 且永不重试; 每次弹出时重算一次,
     // 配置就位后震动随下次弹出恢复。无变化时零影响。
