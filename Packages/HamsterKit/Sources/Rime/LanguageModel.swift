@@ -110,7 +110,7 @@ public enum LanguageModel {
     "translator/max_sentences: 20",
   ]
 
-  /// 某个方案文件的完整补丁行 (t9 多两行专属补丁)。
+  /// 某个方案文件的完整补丁行 (t9 多三行专属补丁)。
   static func patchLines(for fileName: String) -> [String] {
     fileName == "t9.custom.yaml" ? patchLines + t9PatchLines : patchLines
   }

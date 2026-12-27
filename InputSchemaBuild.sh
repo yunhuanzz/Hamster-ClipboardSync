@@ -286,7 +286,7 @@ supp_lines = swift_array(supp, "patchLines")
 rules = swift_array(t9init, "rules")
 # 条数断言: 与 Swift 侧当前值一致, 改了必须同步核对本段。
 assert len(lm_lines) == 11, f"LanguageModel.patchLines count {len(lm_lines)} != 11"
-assert len(lm_t9_lines) == 2, f"LanguageModel.t9PatchLines count {len(lm_t9_lines)} != 2"
+assert len(lm_t9_lines) == 3, f"LanguageModel.t9PatchLines count {len(lm_t9_lines)} != 3"
 assert len(supp_lines) == 6, f"SupplementalDictionary.patchLines count {len(supp_lines)} != 6"
 assert len(rules) == 76, f"T9SyllableInitials.rules count {len(rules)} != 76"
 
