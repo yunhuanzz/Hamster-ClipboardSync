@@ -106,6 +106,15 @@ public enum AssociationStore {
     ["我先", "走了"], ["等我", "一下"], ["稍等", "一下"], ["马上", "就到"],
     ["已经", "到了"], ["在路", "上了"], ["福建省", "厦门市"],
     ["厦门市", "思明区"], ["中国", "人民"], ["中华", "人民共和国"],
+    ["谢谢你", "辛苦了"], ["没", "关系"], ["没", "问题"],
+    ["好的", "没问题"], ["知道了", "谢谢"], ["晚安", "好梦"],
+    ["明天", "早上"], ["今天", "晚上"], ["下午", "见面"], ["等下", "再说"],
+    ["我先", "去忙了"], ["回头", "再聊"], ["有空", "再聊"],
+    ["发给", "你了"], ["看一下", "这个"], ["帮我", "看一下"], ["等我", "回来"],
+    ["路上", "堵车"], ["注意", "身体"], ["多喝", "热水"], ["早点", "睡觉"],
+    ["吃饭", "了吗"], ["还没", "吃饭"], ["一起", "吃饭"],
+    ["周末", "有空吗"], ["下次", "再约"], ["节日", "快乐"], ["一路", "平安"],
+    ["注意", "休息"],
   ]
 
   /// 内置表: 上一句 -> 下一句列表 (一条链里相邻两句成一对;
@@ -137,11 +146,22 @@ public enum AssociationStore {
     // 长度逐个重读 learnedAssociations、learnedNextLines 再读
     // 一遍, 每次上屏主线程反复解码整表。
     let learned = UserDefaults.hamster.learnedAssociations
-    let key = lookupKey(for: committedText, learned: learned)
+    let exactKey = lookupKey(for: committedText, learned: learned)
+    let tailKey = String(committedText.suffix(2))
+    let key = exactKey
+      ?? (bundledNextLines[tailKey] != nil ? tailKey : nil)
     guard let key else { return [] }
-    var result = learnedNextLines(for: key, learned: learned)
-    for next in bundledNextLines[key] ?? [] where !result.contains(next) {
+    var result = exactKey == nil
+      ? [] : learnedNextLines(for: key, learned: learned)
+    for next in bundledNextLines[key] ?? []
+    where next.count >= 2 && !result.contains(next) {
       result.append(next)
+    }
+    if result.isEmpty, exactKey != nil,
+       let once = learned.first(where: {
+         $0.prev == key && $0.count == 1 && $0.next.count >= 2
+       }) {
+      result.append(once.next)
     }
     return Array(result.prefix(maxSuggestions))
   }

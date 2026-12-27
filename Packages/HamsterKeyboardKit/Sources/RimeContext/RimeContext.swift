@@ -498,6 +498,28 @@ public class RimeContext {
   private var learnedExemptBoundCache: [String: Set<String>] = [:]
   @MainActor
   private var learnedJournalCache: [LearnedWordJournalEntry] = []
+
+  /// 引擎当前 userDataDir 是否记录器临时副本, 与
+  /// 最近一次启动参数 (记录开关边沿重启引擎用)。
+  var engineUsesRecorderCopy = false
+  var lastStartHasFullAccess = true
+  var lastStartIsNineGrid: Bool?
+  var lastStartSimplifiedModeKey = ""
+  /// 记忆词日志按规范码索引 (流畅衰减修复): 豁免/提权
+  /// 以前每键全表扫描日志 (真机 1148 条、封顶 2000 条,
+  /// 每条两次 canonicalCandidateCode 字符串分配, 且
+  /// 异步影子合并每键重复扫)。索引随日志刷新重建
+  /// (60 秒/上屏后), 查询只碰命中条目: anyIndex 含
+  /// code+pinyin 两路规范码 (豁免), codeIndex 只含
+  /// code (提权), anyKeys 排序供前缀区间二分。
+  @MainActor
+  private var learnedJournalAnyIndex: [String: [Int]] = [:]
+  @MainActor
+  private var learnedJournalCodeIndex: [String: [Int]] = [:]
+  @MainActor
+  private var learnedJournalAnyKeys: [String] = []
+  @MainActor
+  private var learnedOverlayCache: [PersonalWordOverlay] = []
   @MainActor
   private var learnedExemptStale = true
 
@@ -795,16 +817,50 @@ public extension RimeContext {
   /// SIGSEGV (主线程 TranslateSegments)。现在启动是流水线
   /// 第一个有序操作: 已排队的按键先跑完, 启动期间新按键
   /// 因 hasPendingWork 自动排队, 引擎永远单线程独占。
+  /// 记录开关边沿对齐引擎 userDataDir (2026-12-27):
+  /// recorderUserDataDirectory 只在 startNow 选目录,
+  /// setupRIME 对已运行引擎直接 return, 收起再弹出
+  /// 不重启——关记录后引擎仍写临时副本 (学习落副本、
+  /// 清理副本即丢), 开记录时引擎仍写真 userdb
+  /// (冻结漏)。键盘每次弹出调用: 开关与引擎目录
+  /// 不一致就排队重启引擎切目录, 一致零成本。
+  @MainActor
+  func reconcileRecorderUserDataDirectory(
+    hasFullAccess: Bool, isNineGrid: Bool?,
+    simplifiedModeKey: String
+  ) {
+    guard isRunning,
+          LearningFreeze.isFrozen != engineUsesRecorderCopy
+    else { return }
+    startOrdered(
+      hasFullAccess: hasFullAccess, isNineGrid: isNineGrid,
+      simplifiedModeKey: simplifiedModeKey,
+      restartForRecorderToggle: true)
+  }
+
   @MainActor
   func startOrdered(
     hasFullAccess: Bool, isNineGrid: Bool? = nil,
-    simplifiedModeKey: String
+    simplifiedModeKey: String,
+    restartForRecorderToggle: Bool = false
   ) {
-    guard !isRunning, enginePipeline.claimStartup() else { return }
+    lastStartHasFullAccess = hasFullAccess
+    lastStartIsNineGrid = isNineGrid
+    lastStartSimplifiedModeKey = simplifiedModeKey
+    guard restartForRecorderToggle || !isRunning,
+          enginePipeline.claimStartup() else { return }
     final class ResultBox { var asciiMode = false }
     let box = ResultBox()
     enqueueEngineOperation(background: { [weak self] in
       guard let self else { return }
+      if restartForRecorderToggle, self.isRunning {
+        // 切目录前把待提交学习落进当前目录 (开记录:
+        // 落真库再冻结; 关记录: 落副本保完整, 副本
+        // 随后由设置页清理)。本操作独占引擎, 直发
+        // F24 不走 flushUserDictionary 的排队/冻结门。
+        _ = Rime.shared.inputKeyCode(XK_F24)
+        self.shutdownNow()
+      }
       self.startNow(hasFullAccess: hasFullAccess, isNineGrid: isNineGrid)
       // startNow 里 applyLayoutSchema/setupRimeInputSchema/
       // applyAsciiPunctOption 因本操作在队而各自排队; 收尾
@@ -860,14 +916,18 @@ public extension RimeContext {
     ])
 
     // 启动
+    let userDataDirectory = TestRecorder
+      .recorderUserDataDirectory(
+        realDirectory: hasFullAccess
+          ? FileManager.appGroupUserDataDirectoryURL
+          : FileManager.sandboxUserDataDirectory)
+    engineUsesRecorderCopy = userDataDirectory
+      .lastPathComponent == "consistency-recorder-userdata"
     Rime.shared.start(Rime.createTraits(
       sharedSupportDir: FileManager.appGroupSharedSupportDirectoryURL.path,
       // 一致性测试记录器钩子 9/9: 记录开启时引擎指
       // 向 userdb 临时副本, 学习只写副本 (见 TestRecorder)。
-      userDataDir: TestRecorder.recorderUserDataDirectory(
-        realDirectory: hasFullAccess
-          ? FileManager.appGroupUserDataDirectoryURL
-          : FileManager.sandboxUserDataDirectory).path
+      userDataDir: userDataDirectory.path
     ), maintenance: needFullCheck, fullCheck: needFullCheck)
 
     // 布局决定方案: 启动先绑定再设初始方案, 九宫格开箱就是
@@ -3470,7 +3530,12 @@ public extension RimeContext {
     // 删除 (置顶优先于上下文) -> Emoji 联想追加 -> 常用语
     // 补全挂最前。显示与引擎下标靠 CandidateSuggestion.index
     // 映射, 点选/忘词/置顶都已按 index 走, 重排不串位。
-    let prefix = (previousCommitText ?? "") + committedPrefixText()
+    let freshPrevious = previousCommitAt.map {
+      Date().timeIntervalSince($0) <= 120
+    } == true ? (previousCommitText ?? "") : ""
+    let prefix = freshPrevious + committedPrefixText()
+    let rerankSegments = Self.displaySegments(
+      preedit: userInputText, candidates: candidates).segments
     // 假完整候选跳过 (2026-12-22 用户拍板): 九键末音节只对首字母
     // 键、尾巴没吃完的候选 (zuo'bu'wan -> 坐不住), 有全覆盖候选
     // 时从显示名单摘掉。引擎侧同规则补丁已进 LibrimeKit main,
@@ -3486,7 +3551,7 @@ public extension RimeContext {
           applyTouchBiasRerank(
             filterFakeCompleteCandidates(candidates, remainingInput: remainingKeys),
             input: sidebarFullKeys),
-          prefix: prefix),
+          prefix: prefix, segments: rerankSegments),
         remainingInput: remainingKeys, preedit: userInputText)
     }
     // 输入码复用上面边栏快照刚读的 sidebarFullKeys (中间没动
@@ -3556,16 +3621,33 @@ public extension RimeContext {
       applyFullParseShadow(
         $0, into: boostedPinned, fullKeys: sidebarFullKeys)
     } ?? boostedPinned
+    // 影子候选学习/近期加权 (2026-12-27 符号栏选 6 次
+    // rank 恒 6): 学习日志写入正常 (count 6 双码),
+    // 但 applyLearnedSelectionBoost/近期加权都在影子
+    // 合并之前跑, 影子独有候选 (组合词/替代读法
+    // exact, index=-4) 后到合并、终局分区类内保序,
+    // 永远吃不到加权; 引擎词靠 userdb 还能升, 组合词
+    // 直上屏不经 userdb, 两条学习路全断。合并后同
+    // 口径再过一遍 (对已加权 exact 幂等: 强学习已
+    // 领衔/一次学习已第 2 位时重跑不变)。
+    let shadowBoosted = snapshot.fullParseShadow == nil
+      ? exactWithFullParse
+      : applyLearnedSelectionBoost(
+          applySessionRecencyBoost(
+            exactWithFullParse,
+            remainingSegments: effectiveSegments),
+          code: sidebarFullKeys, remainingKeys: remainingKeys,
+          remainingSegments: effectiveSegments)
     let withPartial: [CandidateSuggestion]
     if let partialShadow = snapshot.partialShadow {
       partialWordGeneration += 1
       enginePipeline.setPartialGeneration(partialWordGeneration)
       withPartial = applyPartialWordShadow(
-        partialShadow, into: exactWithFullParse,
+        partialShadow, into: shadowBoosted,
         fullKeys: sidebarFullKeys, preedit: userInputText)
     } else {
       schedulePartialWordCandidates(
-        exact: exactWithFullParse, fullKeys: sidebarFullKeys,
+        exact: shadowBoosted, fullKeys: sidebarFullKeys,
         remainingKeys: remainingKeys, preedit: userInputText)
       // 长组字即使影子还没回来 (积压跳过/同步路径),
       // 先按微信式布局封顶长句, 短词随后异步混入,
@@ -3574,12 +3656,12 @@ public extension RimeContext {
       withPartial = Self.isLongComposition(
         remainingSegments: segments)
         ? Self.weChatCandidateLayout(
-            exact: exactWithFullParse, prefixWords: [],
+            exact: shadowBoosted, prefixWords: [],
             remainingSegments: segments,
             segments: segmentList,
             exemptWords: learnedExemptWords(
               matchingCodes: [sidebarFullKeys, remainingKeys]))
-        : exactWithFullParse
+        : shadowBoosted
     }
     let withEmoji = appendingEmojiAssociation(to: withPartial)
     // 终局类分区: 所有重排层 (学习/近期/上下文/触点/
@@ -4432,6 +4514,19 @@ public extension RimeContext {
     return ranked.isEmpty ? candidates : ranked
   }
 
+  /// 内存警告时清进程内瞬态缓存 (影子/容错/豁免绑定/
+  /// 常用语匹配键): 键盘扩展内存上限紧, 缓存填满后
+  /// 内存压力本身就是不跟手来源。只清可重算缓存,
+  /// 不动任何学习数据。调用方: 键盘 VC
+  /// didReceiveMemoryWarning 转发 (UI 层接线)。
+  @MainActor
+  func clearTransientCachesForMemoryWarning() {
+    invalidateFullParseShadowCache()
+    toleranceCandidateCache.removeAll()
+    learnedExemptBoundCache.removeAll()
+    PhraseAutocomplete.clearKeysCache()
+  }
+
   /// 学过词豁免名单 (记忆词日志词面 + 个人词库覆盖层,
   /// 含手动/提升/置顶): 缓存 60 秒, 上屏后失效。
   @MainActor
@@ -4441,12 +4536,81 @@ public extension RimeContext {
       return cache.words
     }
     learnedJournalCache = LearnedWordJournal.load()
+    rebuildLearnedJournalIndex()
+    learnedOverlayCache = PersonalDictionaryStore.loadOverlays()
     var words = Set(learnedJournalCache.map { $0.word })
-    words.formUnion(PersonalDictionaryStore.loadOverlays().map { $0.word })
+    words.formUnion(learnedOverlayCache.map { $0.word })
     learnedExemptCache = (at: Date(), words: words)
     learnedExemptBoundCache = [:]
     learnedExemptStale = false
     return words
+  }
+
+  /// 重建记忆词日志规范码索引 (只在日志刷新时跑,
+  /// O(条数), 不进每键路径)。
+  @MainActor
+  private func rebuildLearnedJournalIndex() {
+    var anyIndex: [String: [Int]] = [:]
+    var codeIndex: [String: [Int]] = [:]
+    for (index, entry) in learnedJournalCache.enumerated() {
+      let code = UserDefaults.canonicalCandidateCode(entry.code)
+      if !code.isEmpty {
+        anyIndex[code, default: []].append(index)
+        codeIndex[code, default: []].append(index)
+      }
+      if let pinyin = entry.pinyin {
+        let canonicalPinyin = UserDefaults.canonicalCandidateCode(pinyin)
+        if !canonicalPinyin.isEmpty, canonicalPinyin != code {
+          anyIndex[canonicalPinyin, default: []].append(index)
+        }
+      }
+    }
+    learnedJournalAnyIndex = anyIndex
+    learnedJournalCodeIndex = codeIndex
+    learnedJournalAnyKeys = anyIndex.keys.sorted()
+  }
+
+  /// 索引查询: 规范码与任一 match 相等或互为前缀
+  /// (短边 >= 3) 的日志条目下标。与旧全表 codeBound
+  /// 扫描同口径, 只碰命中区间。
+  @MainActor
+  private func learnedJournalIndices(
+    matchingCanonicalCodes matches: [String]
+  ) -> Set<Int> {
+    var result = Set<Int>()
+    for match in matches {
+      if let hit = learnedJournalAnyIndex[match] {
+        result.formUnion(hit)
+      }
+      guard match.count >= 3 else { continue }
+      // stored 是 match 的前缀 (分段段码)。
+      for length in 3..<match.count {
+        let prefix = String(match.prefix(length))
+        if let hit = learnedJournalAnyIndex[prefix] {
+          result.formUnion(hit)
+        }
+      }
+      // stored 以 match 为前缀: 排序键二分找区间起点。
+      var low = 0
+      var high = learnedJournalAnyKeys.count
+      while low < high {
+        let mid = (low + high) / 2
+        if learnedJournalAnyKeys[mid] < match {
+          low = mid + 1
+        } else {
+          high = mid
+        }
+      }
+      var cursor = low
+      while cursor < learnedJournalAnyKeys.count,
+            learnedJournalAnyKeys[cursor].hasPrefix(match) {
+        if let hit = learnedJournalAnyIndex[learnedJournalAnyKeys[cursor]] {
+          result.formUnion(hit)
+        }
+        cursor += 1
+      }
+    }
+    return result
   }
 
   /// 学过词豁免绑 (词, 码) (审计 5): 只豁免在当前
@@ -4468,23 +4632,12 @@ public extension RimeContext {
     let canonicalMatches = codes.map {
       UserDefaults.canonicalCandidateCode($0)
     }.filter { !$0.isEmpty }
-    func codeBound(_ stored: String) -> Bool {
-      let canonical = UserDefaults.canonicalCandidateCode(stored)
-      guard !canonical.isEmpty else { return false }
-      return canonicalMatches.contains { match in
-        canonical == match
-          || (min(canonical.count, match.count) >= 3
-            && (canonical.hasPrefix(match)
-              || match.hasPrefix(canonical)))
-      }
-    }
     var words = Set<String>()
-    for entry in learnedJournalCache
-    where codeBound(entry.code)
-      || (entry.pinyin.map(codeBound) ?? false) {
-      words.insert(entry.word)
+    for index in learnedJournalIndices(
+      matchingCanonicalCodes: canonicalMatches) {
+      words.insert(learnedJournalCache[index].word)
     }
-    for overlay in PersonalDictionaryStore.loadOverlays()
+    for overlay in learnedOverlayCache
     where overlayMatches(overlay, matchCodes: codes) {
       words.insert(overlay.word)
     }
@@ -4556,13 +4709,26 @@ public extension RimeContext {
     // 输入码前缀时同等计入 (2026-12-24 识别 rank8,
     // 统计码 74424324364, 段码 744243)。
     var prefixCounts: [(word: String, count: Int)] = []
-    for entry in learnedJournalCache {
-      let entryCode = UserDefaults.canonicalCandidateCode(entry.code)
-      if codes.contains(entryCode) {
+    // 索引查询替代全表扫描 (同口径): 精确码命中 +
+    // 输入码的 >=4 长前缀命中 (段词前缀), 条目去重。
+    var seenIndices = Set<Int>()
+    for code in codes {
+      for index in learnedJournalCodeIndex[code] ?? []
+      where seenIndices.insert(index).inserted {
+        let entry = learnedJournalCache[index]
         counts[entry.word] = max(counts[entry.word] ?? 0, entry.count)
-      } else if entry.word.count >= 2, entryCode.count >= 4,
-                codes.contains(where: { $0.hasPrefix(entryCode) }) {
-        prefixCounts.append((entry.word, entry.count))
+      }
+    }
+    for code in codes where code.count > 4 {
+      for length in 4..<code.count {
+        let prefix = String(code.prefix(length))
+        for index in learnedJournalCodeIndex[prefix] ?? []
+        where seenIndices.insert(index).inserted {
+          let entry = learnedJournalCache[index]
+          if entry.word.count >= 2 {
+            prefixCounts.append((entry.word, entry.count))
+          }
+        }
       }
     }
     func learnedCount(_ text: String) -> Int {
@@ -5023,14 +5189,15 @@ public extension RimeContext {
   /// 固定槽位)。智能候选排序关时原样返回, 行为与
   /// build-73 完全一致。
   @MainActor
-  func applyContextRerank(_ candidates: [CandidateSuggestion], prefix: String) -> [CandidateSuggestion] {
+  func applyContextRerank(
+    _ candidates: [CandidateSuggestion], prefix: String,
+    segments: [String] = []
+  ) -> [CandidateSuggestion] {
     guard UserDefaults.hamster.smartCandidateRankingEnabled, candidates.count > 1 else {
       return candidates
     }
     let headCount = min(10, candidates.count)
     let head = Array(candidates[..<headCount])
-    let maxLength = head.map { $0.text.count }.max() ?? 0
-    guard maxLength >= 3 else { return candidates }
     let store = ContextFreqStore.shared
     // 批量打分: 一次加锁/代次检查给前 10 名 (不跟手)。
     let batchScores = store.scores(candidates: head.map { $0.text }, prefix: prefix)
@@ -5038,13 +5205,27 @@ public extension RimeContext {
       (offset: offset, candidate: candidate, score: batchScores[offset])
     }
     guard scored.contains(where: { $0.score != 0 }) else { return candidates }
-    let eligibleSlots = scored.filter { $0.candidate.text.count * 2 >= maxLength }.map { $0.offset }
-    let eligibleSorted = scored
-      .filter { eligibleSlots.contains($0.offset) }
-      .sorted { $0.score != $1.score ? $0.score > $1.score : $0.offset < $1.offset }
+    let eligible = scored.filter {
+      $0.candidate.text.count >= 2 || $0.score != 0
+    }
     var result = candidates
-    for (slot, item) in zip(eligibleSlots, eligibleSorted) {
-      result[slot] = item.candidate
+    if segments.isEmpty {
+      let slots = eligible.map { $0.offset }
+      let sorted = eligible.sorted {
+        $0.score != $1.score ? $0.score > $1.score : $0.offset < $1.offset
+      }
+      for (slot, item) in zip(slots, sorted) { result[slot] = item.candidate }
+    } else {
+      let byBucket = Dictionary(grouping: eligible) {
+        Self.candidateClassBucket($0.candidate, segments: segments)
+      }
+      for (_, group) in byBucket where group.count > 1 {
+        let slots = group.map { $0.offset }.sorted()
+        let sorted = group.sorted {
+          $0.score != $1.score ? $0.score > $1.score : $0.offset < $1.offset
+        }
+        for (slot, item) in zip(slots, sorted) { result[slot] = item.candidate }
+      }
     }
     return result
   }

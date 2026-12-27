@@ -1171,7 +1171,18 @@ public extension UserDefaults {
         data: data(forKey: Self.personalWordOverlaysKey))
     }
     set {
-      let value = Array(newValue.prefix(Self.personalWordOverlaysMaxCount))
+      // 超限保留 updatedAt 最新的: 调用方 append 新条目,
+      // 旧 prefix 保留最旧 500 条, 满额后新手动词的
+      // 覆盖元数据被静默丢弃。被淘汰的只是等级元数据,
+      // custom_phrase 词条本身不删。
+      var value = newValue
+      if value.count > Self.personalWordOverlaysMaxCount {
+        let keep = Set(
+          value.sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(Self.personalWordOverlaysMaxCount)
+            .map { "\($0.word)|\($0.pinyin)" })
+        value = value.filter { keep.contains("\($0.word)|\($0.pinyin)") }
+      }
       if let data = try? JSONEncoder().encode(value) {
         set(data, forKey: Self.personalWordOverlaysKey)
         JSONListDecodeCache.shared.store(key: Self.personalWordOverlaysKey, data: data, value: value)
@@ -1202,7 +1213,23 @@ public extension UserDefaults {
         data: data(forKey: Self.learnedAssociationsKey))
     }
     set {
-      let value = Array(newValue.prefix(Self.learnedAssociationsMaxCount))
+      // 超限先淘汰最旧的一次性对子 (count < 2 本就不
+      // 展示), 高频对子保留; 列表最近在前, 从尾部删。
+      var value = newValue
+      if value.count > Self.learnedAssociationsMaxCount {
+        var overflow = value.count - Self.learnedAssociationsMaxCount
+        var index = value.count - 1
+        while overflow > 0, index >= 0 {
+          if value[index].count < 2 {
+            value.remove(at: index)
+            overflow -= 1
+          }
+          index -= 1
+        }
+        if overflow > 0 {
+          value = Array(value.prefix(Self.learnedAssociationsMaxCount))
+        }
+      }
       if let data = try? JSONEncoder().encode(value) {
         set(data, forKey: Self.learnedAssociationsKey)
         JSONListDecodeCache.shared.store(key: Self.learnedAssociationsKey, data: data, value: value)
@@ -1227,7 +1254,8 @@ public extension UserDefaults {
   /// 与 UITextChecker.learnWord (系统级生词) 不同, 这是本键盘自己的忽略表。
   public var ignoredEnglishWords: [String] {
     get { stringArray(forKey: Self.ignoredEnglishWordsKey) ?? [] }
-    set { set(newValue, forKey: Self.ignoredEnglishWordsKey) }
+    // 无界增长封顶: 只留最近 500 个 (调用方追加序)。
+    set { set(Array(newValue.suffix(500)), forKey: Self.ignoredEnglishWordsKey) }
   }
 
   // MARK: - 中文主键盘布局 (九宫格 / 26键)
@@ -1607,7 +1635,13 @@ public extension UserDefaults {
 
   /// 记录一条剪贴板文本到历史 (去重、置顶、截断到 20 条)
   func recordClipboardHistory(_ text: String) {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    // 单条封顶 20000 字: 历史存共享 defaults, 20 条
+    // 超长文本会把 suite plist 撑到 MB 级, 拖慢所有
+    // defaults 读写。超长内容仍可从系统剪贴板粘贴,
+    // 只是历史里只留前段。
+    let trimmed = String(
+      text.trimmingCharacters(in: .whitespacesAndNewlines)
+        .prefix(20_000))
     guard !trimmed.isEmpty else { return }
     var history = clipboardHistory
     history.removeAll { $0 == trimmed }
@@ -1841,7 +1875,10 @@ extension UserDefaults {
   private static let personalWordOverlaysKey = "com.ihsiao.apps.Hamster.UserDefault.keys.personalWordOverlays"
   private static let personalWordOverlaysMaxCount = 500
   private static let learnedAssociationsKey = "com.ihsiao.apps.Hamster.UserDefault.keys.learnedAssociations"
-  private static let learnedAssociationsMaxCount = 50
+  // 50 条真机已满 (257 快照 50/50): 每记一对新接续就
+  // 挤掉一对旧的, 联想学不稳。200 条约 10KB defaults,
+  // 每上屏过滤扫描仍可忽略。
+  private static let learnedAssociationsMaxCount = 200
   private static let ignoredEnglishWordsKey = "com.ihsiao.apps.Hamster.UserDefault.keys.ignoredEnglishWords"
   private static let clipboardChipDismissedMaxCount = 20
   private static let chinesePrimaryKeyboardIsNineGridKey = "com.ihsiao.apps.Hamster.UserDefault.keys.chinesePrimaryKeyboardIsNineGrid"

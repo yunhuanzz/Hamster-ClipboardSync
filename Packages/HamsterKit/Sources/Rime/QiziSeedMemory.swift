@@ -19,6 +19,8 @@
 // 低位多字词续入 V5 (258 未出包): 千岛/七彩/术语/
 // 工件/先把/我今天/修仙/根源/第三方/候选 (那个/长按
 // 已在种子内, 不重复)。
+// 2026-12-27 14:09 导出低位: 下文 rank16/符号 rank11x2
+// (count 2->4)/全 rank7, 标记升 V6。
 
 public enum QiziSeedMemory {
   public static let learned: [(word: String, code: String, pinyin: String?, count: Int)] = [
@@ -902,7 +904,7 @@ public enum QiziSeedMemory {
     ("混", "486", "hun", 1),
     ("出事了", "24874453", "chu shi le", 1),
     ("还帮忙", "42422646264", "hai bang mang", 1),
-    ("符号", "38426", "fu hao", 2),
+    ("符号", "38426", "fu hao", 4),
     ("显得", "942633", "xian de", 1),
     ("发给您", "32434646", "fa gei nin", 1),
     ("出完", "248926", "chu wan", 1),
@@ -919,6 +921,8 @@ public enum QiziSeedMemory {
     ("根源", "4369826", "gen yuan", 1),
     ("第三方", "347263264", "di san fang", 1),
     ("候选", "4689826", "hou xuan", 1),
+    ("下文", "942936", "xia wen", 1),
+    ("全", "7826", "quan", 1),
   ]
   public static let suppressed: [(code: String, word: String)] = [
     ("24832634", "出道的"),

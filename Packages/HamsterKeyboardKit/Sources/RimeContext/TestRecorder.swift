@@ -681,6 +681,14 @@ public final class TestRecorder {
         startSnapshotCaptureLocked(baseline: "recording-start")
       }
     } else if !isEnabled && sessionActive {
+      // 关记录器前补查子开关: 会话中途在设置里开快照
+      // 后未回键盘打字就关记录/导出时, 此前分支直接
+      // flush, wantSnapshot=false, 快照静默缺失 (259
+      // 两份 trace 实证)。先启动捕获, snapshotQueue
+      // 串行保证 flush 编码排在捕获之后。
+      if isSnapshotEnabled && !snapshotCaptureStarted {
+        startSnapshotCaptureLocked(baseline: "flush-enable")
+      }
       sessionActive = false
       flushLocked(final: true)
     } else if sessionActive && isSnapshotEnabled
@@ -1026,6 +1034,11 @@ public final class TestRecorder {
   }
 
   private func flushLocked(final: Bool) {
+    // 兜底: 任何 flush 路径 (周期/收起/导出/关开关)
+    // 前若子开关已开而捕获未启动, 先启动捕获再编码。
+    if isSnapshotEnabled && !snapshotCaptureStarted {
+      startSnapshotCaptureLocked(baseline: "flush-enable")
+    }
     guard let initialState, !steps.elements.isEmpty else { return }
     let snapshotSteps = steps.elements
     let truncated = steps.truncated
@@ -1226,7 +1239,7 @@ public final class TestRecorder {
         "settled=false步finalState为中间态, 对比器跳过状态对比",
         snapshot != nil
           ? "learningSnapshot含学习基线原始载荷(记忆词/联想/上下文/置顶抑制/userdb), 仅本机手动导出"
-          : "未附学习快照(子开关关), 排序差异可能源于学习状态",
+          : "未附学习快照(子开关关或捕获未启动), 排序差异可能源于学习状态",
       ])
   }
 

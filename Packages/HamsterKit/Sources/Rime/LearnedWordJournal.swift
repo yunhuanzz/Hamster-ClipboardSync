@@ -93,6 +93,11 @@ public enum LearnedWordJournal {
   /// 全部读写串行队列 (见文件头不跟手复查)。以下缓存状态
   /// 只在 queue 上访问。
   private static let queue = DispatchQueue(label: "qizi.learned-words", qos: .utility)
+  /// 落盘专用串行队列: 全量 JSON 编码+原子写 (2000 条
+  /// 约 190KB) 不再占状态队列, load() 的 queue.sync
+  /// (打字路径 learnedExemptWords 刷新) 不会排在一次
+  /// 编码/写盘后面阻塞主线程。状态队列只做内存合并。
+  private static let saveQueue = DispatchQueue(label: "qizi.learned-words.save", qos: .utility)
   private static var cachedEntries: [LearnedWordJournalEntry]?
   /// 缓存对应的文件戳: (mtime, size, 兜底写入戳)。戳变 =
   /// 另一进程改过, 重读; 自己写完更新戳, 不误判。
@@ -159,7 +164,15 @@ public enum LearnedWordJournal {
         word: word, code: code, pinyin: pinyin, count: 1, lastUsedAt: date))
     }
     if result.count > maxEntries {
-      result.sort { $0.lastUsedAt > $1.lastUsedAt }
+      // 淘汰保留高频+近期: 纯 lastUsed 会把打过几十次
+      // 但一阵没用的词挤掉, 留一堆一次性的新词。保留分
+      // = 最近使用时刻 + 高频奖励 (次数每翻倍约值 14 天),
+      // 只淘汰低频且久未用的; 不删高频学习。
+      func retention(_ entry: LearnedWordJournalEntry) -> Double {
+        entry.lastUsedAt.timeIntervalSince1970
+          + 14 * 86400 * log2(Double(max(entry.count, 1)))
+      }
+      result.sort { retention($0) > retention($1) }
       result = Array(result.prefix(maxEntries))
     }
     return result
@@ -273,7 +286,7 @@ public enum LearnedWordJournal {
   /// 在标记缺失或日志为空时合并一次并落盘; 标记在且日志
   /// 非空时不合并, 用户删掉的词不复活。次数取 max 幂等。
   private static let seedAppliedKey =
-    "com.ihsiao.apps.Hamster.qiziSeedMemoryAppliedV5"
+    "com.ihsiao.apps.Hamster.qiziSeedMemoryAppliedV6"
   private static func applySeedIfNeededLocked() {
     let applied = UserDefaults.hamster.bool(forKey: seedAppliedKey)
     let current = cachedEntries ?? []
@@ -350,7 +363,7 @@ public enum LearnedWordJournal {
     }
   }
 
-  private static func performSaveLocked() {
+  private static func performSaveLocked(sync: Bool = false) {
     saveScheduled = false
     guard hasUnsavedChanges, let entries = cachedEntries else { return }
     hasUnsavedChanges = false
@@ -359,16 +372,29 @@ public enum LearnedWordJournal {
     let externallyChanged = cachedStamp.map {
       $0.modified != stamp.modified || $0.size != stamp.size
     } ?? true
-    save(entries, checkCorrupt: externallyChanged)
-    cachedStamp = currentStamp()
-    postDidChange()
+    // 编码+写盘移 saveQueue (串行保序); 写完回状态队列
+    // 对齐文件戳并发通知。期间新 record 已置
+    // hasUnsavedChanges, refreshCacheLocked 不会用旧文件
+    // 盖新缓存 (见该函数), 后续攒批保存排在本次之后。
+    let work = {
+      save(entries, checkCorrupt: externallyChanged)
+      queue.async {
+        cachedStamp = currentStamp()
+        postDidChange()
+      }
+    }
+    if sync {
+      saveQueue.sync(execute: work)
+    } else {
+      saveQueue.async(execute: work)
+    }
   }
 
   /// 立刻刷掉未落盘修改 (键盘收起/进程将挂起时可调;
   /// 不调也只是晚 saveCoalesceDelay 秒落盘)。
   public static func flushPendingWrites() {
     queue.sync {
-      if hasUnsavedChanges { performSaveLocked() }
+      if hasUnsavedChanges { performSaveLocked(sync: true) }
     }
   }
 

@@ -63,6 +63,15 @@ public final class ContextFreqStore {
   private var pendingSaveWorkItem: DispatchWorkItem?
   private static let saveCoalesceDelay: TimeInterval = 0.8
   private var entries: [String: [String: Entry]] = [:]
+  /// 对子总数缓存: evictIfNeededLocked 以前每次 learn
+  /// 都 entries.values.reduce 全表求和, 对子攒到万级后
+  /// 每段上屏都付 O(总对数)。增删点维护计数, 求和 O(1)。
+  private var totalPairs = 0
+  /// 文件戳检查节流时刻: scores() 每键调
+  /// ensureLoadedLocked, 以前每键 stat 一次 App Group
+  /// 文件。外部改动只来自主 App 清空 (代次已覆盖) 或
+  /// 另一进程写入, 2 秒节流不影响打字正确性。
+  private var lastStampCheckUptime: TimeInterval = 0
   private var lastDecay: TimeInterval = 0
   private var loaded = false
   private var loadedEpoch = -1
@@ -119,7 +128,7 @@ public final class ContextFreqStore {
     // 纠错选词 (rank>1) 全权重 1。
     let weight = rank > 1 ? 1.0 : 0.3
     var keys = Self.pairs(in: commitText)
-    if let previousText, previousText.count >= 2, commitText.count >= 2 {
+    if let previousText, previousText.count >= 2, commitText.count >= 1 {
       keys.insert((String(previousText.suffix(2)), String(commitText.prefix(2))), at: 0)
     }
     let now = Date().timeIntervalSince1970
@@ -130,11 +139,13 @@ public final class ContextFreqStore {
         let continuations = entries[prev]?.values.filter { $0.count > 0 }.count ?? 0
         if continuations >= Self.maxContinuationsPerContext { continue }
       }
+      let isNewPair = entries[prev]?[next] == nil
       var entry = entries[prev]?[next] ?? Entry(count: 0, manual: manual, lastUsed: now)
       entry.count += weight
       entry.manual = entry.manual || manual
       entry.lastUsed = now
       entries[prev, default: [:]][next] = entry
+      if isNewPair { totalPairs += 1 }
       recorded.append((prev, next, weight))
     }
     lastLearnedPairs = recorded
@@ -155,10 +166,12 @@ public final class ContextFreqStore {
     let now = Date().timeIntervalSince1970
     var changed = false
     for (prev, next) in Self.pairs(in: text) {
+      let isNewPair = entries[prev]?[next] == nil
       var entry = entries[prev]?[next] ?? Entry(count: 0, manual: false, lastUsed: now)
       entry.count -= 1
       entry.lastUsed = now
       entries[prev, default: [:]][next] = entry
+      if isNewPair { totalPairs += 1 }
       changed = true
     }
     if changed { saveLocked() }
@@ -204,7 +217,7 @@ public final class ContextFreqStore {
 
   private func scoreLocked(candidate: String, prefix: String) -> Double {
     var keys = Self.pairs(in: candidate)
-    if prefix.count >= 2, candidate.count >= 2 {
+    if prefix.count >= 2, candidate.count >= 1 {
       keys.insert((String(prefix.suffix(2)), String(candidate.prefix(2))), at: 0)
     }
     var total = 0.0
@@ -231,7 +244,10 @@ public final class ContextFreqStore {
     // 一次性接续不再展示。
     var merged: [String: Double] = [:]
     for context in [String(committedText.suffix(2))] {
-      for (next, entry) in entries[context] ?? [:] where entry.count >= 2 {
+      for (next, entry) in entries[context] ?? [:]
+      where entry.count >= 0.9
+        && RimeContext.DictTierStore.shared.tier(of: next) != .c
+        && RimeContext.DictTierStore.shared.tier(of: next) != .d {
         merged[next] = max(merged[next] ?? 0, entry.count)
       }
     }
@@ -246,7 +262,7 @@ public final class ContextFreqStore {
     lock.lock()
     defer { lock.unlock() }
     ensureLoadedLocked()
-    return entries.values.reduce(0) { $0 + $1.count }
+    return totalPairs
   }
 
   /// 一键清空: 内存 + 文件 + 代次 +1 (通知另一进程丢弃副本)。
@@ -255,6 +271,7 @@ public final class ContextFreqStore {
     pendingSaveWorkItem?.cancel()
     pendingSaveWorkItem = nil
     entries = [:]
+    totalPairs = 0
     lastLearnedPairs = []
     lastDecay = Date().timeIntervalSince1970
     loaded = true
@@ -274,10 +291,14 @@ public final class ContextFreqStore {
     let epoch = UserDefaults.hamster.contextFreqClearEpoch
     if loaded, epoch == loadedEpoch {
       if pendingSaveWorkItem == nil {
-        let stamp = Self.currentStamp()
-        if let loadedStamp,
-           loadedStamp.modified != stamp.modified || loadedStamp.size != stamp.size {
-          reloadFromFileLocked()
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastStampCheckUptime >= 2 {
+          lastStampCheckUptime = now
+          let stamp = Self.currentStamp()
+          if let loadedStamp,
+             loadedStamp.modified != stamp.modified || loadedStamp.size != stamp.size {
+            reloadFromFileLocked()
+          }
         }
       }
       return
@@ -286,6 +307,7 @@ public final class ContextFreqStore {
     // (文件已被对方删除; 即使还在, 也不许读回来)。
     if loaded, epoch != loadedEpoch {
       entries = [:]
+      totalPairs = 0
       lastLearnedPairs = []
       lastDecay = Date().timeIntervalSince1970
       loadedEpoch = epoch
@@ -314,6 +336,7 @@ public final class ContextFreqStore {
       return
     }
     entries = file.entries
+    totalPairs = entries.values.reduce(0) { $0 + $1.count }
     lastDecay = file.lastDecay
     applyDecayLocked()
   }
@@ -335,29 +358,36 @@ public final class ContextFreqStore {
       }
       entries[prev] = kept.isEmpty ? nil : kept
     }
+    totalPairs = entries.values.reduce(0) { $0 + $1.count }
     lastDecay += Double(periods) * Self.decayInterval
     saveLocked()
   }
 
   private func evictIfNeededLocked() {
-    var total = entries.values.reduce(0) { $0 + $1.count }
-    guard total > Self.maxTotalPairs else { return }
-    // LRU: lastUsed 最旧先淘汰, manual 排在最后淘汰。
-    var flat: [(prev: String, next: String, manual: Bool, lastUsed: TimeInterval)] = []
+    guard totalPairs > Self.maxTotalPairs else { return }
+    // 淘汰到上限的 90% 留滞回: 以前只淘汰到正好上限,
+    // 满额后每记一对新对子都全表排序一遍。保留分 =
+    // 最近使用 + 高频奖励 (计数每翻倍约值 14 天),
+    // manual 最后淘汰; 只删低频且久未用的对子。
+    let target = Self.maxTotalPairs * 9 / 10
+    var flat: [(prev: String, next: String, manual: Bool, retention: Double)] = []
+    flat.reserveCapacity(totalPairs)
     for (prev, continuations) in entries {
       for (next, entry) in continuations {
-        flat.append((prev, next, entry.manual, entry.lastUsed))
+        let retention = entry.lastUsed
+          + 14 * 86400 * log2(max(abs(entry.count), 1))
+        flat.append((prev, next, entry.manual, retention))
       }
     }
     flat.sort {
       if $0.manual != $1.manual { return !$0.manual }
-      return $0.lastUsed < $1.lastUsed
+      return $0.retention < $1.retention
     }
     for item in flat {
-      if total <= Self.maxTotalPairs { break }
+      if totalPairs <= target { break }
       entries[item.prev]?[item.next] = nil
       if entries[item.prev]?.isEmpty == true { entries[item.prev] = nil }
-      total -= 1
+      totalPairs -= 1
     }
   }
 

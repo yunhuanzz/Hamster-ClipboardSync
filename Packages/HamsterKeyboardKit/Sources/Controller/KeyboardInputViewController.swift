@@ -1545,7 +1545,19 @@ private extension KeyboardInputViewController {
     // Task.detached 与主线程翻译并发碰同一 session 致
     // SIGSEGV。配置在主线程同步读完, 启动本身排队执行,
     // 启动期间按键自动排队, 不堵打开键盘的帧。
-    guard !rimeContext.isRunning else { return }
+    if rimeContext.isRunning {
+      // 记录开关边沿对齐引擎 userDataDir: 收起再弹出
+      // 不重启引擎, 关记录后学习仍写临时副本/开记录
+      // 仍写真库 (2026-12-27)。不一致才重启, 一致
+      // 零成本。参数口径与下方 startOrdered 一致。
+      let initialType = keyboardContext.keyboardType
+      let initialIsNineGrid: Bool? = (initialType.isChineseNineGrid || initialType.isChinesePrimaryKeyboard)
+        ? initialType.isChineseNineGrid : nil
+      rimeContext.reconcileRecorderUserDataDirectory(
+        hasFullAccess: true, isNineGrid: initialIsNineGrid,
+        simplifiedModeKey: keyboardContext.hamsterConfiguration?.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? "")
+      return
+    }
     if let maximumNumberOfCandidateWords = keyboardContext.hamsterConfiguration?.rime?.maximumNumberOfCandidateWords {
       rimeContext.setMaximumNumberOfCandidateWords(maximumNumberOfCandidateWords)
     }

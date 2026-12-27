@@ -261,7 +261,15 @@ public enum InputStatisticsStore {
   static let flushBatchSize = 20
   static let flushDelay: TimeInterval = 0.3
   /// 文件超过这个大小时压缩 (只留最近 maxEvents 条)。
-  static let compactionThresholdBytes = 5 * 1024 * 1024
+  /// 阈值必须显著高于压缩后体积: 一条事件约 310B,
+  /// 20000 条压缩后约 5.9MiB, 旧阈值 5MiB 低于压缩后
+  /// 体积, 统计攒到约 1.7 万条后每次刷盘 (攒批 20 条/
+  /// 0.3 秒) 都触发全量 parse+重写 6MB, utility 队列
+  /// 持续抢 CPU/IO, 是「刚装流畅过段时间不跟手」的
+  /// 累积型主因之一。10MiB 给约 1.3 万条事件的滞回,
+  /// 两次压缩间隔从每刷盘一次降到约每 1.3 万次上屏
+  /// 一次; 文件上限约 10MiB, 本地可接受。
+  static let compactionThresholdBytes = 10 * 1024 * 1024
 
   /// App Group 容器根目录下的事件文件 (JSON Lines)。
   public static var fileURL: URL? {
@@ -829,7 +837,13 @@ public enum InputStatisticsStore {
       Logger.statistics.error("input statistics append failed: \(error.localizedDescription)")
       return
     }
-    compactIfNeeded(at: url, force: flagLinesAppended > 0 && flagLinesAppended % 50 == 0)
+    // 标记行攒满 50 只在文件已涨到 1MiB 时才强制压缩:
+    // 小文件时标记数靠 load 截断即可, 不值得全量重写。
+    let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    compactIfNeeded(
+      at: url,
+      force: flagLinesAppended > 0 && flagLinesAppended % 50 == 0
+        && fileSize > 1024 * 1024)
   }
 
   /// 文件涨过阈值 (或标记行攒满 50) 时只留最近 maxEvents
