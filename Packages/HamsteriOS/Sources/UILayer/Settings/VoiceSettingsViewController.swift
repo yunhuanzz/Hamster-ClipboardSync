@@ -66,12 +66,19 @@ public class VoiceSettingsViewController: NibLessViewController {
 
   override public func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    // 本页是懒加载单例 (MainViewController 复用同一实例):
+    // 上次离开时若输入框还是第一响应者, 再进来系统键盘会
+    // 自动弹出 (2026-12-28 反馈: 点开语音设置就弹原生键盘)。
+    // 进页永不自动聚焦, 只有点输入框才弹键盘。
+    view.endEditing(true)
     refreshPermissionStatus()
     refreshTranscriberStatus()
   }
 
   override public func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    // 离开先收键盘, 免得单例复用时第一响应者残留、回页自动弹。
+    view.endEditing(true)
     saveCredentials()
   }
 
@@ -80,6 +87,14 @@ public class VoiceSettingsViewController: NibLessViewController {
   private func setupLayout() {
     scrollView.translatesAutoresizingMaskIntoConstraints = false
     scrollView.showsVerticalScrollIndicator = false
+    // 下滑收键盘; 点空白处收键盘 (手势不吞触摸, 按钮/输入框
+    // 照常响应, 点输入框本身由 delegate 放行不收)。
+    scrollView.keyboardDismissMode = .interactive
+    let tapToDismiss = UITapGestureRecognizer(
+      target: self, action: #selector(dismissKeyboard))
+    tapToDismiss.cancelsTouchesInView = false
+    tapToDismiss.delegate = self
+    scrollView.addGestureRecognizer(tapToDismiss)
     view.addSubview(scrollView)
     contentStack.axis = .vertical
     contentStack.spacing = 16
@@ -686,6 +701,8 @@ public class VoiceSettingsViewController: NibLessViewController {
     field.autocapitalizationType = .none
     field.autocorrectionType = .no
     field.clearButtonMode = .whileEditing
+    field.returnKeyType = .done
+    field.delegate = self
     field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
     field.leftViewMode = .always
     field.heightAnchor.constraint(equalToConstant: 44).isActive = true
@@ -696,6 +713,10 @@ public class VoiceSettingsViewController: NibLessViewController {
     saveCredentials()
   }
 
+  @objc private func dismissKeyboard() {
+    view.endEditing(true)
+  }
+
   private func makeFieldGroup(title: String?, field: UITextField) -> UIView {
     guard let title else { return field }
     let titleLabel = makeLabel(title, size: 13, color: SettingsAppearance.ink3)
@@ -703,5 +724,27 @@ public class VoiceSettingsViewController: NibLessViewController {
     stack.axis = .vertical
     stack.spacing = 8
     return stack
+  }
+}
+
+extension VoiceSettingsViewController: UITextFieldDelegate {
+  public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    textField.resignFirstResponder()
+    return true
+  }
+}
+
+extension VoiceSettingsViewController: UIGestureRecognizerDelegate {
+  public func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch
+  ) -> Bool {
+    // 点输入框本身是去编辑, 不能刚聚焦就被点空白手势收掉;
+    // 点按钮/开关等控件也不收, 其余空白处才收键盘。
+    var touched: UIView? = touch.view
+    while let current = touched {
+      if current is UITextField || current is UIControl { return false }
+      touched = current.superview
+    }
+    return true
   }
 }

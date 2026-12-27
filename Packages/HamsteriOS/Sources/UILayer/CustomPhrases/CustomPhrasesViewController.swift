@@ -25,7 +25,15 @@ class CustomPhrasesViewController: NibLessViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    // 单例复用: 进页永不自动聚焦, 上次残留的第一响应者先清掉
+    // (同语音设置页 2026-12-28 自动弹键盘)。
+    view.endEditing(true)
     reload()
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    view.endEditing(true)
   }
 
   private func reload() {

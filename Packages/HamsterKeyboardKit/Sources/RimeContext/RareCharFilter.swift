@@ -18,16 +18,26 @@
 import Foundation
 
 extension RimeContext {
-  /// GB2312 编码 (系统转换判定字集分级)。
+  /// GB2312 分级判定编码: 必须用 EUC_CN (8 位打包,
+  /// 首字节 A1-FE, 一级 B0-D7 / 二级 D8-F7), 不能用
+  /// GB_2312_80——后者是字符集名而非 EUC 字节形态,
+  /// 转换结果不满足下面的区位字节口径, 真机上二级字
+  /// (莪/唷/喔) 与集外字 (涴) 从未被降权, 分级对所有
+  /// 汉字恒定 (261 trace step6/10 与 Linux 分歧根因;
+  /// harness iconv GB2312 即 EUC-CN 口径, 故 Linux
+  /// 一直正确)。集外字 EUC_CN 转换失败 -> 0 级。
   private static let gb2312Encoding = String.Encoding(
     rawValue: CFStringConvertEncodingToNSStringEncoding(
-      CFStringEncoding(CFStringEncodings.GB_2312_80.rawValue)))
+      CFStringEncoding(CFStringEncodings.EUC_CN.rawValue)))
 
   private static var gb2312LevelCache: [Character: Int] = [:]
   private static let gb2312LevelCacheLock = NSLock()
 
   /// 汉字 GB2312 分级: 1=一级常用, 2=二级, 0=集外,
-  /// nil=非汉字不判。区位码首字节 B0-D7 为一级。
+  /// nil=非汉字不判。EUC-CN 双字节均在 A1-FE, 区号
+  /// = 首字节 - 0xA0: 汉字区 16-55 一级、56-87 二级
+  /// (首字节 B0-D7 / D8-F7)。字节形态不符一律 0 级,
+  /// 不再把非 EUC 字节按阈值误判一级。
   static func gb2312Level(_ character: Character) -> Int? {
     guard let scalar = character.unicodeScalars.first,
           character.unicodeScalars.count == 1,
@@ -42,8 +52,12 @@ extension RimeContext {
     let level: Int
     if let data = String(character).data(
       using: gb2312Encoding, allowLossyConversion: false),
-      data.count == 2, let first = data.first {
-      level = first <= 0xD7 ? 1 : 2
+      data.count == 2,
+      (0xA1...0xFE).contains(data[0]),
+      (0xA1...0xFE).contains(data[1]) {
+      let row = Int(data[0]) - 0xA0
+      level = (16...55).contains(row) ? 1
+        : (56...87).contains(row) ? 2 : 0
     } else {
       level = 0
     }
@@ -294,6 +308,22 @@ extension RimeContext {
     let cShift: Int
     let dHashes: [UInt32]
     let exceptions: [String: DictTier]
+    /// 高频档 hash 集 (2026-12-27 常用句保底): base/
+    /// ext/tencent 最优权重 >=10000 的 >=2 字词。A 档
+    /// 二值分不开谢谢你 (wt286443) 与血症 (wt1761),
+    /// 同为 A exact 时低频对齐词靠段表子序压常用句;
+    /// 高频档给 A 内梯度, 只作常用句保底/拼凑分解
+    /// 信号, 不改 tier 语义。资源可缺失 (旧包): 缺失
+    /// 时 isHighFreq 恒 false, 行为退回旧版。生成:
+    /// Tools/candidate-quality 同格式 delta-varint。
+    let highHashes: [UInt32]
+
+    func isHighFreq(_ word: String) -> Bool {
+      guard word.count >= 2, !highHashes.isEmpty else {
+        return false
+      }
+      return Self.contains(highHashes, Self.fnv1a32(word))
+    }
 
     func tier(of word: String) -> DictTier {
       // A 表缺失 (旧包兼容): low 档不存在, 非 C/D 全
@@ -522,10 +552,14 @@ extension RimeContext {
           }
         }
       }
+      // 高频档可缺失 (旧包): 缺失时常用句保底信号
+      // 关闭, 不让整表加载失败。
+      let highHashes = resourceHashes("tier_high_hashes").hashes
       return DictTierIndex(
         aHashes: aDecoded.hashes, aShift: aDecoded.shift,
         cHashes: cHashes, cShift: cDecoded.shift,
-        dHashes: dHashes, exceptions: exceptions)
+        dHashes: dHashes, exceptions: exceptions,
+        highHashes: highHashes)
     }
   }
 
@@ -583,14 +617,14 @@ extension RimeContext {
     }
 
 
-    func tier(of word: String) -> DictTier {
+    private func loadedIndex() -> DictTierIndex? {
       lock.lock()
       let loaded = index
       let shouldStart = loaded == nil && !loadStarted
         && !loadFailed
       if shouldStart { loadStarted = true }
       lock.unlock()
-      if let loaded { return loaded.tier(of: word) }
+      if let loaded { return loaded }
       if shouldStart {
         DispatchQueue.global(qos: .utility).async { [weak self] in
           let decoded = DictTierIndex.loadFromBundle()
@@ -601,7 +635,17 @@ extension RimeContext {
           self.lock.unlock()
         }
       }
-      return .a
+      return nil
+    }
+
+    func tier(of word: String) -> DictTier {
+      loadedIndex()?.tier(of: word) ?? .a
+    }
+
+    /// 高频档查询: 表未加载/资源缺失恒 false
+    /// (fail-open 旧行为), 按键路径零解码成本。
+    func isHighFreq(_ word: String) -> Bool {
+      loadedIndex()?.isHighFreq(word) ?? false
     }
   }
 

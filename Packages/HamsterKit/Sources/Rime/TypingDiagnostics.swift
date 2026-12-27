@@ -22,8 +22,8 @@
 //  - 帧卡顿: 键盘可见期间 CADisplayLink 帧间隔,
 //    >25ms / >50ms 计数 + 最差一帧 + 名义帧间隔
 //    (targetTimestamp 差, 判断当前是 60/120Hz)。
-//    不强制 preferredFrameRateRange, 免得诊断本身改变
-//    刷新率与功耗。
+//    262 起声明 preferredFrameRateRange 80-120 偏好 120
+//    (此前不声明默认 60Hz, nominalFrameMs 实测 16.48)。
 //  - 触摸丢失: 同键第二指按下被丢弃、已按下状态重复
 //    press、ended/cancelled 无映射 (孤儿)、cancelled 被
 //    当 release 处理、双指 rollover 提前释放旧键、
@@ -145,7 +145,7 @@ public struct TypingDiagnosticsSummary: Codable, Equatable {
   /// 是否真离开主线程、积压有多深。
   public var asyncEngineOps: Int?
   public var asyncQueueWaitMs: TypingLatencySummary?
-  /// 容错候选展示次数 / 被点选次数 (验证容错是否真生效)。
+  /// 智能纠错候选展示次数 / 被点选次数 (字段名保留兼容旧导出)。
   public var toleranceShown: Int?
   public var toleranceHit: Int?
   /// 键盘可见期间帧数 / >25ms / >50ms / 最差帧 / 名义帧间隔。
@@ -168,6 +168,75 @@ public struct TypingDiagnosticsSummary: Codable, Equatable {
   public var candidateUpdates: Int
   /// 口径说明, 随导出一起走, 免得事后猜。
   public var notes: [String]
+  /// 262 卡顿检测: 上屏段 / 候选渲染段 (下一帧) 耗时。
+  public var commitMs: TypingLatencySummary?
+  /// 上屏三分段: userdb落盘F24 / 记忆+统计+联想学习 / reset+联想展示。
+  public var commitFlushMs: TypingLatencySummary?
+  public var commitLearnMs: TypingLatencySummary?
+  public var commitAssocMs: TypingLatencySummary?
+  public var candidateRenderMs: TypingLatencySummary?
+  /// 陈旧影子/容错操作被跳过次数 (队列去陈旧生效证据)。
+  public var skippedStaleOps: Int?
+  /// 最近一次采样的记忆词数 / 候选池大小。
+  public var memoryWords: Int?
+  public var candidatePoolSize: Int?
+  /// 按小时分桶 (最近 48 小时, 看越用越卡的时间曲线)。
+  public var hourly: [TypingHourBucketSummary]?
+  /// 按键盘弹出会话分桶 (最近 20 次, 刚装/刚弹出 vs 久用)。
+  public var sessions: [TypingSessionBucketSummary]?
+  /// 最差尖峰 top20 (只记数字上下文, 不记输入内容)。
+  public var worstSpikes: [TypingSpikeSummary]?
+  /// 最近 200 键逐键时间线 (只记数字, 不记输入内容)。
+  public var recentKeys: [TypingKeyTimelineSummary]?
+}
+
+/// 一小时的延迟分桶。
+public struct TypingHourBucketSummary: Codable, Equatable {
+  public var hour: String
+  public var keys: Int
+  public var releaseToCandidateMs: TypingLatencySummary
+  public var engineInputMs: TypingLatencySummary
+  public var syncContextMs: TypingLatencySummary
+  public var commitMs: TypingLatencySummary
+  public var hitchesOver25Ms: Int
+  public var memoryWords: Int
+}
+
+/// 一次键盘弹出会话的延迟分桶。
+public struct TypingSessionBucketSummary: Codable, Equatable {
+  public var startedAt: String
+  public var keys: Int
+  public var releaseToCandidateMs: TypingLatencySummary
+  public var syncContextMs: TypingLatencySummary
+  public var commitMs: TypingLatencySummary
+  public var hitchesOver25Ms: Int
+  public var memoryWords: Int
+}
+
+/// 一次尖峰的数字上下文 (无输入内容)。
+public struct TypingSpikeSummary: Codable, Equatable {
+  public var at: String
+  public var kind: String
+  public var ms: Double
+  public var inputLength: Int
+  public var candidatePoolSize: Int
+  public var memoryWords: Int
+  public var queueWaitMs: Double
+  public var engineMs: Double
+  public var syncMs: Double
+}
+
+/// 一键时间线 (无输入内容): 触摸停留/排队/引擎/同步/渲染。
+public struct TypingKeyTimelineSummary: Codable, Equatable {
+  public var at: String
+  public var inputLength: Int
+  public var dwellMs: Double
+  public var queueWaitMs: Double
+  public var engineMs: Double
+  public var syncMs: Double
+  public var releaseToCandidateMs: Double
+  public var candidatePoolSize: Int
+  public var memoryWords: Int
 }
 
 /// 一个组字长度桶的延迟摘要。
@@ -177,6 +246,27 @@ public struct TypingLengthBucketSummary: Codable, Equatable {
   public var engineInputMs: TypingLatencySummary?
   public var syncContextMs: TypingLatencySummary
   public var candidateFetchMs: TypingLatencySummary
+}
+
+struct TypingHourBucket: Codable, Equatable {
+  var hourStart: Date
+  var keys: Int = 0
+  var release = TypingLatencyHistogram()
+  var engine = TypingLatencyHistogram()
+  var sync = TypingLatencyHistogram()
+  var commit = TypingLatencyHistogram()
+  var hitches25: Int = 0
+  var memoryWords: Int = 0
+}
+
+struct TypingSessionBucket: Codable, Equatable {
+  var startedAt: Date
+  var keys: Int = 0
+  var release = TypingLatencyHistogram()
+  var sync = TypingLatencyHistogram()
+  var commit = TypingLatencyHistogram()
+  var hitches25: Int = 0
+  var memoryWords: Int = 0
 }
 
 /// 持久化聚合 (typing-diagnostics.json 本体)。
@@ -217,6 +307,19 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
   var coalescedMovedSamples: Int = 0
   var keysWithoutCandidateUpdate: Int = 0
   var candidateUpdates: Int = 0
+  // 262 卡顿检测 (全部封顶, 只记数字):
+  var commit = TypingLatencyHistogram()
+  var commitFlush = TypingLatencyHistogram()
+  var commitLearn = TypingLatencyHistogram()
+  var commitAssoc = TypingLatencyHistogram()
+  var candidateRender = TypingLatencyHistogram()
+  var skippedStaleOps: Int = 0
+  var lastMemoryWords: Int = 0
+  var lastCandidatePoolSize: Int = 0
+  var hourly: [TypingHourBucket] = []
+  var sessions: [TypingSessionBucket] = []
+  var worstSpikes: [TypingSpikeSummary] = []
+  var recentKeys: [TypingKeyTimelineSummary] = []
 
   var summary: TypingDiagnosticsSummary {
     let iso = ISO8601DateFormatter()
@@ -270,7 +373,39 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
         "frame hitches counted only while keyboard visible; nominalFrameMs ~8.33 = 120Hz, ~16.67 = 60Hz",
         "byInputLength buckets by composition code length after the key (1-8/9-14/15-24/25+); engineInputMs is librime inputKey alone",
         "asyncEngineOps/asyncQueueWaitMs: long-composition keys run on the serial background engine queue; queue wait is enqueue to background start, main thread only applies the snapshot",
-      ])
+        "262: hourly=last48h buckets, sessions=last20 keyboard-show sessions, worstSpikes=top20 numeric context only, recentKeys=last200 per-key timelines; no input content recorded",
+        "commitMs=syncContext segment where commitText landed; commitFlushMs=userdb F24 persist, commitLearnMs=memory/stats/association learning, commitAssocMs=reset+association show; candidateRenderMs=candidate update to next display frame",
+        "worstSpikes kinds: release/sync/commit(+Flush/Learn/Assoc)/engine/queue/frame(>=100ms frame gap, catches between-key stalls); >=50ms except frame",
+      ],
+      commitMs: commit.summary,
+      commitFlushMs: commitFlush.summary,
+      commitLearnMs: commitLearn.summary,
+      commitAssocMs: commitAssoc.summary,
+      candidateRenderMs: candidateRender.summary,
+      skippedStaleOps: skippedStaleOps,
+      memoryWords: lastMemoryWords,
+      candidatePoolSize: lastCandidatePoolSize,
+      hourly: hourly.map {
+        TypingHourBucketSummary(
+          hour: iso.string(from: $0.hourStart), keys: $0.keys,
+          releaseToCandidateMs: $0.release.summary,
+          engineInputMs: $0.engine.summary,
+          syncContextMs: $0.sync.summary,
+          commitMs: $0.commit.summary,
+          hitchesOver25Ms: $0.hitches25,
+          memoryWords: $0.memoryWords)
+      },
+      sessions: sessions.map {
+        TypingSessionBucketSummary(
+          startedAt: iso.string(from: $0.startedAt), keys: $0.keys,
+          releaseToCandidateMs: $0.release.summary,
+          syncContextMs: $0.sync.summary,
+          commitMs: $0.commit.summary,
+          hitchesOver25Ms: $0.hitches25,
+          memoryWords: $0.memoryWords)
+      },
+      worstSpikes: worstSpikes,
+      recentKeys: recentKeys)
   }
 }
 
@@ -314,6 +449,18 @@ extension TypingDiagnosticsAggregate {
     case coalescedMovedSamples
     case keysWithoutCandidateUpdate
     case candidateUpdates
+    case commit
+    case commitFlush
+    case commitLearn
+    case commitAssoc
+    case candidateRender
+    case skippedStaleOps
+    case lastMemoryWords
+    case lastCandidatePoolSize
+    case hourly
+    case sessions
+    case worstSpikes
+    case recentKeys
   }
 
   init(from decoder: Decoder) throws {
@@ -353,6 +500,18 @@ extension TypingDiagnosticsAggregate {
     coalescedMovedSamples = try container.decodeIfPresent(Int.self, forKey: .coalescedMovedSamples) ?? 0
     keysWithoutCandidateUpdate = try container.decodeIfPresent(Int.self, forKey: .keysWithoutCandidateUpdate) ?? 0
     candidateUpdates = try container.decodeIfPresent(Int.self, forKey: .candidateUpdates) ?? 0
+    commit = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .commit) ?? TypingLatencyHistogram()
+commitFlush = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .commitFlush) ?? TypingLatencyHistogram()
+commitLearn = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .commitLearn) ?? TypingLatencyHistogram()
+commitAssoc = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .commitAssoc) ?? TypingLatencyHistogram()
+    candidateRender = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .candidateRender) ?? TypingLatencyHistogram()
+    skippedStaleOps = try container.decodeIfPresent(Int.self, forKey: .skippedStaleOps) ?? 0
+    lastMemoryWords = try container.decodeIfPresent(Int.self, forKey: .lastMemoryWords) ?? 0
+    lastCandidatePoolSize = try container.decodeIfPresent(Int.self, forKey: .lastCandidatePoolSize) ?? 0
+    hourly = try container.decodeIfPresent([TypingHourBucket].self, forKey: .hourly) ?? []
+    sessions = try container.decodeIfPresent([TypingSessionBucket].self, forKey: .sessions) ?? []
+    worstSpikes = try container.decodeIfPresent([TypingSpikeSummary].self, forKey: .worstSpikes) ?? []
+    recentKeys = try container.decodeIfPresent([TypingKeyTimelineSummary].self, forKey: .recentKeys) ?? []
   }
 }
 
@@ -538,24 +697,52 @@ public enum TypingDiagnostics {
       mutate { $0.keysWithoutCandidateUpdate += 1 }
       return
     }
+    let dwellMs = release.map { max(0, ($0 - down) * 1000) } ?? 0
+    let releaseMs = release.map { max(0, (now - $0) * 1000) }
+      ?? totalMs
+    lock.lock()
+    pendingRenderSince = now
+    let timeline = TypingKeyTimelineSummary(
+      at: ISO8601DateFormatter().string(from: Date()),
+      inputLength: stagedInputLength,
+      dwellMs: (dwellMs * 100).rounded() / 100,
+      queueWaitMs: (stagedQueueWaitMs * 100).rounded() / 100,
+      engineMs: (stagedEngineMs * 100).rounded() / 100,
+      syncMs: (stagedSyncMs * 100).rounded() / 100,
+      releaseToCandidateMs: (releaseMs * 100).rounded() / 100,
+      candidatePoolSize: stagedPoolSize,
+      memoryWords: stagedMemoryWords)
+    lock.unlock()
     mutate {
       $0.candidateUpdates += 1
       $0.touchToCandidate.record(ms: totalMs)
-      if let release {
-        $0.dwell.record(ms: max(0, (release - down) * 1000))
-        $0.releaseToCandidate.record(ms: max(0, (now - release) * 1000))
-      } else {
-        // 退格等 press 即输入的键: 无停留段, 处理即总延迟。
-        $0.releaseToCandidate.record(ms: totalMs)
+      if release != nil {
+        $0.dwell.record(ms: dwellMs)
       }
+      $0.releaseToCandidate.record(ms: releaseMs)
+      let hour = hourBucketIndex(&$0, now: Date())
+      $0.hourly[hour].keys += 1
+      $0.hourly[hour].release.record(ms: releaseMs)
+      if !$0.sessions.isEmpty {
+        let last = $0.sessions.count - 1
+        $0.sessions[last].keys += 1
+        $0.sessions[last].release.record(ms: releaseMs)
+      }
+      $0.recentKeys.append(timeline)
+      if $0.recentKeys.count > 200 {
+        $0.recentKeys.removeFirst($0.recentKeys.count - 200)
+      }
+      noteSpikeLocked(&$0, kind: "release", ms: releaseMs)
     }
   }
 
   // MARK: - 分段耗时 (主线程, 调用方量好毫秒数)
 
   public static func noteEngineInput(ms: Double, inputLength: Int = 0) {
+    lock.lock(); stagedEngineMs = ms; lock.unlock()
     mutate {
       $0.engineInput.record(ms: ms)
+      noteSpikeLocked(&$0, kind: "engine", ms: ms)
       if inputLength > 0 {
         $0.engineByLength[lengthBucket(inputLength)].record(ms: ms)
       }
@@ -564,18 +751,44 @@ public enum TypingDiagnostics {
 
   /// 异步引擎操作入队->后台开始 (排队等待)。
   public static func noteAsyncEngineOp(queueWaitMs: Double) {
+    lock.lock(); stagedQueueWaitMs = queueWaitMs; lock.unlock()
     mutate {
       $0.asyncEngineOps += 1
       $0.asyncQueueWait.record(ms: queueWaitMs)
+      noteSpikeLocked(&$0, kind: "queue", ms: queueWaitMs)
     }
   }
 
-  public static func noteSyncContext(ms: Double, inputLength: Int = 0) {
+  public static func noteSyncContext(
+    ms: Double, inputLength: Int = 0,
+    candidatePoolSize: Int = 0, memoryWords: Int = 0
+  ) {
+    lock.lock()
+    stagedSyncMs = ms
+    stagedInputLength = inputLength
+    stagedPoolSize = candidatePoolSize
+    stagedMemoryWords = memoryWords
+    let queueWait = stagedQueueWaitMs
+    let engine = stagedEngineMs
+    lock.unlock()
     mutate {
       $0.syncContext.record(ms: ms)
       if inputLength > 0 {
         $0.syncByLength[lengthBucket(inputLength)].record(ms: ms)
       }
+      $0.lastCandidatePoolSize = candidatePoolSize
+      if memoryWords > 0 { $0.lastMemoryWords = memoryWords }
+      let hour = hourBucketIndex(&$0, now: Date())
+      $0.hourly[hour].sync.record(ms: ms)
+      $0.hourly[hour].engine.record(ms: engine)
+      if memoryWords > 0 { $0.hourly[hour].memoryWords = memoryWords }
+      if !$0.sessions.isEmpty {
+        let last = $0.sessions.count - 1
+        $0.sessions[last].sync.record(ms: ms)
+        if memoryWords > 0 { $0.sessions[last].memoryWords = memoryWords }
+      }
+      noteSpikeLocked(&$0, kind: "sync", ms: ms)
+      _ = queueWait
     }
   }
 
@@ -627,6 +840,99 @@ public enum TypingDiagnostics {
     let result = body()
     record((ProcessInfo.processInfo.systemUptime - start) * 1000)
     return result
+  }
+
+  // MARK: - 262 逐键时间线 / 分桶 / 尖峰
+
+  /// 本键各段暂存 (引擎/排队在后台先到, sync 在主线程
+  /// 收尾时拼成一条时间线; 只记数字)。
+  private static var stagedQueueWaitMs: Double = 0
+  private static var stagedEngineMs: Double = 0
+  private static var stagedInputLength: Int = 0
+  private static var stagedPoolSize: Int = 0
+  private static var stagedMemoryWords: Int = 0
+  private static var stagedSyncMs: Double = 0
+  /// 候选更新时刻, 下一帧到达时记渲染段。
+  private static var pendingRenderSince: TimeInterval?
+
+  private static func hourBucketIndex(
+    _ aggregate: inout TypingDiagnosticsAggregate, now: Date
+  ) -> Int {
+    let start = Calendar.current.date(
+      bySetting: .minute, value: 0,
+      of: Calendar.current.date(
+        bySetting: .second, value: 0, of: now) ?? now) ?? now
+    if let last = aggregate.hourly.last, last.hourStart == start {
+      return aggregate.hourly.count - 1
+    }
+    aggregate.hourly.append(TypingHourBucket(hourStart: start))
+    if aggregate.hourly.count > 48 {
+      aggregate.hourly.removeFirst(aggregate.hourly.count - 48)
+    }
+    return aggregate.hourly.count - 1
+  }
+
+  private static func noteSpikeLocked(
+    _ aggregate: inout TypingDiagnosticsAggregate,
+    kind: String, ms: Double
+  ) {
+    guard ms >= 50 else { return }
+    let spike = TypingSpikeSummary(
+      at: ISO8601DateFormatter().string(from: Date()),
+      kind: kind, ms: (ms * 100).rounded() / 100,
+      inputLength: stagedInputLength,
+      candidatePoolSize: stagedPoolSize,
+      memoryWords: stagedMemoryWords,
+      queueWaitMs: (stagedQueueWaitMs * 100).rounded() / 100,
+      engineMs: (stagedEngineMs * 100).rounded() / 100,
+      syncMs: (stagedSyncMs * 100).rounded() / 100)
+    aggregate.worstSpikes.append(spike)
+    aggregate.worstSpikes.sort { $0.ms > $1.ms }
+    if aggregate.worstSpikes.count > 20 {
+      aggregate.worstSpikes.removeLast(
+        aggregate.worstSpikes.count - 20)
+    }
+  }
+
+  /// 上屏段耗时 (commitText 落地那段 syncContext)。
+  public static func noteCommit(ms: Double) {
+    mutate {
+      $0.commit.record(ms: ms)
+      let hour = hourBucketIndex(&$0, now: Date())
+      $0.hourly[hour].commit.record(ms: ms)
+      if !$0.sessions.isEmpty {
+        $0.sessions[$0.sessions.count - 1].commit.record(ms: ms)
+      }
+      noteSpikeLocked(&$0, kind: "commit", ms: ms)
+    }
+  }
+
+  /// 上屏三分段 (flush/learn/assoc), 尖峰定位到段。
+  public static func noteCommitBreakdown(
+    flushMs: Double, learnMs: Double, assocMs: Double
+  ) {
+    mutate {
+      $0.commitFlush.record(ms: flushMs)
+      $0.commitLearn.record(ms: learnMs)
+      $0.commitAssoc.record(ms: assocMs)
+      noteSpikeLocked(&$0, kind: "commitFlush", ms: flushMs)
+      noteSpikeLocked(&$0, kind: "commitLearn", ms: learnMs)
+      noteSpikeLocked(&$0, kind: "commitAssoc", ms: assocMs)
+    }
+  }
+
+  public static func noteSkippedStaleOp() {
+    mutate { $0.skippedStaleOps += 1 }
+  }
+
+  /// 键盘弹出开新会话桶 (startFrameMonitor 调)。
+  public static func noteSessionStart() {
+    mutate {
+      $0.sessions.append(TypingSessionBucket(startedAt: Date()))
+      if $0.sessions.count > 20 {
+        $0.sessions.removeFirst($0.sessions.count - 20)
+      }
+    }
   }
 
   // MARK: - 触摸丢失计数
@@ -692,6 +998,11 @@ public enum TypingDiagnostics {
     lock.unlock()
     guard frames > 0 else { return }
     mutate {
+      let hour = hourBucketIndex(&$0, now: Date())
+      $0.hourly[hour].hitches25 += h25
+      if !$0.sessions.isEmpty {
+        $0.sessions[$0.sessions.count - 1].hitches25 += h25
+      }
       $0.frameCount += frames
       $0.frameHitchesOver25Ms += h25
       $0.frameHitchesOver50Ms += h50
@@ -717,8 +1028,15 @@ public enum TypingDiagnostics {
     let alreadyRunning = displayLink != nil
     lock.unlock()
     guard wasEnabled, !alreadyRunning else { return }
+    noteSessionStart()
     let target = FrameTarget()
     let link = CADisplayLink(target: target, selector: #selector(FrameTarget.tick(_:)))
+    // 262 120Hz: plist 已开 CADisableMinimumFrameDuration
+    // OnPhone, 但 displayLink 不声明范围默认按 60Hz 跑
+    // (nominalFrameMs 实测 16.48)。声明 80-120 偏好
+    // 120; 宿主/系统仍可封顶, nominalFrameMs 验证。
+    link.preferredFrameRateRange = CAFrameRateRange(
+      minimum: 80, maximum: 120, preferred: 120)
     lastFrameTimestamp = 0
     link.add(to: .main, forMode: .common)
     lock.lock()
@@ -761,7 +1079,18 @@ public enum TypingDiagnostics {
       pendingNominalCount += 1
     }
     let shouldMerge = pendingFrameCount >= 60
+    let renderSince = pendingRenderSince
+    if renderSince != nil { pendingRenderSince = nil }
     lock.unlock()
+    if let renderSince {
+      let renderMs = (timestamp - renderSince) * 1000
+      if renderMs >= 0, renderMs < 1000 {
+        mutate { $0.candidateRender.record(ms: renderMs) }
+      }
+    }
+    if intervalMs >= 100 {
+      mutate { noteSpikeLocked(&$0, kind: "frame", ms: intervalMs) }
+    }
     if shouldMerge { mergePendingFrames() }
   }
 }

@@ -31,8 +31,8 @@ public extension KeyboardButton {
     }
     touchBeginTimestamp = touch.timestamp
     dragStartLocation = touch.location(in: self)
-    // 触点感知采集 (拼音容错开关开时): 字母/数字键记下触点
-    // 在键面内的归一化偏移, 供容错候选按邻键方向加权。
+    // 触点感知采集 (智能纠错常开): 字母/数字键记下触点
+    // 在键面内的归一化偏移, 供纠错候选按邻键方向加权。
     if bounds.width > 0, bounds.height > 0, let point = dragStartLocation {
       let character: String?
       switch item.action {
@@ -57,6 +57,17 @@ public extension KeyboardButton {
     layoutBubbleActive = false
     tryTriggerLongPressAfterDelay()
     tryTriggerRepeatAfterDelay()
+    // 空格预录: 按住满 120ms 没移动就提前开麦进环形缓冲,
+    // 长按阈值到达时开头音频已在手里。普通点按不触发。
+    if item.action == .space {
+      let date = longPressDate
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+        guard let self, self.isPressed, self.longPressDate == date,
+              !self.spaceVoiceClaimed, !self.spaceCursorDragClaimed,
+              self.spaceMaxDisplacement < 10 else { return }
+        VoiceDictationController.shared.beginPreRoll()
+      }
+    }
   }
 
   func tryHandleRelease(_ touch: UITouch, event: UIEvent?) {
@@ -103,6 +114,10 @@ public extension KeyboardButton {
       return
     }
 
+    // 预录中松开 (没达长按阈值): 缓冲整段丢弃, 空格照常。
+    if item.action == .space, !spaceVoiceClaimed {
+      VoiceDictationController.shared.abandonPreRoll()
+    }
     // 空格听写接管了本次按压: 松开 = 上屏 (或取消后收尾),
     // 不触发空格 release/上滑 0。
     if item.action == .space, spaceVoiceClaimed {
@@ -142,6 +157,9 @@ public extension KeyboardButton {
       clearAllBubbleActive = false
       clearAllBubbleHighlighted = false
       (actionHandler as? StandardKeyboardActionHandler)?.endClearAllBubble(confirmed: false)
+    }
+    if item.action == .space, !spaceVoiceClaimed {
+      VoiceDictationController.shared.abandonPreRoll()
     }
     // 系统取消触摸 (来电/切 App): 听写直接丢弃, 不上屏。
     if item.action == .space, spaceVoiceClaimed {
@@ -238,6 +256,8 @@ public extension KeyboardButton {
 
       let isUpDominant = dy < 0 && abs(dy) > abs(dx)
       if displacement >= 10, !isUpDominant {
+        // 移光标认领: 预录整段丢弃关麦, 不陪拖全程。
+        VoiceDictationController.shared.abandonPreRoll()
         claimSpaceCursorDrag()
         dragAction(start: startLocation, current: currentPoint)
         return

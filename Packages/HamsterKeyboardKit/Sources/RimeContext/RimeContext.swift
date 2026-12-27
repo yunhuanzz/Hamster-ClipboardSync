@@ -374,9 +374,26 @@ public class RimeContext {
       // 整段/分段/联想/常用语提交都落到这里。
       if let previousCommitText {
         recordSessionRecency(previousCommitText)
+        // 上下文窗口累积 (262): previousCommitText 只留
+        // 最后一段, 分段提交「帮我优化+一下」后前文只剩
+        // 一下, 搭配键优化整类丢失。累积最近 16 字作
+        // 上下文重排前文; 整段提交已含旧窗口时不重复拼。
+        if recentContextText.isEmpty
+          || previousCommitText.hasPrefix(recentContextText) {
+          recentContextText = previousCommitText
+        } else if !recentContextText.hasSuffix(previousCommitText) {
+          recentContextText = String(
+            (recentContextText + previousCommitText).suffix(16))
+        }
+      } else {
+        recentContextText = ""
       }
     }
   }
+
+  /// 最近提交累积窗口 (<=16 字, 上下文重排前文用)。
+  @MainActor
+  var recentContextText = ""
 
   /// 会话近期提交表与提交计数 (见 SessionRecency)。
   @MainActor
@@ -888,7 +905,7 @@ public extension RimeContext {
     // enable_correction 关开关也不生效, 九键纠错组合爆炸
     // 卡到 watchdog 杀进程。fullCheck 只在 custom.yaml
     // 时间戳变化时重编, 无变化零成本。
-    let patchChanged = (try? TypoCorrection.apply(enabled: TypoCorrection.isEnabled)) ?? false
+    let patchChanged = (try? TypoCorrection.apply()) ?? false
     // 热修复 (2026-12-22 二): 每唤起都带 maintenance+
     // fullCheck, 若随包源文件时间戳恒新于编译产物, 每次
     // 唤起都重编方案抢 CPU。改只在补丁真改动时 fullCheck;
@@ -983,7 +1000,24 @@ public extension RimeContext {
   /// CommitPendingTransaction 直接返回 false, 开销可忽略。
   /// 注意: 不能用 RimeSyncUserData() 来落盘——它先 CleanupAllSessions
   /// 销毁 session/引擎, 待提交事务随引擎一起丢掉, 反而丢学习。
+  /// 262 上屏尖峰修复: 提交后延迟合并落盘。每次提交
+  /// 重置 2 秒空闲计时, 停手后才 F24; 键盘收起走
+  /// shutdown 立即 flush, 忘词立即 flush 不变。风险:
+  /// 延迟窗内进程被杀, 最后几词 userdb 学习可能丢,
+  /// 记忆词日志 (异步已落) 种子恢复兜底。
+  private var deferredFlushWorkItem: DispatchWorkItem?
+  func scheduleDeferredUserDictionaryFlush() {
+    deferredFlushWorkItem?.cancel()
+    let item = DispatchWorkItem { [weak self] in
+      self?.flushUserDictionary()
+    }
+    deferredFlushWorkItem = item
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: item)
+  }
+
   func flushUserDictionary() {
+    deferredFlushWorkItem?.cancel()
+    deferredFlushWorkItem = nil
     // 一致性测试记录期间不触发 userdb 落盘 (LearningFreeze)。
     guard !LearningFreeze.isFrozen else { return }
     // 有积压且不在应用段内时排队, F24 不能与后台
@@ -1220,10 +1254,10 @@ public extension RimeContext {
       Logger.statistics.error("RIME deploy fuzzy pinyin patch error \(error.localizedDescription)")
     }
 
-    // 拼音容错 (默认关开关, 理由同模糊音): 按开关重打
-    // enable_correction 补丁 (26 键 + 九键), 最后一个写入者。
+    // librime corrector 残留清理 (智能纠错常开走自研,
+    // 引擎永不展开纠错): 恒剥旧 enable_correction 块。
     do {
-      try TypoCorrection.apply(enabled: TypoCorrection.isEnabled)
+      try TypoCorrection.apply()
     } catch {
       Logger.statistics.error("RIME deploy typo correction patch error \(error.localizedDescription)")
     }
@@ -1510,9 +1544,9 @@ public extension RimeContext {
       Logger.statistics.error("RIME sync fuzzy pinyin patch error \(error.localizedDescription)")
     }
 
-    // 拼音容错 (理由同 deployment): 按开关重打补丁。
+    // librime corrector 残留清理 (理由同 deployment): 恒剥旧块。
     do {
-      try TypoCorrection.apply(enabled: TypoCorrection.isEnabled)
+      try TypoCorrection.apply()
     } catch {
       Logger.statistics.error("RIME sync typo correction patch error \(error.localizedDescription)")
     }
@@ -1670,9 +1704,9 @@ public extension RimeContext {
       Logger.statistics.error("RIME reset fuzzy pinyin patch error \(error.localizedDescription)")
     }
 
-    // 拼音容错 (理由同 deployment): 按开关重打补丁。
+    // librime corrector 残留清理 (理由同 deployment): 恒剥旧块。
     do {
-      try TypoCorrection.apply(enabled: TypoCorrection.isEnabled)
+      try TypoCorrection.apply()
     } catch {
       Logger.statistics.error("RIME reset typo correction patch error \(error.localizedDescription)")
     }
@@ -2186,6 +2220,13 @@ public extension RimeContext {
       return nil
     }
     return previousCommitText
+  }
+
+  /// 上下文重排前文窗口 (262): 累积窗口 + 同 120s 时效。
+  @MainActor
+  func freshRecentContextText() -> String {
+    guard freshPreviousCommitText() != nil else { return "" }
+    return recentContextText
   }
 
   /// 逐段记一次点选 (build-109 记忆词/联想根因修复):
@@ -3335,7 +3376,9 @@ public extension RimeContext {
     defer {
       TypingDiagnostics.noteSyncContext(
         ms: (ProcessInfo.processInfo.systemUptime - diagnosticsStart) * 1000,
-        inputLength: diagnosticsInputLength)
+        inputLength: diagnosticsInputLength,
+        candidatePoolSize: snapshot.candidates.count,
+        memoryWords: LearnedWordJournal.cachedCount)
       TypingDiagnostics.noteCandidateUpdate()
     }
     self.rimeContext = snapshot.context
@@ -3357,11 +3400,33 @@ public extension RimeContext {
       // 注意 getCommitText() 读一次就清 (RimeGetCommit 会 ResetCommitText),
       // 所以 commitText 非空只会在刚提交的这一次同步里出现, 不会重复落盘。
       if !commitText.isEmpty {
+        // 262 上屏段计时三分段: flush/learn/assoc,
+        // 尖峰定位到段 (用户: 上屏卡顿是主问题)。
+        let commitDiagnosticsStart =
+          ProcessInfo.processInfo.systemUptime
+        var commitFlushMs: Double = 0
+        var commitLearnStart = commitDiagnosticsStart
+        var commitAssocStart = commitDiagnosticsStart
+        defer {
+          let now = ProcessInfo.processInfo.systemUptime
+          TypingDiagnostics.noteCommit(
+            ms: (now - commitDiagnosticsStart) * 1000)
+          TypingDiagnostics.noteCommitBreakdown(
+            flushMs: commitFlushMs,
+            learnMs: max(0, (commitAssocStart - commitLearnStart) * 1000),
+            assocMs: max(0, (now - commitAssocStart) * 1000))
+        }
         // (第 14 轮第 5 项 a) 记下这次提交的 (输入码, 文字), 供退格撤销学习用。
         if !pendingCommitCode.isEmpty {
           lastCommit = (pendingCommitCode, commitText)
         }
-        flushUserDictionary()
+        // 262: 提交时不再同步 F24 落盘 (LevelDB commit
+        // 是上屏尖峰头号嫌疑), 改空闲合并落盘; shutdown/
+        // 忘词仍立即 flush。flushMs 记调度本身耗时。
+        scheduleDeferredUserDictionaryFlush()
+        commitFlushMs =
+          (ProcessInfo.processInfo.systemUptime - commitDiagnosticsStart) * 1000
+        commitLearnStart = ProcessInfo.processInfo.systemUptime
         // 学习口径用清洗后的文字 (尾随标点去掉; 纯标点提交
         // 清洗后为空, 不记词、不成对、不断联想链)。文档插入
         // 仍用原始 commitText, 不受影响。
@@ -3408,6 +3473,7 @@ public extension RimeContext {
         // 联想显示), 最后挂新联想——reset 里也清 kind, 所以新联想必须在
         // reset 之后挂。分段覆盖时对子已逐段记过, 这里只推进
         // 上一段 (recordSegmentSelection 随后会把它收敛到末段)。
+        commitAssocStart = ProcessInfo.processInfo.systemUptime
         let prevCommit = freshPreviousCommitText()
         if !cleanedCommit.isEmpty {
           previousCommitText = cleanedCommit
@@ -3530,10 +3596,7 @@ public extension RimeContext {
     // 删除 (置顶优先于上下文) -> Emoji 联想追加 -> 常用语
     // 补全挂最前。显示与引擎下标靠 CandidateSuggestion.index
     // 映射, 点选/忘词/置顶都已按 index 走, 重排不串位。
-    let freshPrevious = previousCommitAt.map {
-      Date().timeIntervalSince($0) <= 120
-    } == true ? (previousCommitText ?? "") : ""
-    let prefix = freshPrevious + committedPrefixText()
+    let prefix = freshRecentContextText() + committedPrefixText()
     let rerankSegments = Self.displaySegments(
       preedit: userInputText, candidates: candidates).segments
     // 假完整候选跳过 (2026-12-22 用户拍板): 九键末音节只对首字母
@@ -5104,7 +5167,7 @@ public extension RimeContext {
     return position
   }()
 
-  /// 触点感知容错重排 (拼音容错开时): 纠错候选 (注释拼音与
+  /// 触点感知纠错重排 (智能纠错常开): 纠错候选 (注释拼音与
   /// 输入等长、恰差一位、且差位是邻键替换) 按该位触点偏移
   /// 方向加权——触点偏右且纠正字母在右邻键, 说明手指够向
   /// 右边, 该候选更可信。只在纠错候选之间稳定重排, 不越过
@@ -5112,8 +5175,9 @@ public extension RimeContext {
   /// 对不齐 (退格/选词后) 时整体跳过, 不猜。
   @MainActor
   private func applyTouchBiasRerank(_ candidates: [CandidateSuggestion], input: String) -> [CandidateSuggestion] {
-    guard UserDefaults.hamster.typoCorrectionEnabled,
-          candidates.count > 1 else { return candidates }
+    // 智能纠错常开 (2026-12-27 去容错开关): 触点重排常开,
+    // 仍只在纠错候选间重排、不越精确。
+    guard candidates.count > 1 else { return candidates }
     // 输入码先验纯字母再分配数组 (九键数字码在此直接
     // 返回, 不做 lowercased/Array 分配; 大写与旧实现
     // 一样转小写后参与判定)。
@@ -5181,13 +5245,16 @@ public extension RimeContext {
     return result
   }
 
-  /// 全局有界上下文重排 (step7 规格): 只动前 10 名、只动
-  /// 「吃完整段剩余输入」的候选、score>0 才提升 (负分沉底)。
-  /// 引擎没有候选跨度 API, 「吃完整段」用长度代理: 不短于
-  /// 前 10 名最长候选的一半 (分别什么时候 6 字 vs 首选
-  /// 的那个什么时候 7 字可动; 分别 2 字的分段候选不动,
-  /// 固定槽位)。智能候选排序关时原样返回, 行为与
-  /// build-73 完全一致。
+  /// 同桶内上下文重排: 前 10 名内任意非零分可动 (step7
+  /// 规格); 11-30 名只准强信号进入 (262 上下文实测:
+  /// 买了三->瓶 rank20, 旧 head=10 把 intended 挡在重排
+  /// 外, 前文再对也升不了位)。强信号门槛 0.65 ≈ 一次
+  /// 纠错学习 log1p(1)=0.69 或内置搭配保底 1.4+, 首选
+  /// 低权重学习 (0.3 -> 0.26) 不够格从深位跳前排, 防
+  /// 弱信号误升。重排只在 candidateClassBucket 同桶内
+  /// 换槽位: exact 全覆盖桶0 内部可重排, 桶外候选永不
+  /// 越过桶0 (不变量写在函数内, 不靠后置分区兜底)。
+  /// 智能候选排序关时原样返回。
   @MainActor
   func applyContextRerank(
     _ candidates: [CandidateSuggestion], prefix: String,
@@ -5196,17 +5263,26 @@ public extension RimeContext {
     guard UserDefaults.hamster.smartCandidateRankingEnabled, candidates.count > 1 else {
       return candidates
     }
-    let headCount = min(10, candidates.count)
+    let headCount = min(30, candidates.count)
     let head = Array(candidates[..<headCount])
     let store = ContextFreqStore.shared
-    // 批量打分: 一次加锁/代次检查给前 10 名 (不跟手)。
-    let batchScores = store.scores(candidates: head.map { $0.text }, prefix: prefix)
+    // 批量打分: 一次加锁/代次检查给前 30 名 (不跟手)。
+    // score 含候选内部对子 (同桶排序用); contextScore
+    // 只含前文->候选跨段信号 (深位准入/晋升判据用)。
+    let batchScores = store.scoresWithContext(
+      candidates: head.map { $0.text }, prefix: prefix)
     let scored = head.enumerated().map { offset, candidate in
-      (offset: offset, candidate: candidate, score: batchScores[offset])
+      (offset: offset, candidate: candidate, score: batchScores[offset].total,
+       contextScore: batchScores[offset].context)
     }
     guard scored.contains(where: { $0.score != 0 }) else { return candidates }
+    // 前 10 名全部作槽位 (含未打分单字: 旧口径单字未
+    // 打分钉死槽位, 强上下文单字 intended 只能在自己
+    // 槽位里转, 瓶升不了位); 11-30 名只准强信号进。
+    // 常用语/emoji 特殊候选不参与, 槽位固定。
     let eligible = scored.filter {
-      $0.candidate.text.count >= 2 || $0.score != 0
+      $0.candidate.index >= 0
+        && ($0.offset < 10 || $0.contextScore >= 0.65)
     }
     var result = candidates
     if segments.isEmpty {
@@ -5216,8 +5292,16 @@ public extension RimeContext {
       }
       for (slot, item) in zip(slots, sorted) { result[slot] = item.candidate }
     } else {
-      let byBucket = Dictionary(grouping: eligible) {
-        Self.candidateClassBucket($0.candidate, segments: segments)
+      // 强上下文晋升 (262): score>=1.4 (内置搭配/反复
+      // 学到) 且码全覆盖的同码异读候选按 exact 桶0
+      // 参与重排, 与终局分区 contextStrongTexts 同口径;
+      // 前缀/简拼永不晋升, 不越 exact 全覆盖。
+      let byBucket = Dictionary(grouping: eligible) { item in
+        if item.contextScore >= 1.4,
+           Self.isCodeFullCoverage(item.candidate, segments: segments) {
+          return 0
+        }
+        return Self.candidateClassBucket(item.candidate, segments: segments)
       }
       for (_, group) in byBucket where group.count > 1 {
         let slots = group.map { $0.offset }.sorted()
@@ -5727,7 +5811,11 @@ public extension RimeContext {
             base = Array(base.dropFirst())
           }
           let prefixWords = base.filter { $0.index == -4 }
-          let exact = base.filter { $0.index >= 0 } + candidates
+          // 智能纠错候选 (index=-3) 参与长组字布局保留,
+          // 终局分区按 class3 安置; 旧过滤只留精确/-4,
+          // 续抓一到纠错候选整批被丢弃。
+          let exact = base.filter { $0.index >= 0 || $0.index == -3 }
+            + candidates
           // 续抓纯追加 (2026-12-24 展开下滑时列表在变):
           // 新表先按微信分组布局, 再与已显示表 append-
           // only 合并——已显示/上方行永不动, 新增按分组
@@ -6869,12 +6957,31 @@ public extension RimeContext {
     // remainingKeys 透传锁定态: 边栏锁简拼段时终局
     // 不许把 3 位码整音节默认切分又顶回来。
     let sunk = Self.sinkEmojiCandidates(candidates)
+    // 强上下文名单 (262): 与 applyContextRerank 同口径
+    // (前文 120s 时效 + 已选前缀, 前 30 名 score>=1.4),
+    // 终局分区据此晋升码全覆盖同码异读候选进 exact 桶,
+    // 不把上下文重排的结果又按桶序打回去。
+    var contextStrongTexts: Set<String> = []
+    if preedit != nil,
+       UserDefaults.hamster.smartCandidateRankingEnabled {
+      let prefix = freshRecentContextText() + committedPrefixText()
+      if !prefix.isEmpty {
+        let head = Array(sunk.prefix(30))
+        let scores = ContextFreqStore.shared.contextScores(
+          candidates: head.map { $0.text }, prefix: prefix)
+        for (candidate, score) in zip(head, scores)
+        where score >= 1.4 && candidate.index >= 0 {
+          contextStrongTexts.insert(candidate.text)
+        }
+      }
+    }
     self.suggestions = Self.normalizedHighlight(
       preedit.map {
         Self.enforceFullCoverageBeforePrefix(
           sunk, preedit: $0, pinnedTexts: pinnedTexts,
           remainingKeys: remainingKeys,
-          exemptTexts: exemptTexts)
+          exemptTexts: exemptTexts,
+          contextStrongTexts: contextStrongTexts)
       } ?? sunk)
     setExternalSuggestionsKindIfChanged(.none)
   }

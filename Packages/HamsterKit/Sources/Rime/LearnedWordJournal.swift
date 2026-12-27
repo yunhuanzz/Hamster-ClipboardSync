@@ -99,6 +99,9 @@ public enum LearnedWordJournal {
   /// 编码/写盘后面阻塞主线程。状态队列只做内存合并。
   private static let saveQueue = DispatchQueue(label: "qizi.learned-words.save", qos: .utility)
   private static var cachedEntries: [LearnedWordJournalEntry]?
+  /// 262 诊断采样用: 队列上更新的条数镜像, 读方不走
+  /// queue.sync (打字路径零阻塞; Int 读写竞态无害)。
+  public private(set) static var cachedCount: Int = 0
   /// 缓存对应的文件戳: (mtime, size, 兜底写入戳)。戳变 =
   /// 另一进程改过, 重读; 自己写完更新戳, 不误判。
   private static var cachedStamp: (modified: Date?, size: Int, fallbackDate: Double)?
@@ -275,6 +278,7 @@ public enum LearnedWordJournal {
       return
     }
     cachedEntries = merging(loadFileEntries(), loadFallbackEntries())
+    cachedCount = cachedEntries?.count ?? 0
     cachedStamp = stamp
     applySeedIfNeededLocked()
   }

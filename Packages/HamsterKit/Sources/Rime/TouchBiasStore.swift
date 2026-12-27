@@ -2,10 +2,10 @@
 //  TouchBiasStore.swift
 //  HamsterKit
 //
-//  触点感知采集 (2026-12-22 用户要求, 与拼音容错同一开关):
+//  触点感知采集 (2026-12-22 用户要求, 智能纠错常开后常采):
 //  记录每次字母/数字键按下的触点在键面内的归一化偏移
 //  (dx, dy ∈ [-0.5, 0.5], 0 = 键中心, dx>0 = 偏右)。
-//  用途: 容错候选重排时, 触点偏向哪侧, 那侧邻键的纠错
+//  用途: 纠错候选重排时, 触点偏向哪侧, 那侧邻键的纠错
 //  候选更可信 (参考 DeepKey 触点感知纠错的原则, 自行实现)。
 //  本版先采集 + 暴露序列给重排层; 序列与组字输入对齐靠
 //  调用方按输入长度截取尾部。纯内存, 不落盘不进统计导出
@@ -30,7 +30,8 @@ public enum TouchBiasStore {
   public static func record(character: String, dx: Double, dy: Double) {
     // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
     guard !LearningFreeze.isFrozen else { return }
-    guard UserDefaults.hamster.typoCorrectionEnabled else { return }
+    // 智能纠错常开 (2026-12-27 去容错开关): 触点采样常开,
+    // 按键路径一次记录, 冻结期短路逻辑不动。
     lock.lock()
     defer { lock.unlock() }
     touches.append(Touch(character: character,

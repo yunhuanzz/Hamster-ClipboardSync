@@ -84,7 +84,7 @@ class InputStatisticsViewController: NibLessViewController {
 
     contentStack.addArrangedSubview(makeSection(
       title: "一致性测试记录",
-      footer: "临时测试功能, 默认关。开启期间键盘会记录每次按键、选词和内部状态 (含你打的内容) 到本机文件, 仅存本机、不上传; 同时冻结学习写入 (已有记忆照常参与排序, 不新增/不更新, 关掉自动恢复)。导出文件还会附带 *.custom.yaml 配置内容 (词库选择等生成型配置, 供开发侧对齐环境; 不含词库本体, 但若你在配置里写了自定义内容会一并导出)。引擎词典隔离自收起键盘再弹出后生效。打完一段后收起键盘, 回这里导出 Trace 发给开发侧重放对比。关掉开关会清掉引擎临时副本, 已导出的文件不受影响。「导出含学习快照」默认关: 打开后导出的 Trace 还会附带记录开始时的学习基线 (记忆词、联想、上下文频次、置顶/抑制、引擎词典), 含你打过的内容, 仅存本机、由你手动导出, 供开发侧用同一学习状态重放对比; 不开则排序差异可能源于学习状态无法定性。",
+      footer: "临时测试功能, 默认关。开启期间键盘会记录每次按键、选词和内部状态 (含你打的内容) 到本机文件, 仅存本机、不上传; 同时冻结学习写入 (已有记忆照常参与排序, 不新增/不更新, 关掉自动恢复)。导出文件还会附带 *.custom.yaml 配置内容 (词库选择等生成型配置, 供开发侧对齐环境; 不含词库本体, 但若你在配置里写了自定义内容会一并导出)。引擎词典隔离自收起键盘再弹出后生效。打完一段后收起键盘, 回这里导出 Trace 发给开发侧重放对比。关掉开关会清掉引擎临时副本, 已导出的文件不受影响。「导出含学习快照」默认关: 打开后导出的 Trace 还会附带记录开始时的学习基线 (记忆词、联想、上下文频次、置顶/抑制、引擎词典), 含你打过的内容, 仅存本机、由你手动导出, 供开发侧用同一学习状态重放对比; 不开则排序差异可能源于学习状态无法定性。打开开关即开始新会话, 旧 Trace 文件立即失效; 导出只接受当前版本已落盘的会话, 旧版本会话会被拦截清除。",
       rows: [
         makeRecorderToggleRow(),
         makeRecorderSnapshotToggleRow(),
@@ -129,7 +129,7 @@ class InputStatisticsViewController: NibLessViewController {
             title: "首音节只读声母",
             value: "\(summary.initialOnlyCount) 次"),
           makeValueRow(
-            title: "容错候选",
+            title: "智能纠错",
             value: {
               let diag = TypingDiagnostics.loadSummary()
               return "展示 \(diag?.toleranceShown ?? 0) 次 · 选中 \(diag?.toleranceHit ?? 0) 次"
@@ -236,17 +236,31 @@ class InputStatisticsViewController: NibLessViewController {
   // MARK: - 动作
 
   @objc private func exportTraceTapped(_ sender: UIControl) {
-    guard let url = TestRecorder.traceFileURL,
-          let data = try? Data(contentsOf: url), !data.isEmpty else {
+    // 导出双验 (262): 只导出当前版本已落盘会话。
+    // 旧版本/旧会话残留文件拦截并清除, 不再按导出
+    // 时刻命名掩盖记录时刻 (261 曾导出 259 旧会话)。
+    switch TestRecorder.exportableTrace() {
+    case .ok(let data, let build, let recordedAt):
+      let parser = ISO8601DateFormatter()
+      parser.formatOptions = [.withInternetDateTime]
+      let stamp = parser.date(from: recordedAt) ?? Date()
+      let formatter = DateFormatter()
+      formatter.locale = Locale(identifier: "en_US_POSIX")
+      formatter.dateFormat = "yyyyMMdd-HHmmss"
+      share(
+        data: data,
+        fileName: "qizi-consistency-\(build)-"
+          + "\(formatter.string(from: stamp)).json",
+        sender: sender)
+    case .missing:
       showExportError("还没有 Trace 文件。先打开一致性测试记录, 用键盘打一段, 收起键盘后再回来导出。")
-      return
+    case .staleBuild(let traceBuild, let recordedAt, let currentBuild):
+      showExportError("这份 Trace 是旧版本 build \(traceBuild) 的会话 (记录于 \(recordedAt)), 当前版本 build \(currentBuild), 已清除失效文件。请在当前版本重新打开记录, 用键盘打一段, 收起键盘后再导出。")
+    case .sessionNotFlushed(let state):
+      showExportError("新会话还没有落盘 (状态: \(state))。先用键盘打一段并收起键盘, 再回来导出。旧会话文件不会再被当作新会话导出。")
+    case .unreadable:
+      showExportError("Trace 文件损坏或格式不认识, 无法校验会话。请重新打开记录, 用键盘打一段, 收起键盘后再导出。")
     }
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "yyyyMMdd-HHmmss"
-    share(data: data,
-          fileName: "qizi-consistency-\(formatter.string(from: Date())).json",
-          sender: sender)
   }
 
   @objc private func exportJSONTapped(_ sender: UIControl) {
@@ -417,8 +431,14 @@ class InputStatisticsViewController: NibLessViewController {
     toggle.addAction(UIAction { [weak toggle] _ in
       guard let toggle else { return }
       UserDefaults.hamster.consistencyRecorderEnabled = toggle.isOn
-      if !toggle.isOn {
+      if toggle.isOn {
+        // 开记录 = 新会话: 立即失效旧 trace 文件,
+        // 导出只接受本会话落盘后的文件 (含防旧版本
+        // 会话残留被误导出)。
+        TestRecorder.invalidateTraceForNewSession()
+      } else {
         // 关记录: 清引擎 userdb 临时副本, 真词典从未被写。
+        // trace 文件保留供导出 (标记仍为 flushed)。
         TestRecorder.removeRecorderUserDataCopy()
       }
     }, for: .valueChanged)

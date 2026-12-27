@@ -2,15 +2,19 @@
 //  NineKeyTolerance.swift
 //  HamsterKeyboardKit
 //
-//  九键自研有界容错 (2026-12-22): librime corrector 在九键上
+//  智能纠错 (2026-12-27 去容错开关常开; 前身九键自研有界
+//  容错 2026-12-22): librime corrector 在九键上
 //  组合爆炸 (syncContext avg 588ms/max 16s, watchdog 杀进程),
 //  已剥掉只留 26 键; 用户主用九键, 不能没有容错。改走显示层
 //  有界方案, 不碰引擎纠错:
 //  - 触发: 精确候选弱 (无全覆盖候选/候选太少) 或某键触点
 //    明显偏向邻键 (手指够向隔壁, 可能按错一位)。
-//  - 变体: 最多 6 个一位编辑变体——触点方向邻键替换优先,
-//    其次删重复位/删末位 (多按), 弱精确时末位邻键替换与
-//    触点方向插入 (漏按)。每个变体影子查引擎取前 3。
+//  - 变体 (2026-12-27 扩全位置): 任意位邻键替换 (含斜邻)
+//    + 任意位删除 + 任意位全数字插入, 约 200-400 个,
+//    按音节 unigram 频率 DP (SmartCorrectionData 码桶
+//    log 概率) 排序, 只影子查头部 24 个; 强触点方向
+//    变体加分。简拼 (声母码) 走常用句表保底注入
+//    (SmartCorrectionData.phraseTable), 不靠编辑变体。
 //  - 预算: 总耗时 8ms 截止, 变体之间查表停; 单次影子查询
 //    与正常按键翻译同量级 (无 corrector 展开)。结果缓存
 //    (变体全码 -> 候选), 同串重复组字零查询。
@@ -34,6 +38,9 @@ extension RimeContext {
     let variantFullInput: String
     let engineIndex: Int
     let variantRemaining: String
+    /// 纠错组内排序分: 变体 DP 分 - 影子名次罚;
+    /// 简拼表候选固定高分 (声母码命中即强信号)。
+    var score: Double = 0
   }
 
   /// 九键网格坐标 (行, 列): 2/3 在顶行, 1 是符号键不参与。
@@ -64,90 +71,173 @@ extension RimeContext {
     return digits.isEmpty ? nil : digits
   }
 
-  /// 生成有界一位编辑变体 (剩余码), 按可信度排序, 最多 6 个。
-  /// touches 与 remaining 等长对齐时才用触点方向, 否则只走
-  /// 弱精确的通用变体。
+  /// 音节码桶 log 概率表 (懒解析 SmartCorrectionData)。
+  private static let syllableCodeLogProb: [String: Double] = {
+    var table: [String: Double] = [:]
+    for pair in SmartCorrectionData.syllableCodeLogProbText
+      .split(separator: " ") {
+      let parts = pair.split(separator: ":")
+      if parts.count == 2, let value = Double(parts[1]) {
+        table[String(parts[0])] = value
+      }
+    }
+    return table
+  }()
+
+  /// 变体码的音节频率 DP 分: 全覆盖切分的最大
+  /// sum log P(音节码桶); 无完整切分时逐位跳过罚
+  /// -15/位 (沉底但保持可比)。O(码长 x 6)。
+  static func smartCorrectionScore(_ code: String) -> Double {
+    let chars = Array(code)
+    let n = chars.count
+    var best = [Double](repeating: -1e18, count: n + 1)
+    best[0] = 0
+    for i in 0..<n where best[i] > -1e17 {
+      // 跳过一位 (切不出音节的残码)。
+      best[i + 1] = max(best[i + 1], best[i] - 15)
+      var segment = ""
+      for length in 1...6 where i + length <= n {
+        segment.append(chars[i + length - 1])
+        if let logProb = syllableCodeLogProb[segment] {
+          best[i + length] = max(best[i + length], best[i] + logProb)
+        }
+      }
+    }
+    return best[n]
+  }
+
+  /// 智能纠错变体 (剩余码): 全位置一位编辑——邻键替换
+  /// (含斜邻, 错码) / 删除 (多码) / 全数字插入 (漏码,
+  /// 插入位只取邻键时正确码常缺席, 必须全数字 2-9)。
+  /// 近音 (zh/z、n/ng 等) 在数字码上同为一位编辑
+  /// (删/插一位), 由同一变体集覆盖。DP 排序后只取
+  /// 头部 24 个影子查询 (停顿轮次封顶, 按键即取消)。
+  /// 强触点位朝触点方向的替换变体加分 (手指够向邻键
+  /// 的先验), 无触点信号时纯 DP 序。
   static func nineKeyToleranceVariants(
     remaining: String,
     touches: [TouchBiasStore.Touch],
     exactWeak: Bool
   ) -> [String] {
     let chars = Array(remaining)
-    guard chars.count >= 3 else { return [] }
-    var variants: [String] = []
-    var seen: Set<String> = [remaining]
-    func add(_ variant: [Character]) {
-      guard variants.count < 6 else { return }
-      let text = String(variant)
-      guard !seen.contains(text), text.count >= 2 else { return }
-      seen.insert(text)
-      variants.append(text)
-    }
+    guard chars.count >= 3, exactWeak else { return [] }
+    var variantSet: Set<String> = []
+    var touchBonus: [String: Double] = [:]
     let aligned = touches.count == chars.count
       && zip(touches, chars).allSatisfy { $0.character == String($1) }
-    // 1) 强触点位邻键替换: 偏移主轴方向的邻键最可信,
-    //    双轴都强时斜邻键次之。按偏移强度降序。
-    if aligned {
-      let strong = touches.enumerated()
-        .map { (offset: $0.offset, touch: $0.element,
-                strength: max(abs($0.element.dx), abs($0.element.dy))) }
-        .filter { $0.strength > 0.30 }
-        .sorted { $0.strength > $1.strength }
-      for item in strong {
-        guard let pos = nineGridPosition[chars[item.offset]] else { continue }
-        let dx = item.touch.dx, dy = item.touch.dy
-        let colStep = dx > 0.18 ? 1 : (dx < -0.18 ? -1 : 0)
-        let rowStep = dy > 0.18 ? 1 : (dy < -0.18 ? -1 : 0)
-        // 主轴邻键先, 斜邻键后。
-        let steps = abs(dx) >= abs(dy)
-          ? [(0, colStep), (rowStep, colStep)]
-          : [(rowStep, 0), (rowStep, colStep)]
-        for (dr, dc) in steps where dr != 0 || dc != 0 {
-          guard let neighbor = nineGridDigit(row: pos.0 + dr, col: pos.1 + dc)
-          else { continue }
-          var variant = chars
-          variant[item.offset] = neighbor
-          add(variant)
+    for i in chars.indices {
+      // 邻键替换 (八邻域)。
+      if let pos = nineGridPosition[chars[i]] {
+        for dr in -1...1 {
+          for dc in -1...1 where dr != 0 || dc != 0 {
+            guard let neighbor = nineGridDigit(
+              row: pos.0 + dr, col: pos.1 + dc) else { continue }
+            var variant = chars
+            variant[i] = neighbor
+            let text = String(variant)
+            variantSet.insert(text)
+            if aligned {
+              let dx = touches[i].dx, dy = touches[i].dy
+              if max(abs(dx), abs(dy)) > 0.30 {
+                let colStep = dx > 0.18 ? 1 : (dx < -0.18 ? -1 : 0)
+                let rowStep = dy > 0.18 ? 1 : (dy < -0.18 ? -1 : 0)
+                if (dr, dc) == (rowStep, colStep) {
+                  touchBonus[text] = 2.0
+                } else if dr == 0 && dc == colStep
+                            || dc == 0 && dr == rowStep {
+                  touchBonus[text] = 1.0
+                }
+              }
+            }
+          }
         }
       }
-      // 漏按: 强触点位后插入触点方向邻键 (手指落在两键之间,
-      // 一次按下可能吞了邻键)。只取最强一位, 防变体膨胀。
-      if exactWeak, let item = strong.first,
-         let pos = nineGridPosition[chars[item.offset]] {
-        let colStep = item.touch.dx > 0.18 ? 1 : (item.touch.dx < -0.18 ? -1 : 0)
-        let rowStep = item.touch.dy > 0.18 ? 1 : (item.touch.dy < -0.18 ? -1 : 0)
-        if let neighbor = nineGridDigit(row: pos.0 + rowStep, col: pos.1 + colStep),
-           rowStep != 0 || colStep != 0 {
-          var variant = chars
-          variant.insert(neighbor, at: item.offset + 1)
-          add(variant)
-        }
-      }
-    }
-    guard exactWeak else { return variants }
-    // 2) 多按: 删相邻重复位 (连打误触), 从尾部找最近一处。
-    if chars.count >= 4 {
-      for i in stride(from: chars.count - 1, through: 1, by: -1)
-      where chars[i] == chars[i - 1] {
+      // 删除一位 (多按)。
+      if chars.count >= 4 {
         var variant = chars
         variant.remove(at: i)
-        add(variant)
-        break
+        variantSet.insert(String(variant))
       }
-      // 删末位 (尾巴多按一下)。
-      add(Array(chars.dropLast()))
     }
-    // 3) 末位邻键替换 (最近一次按错最常见, 无触点信号时兜底)。
-    if let pos = nineGridPosition[chars[chars.count - 1]] {
-      for (dr, dc) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-        guard let neighbor = nineGridDigit(row: pos.0 + dr, col: pos.1 + dc)
-        else { continue }
+    // 插入一位全数字 (漏按)。
+    for i in 0...chars.count {
+      for digit in "23456789" where !(i < chars.count && chars[i] == digit) {
         var variant = chars
-        variant[chars.count - 1] = neighbor
-        add(variant)
+        variant.insert(digit, at: i)
+        variantSet.insert(String(variant))
       }
     }
-    return variants
+    variantSet.remove(remaining)
+    let scored = variantSet.map {
+      (code: $0, score: smartCorrectionScore($0) + (touchBonus[$0] ?? 0))
+    }
+    return scored
+      .sorted { $0.score != $1.score ? $0.score > $1.score : $0.code < $1.code }
+      .prefix(24)
+      .map { $0.code }
+  }
+
+  /// 纠错候选常用度加分: A 档真词/句压拼凑垃圾句
+  /// (变体 DP 只看音节频率, 分不清天气怎么样与
+  /// 天气也德阳这类同码桶拼凑)。
+  static func correctionTierBonus(_ text: String) -> Double {
+    switch DictTierStore.shared.tier(of: text) {
+    case .a: return 2
+    case .low: return 0
+    case .c: return -2
+    case .d: return -4
+    }
+  }
+
+  /// 简拼常用句表索引: 声母码 -> [(词, 音节串, 全码)],
+  /// 表内权重降序即桶内序。懒解析一次 (6091 条)。
+  private static let jianpinPhraseIndex:
+    [String: [(text: String, subtitle: String, fullCode: String)]] = {
+    let digitOf: [Character: Character] = [
+      "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3",
+      "g": "4", "h": "4", "i": "4", "j": "5", "k": "5", "l": "5",
+      "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
+      "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
+    ]
+    var index: [String: [(text: String, subtitle: String, fullCode: String)]] = [:]
+    for line in SmartCorrectionData.phraseTableText.split(separator: "\n") {
+      let parts = line.split(separator: "\t")
+      guard parts.count == 2 else { continue }
+      let syllables = parts[1].split(separator: " ").map(String.init)
+      guard syllables.count >= 3,
+            syllables.allSatisfy({ !$0.isEmpty }) else { continue }
+      var initialCode = ""
+      var fullCode = ""
+      var valid = true
+      for syllable in syllables {
+        guard let first = syllable.first, let digit = digitOf[first]
+        else { valid = false; break }
+        initialCode.append(digit)
+        for ch in syllable {
+          guard let d = digitOf[ch] else { valid = false; break }
+          fullCode.append(d)
+        }
+        if !valid { break }
+      }
+      guard valid else { continue }
+      index[initialCode, default: []].append(
+        (text: String(parts[0]),
+         subtitle: syllables.joined(separator: "'"),
+         fullCode: fullCode))
+    }
+    return index
+  }()
+
+  /// 简拼保底候选: 剩余码恰为某常用句声母码时注入
+  /// 头部至多 4 条 (index=-3 同款, 不越精确)。点选
+  /// 回放全码, 验证门按文字核对菜单, 找不到直上屏
+  /// 显示文字 (不乱选)。声母码与全码编辑距离大,
+  /// 一位编辑变体救不了, 必须走表。
+  static func jianpinPhraseCandidates(
+    remaining: String
+  ) -> [(text: String, subtitle: String, fullCode: String)] {
+    guard remaining.count >= 3, remaining.count <= 8 else { return [] }
+    return Array((jianpinPhraseIndex[remaining] ?? []).prefix(4))
   }
 
   /// QWERTY 坐标 (行, 列), 26 键邻键判定用。
@@ -244,6 +334,32 @@ extension RimeContext {
     return letters == remaining
   }
 
+  /// 智能纠错触发判定 (精确可疑): 候选太少/前 10 无
+  /// 真全覆盖固然触发; 错码也常恰好切成另一拼凑句
+  /// 假全覆盖 (我很忙错码出我和我昂, 注释数字串与
+  /// 输入全等)——长码 (>=9) 一律触发 (纠错组排精确
+  /// 组后, 真精确首选不被越), 中码 (>=6) 全覆盖候选
+  /// 全非 A 档 (拼凑句) 触发。短码精确强零成本。
+  static func smartCorrectionTriggered(
+    exact: [CandidateSuggestion], remaining: String, isNineKey: Bool
+  ) -> Bool {
+    if exact.count < 5 { return true }
+    let covers = exact.prefix(10).filter {
+      coversRemaining(
+        subtitle: $0.subtitle, remaining: remaining,
+        isNineKey: isNineKey)
+    }
+    if covers.isEmpty { return true }
+    if remaining.count >= 9 { return true }
+    if remaining.count >= 6,
+       covers.allSatisfy({
+         DictTierStore.shared.tier(of: $0.text) != .a
+       }) {
+      return true
+    }
+    return false
+  }
+
   /// 容错调度 (引擎流水线版): 精确候选已即时上屏,
   /// 影子查询进串行后台引擎队列增量算 (每轮 2 变体),
   /// 主线程只追加结果——单次影子翻译再贵也不掉帧。
@@ -260,82 +376,131 @@ extension RimeContext {
     toleranceGeneration += 1
     enginePipeline.setToleranceGeneration(toleranceGeneration)
     let generation = toleranceGeneration
-    guard UserDefaults.hamster.typoCorrectionEnabled,
-          remaining.count >= 3, remaining.count <= 32,
+    // 智能纠错常开 (2026-12-27 去容错开关), 触发只由
+    // 下面的精确可疑判定把关, 正常打字零成本。
+    guard remaining.count >= 3, remaining.count <= 32,
           remaining.allSatisfy({ ($0 >= "2" && $0 <= "9") || ($0 >= "a" && $0 <= "z") })
     else { return }
     // 精确不弱不入队: 容错 op 的 pending 本身会把
     // 下一键拖进异步队列, 强精确时零成本零干扰。
     let isNineKey = remaining.allSatisfy { $0 >= "2" && $0 <= "9" }
-    let hasFullCover = exact.prefix(10).contains {
-      Self.coversRemaining(
-        subtitle: $0.subtitle, remaining: remaining, isNineKey: isNineKey)
-    }
-    guard exact.count < 5 || !hasFullCover else { return }
+    guard Self.smartCorrectionTriggered(
+      exact: exact, remaining: remaining, isNineKey: isNineKey)
+    else { return }
     toleranceSelections = [:]
-    var cache = toleranceCandidateCache
-    enqueueEngineOperation(background: { [weak self] in
+    let cache = toleranceCandidateCache
+    enqueueEngineOperation(droppable: true, background: { [weak self] in
       guard let self else { return }
-      var variantOffset = 0
-      while true {
-        // 过期或有按键排在后面: 丢弃剩余容错轮次,
-        // 不让影子查询拖住下一键的候选。
-        guard self.enginePipeline.currentToleranceGeneration == generation,
-              self.enginePipeline.pendingKeyCount == 0,
-              self.enginePipeline.pendingOperationCount <= 1
-        else { return }
-        let result = self.computeToleranceCandidates(
-          exact: exact, fullKeys: fullKeys, remaining: remaining,
-          variantOffset: variantOffset, variantLimit: 2, cache: cache)
-        cache.merge(result.cacheUpdates) { _, new in new }
-        let fresh = result.candidates
-        let selections = result.selections
-        let updates = result.cacheUpdates
-        if !fresh.isEmpty || !updates.isEmpty {
-          self.dispatchMainAndWait { [weak self] in
-            guard let self else { return }
-            // 缓存与输入无关, 过期也合并; 候选追加只在
-            // 代数仍当前且显示的仍是这段组字时做。
-            for (key, value) in updates {
-              if self.toleranceCandidateCache.count >= 256 {
-                self.toleranceCandidateCache.removeAll()
-              }
-              self.toleranceCandidateCache[key] = value
-            }
-            guard self.toleranceGeneration == generation,
-                  self.enginePipeline.appliedInputKeys == fullKeys,
-                  !self.suggestions.isEmpty
-            else { return }
-            let existing = Set(self.suggestions.map { $0.text })
-            let toAppend = fresh.filter { !existing.contains($0.text) }
-            guard !toAppend.isEmpty else { return }
-            for candidate in toAppend {
-              if let selection = selections[candidate.id] {
-                self.toleranceSelections[candidate.id] = selection
-              }
-            }
-            // 容错追加过终局类分区: 容错候选 class3,
-            // 不越已核验精确, 也不被准入尾/异读压住;
-            // 常用语/置顶按终局规则安置。
-            self.suggestions = Self.normalizedHighlight(
-              Self.enforceFullCoverageBeforePrefix(
-                self.suggestions + toAppend,
-                preedit: self.rimeContext?.composition.preedit
-                  ?? "",
-                pinnedTexts: self.pinnedCandidateTexts(
-                  matchingCodes: [fullKeys]),
-                remainingKeys: self.sidebarRemainder(
-                  fullKeys: fullKeys).remainingKeys,
-                exemptTexts: self.learnedExemptWords(
-                  matchingCodes: [fullKeys])))
-            self.alignEngineHighlightToDisplayFirst()
-            TypingDiagnostics.noteToleranceShown(count: toAppend.count)
-          }
-        }
-        variantOffset += 2
-        guard variantOffset < result.totalVariants else { return }
-      }
+      self.runSmartCorrectionRounds(
+        exact: exact, fullKeys: fullKeys, remaining: remaining,
+        generation: generation, variantOffset: 0, cache: cache)
     }, main: {})
+  }
+
+  /// 纠错轮次 (后台引擎队列段): 每轮 2 变体增量追加。
+  /// 队列里有展开/续抓等用户 op 时让行续排到队尾,
+  /// 不丢弃剩余轮次 (旧实现 pendingOperationCount>1
+  /// 直接 return, 长码时 idle prefetch 恒占一位,
+  /// 纠错轮次全被丢弃——容错展示命中率低的根因之一);
+  /// 按键积压或代数过期才真正放弃 (纠错让位于按键)。
+  func runSmartCorrectionRounds(
+    exact: [CandidateSuggestion],
+    fullKeys: String,
+    remaining: String,
+    generation: Int,
+    variantOffset: Int,
+    cache: [String: [(text: String, subtitle: String?, engineIndex: Int)]]
+  ) {
+    var cache = cache
+    var variantOffset = variantOffset
+    while true {
+      guard enginePipeline.currentToleranceGeneration == generation,
+            enginePipeline.pendingKeyCount == 0
+      else { return }
+      // 本 op + idle prefetch = 2 是常态; 更多说明有
+      // 用户 op (展开/续抓) 排队, 续排队尾让行。
+      if enginePipeline.pendingOperationCount > 2 {
+        let offset = variantOffset
+        let cacheSnapshot = cache
+        enqueueEngineOperation(droppable: true, background: { [weak self] in
+          guard let self else { return }
+          self.runSmartCorrectionRounds(
+            exact: exact, fullKeys: fullKeys, remaining: remaining,
+            generation: generation, variantOffset: offset,
+            cache: cacheSnapshot)
+        }, main: {})
+        return
+      }
+      let result = computeToleranceCandidates(
+        exact: exact, fullKeys: fullKeys, remaining: remaining,
+        variantOffset: variantOffset, variantLimit: 2, cache: cache)
+      cache.merge(result.cacheUpdates) { _, new in new }
+      let fresh = result.candidates
+      let selections = result.selections
+      let updates = result.cacheUpdates
+      if !fresh.isEmpty || !updates.isEmpty {
+        dispatchMainAndWait { [weak self] in
+          guard let self else { return }
+          // 缓存与输入无关, 过期也合并; 候选追加只在
+          // 代数仍当前且显示的仍是这段组字时做。
+          for (key, value) in updates {
+            if self.toleranceCandidateCache.count >= 256 {
+              self.toleranceCandidateCache.removeAll()
+            }
+            self.toleranceCandidateCache[key] = value
+          }
+          guard self.toleranceGeneration == generation,
+                self.enginePipeline.appliedInputKeys == fullKeys,
+                !self.suggestions.isEmpty
+          else { return }
+          let existing = Set(self.suggestions.map { $0.text })
+          let toAppend = fresh.filter { !existing.contains($0.text) }
+          guard !toAppend.isEmpty else { return }
+          for candidate in toAppend {
+            if let selection = selections[candidate.id] {
+              self.toleranceSelections[candidate.id] = selection
+            }
+          }
+          // 纠错组按变体 DP 分重排封顶 10: 先到轮次的
+          //  垃圾句不许把后轮次的正确句挤出
+          // 显示组 (用户例正确变体 DP 第 7, 前轮垃圾
+          // 天气也德阳类先占位)。
+          let correctionGroup = (self.suggestions + toAppend)
+            .filter { $0.index == -3 }
+            .sorted {
+              (self.toleranceSelections[$0.id]?.score ?? 0)
+                > (self.toleranceSelections[$1.id]?.score ?? 0)
+            }
+          let keptCorrection = Array(correctionGroup.prefix(10))
+          let keptIDs = Set(keptCorrection.map { $0.id })
+          for candidate in correctionGroup
+          where !keptIDs.contains(candidate.id) {
+            self.toleranceSelections[candidate.id] = nil
+          }
+          let baseSuggestions = self.suggestions.filter {
+            $0.index != -3
+          }
+          // 容错追加过终局类分区: 容错候选 class3,
+          // 不越已核验精确, 也不被准入尾/异读压住;
+          // 常用语/置顶按终局规则安置。
+          self.suggestions = Self.normalizedHighlight(
+            Self.enforceFullCoverageBeforePrefix(
+              baseSuggestions + keptCorrection,
+              preedit: self.rimeContext?.composition.preedit
+                ?? "",
+              pinnedTexts: self.pinnedCandidateTexts(
+                matchingCodes: [fullKeys]),
+              remainingKeys: self.sidebarRemainder(
+                fullKeys: fullKeys).remainingKeys,
+              exemptTexts: self.learnedExemptWords(
+                matchingCodes: [fullKeys])))
+          self.alignEngineHighlightToDisplayFirst()
+          TypingDiagnostics.noteToleranceShown(count: toAppend.count)
+        }
+      }
+      variantOffset += 2
+      guard variantOffset < result.totalVariants else { return }
+    }
   }
 
   /// 容错候选计算 (后台引擎队列段, 不碰 MainActor
@@ -352,75 +517,30 @@ extension RimeContext {
         selections: [UUID: ToleranceSelection],
         cacheUpdates: [String: [(text: String, subtitle: String?, engineIndex: Int)]]) {
     let isNineKey = remaining.allSatisfy { $0 >= "2" && $0 <= "9" }
-    guard UserDefaults.hamster.typoCorrectionEnabled,
-          remaining.count >= 3, remaining.count <= 32,
+    // 智能纠错常开 (2026-12-27 去容错开关), 触发只由
+    // 下面的精确可疑判定把关, 正常打字零成本。
+    guard remaining.count >= 3, remaining.count <= 32,
           isNineKey || remaining.allSatisfy({ $0 >= "a" && $0 <= "z" }),
           fullKeys.hasSuffix(remaining)
     else { return ([], 0, [:], [:]) }
     // 精确弱: 候选太少, 或前 10 无全覆盖 (注释拼音数字串
     // 恰好吃满剩余码)——打错一位时精确候选多是假完整/部分。
-    let hasFullCover = exact.prefix(10).contains {
-      Self.coversRemaining(subtitle: $0.subtitle, remaining: remaining, isNineKey: isNineKey)
-    }
-    let exactWeak = exact.count < 5 || !hasFullCover
-    // 热修复: 精确不弱直接不跑 (强触点只决定变体顺序,
-    // 不再单独触发)——正常打字零容错成本, 边界与用户
-    // 拍板的「不卡最重要」一致。
+    let exactWeak = Self.smartCorrectionTriggered(
+      exact: exact, remaining: remaining, isNineKey: isNineKey)
     guard exactWeak else { return ([], 0, [:], [:]) }
     let touches = TouchBiasStore.recent(remaining.count)
-    // 长组字末音节被拆 (wo'ye'bu'zhi'dao'zen'me'ba'n,
-    // 想打办却切成 ba'n 给把你): 一位编辑变体对长串太贵
-    // 且救不了切分, 改影子查询时在末三码前插分隔符,
-    // 强制末段按完整音节 (ban) 切, 整句候选随之回来。
-    // 变体串含分隔符, coversRemaining 按去分隔符比对。
-    if remaining.count > 16 {
-      // 长码全位置一位编辑 (微信式容错, 用户例
-      // 96932894432693663226 中间一位按错/漏按仍认):
-      // 分隔符救援 + 全位置删除 + 全位置邻键替换,
-      // 触点强的位置优先, 其余靠后位置优先 (最近按错
-      // 最常见), 总变体封顶 12, 影子查询封顶 12 次,
-      // 只在停顿 150ms 后跑, 按键路径零成本。
-      var variants: [String] = []
-      var seen: Set<String> = [remaining]
-      func addVariant(_ chars: [Character]) {
-        guard variants.count < 12 else { return }
-        let text = String(chars)
-        guard !seen.contains(text) else { return }
-        seen.insert(text)
-        variants.append(text)
-      }
+    // 长码 (>16) 同走全位置一位编辑 + DP 排序 (旧版
+    // 只查分隔符救援/删除/首邻键共 12 个, 中间位错码
+    // 常救不回); 末三码前插分隔符的切分救援保留为
+    // 额外变体 (末音节被拆 ba'n 类), 排在 DP 头部之后。
+    if isNineKey, remaining.count > 16 {
+      var variants = Self.nineKeyToleranceVariants(
+        remaining: remaining, touches: touches, exactWeak: exactWeak)
       var rescue = Array(remaining)
       rescue.insert("'", at: rescue.count - 3)
-      addVariant(rescue)
-      let chars = Array(remaining)
-      let aligned = touches.count == chars.count
-        && zip(touches, chars).allSatisfy { $0.character == String($1) }
-      var positions = Array(chars.indices.reversed())
-      if aligned {
-        positions.sort {
-          max(abs(touches[$0].dx), abs(touches[$0].dy))
-            > max(abs(touches[$1].dx), abs(touches[$1].dy))
-        }
-      }
-      // 删除一位 (多按) 全位置。
-      for pos in positions {
-        var variant = chars
-        variant.remove(at: pos)
-        addVariant(variant)
-      }
-      // 邻键替换一位 (按错邻键) 全位置, 每位取触点方向
-      // 邻键或网格邻键首个。
-      for pos in positions {
-        guard variants.count < 12,
-              let grid = Self.nineGridPosition[chars[pos]] else { continue }
-        for (dr, dc) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-          guard let neighbor = Self.nineGridDigit(
-            row: grid.0 + dr, col: grid.1 + dc) else { continue }
-          var variant = chars
-          variant[pos] = neighbor
-          addVariant(variant)
-          break
-        }
+      let rescueText = String(rescue)
+      if !variants.contains(rescueText) {
+        variants.insert(rescueText, at: min(4, variants.count))
       }
       let slice = Array(variants.dropFirst(variantOffset).prefix(variantLimit))
       let shadow = toleranceShadowCandidates(
@@ -441,8 +561,31 @@ extension RimeContext {
       variants: slice, exact: exact, fullKeys: fullKeys,
       remaining: remaining, isNineKey: isNineKey,
       maxShadowQueries: 2, budgetMs: 8, cache: cache)
-    return (shadow.candidates, variants.count,
-            shadow.selections, shadow.cacheUpdates)
+    var candidates = shadow.candidates
+    var selections = shadow.selections
+    // 简拼保底只在首轮注入 (声母码命中常用句表),
+    // 与编辑变体候选同为 index=-3, 同词去重。
+    if isNineKey, variantOffset == 0 {
+      let committedPrefix = String(fullKeys.dropLast(remaining.count))
+      let existing = Set(exact.map { $0.text })
+        .union(candidates.map { $0.text })
+      for (phraseRank, phrase) in Self.jianpinPhraseCandidates(
+        remaining: remaining).enumerated()
+      where !existing.contains(phrase.text) {
+        let suggestion = CandidateSuggestion(
+          index: -3, label: "", text: phrase.text,
+          title: phrase.text, isAutocomplete: false,
+          subtitle: phrase.subtitle)
+        selections[suggestion.id] = ToleranceSelection(
+          variantFullInput: committedPrefix + phrase.fullCode,
+          engineIndex: 0,
+          variantRemaining: phrase.fullCode,
+          score: 50 - Double(phraseRank))
+        candidates.append(suggestion)
+      }
+    }
+    return (candidates, variants.count,
+            selections, shadow.cacheUpdates)
   }
 
   private func toleranceShadowCandidates(
@@ -487,7 +630,7 @@ extension RimeContext {
         }
         cacheUpdates[variantFull] = shadow
       }
-      for item in shadow {
+      for (shadowRank, item) in shadow.enumerated() {
         guard result.count < 4,
               !exactTexts.contains(item.text),
               !resultTexts.contains(item.text),
@@ -505,7 +648,11 @@ extension RimeContext {
         selections[suggestion.id] = ToleranceSelection(
           variantFullInput: variantFull,
           engineIndex: item.engineIndex,
-          variantRemaining: variant)
+          variantRemaining: variant,
+          score: Self.smartCorrectionScore(
+            variant.filter { $0 != "'" })
+            - 0.5 * Double(shadowRank)
+            + Self.correctionTierBonus(item.text))
         result.append(suggestion)
       }
     }

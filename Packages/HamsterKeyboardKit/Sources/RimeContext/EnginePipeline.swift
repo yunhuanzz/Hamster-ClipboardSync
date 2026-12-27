@@ -305,9 +305,14 @@ extension RimeContext {
   /// 同步等后台 (嵌套调用靠 executing 标志走内联)。
   func enqueueEngineOperation(
     isKey: Bool = false,
+    droppable: Bool = false,
     background: @escaping () -> Void,
     main: @escaping @MainActor () -> Void
   ) {
+    // 262 队列去陈旧: droppable=纯影子/容错查询, 开始
+    // 执行时后面已有按键积压则整单跳过 (不跑后台段、
+    // 不占主线程应用段), 下一版快照自然重查。选词/
+    // 提交等有序操作永不 droppable。
     let generation = enginePipeline.beginOperation(isKey: isKey)
     // 一致性测试记录器钩子 7/9: 异步任务创建时捕获
     // operationId, 主线程段恢复归属 (v1.1 事件关联)。
@@ -323,6 +328,12 @@ extension RimeContext {
         TypingDiagnostics.noteAsyncEngineOp(
           queueWaitMs:
             (ProcessInfo.processInfo.systemUptime - enqueuedAt) * 1000)
+      }
+      if droppable,
+         self.enginePipeline.pendingKeyCount > 0 {
+        TypingDiagnostics.noteSkippedStaleOp()
+        self.enginePipeline.endOperation(isKey: isKey)
+        return
       }
       background()
       let semaphore = DispatchSemaphore(value: 0)
@@ -457,7 +468,7 @@ extension RimeContext {
     var fullParseShadow: PartialWordShadow?
     if status.isComposing, prefixShadow == nil,
        !candidates.isEmpty,
-       enginePipeline.bufferedKeyCount == 0 {
+       enginePipeline.pendingKeyCount == 0 {
       fullParseShadow = captureFullParseShadow(
         preedit: preedit, fullKeys: inputKeys,
         remainingKeys: remainingKeysForSnapshot(
@@ -486,7 +497,8 @@ extension RimeContext {
             remainingKeys: remainingKeys, forMainBar: true,
             candidates: candidates)
         }
-      } else {
+      } else if enginePipeline.bufferedKeyCount == 0 {
+        // 262: 非长组字影子同样让位于已积压的下一键。
         partialShadow = capturePartialWordShadow(
           preedit: preedit, fullKeys: inputKeys,
           remainingKeys: remainingKeys, candidates: candidates)

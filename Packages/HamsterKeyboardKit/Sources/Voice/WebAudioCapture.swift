@@ -239,16 +239,23 @@ final class WebAudioCapture: NSObject {
 
       try {
         if (audioSession) { try { audioSession.type = 'play-and-record'; } catch (e) {} }
+        // AudioContext 创建/resume 与 getUserMedia 并行, 不串行等:
+        // 旧顺序把两段启动延迟叠加, 开头音频全落在空窗里。
+        context = new AudioContext({ latencyHint: 'interactive' });
+        const resumePromise = context.resume().catch(() => {});
+        // echoCancellation/autoGainControl 关: 无播放无回声可消;
+        // AGC 增益爬升要 1-2 秒, 头几字音量太低识别器当没说话,
+        // 是「前 1-2 秒不转文字」的第二成因。音量由原生灵敏度
+        // 增益档位管。noiseSuppression 保留。
         stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: false },
           video: false
         });
-        if (stopped) { stream.getTracks().forEach((t) => t.stop()); return; }
+        if (stopped) { stream.getTracks().forEach((t) => t.stop()); cleanup(); return; }
         const track = stream.getAudioTracks()[0];
         if (track) track.onended = () => interrupted('track-ended');
 
-        context = new AudioContext({ latencyHint: 'interactive' });
-        await context.resume();
+        await resumePromise;
         if (stopped) { cleanup(); return; }
 
         source = context.createMediaStreamSource(stream);

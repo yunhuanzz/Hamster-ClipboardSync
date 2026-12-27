@@ -2,37 +2,26 @@
 //  TypoCorrection.swift
 //  HamsterKit
 //
-//  拼音容错 (2026-12-22 用户拍板加开关, 默认关, 真机 A/B 后定默认):
-//  开启时往 rime_ice.custom.yaml 打补丁
-//  `translator/enable_correction: true`, 启用 librime
-//  script_translator 自带纠错 (SymDelete 编辑距离: 漏字母/
-//  多字母/替换字母都覆盖, 纠错候选强降权排在精确候选之后)。
-//  26 键 (rime_ice) 与九键 (t9) 都写 (2026-12-22 用户要求
-//  九键也试): t9 的 script_translator 输入是数字码, 纠错做
-//  数字的漏/多/替换一位——一位数字差 = 换一个键的全部字母,
-//  候选集比 26 键大得多, 污染风险更高, 正是默认关 A/B 要验的。
-//  不建模邻键 (任何字母替换等价), 效果与污染程度待真机验证,
-//  所以默认关、只做开关。
-//
-//  文件更新方式与 FuzzyPinyin 同款: 只动标记块, 其余内容原样
-//  保留; 已有 patch: 顶级键时挂在它下面。关 = 只删标记块。
-//  设置 UI 拨开关时立即写文件 (applySelected), 部署/同步/重置
-//  时 RimeContext 按开关重打 (在 FuzzyPinyin 之后, 最后一个
-//  补丁写入者), 文件丢了也能恢复。librime 在键盘下次启动
-//  maintenance fullCheck 时按 custom.yaml 时间戳重编方案生效,
-//  与模糊音同一条生效路径。
+//  librime corrector 残留清理 (2026-12-27 去容错开关,
+//  智能纠错常开走自研有界影子查询, 见 NineKeyTolerance):
+//  历史: 2026-12-22 曾加开关往 custom.yaml 打
+//  `translator/enable_correction: true` 启用 librime 自带
+//  纠错, 九键组合爆炸冻结 (avg588ms/max16s), 拍板彻底
+//  剥掉、引擎永不展开纠错。本文件现只做一件事: apply()
+//  恒剥 t9/rime_ice 两份 custom.yaml 里的旧纠错标记块,
+//  防存量编译产物残留。beginMarker 字符串必须与存量
+//  文件里的旧标记逐字一致, 不可改文案。
+//  待重编标记消费保留一版 (见 pendingRecompileKey)。
 //
 
 import Foundation
 
-/// 拼音容错补丁 (开关存共享 UserDefaults, 默认关)。
+/// librime corrector 残留清理 (2026-12-27 去容错开关,
+/// 智能纠错常开走自研有界影子查询, 引擎永不展开纠错)。
 public enum TypoCorrection {
-  /// 是否开启 (默认关)。
-  public static var isEnabled: Bool {
-    UserDefaults.hamster.typoCorrectionEnabled
-  }
 
-  /// 待重编标记: 设置里拨开关时文件当场就改了, 键盘下次启动
+  /// 待重编标记 (存量消费保留一版, 下一版删): 旧版设置里
+  /// 拨开关时文件当场就改了, 键盘下次启动
   /// apply() 比对内容无改动, 旧逻辑据此不带 fullCheck——编译
   /// 产物里的 enable_correction 残留一直生效, 关了还卡一阵
   /// (2026-12-22 用户实测: 开容错后关掉仍卡, 过会儿自愈,
@@ -40,14 +29,6 @@ public enum TypoCorrection {
   /// 就落这个标记, 键盘启动消费它强制 fullCheck 重编 (维护
   /// 线程 join 完才继续启动, 打字前方案必已干净)。
   static let pendingRecompileKey = "qizi.typoCorrection.pendingRecompile"
-
-  /// 按当前开关写补丁 (给设置 UI 用, 不抛错: 写失败也无妨,
-  /// 下次部署会按开关重打)。
-  public static func applySelected() {
-    if (try? apply(enabled: isEnabled)) == true {
-      UserDefaults.hamster.set(true, forKey: pendingRecompileKey)
-    }
-  }
 
   /// 键盘启动时消费待重编标记 (读后清)。
   public static func consumePendingRecompile() -> Bool {
@@ -63,8 +44,8 @@ public enum TypoCorrection {
   /// 也有残留/重编滞后 (关开关还卡一阵)。容错全走自研有界
   /// 方案 (九键+26 键一位编辑变体影子查询, 停顿防抖+预算
   /// 封顶, 触点方向邻键优先), 引擎永不展开纠错。apply
-  /// 不论开关一律剥掉两份 custom.yaml 里的旧纠错块, 开关
-  /// 只控制自研容错是否触发。
+  /// 恒剥掉两份 custom.yaml 里的旧纠错块 (智能纠错
+  /// 常开, 无开关)。
   static let schemaFileNames: [String] = []
   static let stripOnlyFileNames = ["t9.custom.yaml", "rime_ice.custom.yaml"]
 
@@ -86,14 +67,11 @@ public enum TypoCorrection {
   /// 返回是否有文件真被改动 (调用方据此决定要不要带
   /// maintenance fullCheck 重编; 没改动零成本启动)。
   @discardableResult
-  public static func apply(enabled: Bool) throws -> Bool {
+  public static func apply() throws -> Bool {
     var changed = false
     for dir in [FileManager.sandboxUserDataDirectory, FileManager.appGroupUserDataDirectoryURL] {
       try FileManager.createDirectory(override: false, dst: dir)
-      for fileName in schemaFileNames {
-        changed = try apply(to: dir.appendingPathComponent(fileName), enabled: enabled) || changed
-      }
-      for fileName in stripOnlyFileNames {
+      for fileName in schemaFileNames + stripOnlyFileNames {
         changed = try apply(to: dir.appendingPathComponent(fileName), enabled: false) || changed
       }
     }

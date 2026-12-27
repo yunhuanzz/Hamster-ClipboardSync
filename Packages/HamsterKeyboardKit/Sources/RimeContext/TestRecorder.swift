@@ -132,6 +132,11 @@ public enum TestRecorderSchema {
   public struct Header: Codable {
     public var appVersion: String
     public var build: String
+    /// 会话身份 (262 起): 与 App Group 会话标记文件
+    /// 同值才可导出, 防旧版本/旧会话 trace 文件被当作
+    /// 当前会话导出 (261 导出曾拿到 259 早间会话)。
+    /// 旧 trace 无此字段解码 nil, 导出侧按不可校验拦。
+    public var sessionId: String?
     public var gitCommit: String
     public var recordedAt: String
     public var deviceModel: String
@@ -592,10 +597,22 @@ public final class TestRecorder {
   public static let uiCandidateCap = 6
   public static let flushEverySteps = 500
   public static let traceFileName = "qizi-consistency-trace.json"
+  /// 会话标记文件 (与 trace 同目录): 记录当前会话的
+  /// sessionId/build/状态 (awaiting/recording/flushed),
+  /// 导出时与 trace header 双验。trace 文件本身是固定
+  /// 名、跨版本不失效, 没有标记时旧会话会被误导出。
+  public static let sessionMarkerFileName =
+    "qizi-consistency-session.json"
 
   private let lock = NSLock()
   private var sessionActive = false
   private var sessionStartedAt = Date()
+  /// 本会话身份: 开始时定格, header 用它而非 flush
+  /// 时刻的 Bundle 值 (进程跨版本存活时 header 如实
+  /// 标旧 build, 导出侧按 build 不符拦截)。
+  private var sessionId = ""
+  private var sessionBuild = ""
+  private var sessionAppVersion = ""
   private var nextOperationId = 0
   private var currentOperationId: Int?
   private var executingOperationId: Int?
@@ -655,6 +672,135 @@ public final class TestRecorder {
     UserDefaults.hamster.consistencyRecorderSnapshotEnabled
   }
 
+  // MARK: 会话标记与导出校验
+
+  /// 会话标记 (App Group 小文件, 键盘/主 App 共读)。
+  /// state: awaiting (设置页刚开开关, 键盘会话未起) /
+  /// recording (会话已起未落盘) / flushed (trace 已
+  /// 落盘且 sessionId 与 header 一致, 可导出)。
+  struct SessionMarker: Codable {
+    var sessionId: String
+    var build: String
+    var state: String
+    var startedAt: String
+    var flushedAt: String?
+    var steps: Int?
+  }
+
+  public static var currentBuild: String {
+    Bundle.main.infoDictionary?["CFBundleVersion"]
+      as? String ?? "unknown"
+  }
+
+  static var sessionMarkerURL: URL? {
+    FileManager.default
+      .containerURL(
+        forSecurityApplicationGroupIdentifier:
+          HamsterConstants.appGroupName)?
+      .appendingPathComponent(sessionMarkerFileName)
+  }
+
+  private static func isoNow() -> String {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    return formatter.string(from: Date())
+  }
+
+  static func readSessionMarker() -> SessionMarker? {
+    guard let url = sessionMarkerURL,
+          let data = try? Data(contentsOf: url) else {
+      return nil
+    }
+    return try? JSONDecoder().decode(
+      SessionMarker.self, from: data)
+  }
+
+  static func writeSessionMarker(_ marker: SessionMarker) {
+    guard let url = sessionMarkerURL,
+          let data = try? JSONEncoder().encode(marker)
+    else { return }
+    try? data.write(to: url, options: .atomic)
+  }
+
+  /// 设置页开开关 = 宣告新会话: 立即失效旧 trace
+  /// 文件并写 awaiting 标记。此后导出只会报「还没
+  /// 落盘」, 不会再把上一会话 (含旧版本会话) 当作
+  /// 本次导出。键盘会话真正开始时标记转 recording,
+  /// flush 落盘后转 flushed。
+  public static func invalidateTraceForNewSession() {
+    if let url = traceFileURL {
+      try? FileManager.default.removeItem(at: url)
+    }
+    writeSessionMarker(.init(
+      sessionId: "", build: currentBuild,
+      state: "awaiting", startedAt: isoNow(),
+      flushedAt: nil, steps: nil))
+  }
+
+  /// 导出校验结果: 只有 ok 带数据, 其余一律不导出。
+  public enum TraceExportCheck {
+    case ok(data: Data, build: String, recordedAt: String)
+    /// 无文件 (从未录 / 新会话已失效旧文件)。
+    case missing
+    /// header build 与当前版本不符: 旧版本会话,
+    /// 校验时已清除文件与标记。
+    case staleBuild(
+      traceBuild: String, recordedAt: String,
+      currentBuild: String)
+    /// 新会话未落盘 / 标记与 header 对不上 /
+    /// 旧 trace 无 sessionId 不可校验。
+    case sessionNotFlushed(state: String)
+    case unreadable
+  }
+
+  private struct TraceHeaderProbe: Decodable {
+    struct Header: Decodable {
+      var build: String
+      var recordedAt: String
+      var sessionId: String?
+    }
+    var header: Header
+  }
+
+  /// 设置页导出前调用 (主 App 进程): header build
+  /// 须等于当前 build, 且会话标记须为 flushed 且
+  /// sessionId/build 与 header 一致。任一不符不导出
+  /// 旧文件——261 导出拿到 259 早间会话即此洞:
+  /// 固定名 trace 跨版本残留 + 导出零校验 + 导出
+  /// 文件名按导出时刻命名掩盖 recordedAt。
+  public static func exportableTrace() -> TraceExportCheck {
+    guard let url = traceFileURL,
+          let data = try? Data(contentsOf: url),
+          !data.isEmpty else { return .missing }
+    guard let probe = try? JSONDecoder().decode(
+      TraceHeaderProbe.self, from: data) else {
+      return .unreadable
+    }
+    let build = currentBuild
+    if build != "unknown", probe.header.build != build {
+      try? FileManager.default.removeItem(at: url)
+      if let markerURL = sessionMarkerURL {
+        try? FileManager.default.removeItem(at: markerURL)
+      }
+      return .staleBuild(
+        traceBuild: probe.header.build,
+        recordedAt: probe.header.recordedAt,
+        currentBuild: build)
+    }
+    guard let sessionId = probe.header.sessionId,
+          !sessionId.isEmpty,
+          let marker = readSessionMarker(),
+          marker.state == "flushed",
+          marker.sessionId == sessionId,
+          marker.build == probe.header.build else {
+      return .sessionNotFlushed(
+        state: readSessionMarker()?.state ?? "无会话标记")
+    }
+    return .ok(
+      data: data, build: probe.header.build,
+      recordedAt: probe.header.recordedAt)
+  }
+
   // MARK: 会话
 
   /// 开关边沿处理: 关->开起新会话 (清缓冲/提交累积),
@@ -663,6 +809,23 @@ public final class TestRecorder {
     if isEnabled && !sessionActive {
       sessionActive = true
       sessionStartedAt = Date()
+      sessionId = UUID().uuidString
+      sessionBuild = Self.currentBuild
+      sessionAppVersion = AppInfo.appVersion
+      // 新会话立即失效旧 trace 并写 recording 标记:
+      // 本会话 flush 前导出只会报未落盘, 不会拿到
+      // 上一会话/旧版本残留文件。每会话一次小文件
+      // IO, 不进每键路径。
+      if let url = Self.traceFileURL {
+        try? FileManager.default.removeItem(at: url)
+      }
+      let formatter = ISO8601DateFormatter()
+      formatter.formatOptions = [.withInternetDateTime]
+      Self.writeSessionMarker(.init(
+        sessionId: sessionId, build: sessionBuild,
+        state: "recording",
+        startedAt: formatter.string(from: sessionStartedAt),
+        flushedAt: nil, steps: nil))
       nextOperationId = 0
       currentOperationId = nil
       executingOperationId = nil
@@ -1043,6 +1206,9 @@ public final class TestRecorder {
     let snapshotSteps = steps.elements
     let truncated = steps.truncated
     let startedAt = sessionStartedAt
+    let flushedSessionId = sessionId
+    let flushedBuild = sessionBuild
+    let flushedAppVersion = sessionAppVersion
     let schemaId = context?.currentSchema?.schemaId ?? "unknown"
     let recency = capturedSessionRecency
     let memoryBaseline = capturedMemoryBaseline
@@ -1098,7 +1264,9 @@ public final class TestRecorder {
         header: Self.makeHeader(
           startedAt: startedAt, schemaId: schemaId,
           truncated: truncated, snapshot: snapshot,
-          baselineCommitted: baselineCommitted),
+          baselineCommitted: baselineCommitted,
+          sessionId: flushedSessionId, build: flushedBuild,
+          appVersion: flushedAppVersion),
         initialState: initialState,
         steps: snapshotSteps,
         learningSnapshot: snapshot)
@@ -1106,7 +1274,28 @@ public final class TestRecorder {
       encoder.outputFormatting = [.sortedKeys]
       guard let data = try? encoder.encode(trace),
             let url = Self.traceFileURL else { return }
-      try? data.write(to: url, options: .atomic)
+      // 代次守卫: 异步编码期间已起新会话 (旧 trace
+      // 已被新会话失效删除) 时, 本次旧会话落盘作废,
+      // 不许把旧文件/旧标记写回盖掉新会话状态。
+      if let self {
+        self.lock.lock()
+        let stillCurrent = self.sessionId == flushedSessionId
+        self.lock.unlock()
+        guard stillCurrent else { return }
+      }
+      do {
+        try data.write(to: url, options: .atomic)
+      } catch {
+        return
+      }
+      // 落盘成功才写 flushed 标记: 导出双验的另一半。
+      let formatter = ISO8601DateFormatter()
+      formatter.formatOptions = [.withInternetDateTime]
+      Self.writeSessionMarker(.init(
+        sessionId: flushedSessionId, build: flushedBuild,
+        state: "flushed",
+        startedAt: formatter.string(from: startedAt),
+        flushedAt: Self.isoNow(), steps: snapshotSteps.count))
     }
     _ = final
   }
@@ -1181,7 +1370,9 @@ public final class TestRecorder {
   private static func makeHeader(
     startedAt: Date, schemaId: String, truncated: Bool,
     snapshot: TestRecorderSchema.LearningSnapshot? = nil,
-    baselineCommitted: String = ""
+    baselineCommitted: String = "",
+    sessionId: String = "", build: String = "",
+    appVersion: String = ""
   ) -> TestRecorderSchema.Header {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime]
@@ -1190,8 +1381,15 @@ public final class TestRecorder {
       FileManager.default.sha256(filePath: $0.path)
     }
     return .init(
-      appVersion: AppInfo.appVersion,
-      build: info["CFBundleVersion"] as? String ?? "unknown",
+      // 会话开始时定格的版本/身份优先: 进程跨版本
+      // 存活时 header 如实标会话所属 build, 导出侧
+      // 按 build 不符拦截, 不冒充当前版本会话。
+      appVersion: appVersion.isEmpty
+        ? AppInfo.appVersion : appVersion,
+      build: build.isEmpty
+        ? (info["CFBundleVersion"] as? String ?? "unknown")
+        : build,
+      sessionId: sessionId.isEmpty ? nil : sessionId,
       // 包内无 commit 注入时如实 unknown, 不编造。
       gitCommit: info["QiziGitCommit"] as? String ?? "unknown",
       recordedAt: formatter.string(from: startedAt),
@@ -1209,7 +1407,8 @@ public final class TestRecorder {
           ? "unknown" : AppInfo.rimeVersion
       }(),
       settings: [
-        "tolerance": UserDefaults.hamster.typoCorrectionEnabled,
+        // 智能纠错常开 (去容错开关), 字段保留恒 true 兼容旧 trace 比对。
+        "tolerance": true,
         "smartRanking": UserDefaults.hamster.smartCandidateRankingEnabled,
         "association": UserDefaults.hamster.associationSuggestionsEnabled,
         "inputStatistics": UserDefaults.hamster.inputStatisticsEnabled,
@@ -1498,6 +1697,22 @@ public final class TestRecorder {
   /// 关开关后设置页导出时清理副本 (见设置页)。
   /// 已有记忆照常参与 (副本含 userdb 快照), 记录期间
   /// 引擎学习只写副本, 真 userdb 不动。
+  /// 跨版本失效 (262): 副本旁有 build 戳文件, 戳缺失
+  /// (262 前旧副本) 或 build 与当前不符时整份重拷——
+  /// 旧版本副本的 schema/custom 资源与 userdb 基线
+  /// 不能冒充新版本会话环境。同版本内仍复用保基线。
+  private struct UserDataCopyStamp: Codable {
+    var build: String
+    var createdAt: String
+  }
+
+  private static func userDataCopyStampURL(
+    container: URL
+  ) -> URL {
+    container.appendingPathComponent(
+      "consistency-recorder-userdata.stamp.json")
+  }
+
   public static func recorderUserDataDirectory(
     realDirectory: URL
   ) -> URL {
@@ -1507,14 +1722,30 @@ public final class TestRecorder {
         HamsterConstants.appGroupName) else { return realDirectory }
     let copy = container.appendingPathComponent(
       "consistency-recorder-userdata", isDirectory: true)
+    let stampURL = userDataCopyStampURL(container: container)
     if FileManager.default.fileExists(atPath: copy.path) {
-      // 0xdead10cc 防护: 副本 userdb 同样降保护等级。
-      FileManager.applyUntilFirstUserAuthenticationProtection(roots: [copy])
-      return copy
+      let stamp = (try? Data(contentsOf: stampURL)).flatMap {
+        try? JSONDecoder().decode(
+          UserDataCopyStamp.self, from: $0)
+      }
+      if stamp?.build == currentBuild {
+        // 0xdead10cc 防护: 副本 userdb 同样降保护等级。
+        FileManager.applyUntilFirstUserAuthenticationProtection(roots: [copy])
+        return copy
+      }
+      // 旧版本/无戳副本: 引擎尚未打开它 (startNow
+      // 调用点在引擎初始化前), 整份删除后重拷。
+      try? FileManager.default.removeItem(at: copy)
+      try? FileManager.default.removeItem(at: stampURL)
     }
     do {
       try FileManager.default.copyItem(at: realDirectory, to: copy)
       FileManager.applyUntilFirstUserAuthenticationProtection(roots: [copy])
+      if let data = try? JSONEncoder().encode(
+        UserDataCopyStamp(
+          build: currentBuild, createdAt: isoNow())) {
+        try? data.write(to: stampURL, options: .atomic)
+      }
       return copy
     } catch {
       return realDirectory
@@ -1528,5 +1759,7 @@ public final class TestRecorder {
     try? FileManager.default.removeItem(
       at: container.appendingPathComponent(
         "consistency-recorder-userdata", isDirectory: true))
+    try? FileManager.default.removeItem(
+      at: userDataCopyStampURL(container: container))
   }
 }

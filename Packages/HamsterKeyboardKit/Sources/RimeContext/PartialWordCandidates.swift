@@ -144,18 +144,32 @@ extension RimeContext {
     // 分越过。
     if segments.allSatisfy(isDigitSegment) {
       let inputDigits = segments.joined()
-      var best: (syllables: [String], rank: Int)?
+      var best: (syllables: [String], rank: Int, high: Bool)?
       for (position, candidate) in usable.prefix(10).enumerated() {
         guard let syllables = exactFullCoverageSyllables(
           candidate, totalDigits: inputDigits) else { continue }
         let rank = candidate.index >= 0
           ? candidate.index : 1000 + position
-        if let current = best,
-           (current.syllables.count, current.rank)
-             <= (syllables.count, rank) {
-          continue
+        // 常用句保底 (2026-12-27): 高频整词 exact
+        // (谢谢你 wt286443) 不被少音节低频词 (血症
+        // wt1761, 2 音节) 抢段表——少音节优先只在
+        // 同为高频/同非高频时比, 否则段表取高频
+        // 常用句读音, 显示切分与首候选一致。音节数
+        // 相同时不靠高频抢段表 (都好看 dou'hao'kan
+        // 高频抢 fu'hao'lan 段表会把符号栏打进容错
+        // 尾 rank6->26, 锚点实测), 仍按引擎序。
+        // 高频表缺失时 high 全 false, 退回旧口径。
+        let high = DictTierStore.shared.isHighFreq(candidate.text)
+        if let current = best {
+          if current.high != high,
+             current.syllables.count != syllables.count {
+            if current.high { continue }
+          } else if (current.syllables.count, current.rank)
+            <= (syllables.count, rank) {
+            continue
+          }
         }
-        best = (syllables, rank)
+        best = (syllables, rank, high)
       }
       if let best {
         return (best.syllables, raw.hasCommittedPrefix)
@@ -2363,6 +2377,31 @@ extension RimeContext {
       && candidateCode == segmentCode
   }
 
+  /// 码全覆盖 (262 上下文晋升判据): 注释音节数与字数
+  /// 都吃满段数、音节 T9 码拼串与段码全等, 含单段
+  /// (ping 之于默认段 qing、候选词吧 hou'xuan'ci'ba
+  /// 之于 hou'yuan'ai'ba)。九键下默认切分只是同码读法
+  /// 之一, 码全覆盖候选与段表对齐 exact 吃的是同一串
+  /// 数字; 强上下文只准在这类候选与 exact 之间重排,
+  /// 前缀 (class2)/简拼 (class1) 永不越 exact 全覆盖。
+  static func isCodeFullCoverage(
+    _ candidate: CandidateSuggestion, segments: [String]
+  ) -> Bool {
+    let syllables = normalizedAnnotationSyllables(
+      candidate.subtitle)
+    guard !segments.isEmpty,
+          syllables.count == segments.count,
+          candidate.text.count == segments.count
+    else { return false }
+    let candidateCode = syllables.map { t9DigitCode($0) }
+      .joined()
+    let segmentCode = segments.map {
+      isDigitSegment($0) ? $0 : t9DigitCode($0)
+    }.joined()
+    return !candidateCode.isEmpty
+      && candidateCode == segmentCode
+  }
+
   /// 同码替代读法: 注释音节与段表逐段不等, 但音节码
   /// 拼串与段码全等 (捧走 peng'zou 之于 peng'you;
   /// 艺博馆 yi'bo'guan 之于 zhao'huan 切分, 音节数
@@ -2568,6 +2607,71 @@ extension RimeContext {
     return body
   }
 
+  /// 常用句质量键 (2026-12-27 烂词压常用句类修复):
+  /// 全覆盖候选同桶同覆盖内, 低频对齐词 (血症) 靠段
+  /// 表对齐子序压常用句 (谢谢你), 句首助词拼凑
+  /// (啦爆了) 靠引擎序压卡爆了。整句 tier 二值分不
+  /// 开谢谢你/血症 (同 A)。质量键只做保守保底, 不
+  /// 逐句种子, 也不按分解高频片全面重排——147 例
+  /// 评测实测分解覆盖排序会把蜜蜂我吗/你那么好友
+  /// 类含高频片的拼凑顶到你等我吗/你慢点走前
+  /// (Top1 85.7->83.0), 引擎 gram 序在同类拼凑间
+  /// 更可信。键只判拼凑沉底: 句首尾助词 (啦/啊/呢/吧/嘛/呀
+  ///    打头且非高频整词), 或 >=3 字且无任一 >=2
+  ///    字 A 档词片分解 (拉斯克类音译名拼凑);
+  /// 高频整词保底走默认切分 (displaySegments 高频
+  /// 整词不被少音节低频词抢段表, 谢谢你 seg 修回
+  /// xie'xie'ni 后自然领衔), 不进本键: 整词高频
+  /// 推广会把容错尾里一排高频异读词顶到符号栏前
+  /// (锚点 rank6->缺席实测); 整词 tier 同理不入键
+  /// (你早点说 A 档压你早点睡 composed, 评测变差)。
+  /// 本键只沉拼凑, 其余保引擎序。
+  /// 键越小越靠前; 同键保原序 (引擎序/学习序)。
+  /// memo 为单次分区调用内的子串判定缓存, 防同表
+  /// 候选重复查 hash。学过/置顶豁免由调用方处理。
+  static func commonSentenceQualityKey(
+    _ candidate: CandidateSuggestion,
+    tierOf: (String) -> DictTier,
+    highFreqOf: (String) -> Bool,
+    highMemo: inout [String: Bool],
+    tierMemo: inout [String: DictTier]
+  ) -> [Int] {
+    let text = candidate.text
+    let chars = Array(text)
+    func isHigh(_ word: String) -> Bool {
+      if let cached = highMemo[word] { return cached }
+      let value = highFreqOf(word)
+      highMemo[word] = value
+      return value
+    }
+    func tier(_ word: String) -> DictTier {
+      if let cached = tierMemo[word] { return cached }
+      let value = tierOf(word)
+      tierMemo[word] = value
+      return value
+    }
+    // A 档词片分解存在性: 任一 >=2 字子串 (含整词)
+    // 是 A 档词即有分解; 单字不计 (啦/卡单字频次不
+    // 作信号)。词片上限 6 字, 长句成本有界, 命中
+    // 即停。
+    func hasAPiece() -> Bool {
+      for start in chars.indices {
+        let maxLength = min(6, chars.count - start)
+        guard maxLength >= 2 else { continue }
+        for length in 2...maxLength {
+          let piece = String(chars[start..<(start + length)])
+          if tier(piece) == .a { return true }
+        }
+      }
+      return false
+    }
+    let wholeHigh = isHigh(text)
+    let headParticles: Set<Character> = ["啦", "啊", "呢", "吧", "嘛", "呀"]
+    let junk = !wholeHigh && chars.count >= 3
+      && (headParticles.contains(chars[0]) || !hasAPiece())
+    return [junk ? 1 : 0]
+  }
+
   /// 终局类分区 (所有输出路径最后一道, 见分类注释)。
   /// 保留旧名供既有调用点/单测; pinnedTexts 为调用方
   /// 按当前码匹配出的显式置顶词 (声明优先级可越级)。
@@ -2580,8 +2684,12 @@ extension RimeContext {
     pinnedTexts: Set<String> = [],
     remainingKeys: String? = nil,
     exemptTexts: Set<String> = [],
+    contextStrongTexts: Set<String> = [],
     tierOf: (String) -> DictTier = {
       DictTierStore.shared.tier(of: $0)
+    },
+    highFreqOf: (String) -> Bool = {
+      DictTierStore.shared.isHighFreq($0)
     }
   ) -> [CandidateSuggestion] {
     let fullSyllableDefault = remainingKeys.map {
@@ -2630,7 +2738,9 @@ extension RimeContext {
         return enforceFullCoverageBeforePrefix(
           core, preedit: preedit, pinnedTexts: pinnedTexts,
           remainingKeys: remainingKeys,
-          exemptTexts: exemptTexts, tierOf: tierOf)
+          exemptTexts: exemptTexts,
+          contextStrongTexts: contextStrongTexts, tierOf: tierOf,
+          highFreqOf: highFreqOf)
           + tail
       }
     }
@@ -2703,6 +2813,17 @@ extension RimeContext {
       || (hasCommittedPrefix && segments.count >= 3)
     func bucket(_ offset: Int) -> Int {
       guard let cls = effectiveClass(offset) else { return 0 }
+      // 强上下文晋升 (262): 码全覆盖的同码异读候选
+      // (class0/3, 吃满全部数字码) 进 exact 桶0 与段表
+      // 对齐 exact 同覆盖重排——帮我优化->候选词吧、
+      // 买了三->瓶 的 intended 与默认切分 exact 不在同
+      // 桶, 旧同桶重排永远升不了位。前缀/简拼 (class
+      // 1/2) 不在此列, 永不越 exact 全覆盖。
+      if (cls == 0 || cls == 3),
+         contextStrongTexts.contains(candidates[offset].text),
+         isCodeFullCoverage(candidates[offset], segments: segments) {
+        return 0
+      }
       // 单段保旧窄桶; >=2 段取消窄模式覆盖豁免
       // (build-236 la'ji'hou'yuan 垃圾压垃圾后院:
       // 已分段/>=5 段时 class0/1/2 混桶且不比覆盖,
@@ -2741,6 +2862,11 @@ extension RimeContext {
         }
         return 0
       case 3:
+        // 智能纠错候选 (index=-3): 触发前提是精确可疑
+        // (前 10 无真全覆盖), 纠错整句排精确组后、
+        // 简拼/前缀单字前——旧容错尾桶 4 把纠错句压到
+        // 单字之后, 打错一位时等于没有。
+        if candidates[offset].index == -3 { return 1 }
         // 同码异读全长只留 A 档排精确后、简拼池前 (身子/
         // 江西/协议不被 shen'zh/liang'zh 简拼池沉底);
         // 非 A 2-3 字异读进容错尾桶4, 相对沉底不删除。
@@ -2789,9 +2915,49 @@ extension RimeContext {
     let bodyOffsets = candidates.indices.filter {
       !specialOffsets.contains($0)
     }
+    // 常用句质量键预计算 (同桶同覆盖全覆盖组内保底,
+    // 见 commonSentenceQualityKey): 只算 class0/1 且
+    // 覆盖吃满段数的 >=2 字汉字候选, 上限前 40 个
+    // (展开深位拼凑不靠质量键捞回, 成本有界); 学过
+    // 豁免不算键、不参与质量比较。子串判定单次调用
+    // 内 memo, 同表候选共享分解子串。
+    var qualityKeys: [Int: [Int]] = [:]
+    if segments.count >= 2 {
+      var highMemo: [String: Bool] = [:]
+      var tierMemo: [String: DictTier] = [:]
+      var eligible = 0
+      for offset in bodyOffsets where eligible < 40 {
+        let candidate = candidates[offset]
+        guard let cls = effectiveClass(offset), cls <= 1,
+              candidate.index >= 0 || candidate.index == -4,
+              candidate.text.count >= 2,
+              hasHanCandidateText(candidate.text),
+              !exemptTexts.contains(candidate.text),
+              candidateCoverageLength(
+                candidate, segments: segments) == segments.count
+        else { continue }
+        qualityKeys[offset] = commonSentenceQualityKey(
+          candidate, tierOf: tierOf, highFreqOf: highFreqOf,
+          highMemo: &highMemo, tierMemo: &tierMemo)
+        eligible += 1
+      }
+    }
     // 触发判定: 类序/桶序倒置、尾助词类内倒置、常用
     // 语压 class0、emoji 压中文精确、置顶不在头。
     var triggered = false
+    // 强上下文码全覆盖候选不在 body 首位也触发 (262):
+    // 上下文重排在管线前段, 后段学习/近期层可能把
+    // intended 又压回去 (早上->好 被种子学习序压住),
+    // 终局分区是最后一道, 在此按强上下文优先收口。
+    if !contextStrongTexts.isEmpty,
+       let firstBody = bodyOffsets.first,
+       !contextStrongTexts.contains(candidates[firstBody].text),
+       bodyOffsets.contains(where: {
+         contextStrongTexts.contains(candidates[$0].text)
+           && isCodeFullCoverage(candidates[$0], segments: segments)
+       }) {
+      triggered = true
+    }
     let bodyBuckets = bodyOffsets.map(bucket)
     for i in bodyBuckets.indices where !triggered {
       for j in (i + 1)..<bodyBuckets.count
@@ -2815,6 +2981,28 @@ extension RimeContext {
         }
         minCoverageByBucket[b] = min(
           minCoverageByBucket[b] ?? coverage, coverage)
+      }
+    }
+    if !triggered, !qualityKeys.isEmpty {
+      // 常用句质量倒置也触发: 同桶内靠前候选质量键
+      // 差于靠后候选 (血症压谢谢你/经三排第三压竟然
+      // 排第三), 不靠其他倒置顺带重排。
+      var worstKeyByBucket: [Int: [Int]] = [:]
+      for offset in bodyOffsets {
+        guard let key = qualityKeys[offset] else { continue }
+        let b = bucket(offset)
+        if let worst = worstKeyByBucket[b],
+           key.lexicographicallyPrecedes(worst) {
+          triggered = true
+          break
+        }
+        if let worst = worstKeyByBucket[b] {
+          if worst.lexicographicallyPrecedes(key) {
+            worstKeyByBucket[b] = key
+          }
+        } else {
+          worstKeyByBucket[b] = key
+        }
       }
     }
     if !triggered, segments.count >= 2 {
@@ -2904,6 +3092,14 @@ extension RimeContext {
     let sortedBody = bodyOffsets.sorted {
       let a = bucket($0), b = bucket($1)
       if a != b { return a < b }
+      // 强上下文码全覆盖候选同桶优先 (262, 见 bucket
+      // 晋升注): 只在同桶内排, 覆盖不同时仍先比覆盖
+      // 的口径由晋升判据保证 (晋升者必吃满段数)。
+      if a == 0 {
+        let strongA = contextStrongTexts.contains(candidates[$0].text)
+        let strongB = contextStrongTexts.contains(candidates[$1].text)
+        if strongA != strongB { return strongA }
+      }
       // 已分段影子短词优先于同桶整句 (分段选词的
       // 下一步是选下一段短词); 仅 -4 影子来源, 普通
       // 前缀词 (垃圾) 不在此列, 照覆盖降序沉到整句后。
@@ -2923,6 +3119,15 @@ extension RimeContext {
         let coverageB = candidateCoverageLength(
           candidates[$1], segments: segments)
         if coverageA != coverageB { return coverageA > coverageB }
+        // 常用句保底: 同桶同覆盖全覆盖组内先比质量键
+        // (高频分解/句首助词拼凑), 再比段表对齐子序
+        // ——对齐本身不是常用度证据, 血症对齐 xie'zheng
+        // 不压谢谢你, 经三排第三对齐不压竟然排第三。
+        // 学过豁免无键, 与有键者比较时不靠质量挪位。
+        if let keyA = qualityKeys[$0], let keyB = qualityKeys[$1],
+           keyA != keyB {
+          return keyA.lexicographicallyPrecedes(keyB)
+        }
         func subrank(_ offset: Int) -> Int {
           let cls = effectiveClass(offset) ?? 2
           if cls <= 1 {
@@ -3568,14 +3773,38 @@ extension RimeContext {
       }
       return (true, exact)
     }
+    // 常用句保底 (2026-12-27): 整句组封顶 3 的入选
+    // 先比对齐分, 同分再比常用句质量键, 最后引擎序
+    // ——经三排第三对齐段表不该把竟然排第三挤出整句
+    // 组后被布局摘除 (展开深页也找不到)。学过豁免
+    // 质量键置最前, 不被拼凑句挤出。质量键只算对齐
+    // 整句 (通常 <=20 句), 子串判定 memo 共享。
+    var layoutHighMemo: [String: Bool] = [:]
+    var layoutTierMemo: [String: DictTier] = [:]
     let alignedSentences = fulls.enumerated()
       .map { (offset: $0.offset, candidate: $0.element,
               score: sentenceScore($0.element)) }
       .filter { $0.score.aligned }
+      .map { item in
+        (offset: item.offset, candidate: item.candidate,
+         score: item.score,
+         quality: exemptWords.contains(item.candidate.text)
+           ? [Int.min]
+           : commonSentenceQualityKey(
+             item.candidate,
+             tierOf: { DictTierStore.shared.tier(of: $0) },
+             highFreqOf: { DictTierStore.shared.isHighFreq($0) },
+             highMemo: &layoutHighMemo,
+             tierMemo: &layoutTierMemo))
+      }
       .sorted {
-        $0.score.exact != $1.score.exact
-          ? $0.score.exact > $1.score.exact
-          : $0.offset < $1.offset
+        if $0.score.exact != $1.score.exact {
+          return $0.score.exact > $1.score.exact
+        }
+        if $0.quality != $1.quality {
+          return $0.quality.lexicographicallyPrecedes($1.quality)
+        }
+        return $0.offset < $1.offset
       }.map { $0.candidate }
     for candidate in alignedSentences where sentences.count < 3 {
       if claim(candidate) { sentences.append(candidate) }
@@ -3774,8 +4003,9 @@ extension RimeContext {
     guard !filtered.isEmpty else { return exact }
     // 短词组内先按会话近期加权 (刚打过的短词打头),
     // 再按上文上下文重排 (智能候选排序开时)。
-    let contextPrefix = (previousCommitText ?? "")
-      + committedPrefixText()
+    // 前文时效与主重排一致 (120s): 陈旧上一段不参与
+    // 影子表上下文重排 (262 同类扫: 此调用点原先无时效)。
+    let contextPrefix = freshRecentContextText() + committedPrefixText()
     let visible = applyContextRerank(
       applySessionRecencyBoost(filtered), prefix: contextPrefix)
     for candidate in visible {
@@ -3848,7 +4078,7 @@ extension RimeContext {
       preedit: preedit, remainingKeys: remainingKeys,
       candidates: exact)
     else { return }
-    enqueueEngineOperation(background: { [weak self] in
+    enqueueEngineOperation(droppable: true, background: { [weak self] in
       guard let self,
             self.enginePipeline.currentPartialGeneration == generation,
             self.enginePipeline.pendingKeyCount == 0,

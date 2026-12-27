@@ -131,6 +131,17 @@ public final class ContextFreqStore {
     if let previousText, previousText.count >= 2, commitText.count >= 1 {
       keys.insert((String(previousText.suffix(2)), String(commitText.prefix(2))), at: 0)
     }
+    // 单字前文对子 (262 上下文实测): 上一段是单字 (三->瓶、
+    // 我->饿) 时旧门槛 previousText>=2 把这类接续整类丢弃,
+    // 学不到也排不了。补 (尾1字 -> 头2字) 一对, 键长 1 与
+    // 既有 2 字键分开命名空间; 打分侧半权 (单字前文歧义大)。
+    // 只记前文尾字是汉字时, 标点/数字尾不记 (数字->量词走
+    // 内置规则, 不进学习库)。
+    if let previousText, commitText.count >= 1,
+       let lastPrev = previousText.last,
+       lastPrev.unicodeScalars.allSatisfy({ (0x4E00...0x9FFF).contains($0.value) }) {
+      keys.append((String(lastPrev), String(commitText.prefix(2))))
+    }
     let now = Date().timeIntervalSince1970
     var recorded: [(String, String, Double)] = []
     for (prev, next) in keys {
@@ -215,21 +226,243 @@ public final class ContextFreqStore {
     return candidates.map { scoreLocked(candidate: $0, prefix: prefix) }
   }
 
-  private func scoreLocked(candidate: String, prefix: String) -> Double {
-    var keys = Self.pairs(in: candidate)
-    if prefix.count >= 2, candidate.count >= 1 {
-      keys.insert((String(prefix.suffix(2)), String(candidate.prefix(2))), at: 0)
-    }
-    var total = 0.0
-    for (prev, next) in keys {
-      guard let count = entries[prev]?[next]?.count else { continue }
-      if count > 0 {
-        total += log1p(count)
-      } else if count < 0 {
-        total -= 0.5 * log1p(-count)
+  /// 纯跨段上下文分 (不含候选内部对子): 强上下文晋升
+  /// 判据只认前文->候选的接续信号。候选内部对子 (种子
+  /// 记忆里的候选->词吧) 与前文无关, 混进晋升门槛会
+  /// 让无关前文也把候选顶到首位 (262 冒烟实测)。
+  public func contextScores(candidates: [String], prefix: String) -> [Double] {
+    lock.lock()
+    defer { lock.unlock() }
+    ensureLoadedLocked()
+    return candidates.map { crossScoreLocked(candidate: $0, prefix: prefix) }
+  }
+
+  /// 一趟出 (总分, 跨段分): applyContextRerank 每键调,
+  /// 不为两个口径把内置表扫两遍。
+  public func scoresWithContext(
+    candidates: [String], prefix: String
+  ) -> [(total: Double, context: Double)] {
+    lock.lock()
+    defer { lock.unlock() }
+    ensureLoadedLocked()
+    return candidates.map { candidate in
+      let context = crossScoreLocked(candidate: candidate, prefix: prefix)
+      var total = context
+      for (prev, next) in Self.pairs(in: candidate) {
+        guard let count = entries[prev]?[next]?.count else { continue }
+        total += count > 0 ? log1p(count) : -0.5 * log1p(-count)
       }
+      return (total: total, context: context)
+    }
+  }
+
+  private func crossScoreLocked(candidate: String, prefix: String) -> Double {
+    var total = 0.0
+    if prefix.count >= 2, candidate.count >= 1,
+       let count = entries[String(prefix.suffix(2))]?[String(candidate.prefix(2))]?.count {
+      total += count > 0 ? log1p(count) : -0.5 * log1p(-count)
+    }
+    // 单字前文学习对子半权 (与 learn 侧新增的尾1字键对应;
+    // 前文只有 1 字时旧实现跨段分恒 0, 三->瓶永远排不动)。
+    if candidate.count >= 1, let lastPrev = prefix.last,
+       let count = entries[String(lastPrev)]?[String(candidate.prefix(2))]?.count {
+      total += count > 0 ? 0.5 * log1p(count) : -0.25 * log1p(-count)
+    }
+    // 内置搭配保底 (262): 上下文分原先只有学过的对子, 冷
+    // 启动恒 0——帮我优化->候选词吧、买了三->瓶 这类日常
+    // 搭配没学过就永远不升位, 用户体感「上下文联想没用」。
+    // 内置表给未学搭配一个保底分, 学过的仍叠加在上。
+    total += Self.builtInCollocationScore(candidate: candidate, prefix: prefix)
+    return total
+  }
+
+  private func scoreLocked(candidate: String, prefix: String) -> Double {
+    var total = crossScoreLocked(candidate: candidate, prefix: prefix)
+    for (prev, next) in Self.pairs(in: candidate) {
+      guard let count = entries[prev]?[next]?.count else { continue }
+      total += count > 0 ? log1p(count) : -0.5 * log1p(-count)
     }
     return total
+  }
+
+  // MARK: - 内置搭配保底 (262 上下文排序)
+
+  /// 数词/数字结尾 -> 量词候选 (语法类规则, 非逐词表):
+  /// 三瓶/3瓶/两件/一本 里量词是唯一合语法续接。
+  private static let measureWords: Set<Character> = [
+    "瓶", "个", "件", "条", "张", "本", "只", "杯", "碗", "盘", "斤", "块",
+    "毛", "元", "次", "遍", "回", "天", "年", "月", "日", "号", "点", "分",
+    "秒", "米", "里", "层", "楼", "间", "辆", "台", "部", "套", "双", "对",
+    "种", "类", "位", "名", "家", "所", "座", "条", "根", "支", "把", "口",
+    "头", "匹", "群", "批", "份", "页", "行", "句", "字", "首", "篇", "章",
+  ]
+  private static let numeralTail: Set<Character> = [
+    "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "两", "几",
+    "百", "千", "万", "半",
+  ]
+
+  /// 内置搭配表: 前文键 (2-4 字) -> 候选头 (1-3 字) 列表。
+  /// 只收日常高频固定搭配与本键盘域搭配 (候选/排序/输入),
+  /// 不收泛化动宾 (打开->门 这类候选本就靠词频靠前, 收了
+  /// 只会误升)。查表口径见 builtInCollocationScore。
+  private static let builtInCollocations: [String: [String]] = [
+    // 键盘/输入域 (用户日常打字语境)
+    "优化": ["候选", "排序", "性能", "体验", "速度", "界面", "代码", "一下"],
+    "候选": ["排序", "词", "质量", "列表"],
+    "输入": ["候选", "法", "框", "速度", "体验", "统计"],
+    "打字": ["速度", "体验", "手感", "延迟"],
+    "提升": ["速度", "性能", "体验", "效率", "质量"],
+    "改善": ["体验", "性能", "质量"],
+    "修复": ["问题", "崩溃", "闪退", "错误", "延迟"],
+    "解决": ["问题", "崩溃", "延迟"],
+    "遇到": ["问题", "错误", "崩溃"],
+    "出现": ["问题", "错误", "崩溃", "闪退"],
+    "发生": ["错误", "事故", "崩溃"],
+    "排序": ["问题", "质量", "逻辑"],
+    "帮我": ["看", "查", "优化", "一下", "看看"],
+    "帮我查": ["快递", "天气", "一下"],
+    "查一下": ["快递", "天气"],
+    // 日常动宾/固定搭配
+    "打开": ["空调", "窗户", "文件", "链接", "设置", "软件"],
+    "关闭": ["空调", "窗户", "软件"],
+    "没电": ["充电", "了"],
+    "充电": ["器", "宝", "线"],
+    "我想喝": ["咖啡", "奶茶", "水"],
+    "喝一杯": ["咖啡", "奶茶", "茶", "水"],
+    "买了": ["瓶", "个", "件", "杯", "斤", "票"],
+    "喝了": ["杯", "瓶", "口"],
+    "吃了": ["碗", "盘", "个"],
+    "注意": ["安全", "身体", "休息"],
+    "路上": ["小心", "堵车", "平安"],
+    "下班": ["回家", "了"],
+    "上班": ["迟到", "路上"],
+    "快要": ["迟到", "到了", "下班"],
+    "考试": ["成绩", "通过", "及格"],
+    "学习": ["英语", "汉语", "中文", "编程"],
+    "生日": ["快乐", "蛋糕", "礼物"],
+    "新年": ["快乐", "好"],
+    "节日": ["快乐"],
+    "谢谢你的": ["帮助", "关心"],
+    "谢谢你": ["的帮助", "辛苦了"],
+    "请问": ["一下", "你"],
+    "麻烦": ["你", "一下"],
+    "我先": ["走了", "回家", "去忙了"],
+    "明天": ["早上", "见", "晚上"],
+    "今天": ["晚上", "天气", "心情"],
+    "晚安": ["好梦"],
+    "早上": ["好", "起床"],
+    "晚上": ["好", "吃饭", "睡觉"],
+    "下午": ["好", "见面"],
+    "吃饭": ["了", "吗", "了吗"],
+    "睡觉": ["了"],
+    "起床": ["了"],
+    "天气": ["预报", "不错", "很好"],
+    "心情": ["不好", "不错", "很好"],
+    "身体": ["健康", "不舒服", "很好"],
+    "工作": ["顺利", "忙", "累"],
+    "祝你": ["健康", "快乐", "顺利", "生日"],
+    "我觉得": ["不错", "可以", "很好"],
+    "一路": ["顺风", "平安"],
+    "万事": ["如意"],
+    "心想": ["事成"],
+    "恭喜": ["发财"],
+    "早点": ["休息", "睡觉", "回家"],
+    "好好": ["休息", "学习", "工作"],
+    "等我": ["一下", "回来"],
+    "稍等": ["一下"],
+    "马上": ["就到", "到了", "回来"],
+    "已经": ["到了", "好了", "吃"],
+    "多喝": ["热水", "水"],
+    "一起": ["吃饭", "去", "玩"],
+    "周末": ["有空", "休息", "一起"],
+    "下次": ["再约", "再聊", "见"],
+    "回头": ["再聊", "见"],
+    "有空": ["再聊", "一起", "吗"],
+    "没": ["关系", "问题", "事"],
+    "好的": ["没问题", "谢谢"],
+    "知道了": ["谢谢", "了"],
+    "回家": ["路上", "了", "休息"],
+    "到家": ["了", "吗"],
+    "出发": ["了", "去"],
+    "到了": ["吗", "没"],
+    "饿了": ["吃饭", "想吃"],
+    "累了": ["休息", "睡觉"],
+    "困了": ["睡觉", "休息"],
+    "生病": ["了", "休息", "吃药"],
+    "吃药": ["了", "吗"],
+    "医院": ["检查", "看病"],
+    "学校": ["上课", "考试", "老师"],
+    "公司": ["上班", "开会", "加班"],
+    "开会": ["了", "吗", "讨论"],
+    "加班": ["了", "到"],
+    "项目": ["进度", "完成", "上线"],
+    "版本": ["更新", "发布", "升级"],
+    "更新": ["版本", "了", "日志"],
+    "发布": ["版本", "新版"],
+    "测试": ["一下", "结果", "通过"],
+    "检查": ["一下", "问题", "身体"],
+    "确认": ["一下", "收到"],
+    "收到": ["了", "谢谢"],
+    "发送": ["成功", "失败", "消息"],
+    "下载": ["完成", "安装", "速度"],
+    "安装": ["完成", "软件", "包"],
+    "手机": ["没电", "充电", "屏幕"],
+    "电脑": ["开机", "关机", "死机"],
+    "网络": ["不好", "断了", "速度"],
+    "信号": ["不好", "很差"],
+    "价格": ["多少", "便宜", "贵"],
+    "多少钱": ["一斤", "一个"],
+    "便宜": ["一点", "些"],
+    "贵了": ["一点", "些"],
+  ]
+
+  /// 内置搭配分: 前文尾窗 (最后 8 字) 内找搭配键, 键后
+  /// 允许跟 <=2 个功能字 (一下/了/的/吧/吗)——帮我优化
+  /// 一下->候选词吧 里键「优化」不在尾2字, 旧口径尾2字
+  /// 查表整类漏掉。候选须以表内续接头开头。分值 1.6:
+  /// 强于一次纠错学习 (log1p(1)=0.69), 弱于反复学到的
+  /// 个人搭配叠加; 只在同桶内重排, 不越 exact 全覆盖
+  /// (桶序由 applyContextRerank 保证)。数词->量词 1.8
+  /// (语法唯一续接)。无命中 0, 不扣分。
+  static func builtInCollocationScore(candidate: String, prefix: String) -> Double {
+    guard !candidate.isEmpty, !prefix.isEmpty else { return 0 }
+    var best = 0.0
+    if let last = prefix.last, let first = candidate.first,
+       measureWords.contains(first),
+       numeralTail.contains(last) || last.isNumber {
+      best = max(best, 1.8)
+    }
+    let window = Array(prefix.suffix(8))
+    // 枚举尾窗子串作键: 起点任意, 终点距窗尾 <=2, 长 2-4。
+    // 子串数 <= 3*3=9 次查表, 每键成本可忽略。
+    let n = window.count
+    if n >= 2 {
+      for end in max(2, n - 2)...n {
+        for len in 2...4 where end - len >= 0 {
+          let key = String(window[(end - len)..<end])
+          guard let nexts = builtInCollocations[key] else { continue }
+          for next in nexts where candidate.hasPrefix(next) {
+            // 键越靠尾、续接头越长, 信号越强。
+            let score = 1.6 + 0.1 * Double(next.count - 1)
+              - 0.1 * Double(n - end)
+            best = max(best, score)
+          }
+        }
+      }
+    }
+    // 联想内置链复用: 前文尾段精确等于链中句且候选正是
+    // 下一句开头 (谢谢你->辛苦了 已在表内, 古诗链靠这条)。
+    if best == 0 {
+      for len in [4, 3, 2] where prefix.count >= len {
+        let key = String(prefix.suffix(len))
+        if let nexts = AssociationStore.bundledNextLines[key],
+           nexts.contains(where: { candidate.hasPrefix($0) || $0.hasPrefix(candidate) }) {
+          best = max(best, 1.4)
+          break
+        }
+      }
+    }
+    return best
   }
 
   /// 下文联想预测: 给定刚上屏文字, 按其尾2字查续接, 计数

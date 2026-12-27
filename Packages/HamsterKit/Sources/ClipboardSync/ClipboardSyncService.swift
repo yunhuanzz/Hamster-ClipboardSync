@@ -347,9 +347,28 @@ public final class ClipboardSyncService {
       // 写完后 changeCount 会变, 记下新值, 避免下次误以为本机剪贴板变了而重读;
       // 文本一并存进持久化缓存 (第 17 轮第 7 项), 粘贴提示直接用缓存展示。
       defaults.recordLastSeenPasteboard(changeCount: UIPasteboard.general.changeCount, text: text)
+      carryChipDismissalAcrossSyncRewrite(contentHash: remoteHash, trimmedText: text)
     #endif
     defaults.clipboardSyncLastHash = remoteHash
     return true
+  }
+
+  /// 同步把用户已点 X 忽略的同一条内容回写进剪贴板时, changeCount
+  /// 移动会让忽略记录 (hash + changeCount 双条件) 失效, 粘贴提示
+  /// 1 秒内重推。回写的是同一内容 (哈希命中忽略列表) 就把忽略的
+  /// changeCount 跟随到新值; 内容不同则不碰, 新内容照常提示。
+  /// 提示行展示的是 trim 后文本、忽略哈希按 trim 后算, 这里两种
+  /// 哈希都认 (原文哈希与 trim 哈希)。
+  private func carryChipDismissalAcrossSyncRewrite(contentHash: String, trimmedText: String) {
+    #if canImport(UIKit)
+      let defaults = UserDefaults.hamster
+      let trimmedHash = Self.sha256(
+        trimmedText.trimmingCharacters(in: .whitespacesAndNewlines))
+      let dismissed = defaults.clipboardChipDismissedHashes
+      if dismissed.contains(contentHash) || dismissed.contains(trimmedHash) {
+        defaults.clipboardChipDismissedChangeCount = UIPasteboard.general.changeCount
+      }
+    #endif
   }
 
   /// 处理从服务器下载的文件字节, 返回成功提示 (仅图片写回成功时返回 "图片已同步")。
@@ -390,6 +409,7 @@ public final class ClipboardSyncService {
       #if canImport(UIKit)
         UIPasteboard.general.string = fileText
         defaults.recordLastSeenPasteboard(changeCount: UIPasteboard.general.changeCount, text: fileText)
+        carryChipDismissalAcrossSyncRewrite(contentHash: contentHash, trimmedText: fileText)
       #endif
       // 文件字节本身就是这段文本的 UTF-8 编码, 所以记字节哈希与记文本哈希是同一值,
       // 上传侧比 sha256(文本) 也能对上, 不会回声重传。

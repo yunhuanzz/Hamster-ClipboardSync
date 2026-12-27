@@ -97,7 +97,10 @@ public class CandidateWordsCollectionView: UICollectionView {
     }()
 
     self.verticalLayout = {
-      let layout = SeparatorCollectionViewFlowLayout()
+      // 262 A 白气泡: 行间分隔线与气泡冲突, 展开改纯
+      // flow 左排 (自然流式, 尾部追加永不移动已有
+      // cell, 冻结/追加语义与 Separator 版一致)。
+      let layout = UICollectionViewFlowLayout()
       layout.scrollDirection = .vertical
       return layout
     }()
@@ -111,6 +114,8 @@ public class CandidateWordsCollectionView: UICollectionView {
     self.backgroundColor = UIColor.clear
     // 水平划动状态下不允许垂直划动
     self.showsHorizontalScrollIndicator = false
+    // 展开网格滚动不显滚动条 (气泡流本身即位置感)。
+    self.showsVerticalScrollIndicator = false
     self.alwaysBounceHorizontal = true
     self.alwaysBounceVertical = false
 
@@ -374,7 +379,10 @@ extension CandidateWordsCollectionView: UICollectionViewDataSource {
     let displayed = displayedCandidates()
     if let cell = cell as? CandidateWordCell, indexPath.item < displayed.count {
       let candidate = displayed[indexPath.item]
-      cell.updateWithCandidateSuggestion(candidate, style: style, showIndex: cachedShowIndex, showComment: cachedShowComment)
+      cell.updateWithCandidateSuggestion(
+        candidate, style: style, showIndex: cachedShowIndex,
+        showComment: cachedShowComment,
+        expandedBubble: !candidatesViewState.isCollapse())
     }
     return cell
   }
@@ -424,12 +432,13 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
 
 extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, insetForSectionAt section: Int) -> UIEdgeInsets {
-    // 顶 inset 1: 拼音行紧贴候选上方 (编码区 17 后候选行 31)。
-    // 收起态右 inset 8: 滑到尾时末位候选胶囊与展开
-    // 圆钮之间留 padding, 不贴边被裁; 展开网格不留。
-    return UIEdgeInsets(
-      top: 1, left: 0, bottom: 0,
-      right: candidatesViewState.isCollapse() ? 8 : 0)
+    // 收起顶 inset 1: 拼音行紧贴候选上方 (编码区 17 后
+    // 候选行 31), 右 inset 8 末位胶囊与展开圆钮留距。
+    // 展开走气泡 token 内缩 (上 4/左 2/下 14/右 8)。
+    if candidatesViewState.isCollapse() {
+      return UIEdgeInsets(top: 1, left: 0, bottom: 0, right: 8)
+    }
+    return ExpandedCandidateBubble.sectionInsets
   }
 
   // 询问委托一个部分连续的行或列之间的间距。
@@ -437,7 +446,10 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
   // 对于一个水平滚动的网格，这个值代表连续的列之间的最小间距。
   // 这个间距不应用于标题和第一行之间的空间或最后一行和页脚之间的空间。
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, minimumLineSpacingForSectionAt section: Int) -> CGFloat {
-    return 3
+    // 展开气泡行距 token (含 cell 上下内缩, 气泡间 10);
+    // 收起单行恒 3 不动。
+    return candidatesViewState.isCollapse()
+      ? 3 : ExpandedCandidateBubble.lineSpacing
   }
 
   // 向委托询问某部分的行或列中连续项目之间的间距。
@@ -448,7 +460,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, minimumInteritemSpacingForSectionAt section: Int) -> CGFloat {
     let isVerticalLayout: Bool = !self.candidatesViewState.isCollapse()
     if isVerticalLayout {
-      return 1
+      return ExpandedCandidateBubble.interitemSpacing
     }
     return 5
   }
@@ -466,6 +478,32 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
     guard indexPath.item < displayed.count else { return .zero }
     let candidate = displayed[indexPath.item]
     let showComment = cachedShowComment ?? false
+
+    if isVerticalLayout {
+      // 262 A 气泡尺寸: 高恒 token cellHeight (气泡 38 +
+      // 上下内缩), 宽 = 测宽 + 气泡内左右留白 28, 上限
+      // 展开区实际宽减 section 内缩 (右侧旗帜/收起钮列
+      // 已在候选区外, 不再按屏宽 -60 估)。测宽缓存与
+      // 收起共用 (字色反白不影响宽度)。
+      let insets = ExpandedCandidateBubble.sectionInsets
+      let availableWidth = bounds.width > 0
+        ? bounds.width - insets.left - insets.right
+        : UIScreen.main.bounds.width - 60
+      let padding = ExpandedCandidateBubble.horizontalTextPadding
+      var bubbleLabelWidth = CandidateWidthCache.labelWidth(
+        candidate: candidate, style: style,
+        showComment: showComment,
+        targetWidth: max(0, availableWidth - padding))
+      if candidate.title.count == 1,
+         !(showComment && candidate.subtitle != nil),
+         let minWidth = UILabel.fontSizeAndMinWidthMapping[
+           style.candidateTextFont.pointSize] {
+        bubbleLabelWidth = minWidth
+      }
+      return CGSize(
+        width: min(bubbleLabelWidth + padding, availableWidth),
+        height: ExpandedCandidateBubble.cellHeight)
+    }
 
     // 为 cell 内容增加左右间距, 对应 cell 的 leading, trailing 的约束
     let intrinsicHorizontalMargin: CGFloat = 14

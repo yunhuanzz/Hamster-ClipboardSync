@@ -471,28 +471,10 @@ public extension UserDefaults {
     set { set(newValue, forKey: Self.emojiAssociationEnabledKey) }
   }
 
-  /// 拼音容错 (2026-12-24 用户拍板先默认关, 基础输入
-  /// 做好再回来做它: 两份统计 969 次展示 0 命中, 一直
-  /// 占位)。存量安装一次性迁移强制关 (旧默认开时多数人
-  /// 没显式存过值, 只改默认值关不掉已存的开); 迁移后
-  /// 用户在设置里重新打开即尊重, 不再强制。
-  public var typoCorrectionEnabled: Bool {
-    get {
-      if !bool(forKey: Self.typoCorrectionDefaultOffMigratedKey) {
-        set(true, forKey: Self.typoCorrectionDefaultOffMigratedKey)
-        set(false, forKey: Self.typoCorrectionEnabledKey)
-        return false
-      }
-      if object(forKey: Self.typoCorrectionEnabledKey) != nil {
-        return bool(forKey: Self.typoCorrectionEnabledKey)
-      }
-      return false
-    }
-    set {
-      set(true, forKey: Self.typoCorrectionDefaultOffMigratedKey)
-      set(newValue, forKey: Self.typoCorrectionEnabledKey)
-    }
-  }
+  // 拼音容错开关已移除 (2026-12-27 智能纠错常开):
+  // typoCorrectionEnabled 属性与两 key 删除, 存量值
+  // 不迁移不读取 (常开语义覆盖旧关/旧开), key 残留
+  // 无害空置。
 
   // MARK: - 触感详细设置 (栖字 2D 触感盘)
 
@@ -708,7 +690,11 @@ public extension UserDefaults {
   func markClipboardChipDismissed(hash: String, changeCount: Int) {
     guard !hash.isEmpty else { return }
     var hashes = clipboardChipDismissedHashes.filter { $0 != hash }
-    hashes.append(hash)
+    // 最近忽略在前: setter 用 prefix(20) 截断, 旧实现 append 到尾部,
+    // 列表满 20 条后新忽略记录被静默截掉——点 X 消失、1 秒同步刷新
+    // 又把同一条复制内容推回来 (2026-12-28 反馈)。与置顶/剪贴板
+    // 历史同款最近在前, 满额淘汰最旧的忽略记录。
+    hashes.insert(hash, at: 0)
     clipboardChipDismissedHashes = hashes
     clipboardChipDismissedChangeCount = changeCount
   }
@@ -1152,6 +1138,12 @@ public extension UserDefaults {
   public func enqueuePendingForget(code: String, text: String) {
     guard !code.isEmpty, !text.isEmpty else { return }
     var list = pendingForgetCandidates.filter { !($0.code == code && $0.text == text) }
+    // 同 clipboardChipDismissedHashes 的 append+prefix 截断类:
+    // 队列满 100 条时 setter 的 prefix 会把刚入队的新条目截掉,
+    // 用户刚忘的词静默丢失。满额先淘汰队首最旧条目再入队。
+    while list.count >= Self.pendingForgetCandidatesMaxCount {
+      list.removeFirst()
+    }
     list.append(PendingForgetCandidate(code: code, text: text, attempts: 0))
     pendingForgetCandidates = list
   }
@@ -1837,8 +1829,6 @@ extension UserDefaults {
   private static let associationSuggestionsEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.associationSuggestionsEnabled"
   private static let smartCorrectionEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.smartCorrectionEnabled"
   private static let emojiAssociationEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.emojiAssociationEnabled"
-  private static let typoCorrectionEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.typoCorrectionEnabled"
-  private static let typoCorrectionDefaultOffMigratedKey = "com.ihsiao.apps.Hamster.UserDefault.keys.typoCorrectionDefaultOffMigrated20261224"
   private static let qiziHapticIntensityKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticIntensity"
   private static let qiziHapticSharpnessKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticSharpness"
   private static let qiziHapticPresetKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticPreset"

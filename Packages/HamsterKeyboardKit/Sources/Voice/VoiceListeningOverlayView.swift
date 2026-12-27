@@ -145,6 +145,14 @@ final class VoiceListeningOverlayView: UIView {
     }
   }
 
+  /// 麦还没真正出声: 明说准备中, 不假装在听 (旧流程 overlay
+  /// 立刻显「正在听」+震动, 用户开口时麦还没开, 头 1-2 秒白说)。
+  func showPreparing(engineName: String) {
+    show(engineName: engineName)
+    titleLabel.text = "准备中…"
+    hintLabel.text = "麦克风打开后震动提示"
+  }
+
   func hide() {
     timer?.invalidate()
     timer = nil
