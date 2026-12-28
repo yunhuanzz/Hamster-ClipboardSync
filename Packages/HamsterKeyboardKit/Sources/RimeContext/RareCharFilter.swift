@@ -794,16 +794,19 @@ extension RimeContext {
           exactness == .exact || exactness == .sameCode)
       case .low:
         isAExact.append(false)
-        // 2-3 字精确全覆盖 (对齐 exact 或同码替代
+        // 2-4 字精确全覆盖 (对齐 exact 或同码替代
         // sameCode, 艺博馆 yi'bo'guan 之于 zhao'huan
-        // 切分) 的低频/拼凑短词沉 A exact 后; >=4 字
-        // 整句与 2-3 字替代切分整句 (字数<段数且段数
-        // >=4, 先不做) 不判常用度, 合法拼句不在词典
-        // 不等于烂词。low 前缀/无注释不在本门搬, 终局
+        // 切分) 的低频/拼凑短词沉 A exact 后 (269
+        // 审计: 旧>=4字不判放行树皮统计式四字拼凑;
+        // >=5 字整句与字数<段数的替代切分整句 (先
+        // 不做) 不判常用度, 合法拼句不在词典不等于
+        // 烂词)。low 前缀/无注释不在本门搬, 终局
         // 分区/布局组内序另行安置, 保底相对沉底不删除。
-        if (2...3).contains(candidate.text.count),
+        // 注: low 档依赖 tier A 表随包, 表缺失时本
+        // 分支 fail-open (见审计报告资源项)。
+        if (2...4).contains(candidate.text.count),
            exactness == .exact || exactness == .sameCode,
-           segments.count <= 3
+           segments.count <= 4
              || segments.count == candidate.text.count {
           actions.append(.lowExact)
           hasAction = true
@@ -928,7 +931,7 @@ extension RimeContext {
       switch DictTierStore.shared.tier(of: candidate.text) {
       case .a: return 0
       case .low:
-        return (2...3).contains(candidate.text.count) ? 1 : 0
+        return (2...4).contains(candidate.text.count) ? 1 : 0
       case .c: return 2
       case .d: return 3
       }

@@ -82,6 +82,13 @@ public extension KeyboardLayoutConfiguration
     // 偏好设置键盘高度: 只缩放行高, 键内距/圆角不动,
     // 工具栏与候选栏高度也不动 (它们不走这里)。
     config.rowHeight *= context.keyboardHeightScale
+    // 270 对标 GistFlow: 九键键面 49->46pt (行高-3,
+    // insets 不变); 26键/iPad 不动。
+    if context.deviceType != .pad,
+       context.keyboardType.isChineseNineGrid
+        || context.keyboardType.isNumberNineGrid {
+      config.rowHeight -= 3
+    }
     return config
   }
 

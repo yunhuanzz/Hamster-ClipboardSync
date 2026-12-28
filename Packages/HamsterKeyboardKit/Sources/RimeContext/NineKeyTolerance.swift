@@ -236,8 +236,12 @@ extension RimeContext {
   static func jianpinPhraseCandidates(
     remaining: String
   ) -> [(text: String, subtitle: String, fullCode: String)] {
+    // 三字及以上纯声母简拼不注入 (用户 2026-12-28:
+    // 九键没人这样写, 短表也删); 两字无歧义简拼
+    // 不走本表 (remaining>=3 必为三字以上短语)。
     guard remaining.count >= 3, remaining.count <= 8 else { return [] }
-    return Array((jianpinPhraseIndex[remaining] ?? []).prefix(4))
+    return Array((jianpinPhraseIndex[remaining] ?? [])
+      .filter { $0.text.count < 3 }.prefix(4))
   }
 
   /// QWERTY 坐标 (行, 列), 26 键邻键判定用。
@@ -422,17 +426,20 @@ extension RimeContext {
     remaining: String,
     generation: Int,
     variantOffset: Int,
-    cache: [String: [(text: String, subtitle: String?, engineIndex: Int)]]
+    cache: [String: [(text: String, subtitle: String?, engineIndex: Int)]],
+    carriedFresh: [CandidateSuggestion] = [],
+    carriedSelections: [UUID: ToleranceSelection] = [:],
+    carriedUpdates: [String: [(text: String, subtitle: String?, engineIndex: Int)]] = [:]
   ) {
     var cache = cache
     var variantOffset = variantOffset
-    // 263 候选稳定: 纠错轮次先攒后合并 (至多约 60ms
-    // 或轮次结束才发布一波), 不再每 2 变体一波重排
-    // 候选栏 (打完拼音半秒才稳定的一波来源)。
-    var pendingFresh: [CandidateSuggestion] = []
-    var pendingSelections: [UUID: ToleranceSelection] = [:]
-    var pendingUpdates: [String: [(text: String, subtitle: String?, engineIndex: Int)]] = [:]
-    let roundsStart = ProcessInfo.processInfo.systemUptime
+    // 263 候选稳定: 纠错轮次先攒后合并, 全部变体
+    // 算完才发布一波, 不再每 2 变体一波重排候选栏
+    // (打完拼音半秒才稳定的一波来源)。270 审计B:
+    // 让行续排时已攒部分随续排携带, 不先发半波。
+    var pendingFresh = carriedFresh
+    var pendingSelections = carriedSelections
+    var pendingUpdates = carriedUpdates
     while true {
       guard enginePipeline.currentToleranceGeneration == generation,
             enginePipeline.pendingKeyCount == 0,
@@ -440,19 +447,25 @@ extension RimeContext {
       else { return }
       // 本 op + idle prefetch = 2 是常态; 更多说明有
       // 用户 op (展开/续抓) 排队, 续排队尾让行。
+      // 270 审计B: 旧实现让行前先 flush 已攒半波、
+      // 续排后再发一波, 同输入纠错波数/前排插入
+      // 时机随队列状态浮动 (候选跳变一源)。现已攒
+      // 部分随续排携带, 全程恒一波发布。
       if enginePipeline.pendingOperationCount > 2 {
-        flushSmartCorrectionAccumulated(
-          fresh: pendingFresh, selections: pendingSelections,
-          updates: pendingUpdates, generation: generation,
-          fullKeys: fullKeys)
         let offset = variantOffset
         let cacheSnapshot = cache
+        let freshSnapshot = pendingFresh
+        let selectionsSnapshot = pendingSelections
+        let updatesSnapshot = pendingUpdates
         enqueueEngineOperation(droppable: true, background: { [weak self] in
           guard let self else { return }
           self.runSmartCorrectionRounds(
             exact: exact, fullKeys: fullKeys, remaining: remaining,
             generation: generation, variantOffset: offset,
-            cache: cacheSnapshot)
+            cache: cacheSnapshot,
+            carriedFresh: freshSnapshot,
+            carriedSelections: selectionsSnapshot,
+            carriedUpdates: updatesSnapshot)
         }, main: {})
         return
       }
@@ -469,15 +482,17 @@ extension RimeContext {
       }
       variantOffset += 2
       let exhausted = variantOffset >= result.totalVariants
-      // 268 单波纠错: 旧 60ms 预算到点先发一波再继续
-      // 算、再发下一波, 同输入纠错波次随变体耗时浮动
-      // (settle 波次来源之一)。改 200ms 总预算: 预算
-      // 内攒齐全部变体只发一波; 预算到点发已攒部分
-      // 并停, 剩余变体丢弃——波次恒 <=1, 代价是极端
-      // 慢变体时纠错覆盖略降 (统计看 toleranceShown)。
-      let budgetHit = ProcessInfo.processInfo.systemUptime
-        - roundsStart >= 0.20
-      if exhausted || budgetHit {
+      // 270 审计B: 删 200ms 总预算截断。旧预算到点
+      // 发已攒部分并丢弃剩余变体, 同输入纠错集随
+      // 变体耗时/负载浮动 (慢时 intended 变体没查到、
+      // 快时在表内, 两次打开前排不同)。变体表本身
+      // 有界 (九键头部 24 / 26 键 6, 每轮 2 个、每轮
+      // 影子查询封顶 2), 终点只由变体表决定; 按键
+      // 积压仍在轮间整单放弃让位于按键 (下一版快照
+      // 重算), 单轮阻塞至多 2 变体。代价: 极端慢
+      // 变体时纠错波到达更晚, 看 toleranceShown 与
+      // settle 波次统计, 不以截断换确定性。
+      if exhausted {
         flushSmartCorrectionAccumulated(
           fresh: pendingFresh, selections: pendingSelections,
           updates: pendingUpdates, generation: generation,
@@ -530,7 +545,25 @@ extension RimeContext {
           (offset: correctionOffset, element: candidate))
         correctionOffset += 1
       }
+      // 270 影子加权统一 (容错路): 组内序此前只按容错
+      // 分, journal 学习不进组——选过多次的纠正词重打
+      // 错码仍排容错组尾。强学习 (>=3) 领组、学过
+      // (>=1) 次之, 组内再按容错分; 组整体仍排 exact
+      // 组后 (终局分区 class3 桶1), 不越 exact。
+      let learnedCounts = correctionIndexed.map {
+        self.learnedJournalCountByWord($0.element.text)
+      }
+      func learnedTier(_ offset: Int) -> Int {
+        let count = learnedCounts[offset]
+        return count >= 3 ? 0 : (count >= 1 ? 1 : 2)
+      }
       correctionIndexed.sort {
+        let tierA = learnedTier($0.offset)
+        let tierB = learnedTier($1.offset)
+        if tierA != tierB { return tierA < tierB }
+        if learnedCounts[$0.offset] != learnedCounts[$1.offset] {
+          return learnedCounts[$0.offset] > learnedCounts[$1.offset]
+        }
         let scoreA: Double =
           self.toleranceSelections[$0.element.id]?.score ?? 0
         let scoreB: Double =
@@ -563,6 +596,8 @@ extension RimeContext {
           remainingKeys: self.sidebarRemainder(
             fullKeys: fullKeys).remainingKeys,
           exemptTexts: self.learnedExemptWords(
+            matchingCodes: [fullKeys]),
+          learnedStrongCounts: self.learnedStrongCounts(
             matchingCodes: [fullKeys])))
       self.alignEngineHighlightToDisplayFirst()
       TypingDiagnostics.noteToleranceShown(count: toAppend.count)
@@ -612,7 +647,7 @@ extension RimeContext {
       let shadow = toleranceShadowCandidates(
         variants: slice, exact: exact,
         fullKeys: fullKeys, remaining: remaining, isNineKey: isNineKey,
-        maxShadowQueries: 2, budgetMs: 8, cache: cache)
+        maxShadowQueries: 2, cache: cache)
       return (shadow.candidates, variants.count,
               shadow.selections, shadow.cacheUpdates)
     }
@@ -626,7 +661,7 @@ extension RimeContext {
     let shadow = toleranceShadowCandidates(
       variants: slice, exact: exact, fullKeys: fullKeys,
       remaining: remaining, isNineKey: isNineKey,
-      maxShadowQueries: 2, budgetMs: 8, cache: cache)
+      maxShadowQueries: 2, cache: cache)
     var candidates = shadow.candidates
     var selections = shadow.selections
     // 简拼保底只在首轮注入 (声母码命中常用句表),
@@ -657,7 +692,7 @@ extension RimeContext {
   private func toleranceShadowCandidates(
     variants: [String], exact: [CandidateSuggestion],
     fullKeys: String, remaining: String, isNineKey: Bool,
-    maxShadowQueries: Int = 3, budgetMs: Double = 8,
+    maxShadowQueries: Int = 3,
     cache: [String: [(text: String, subtitle: String?, engineIndex: Int)]]
   ) -> (candidates: [CandidateSuggestion],
         selections: [UUID: ToleranceSelection],
@@ -668,7 +703,12 @@ extension RimeContext {
     let exactTexts = Set(exact.map { $0.text })
     var result: [CandidateSuggestion] = []
     var resultTexts: Set<String> = []
-    let deadline = Date().addingTimeInterval(budgetMs / 1000)
+    // 270 确定性变体影子: 旧 8ms 预算在变体之间
+    // 截断, 查几个变体随负载浮动且部分结果入
+    // toleranceCandidateCache 成"确定"结果。终点
+    // 只由固定量决定: 结果封顶 4 / 影子查询封顶
+    // maxShadowQueries / 变体表本身。每查池深
+    // minCount == count 恒定 (下)。
     var queriedEngine = false
     var shadowQueries = 0
     for variant in variants {
@@ -683,14 +723,11 @@ extension RimeContext {
       if let cached {
         shadow = cached
       } else {
-        // 预算: 变体之间查表, 超 8ms 不再开新影子查询
-        // (已查到的照常展示, 按键路径不被拖住)。
-        guard Date() < deadline else { break }
         guard Rime.shared.replaceInputKeys(
           variantFull, startPos: 0, count: fullKeys.count) else { break }
         queriedEngine = true
         shadowQueries += 1
-        let raw = candidateListLimit(index: 0, highlightIndex: -1, count: 6, deadlineMs: 8, minCount: 3, trackFetchEnd: false)
+        let raw = candidateListLimit(index: 0, highlightIndex: -1, count: 6, deadlineMs: 0, minCount: 6, trackFetchEnd: false)
         shadow = raw.prefix(3).map {
           (text: $0.text, subtitle: $0.subtitle, engineIndex: $0.index)
         }

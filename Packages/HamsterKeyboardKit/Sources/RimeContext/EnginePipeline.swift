@@ -80,7 +80,9 @@ final class EnginePipelineState {
   /// 按键动画/候选点选全排在后面; 第 2 码起转后台,
   /// 主线程只应用快照。首键仍同步 (单码引擎便宜且
   /// 空格门/短词判定读即时状态)。
-  static let asyncCompositionLengthThreshold = 2
+  // 270 卡顿: 2->1, 每段组字只有首键同步, 第 2
+  // 码起走后台 (旧阈值使前两键恒在主线程抓取+重排)。
+  static let asyncCompositionLengthThreshold = 1
   /// 同步引擎耗时超过此值, 本段组字余下按键走后台。
   /// 263: 12->8ms (半帧@60Hz, 一帧@120Hz)。
   static let stickyEngineMs = 8.0
@@ -479,15 +481,20 @@ extension RimeContext {
         fetchDeadlineMs = 18
         fetchMinCount = 40
       case 9...14:
-        // 48 与质量评测同深 (mei'you'biao'qian 没有
-        // 标签不在前 32 的生成盲区; 两边同口径可比)。
-        fetchCount = 48
+        // 270 卡顿: 固定截断池 48->32 (minCount==
+        // fetchCount 确定性不变)。269 统计引擎
+        // 15-24 码 avg43.8ms/p95 150ms, 每键强制
+        // 生成 48 个长句候选 + 主线程重排全扫 48;
+        // 展开深度靠预取/loadMore 续抓到 48/96。
+        // 代价: 引擎 rank>32 的学习/上下文词不进
+        // 首表 (看低位点选/记忆词统计)。
+        fetchCount = 32
         fetchDeadlineMs = 14
-        fetchMinCount = 48
+        fetchMinCount = 32
       case 15...24:
-        fetchCount = 48
+        fetchCount = 24
         fetchDeadlineMs = 14
-        fetchMinCount = 48
+        fetchMinCount = 24
       default:
         fetchCount = 12
         fetchDeadlineMs = 12
@@ -496,7 +503,7 @@ extension RimeContext {
       let fetchStart = ProcessInfo.processInfo.systemUptime
       candidates = candidateListLimit(
         index: 0, highlightIndex: highlightIndex,
-        count: fetchCount, deadlineMs: fetchDeadlineMs,
+        count: fetchCount, deadlineMs: 0,
         minCount: fetchMinCount)
       TypingDiagnostics.noteCandidateFetch(
         ms: (ProcessInfo.processInfo.systemUptime - fetchStart) * 1000,
@@ -592,9 +599,11 @@ extension RimeContext {
       shadowHighlightIndex = Int(
         menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
     }
+    // 270: minCount == count, 前缀影子池深恒定
+    // (stability-268 残余 7 处之一)。
     let shadowCandidates = candidateListLimit(
       index: 0, highlightIndex: shadowHighlightIndex, count: 12,
-      deadlineMs: 16, minCount: 6, trackFetchEnd: false)
+      deadlineMs: 0, minCount: 12, trackFetchEnd: false)
     guard Rime.shared.replaceInputKeys(
       preedit, startPos: 0, count: prefix.count) else {
       Logger.statistics.error("t9 prefix candidates: failed to restore full input \"\(preedit)\" after shadow query for prefix \"\(prefix)\".")
@@ -712,6 +721,18 @@ extension RimeContext {
         }
         box.snapshot = self.captureEngineSnapshot(
           includePartialShadow: true)
+        // 270 卡顿: 抓取期间又有新键入缓冲时本快照
+        // 已陈旧一音节, 旧实现仍发布 + 整轮
+        // syncContext 波次。组字中且无提交时丢弃
+        // 陈旧快照, 合并下一批只算最新; 有提交
+        // (commitText 非空) 不丢, 提交顺序优先。
+        if self.enginePipeline.bufferedKeyCount > 0,
+           let snapshot = box.snapshot,
+           snapshot.isComposing,
+           snapshot.commitText.isEmpty {
+          box.snapshot = nil
+          continue
+        }
         break
       }
       let engineMs =

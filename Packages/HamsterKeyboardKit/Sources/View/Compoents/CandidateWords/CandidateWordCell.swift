@@ -7,48 +7,51 @@
 
 import UIKit
 
-/// 展开候选气泡 (262 part2 A 方案, 用户批准 14pt 圆角):
-/// 白气泡流式排布, 首选墨底反白。几何只此一份, cell 与
-/// CandidateWordsCollectionView 的 size/spacing/inset 共用,
-/// 两处不许各写一份。收起态候选栏不走这套 (仍首位胶囊)。
+/// 展开候选气泡 (270 展开页改版, 用户确认预览
+/// 2026-12-28): 气泡高 44、圆角 12、字 20、横竖间隙
+/// 6、内边距左右各 16, 首屏 5 行 (5*44+4*6=244)。
+/// 首选不再墨盘黑底: 主题色浅底 + 主题色 semibold +
+/// 1.5pt 内描边 (与候选栏首选同一套主题语言, 深色走
+/// token)。几何只此一份, cell 与
+/// CandidateWordsCollectionView 的 size/spacing/inset
+/// 共用, 两处不许各写一份。收起态不走这套。
 enum ExpandedCandidateBubble {
-  /// 气泡圆角 (批准值; 气泡高 38, 非全圆胶囊)。
-  static let cornerRadius: CGFloat = 14
-  /// 气泡高: 候选字默认 20pt, 38 给上下各约 7pt 呼吸。
-  static let bubbleHeight: CGFloat = 38
-  /// cell 内气泡上下内缩; cell 高 = 气泡高 + 2*内缩 = 44
-  /// (268 间距收紧: 内缩 4->3, 气泡高/14 圆角批准值不动)。
-  static let cellVerticalInset: CGFloat = 3
-  static let cellHeight: CGFloat = bubbleHeight + cellVerticalInset * 2
-  /// 气泡内文字左右总留白 (各 12; 268 由各 14 收紧,
-  /// 长句气泡不再被留白撑宽)。
-  static let horizontalTextPadding: CGFloat = 24
-  /// 气泡间横向间隙 / 行间隙 (268: 横 8->6; 行间隙另含
-  /// 上下内缩各 3, 气泡实际纵向间隙 = 0 + 6 = 6, 旧 10。
-  /// 注意这只是最小间隙: 真机大间隙主因是普通 FlowLayout
-  /// 把行内剩余宽摊进间隙 (justified) 且单项行居中,
-  /// 268 已在 CandidateWordsCollectionView 改左对齐布局,
-  /// 间隙恒等于此 token, 不再被摊大)。
+  static let cornerRadius: CGFloat = 12
+  static let bubbleHeight: CGFloat = 44
+  /// cell 即气泡本体 (无上下内缩), 行间隙由 lineSpacing
+  /// 给 6, 气泡纵向间隙恒 6。
+  static let cellVerticalInset: CGFloat = 0
+  static let cellHeight: CGFloat = bubbleHeight
+  /// 气泡内文字左右总留白 (各 16, 预览值)。
+  static let horizontalTextPadding: CGFloat = 32
   static let interitemSpacing: CGFloat = 6
-  static let lineSpacing: CGFloat = 0
-  /// 展开网格 section 内缩: 左 2 (候选区本身已有左 inset
-  /// 10), 右 8 与旗帜钮列留距, 底 10 滚动到底留白
-  /// (268: 上 4->2、底 14->10)。
+  static let lineSpacing: CGFloat = 6
+  /// 展开网格 section 内缩: 候选区外框已由
+  /// CandidateBarView 给左栏/右缘/删除行留位, 这里只留
+  /// 滚动到底的底白。
   static let sectionInsets = UIEdgeInsets(
-    top: 2, left: 2, bottom: 10, right: 8)
-  /// 白气泡底: panel token (浅纯白 / 深 #2C2C33 抬升一档)。
+    top: 0, left: 0, bottom: 14, right: 0)
+  /// 展开气泡字号 (预览 20pt, 不随候选栏字号设置漂移,
+  /// 免得 5 行几何被大字号撑破)。
+  static let fontSize: CGFloat = 20
+  /// 白气泡底: panel token (浅纯白 / 深 #2C2C33)。
   static var bubbleBackground: UIColor { QiziIcons.panelBackground }
-  /// 首选墨盘底: ink token (浅 #1A1A1C / 深 #F2F2F4 反转)。
-  static var preferredBackground: UIColor { QiziIcons.ink }
-  /// 墨盘上字色: onInkText (浅白 / 深 #1A1A1C)。
-  static var preferredText: UIColor {
-    UIColor { QiziTheme.onInkText(dark: $0.userInterfaceStyle == .dark) }
+  /// 首选主题浅底 (selectedTintBackground: 主题色浅调,
+  /// 换主题色跟着换, 深色自动提亮档)。
+  static var preferredBackground: UIColor {
+    UIColor {
+      QiziTheme.selectedTintBackground(
+        dark: $0.userInterfaceStyle == .dark)
+    }
   }
-  /// 墨盘上注释色: 反白降一档 (动态色内算 alpha, 不对
-  /// 动态色 withAlphaComponent 免 trait 解析丢档)。
+  /// 首选内描边: 主题色 45% (预览 inset 1.5pt)。
+  static func preferredBorderColor(dark: Bool) -> UIColor {
+    QiziTheme.themeColor(dark: dark).withAlphaComponent(0.45)
+  }
+  /// 首选注释色: 主题色降一档。
   static var preferredCommentText: UIColor {
     UIColor {
-      QiziTheme.onInkText(dark: $0.userInterfaceStyle == .dark)
+      QiziTheme.candidateColor(dark: $0.userInterfaceStyle == .dark)
         .withAlphaComponent(0.75)
     }
   }
@@ -132,7 +135,7 @@ class CandidateWordCell: UICollectionViewCell {
   /// 上一任尺寸, 写下 0/旧半径后, 若 cell frame 不再变化
   /// (同尺寸复用、收起<->展开只改内缩约束), layoutSubviews
   /// 不再触发, 首选胶囊就以方块上屏 (用户截图 o 首选)。
-  /// 修: 半径按几何算 (展开恒 14; 收起 = (cell高-上下内缩6)/2,
+  /// 修: 半径按几何算 (展开恒 12; 收起 = (cell高-上下内缩6)/2,
   /// cell 高未定用栏高几何兜底 28 -> 11), 永不写 0; 且
   /// applyContent / prepareForReuse / 入窗都重刷, 不单靠
   /// layoutSubviews。玻璃层同步半径 + masksToBounds, 防
@@ -208,7 +211,7 @@ class CandidateWordCell: UICollectionViewCell {
     // 气泡几何: 展开上下内缩 4、左右贴 cell 边 (间隙由
     // layout interitem 给); 收起旧值 3/2 不动。
     let verticalInset = isExpandedBubble
-      ? ExpandedCandidateBubble.cellVerticalInset : 3
+      ? ExpandedCandidateBubble.cellVerticalInset : 2
     capsuleTopConstraint?.constant = verticalInset
     capsuleBottomConstraint?.constant = -verticalInset
     capsuleLeadingConstraint?.constant = isExpandedBubble ? 0 : 2
@@ -224,15 +227,16 @@ class CandidateWordCell: UICollectionViewCell {
 
     let isPreferred = candidateSuggestion?.isAutocomplete ?? false
     if let style = style, let suggestion = candidateSuggestion {
-      // 展开气泡字色恒黑白 token, 不走 style/主题色/
-      // 自定义配色: 首选墨盘反白, 其余墨字压白气泡,
-      // 注释 ink3 降档。主题色压墨盘、白气泡压浅色
-      // 配色字都读不清, A 方案本就是黑白语言。
+      // 展开气泡字色: 首选主题色字 (style 首选色即候选
+      // 主题色) 压主题浅底, 其余墨字压白气泡, 注释
+      // ink3 降档; 字号恒 20 (预览几何)。
       candidateLabel.attributedText = suggestion.attributeString(
         showIndex: showIndex, showComment: showComment, style: style,
+        fontSizeOverride: isExpandedBubble
+          ? ExpandedCandidateBubble.fontSize : nil,
         textColorOverride: isExpandedBubble
           ? (isPreferred
-            ? ExpandedCandidateBubble.preferredText : QiziIcons.ink)
+            ? style.preferredCandidateTextColor : QiziIcons.ink)
           : nil,
         commentColorOverride: isExpandedBubble
           ? (isPreferred
@@ -245,9 +249,9 @@ class CandidateWordCell: UICollectionViewCell {
     }
 
     if isExpandedBubble {
-      // 每候选一张气泡: 首选墨盘反白, 其余白气泡 (深色
-      // panel 抬升档); 按下/高亮换 keyPressed 底给回执,
-      // 首选按下仍墨盘 (已是最高对比, 不再变)。
+      // 每候选一张气泡: 首选主题浅底+内描边, 其余白
+      // 气泡 (深色 panel 抬升档); 按下/高亮换
+      // keyPressed 底给回执, 首选按下仍主题浅底。
       capsuleView.isHidden = candidateSuggestion == nil
       capsuleView.backgroundColor = isPreferred
         ? ExpandedCandidateBubble.preferredBackground
@@ -256,9 +260,12 @@ class CandidateWordCell: UICollectionViewCell {
           : ExpandedCandidateBubble.bubbleBackground
       // 发丝边给白气泡在画布上定界 (深色同理); cgColor
       // 是快照, trait 变化在 traitCollectionDidChange 重刷。
-      capsuleView.layer.borderWidth = 0.5
-      capsuleView.layer.borderColor = QiziTheme.hairline(
-        dark: traitCollection.userInterfaceStyle == .dark).cgColor
+      let dark = traitCollection.userInterfaceStyle == .dark
+      capsuleView.layer.borderWidth = isPreferred ? 1.5 : 0.5
+      capsuleView.layer.borderColor = isPreferred
+        ? ExpandedCandidateBubble.preferredBorderColor(
+          dark: dark).cgColor
+        : QiziTheme.hairline(dark: dark).cgColor
       // 气泡不叠玻璃: 展开一屏几十格, 每格一层玻璃超
       // 键盘扩展内存/帧预算 (QiziGlass 小面积原则)。
       glassView?.isHidden = true
@@ -364,7 +371,8 @@ public extension CandidateSuggestion {
   func attributeString(
     showIndex: Bool, showComment: Bool, style: CandidateBarStyle,
     textColorOverride: UIColor? = nil,
-    commentColorOverride: UIColor? = nil
+    commentColorOverride: UIColor? = nil,
+    fontSizeOverride: CGFloat? = nil
   ) -> NSAttributedString {
     let result = NSMutableAttributedString()
 
@@ -381,15 +389,21 @@ public extension CandidateSuggestion {
       ?? (isAutocomplete ? style.preferredCandidateTextColor : style.candidateTextColor)
     // 首选加粗 (build-109 反馈): semibold + 胶囊底 + 主题字色;
     // 次选保持 regular。测宽走同一 attributeString, 不截字。
+    let textPointSize = fontSizeOverride
+      ?? style.candidateTextFont.pointSize
     let textFont = isAutocomplete
-      ? UIFont.systemFont(ofSize: style.candidateTextFont.pointSize, weight: .semibold)
-      : style.candidateTextFont
+      ? UIFont.systemFont(ofSize: textPointSize, weight: .semibold)
+      : (fontSizeOverride != nil
+        ? UIFont.systemFont(ofSize: textPointSize)
+        : style.candidateTextFont)
     // 固定行高 = 候选字字体行高: 注释小字/emoji 混排
     // 不改变行高, label 整行居中时主字基线恒定,
     // 高亮加粗与注释有无都不上下漂 (2026-12-24 抖动)。
     let paragraph = NSMutableParagraphStyle()
-    paragraph.minimumLineHeight = style.candidateTextFont.lineHeight
-    paragraph.maximumLineHeight = style.candidateTextFont.lineHeight
+    let lineHeight = fontSizeOverride != nil
+      ? textFont.lineHeight : style.candidateTextFont.lineHeight
+    paragraph.minimumLineHeight = lineHeight
+    paragraph.maximumLineHeight = lineHeight
     paragraph.alignment = .center
     let textAttributeString = NSAttributedString(string: (showIndex && !label.isEmpty) ? " \(title)" : title, attributes: [.foregroundColor: textColor, .font: textFont, .paragraphStyle: paragraph])
     result.append(textAttributeString)
@@ -436,7 +450,8 @@ enum CandidateWidthCache {
     candidate: CandidateSuggestion,
     style: CandidateBarStyle,
     showComment: Bool,
-    targetWidth: CGFloat
+    targetWidth: CGFloat,
+    fontSizeOverride: CGFloat? = nil
   ) -> CGFloat {
     let key = Key(
       title: candidate.title,
@@ -444,14 +459,17 @@ enum CandidateWidthCache {
       isAutocomplete: candidate.isAutocomplete,
       showComment: showComment,
       textFontName: style.candidateTextFont.fontName,
-      textFontSize: style.candidateTextFont.pointSize,
+      textFontSize: fontSizeOverride
+        ?? style.candidateTextFont.pointSize,
       commentFontName: style.candidateCommentFont.fontName,
       commentFontSize: style.candidateCommentFont.pointSize,
       targetWidth: targetWidth)
     if let cached = cache[key] {
       return cached
     }
-    let attributeString = candidate.attributeString(showIndex: false, showComment: showComment, style: style)
+    let attributeString = candidate.attributeString(
+      showIndex: false, showComment: showComment, style: style,
+      fontSizeOverride: fontSizeOverride)
     let width = UILabel.estimatedAttributeSize(
       attributeString,
       targetSize: CGSize(width: targetWidth, height: 0)).width

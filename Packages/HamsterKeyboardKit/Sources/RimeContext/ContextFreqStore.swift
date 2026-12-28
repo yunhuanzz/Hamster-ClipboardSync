@@ -124,9 +124,15 @@ public final class ContextFreqStore {
     ensureLoadedLocked()
     // 闸①修订 (2026-12-22): rank==1 原先完全不学, 日常打字
     // 几乎全是首选上屏, 上下文库恒空, 联想/重排无感。改
-    // 首选低权重 0.3 学习 (搭配信号照记, 自我强化被权重压住),
+    // 首选低权重学习 (搭配信号照记, 自我强化被权重压住),
     // 纠错选词 (rank>1) 全权重 1。
-    let weight = rank > 1 ? 1.0 : 0.3
+    // 270 剂量再平衡: 首选权重 0.3->0.5。跨段分含尾2字对子
+    // log1p(count) + 尾1字对子半权 = 1.5*log1p(count):
+    // 首选 2 次 count=1.0 分 1.04 (深位准入 0.65 + 联想预测
+    // count>=0.9), 首选 3 次 count=1.5 分 1.37 过晋升门 1.1
+    // (applyContextRerank/setEngineSuggestions 同口径);
+    // 首选 1 次分 0.61 不准入不晋升, 防单次误学劫持。
+    let weight = rank > 1 ? 1.0 : 0.5
     var keys = Self.pairs(in: commitText)
     if let previousText, previousText.count >= 2, commitText.count >= 1 {
       keys.insert((String(previousText.suffix(2)), String(commitText.prefix(2))), at: 0)

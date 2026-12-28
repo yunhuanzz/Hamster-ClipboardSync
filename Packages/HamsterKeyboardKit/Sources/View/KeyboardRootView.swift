@@ -493,8 +493,17 @@ class KeyboardRootView: NibLessView {
       NSLayoutConstraint.deactivate(toolbarExpandDynamicConstraints)
       NSLayoutConstraint.activate(toolbarCollapseDynamicConstraints)
     } else {
-      // 键盘隐藏
-      let toolbarHeight = primaryKeyboardView.bounds.height + keyboardContext.heightOfToolbar
+      // 键盘隐藏。270 展开页改版: 竖屏手机展开高
+      // 355pt (拼音 19 + 分段顶行 40 + 候选 5 行
+      // 244 + 删除行 52, 用户确认预览真比例), 比
+      // 键盘原高 (工具栏 55 + 键区约 212) 高一截,
+      // 输入视图随 toolbar 高度约束长高; 横屏/iPad
+      // 键区本身更高或屏幕高受限, 保持原高不长。
+      let baseHeight = primaryKeyboardView.bounds.height
+        + keyboardContext.heightOfToolbar
+      let toolbarHeight = keyboardContext.deviceType != .pad
+        && keyboardContext.interfaceOrientation == .portrait
+        ? max(baseHeight, 355) : baseHeight
       primaryKeyboardView.removeFromSuperview()
 
       toolbarHeightConstraint?.constant = toolbarHeight

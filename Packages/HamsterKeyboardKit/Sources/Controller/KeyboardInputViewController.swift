@@ -447,6 +447,12 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       keyboardFeedbackSettings.hapticConfiguration = fresh.hapticConfiguration
       keyboardFeedbackSettings.audioConfiguration = fresh.audioConfiguration
     }
+    // 开关切换/键盘弹出立刻清触感档案失败退避 + 档案缓存
+    // (270): 切换当场生效, 不被上一次 CoreHaptics 失败的
+    // 5 秒退避或 2 秒档案缓存延迟; 本函数两个入口
+    // (viewWillAppear、工具栏 didChangeToolSettings 通知)
+    // 都覆盖, handler 持有同一 settings 对象原地刷新。
+    QiziHapticProfile.resetBackoff()
     // 键盘出现时预热按键震动 generator, 第一键就不迟到
     // (之后每键 trigger 都会再 prepare 下一键)。
     keyboardFeedbackSettings.hapticConfiguration.tap.prepare()

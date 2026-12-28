@@ -311,7 +311,8 @@ def slim_tier_resources(app):
     转 Rice 编码、D 表转原始 varint 二进制, 删文本版。
     找不到 appex 副本时保留主 App 一份转换版并告警,
     不出无分级表的包冒充正常。"""
-    names = ["tier_c_hashes.txt", "tier_d_hashes.txt",
+    names = ["tier_a_hashes.txt", "tier_high_hashes.txt",
+             "tier_c_hashes.txt", "tier_d_hashes.txt",
              "tier_exceptions.txt"]
     found = {name: sorted(app.rglob(name)) for name in names}
     if not any(found.values()):

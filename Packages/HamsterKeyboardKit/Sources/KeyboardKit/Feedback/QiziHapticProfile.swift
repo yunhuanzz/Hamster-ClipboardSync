@@ -13,6 +13,8 @@
 import CoreHaptics
 import Foundation
 import HamsterKit
+import OSLog
+import UIKit
 
 /// 触感预设: 弱/适中/强是固定落点, 自定义是用户在
 /// 2D 盘上拖出的任意位置。
@@ -120,6 +122,14 @@ public struct QiziHapticProfile: Equatable {
   public func play() -> Bool {
     QiziHapticPlayer.shared.play(intensity: intensity, sharpness: sharpness)
   }
+
+  /// 清除失败退避 (270): 震动开关切换/键盘重新弹出时调用,
+  /// 让切换立刻生效, 不被上一次引擎失败的 5 秒退避吞掉;
+  /// 退避期内本就回落 generator, 清除只是允许立刻重试档案。
+  public static func resetBackoff() {
+    QiziHapticPlayer.shared.resetBackoff()
+    invalidateCache()
+  }
 }
 
 /// CoreHaptics 播放器: 引擎懒创建并常驻。播放全部在
@@ -131,6 +141,11 @@ public struct QiziHapticProfile: Equatable {
 /// 播最新一发, 旧的丢弃, 不排队补震); 引擎启动/播放
 /// 失败后退避 5 秒, 退避期内 play() 直接返回 false,
 /// 调用方回落系统 generator, 不再每键重试堵主线程。
+/// 270 修静默吞震: play() 入队即返回 true, 队列里播放
+/// 真失败时旧实现只记退避、这一键的震动直接丢了 (间歇
+/// 没震感, 切开关/等退避过才恢复); 现在失败当场在主线程
+/// 补一发系统 generator, 每一键要么档案震、要么回落震,
+/// 不存在入队成功却无声消失的一键。
 final class QiziHapticPlayer {
   static let shared = QiziHapticPlayer()
 
@@ -145,8 +160,19 @@ final class QiziHapticPlayer {
   /// 待播的最新一发 (合并积压); queue 上访问。
   private var pending: (intensity: Double, sharpness: Double)?
   private var drainScheduled = false
+  /// 引擎代数: stopped/reset 回调异步入队, 可能晚于一次
+  /// 成功重启到达, 旧回调把已重启的引擎误标未运行, 下一键
+  /// 对运行中的引擎再 start() 抛错进退避。回调只认领
+  /// 自己那一代。
+  private var engineGeneration = 0
 
   private init() {}
+
+  func resetBackoff() {
+    stateLock.lock()
+    backoffUntil = 0
+    stateLock.unlock()
+  }
 
   func play(intensity: Double, sharpness: Double) -> Bool {
     guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else {
@@ -196,6 +222,21 @@ final class QiziHapticPlayer {
       stateLock.lock()
       backoffUntil = ProcessInfo.processInfo.systemUptime + 5
       stateLock.unlock()
+      Logger.statistics.error(
+        "qizi haptic profile play failed, fallback generator: \(error.localizedDescription)")
+      // 这一键不许静默消失: 当场补系统 generator (强度
+      // 按档案强度映射档位), 退避期内后续键走调用方回落。
+      let style: UIImpactFeedbackGenerator.FeedbackStyle
+      switch intensity {
+      case ..<0.25: style = .soft
+      case ..<0.5: style = .light
+      case ..<0.7: style = .rigid
+      case ..<0.9: style = .medium
+      default: style = .heavy
+      }
+      DispatchQueue.main.async {
+        UIImpactFeedbackGenerator(style: style).impactOccurred()
+      }
     }
   }
 
@@ -203,20 +244,36 @@ final class QiziHapticPlayer {
     if let engine, engineRunning {
       return engine
     }
-    let engine: CHHapticEngine
     if let existing = self.engine {
-      engine = existing
-    } else {
-      engine = try CHHapticEngine()
-      engine.playsHapticsOnly = true
-      engine.stoppedHandler = { [weak self] _ in
-        self?.queue.async { self?.engineRunning = false }
+      do {
+        try existing.start()
+        engineRunning = true
+        return existing
+      } catch {
+        // 旧引擎起不来 (被系统停掉后状态已坏): 弃掉重建
+        // 一次, 不直接进退避吞掉这一键; 重建再失败才抛
+        // 给 playNow 补回落震动 + 退避。
+        self.engine = nil
+        engineRunning = false
       }
-      engine.resetHandler = { [weak self] in
-        self?.queue.async { self?.engineRunning = false }
-      }
-      self.engine = engine
     }
+    let engine = try CHHapticEngine()
+    engine.playsHapticsOnly = true
+    engineGeneration += 1
+    let generation = engineGeneration
+    engine.stoppedHandler = { [weak self] _ in
+      self?.queue.async {
+        guard let self, self.engineGeneration == generation else { return }
+        self.engineRunning = false
+      }
+    }
+    engine.resetHandler = { [weak self] in
+      self?.queue.async {
+        guard let self, self.engineGeneration == generation else { return }
+        self.engineRunning = false
+      }
+    }
+    self.engine = engine
     try engine.start()
     engineRunning = true
     return engine

@@ -121,58 +121,158 @@ public class CandidateBarView: NibLessView {
     return button
   }()
 
-  /// 坏候选标记旗帜钮 (展开候选时出现, 收起时宽 0 不占
-  /// 候选区): 与展开/收起圆钮同语言 (28pt 玻璃圆), 位于
-  /// 其左侧。展开找词正是候选有问题的时候, 旗帜在这里
-  /// 最顺手; 收起态不常驻, 免得挤候选宽度。点按标记
-  /// 当前这组候选 (快照进输入统计导出), 不打断组字。
-  lazy var flagStateView: UIView = {
+  // MARK: - 展开页改版 (270, 用户确认预览 2026-12-28)
+
+  /// 展开顶行高 (分段胶囊行): 拼音行下 40pt, 胶囊
+  /// 208x34 居中 (预览由 292 收窄至 208, 高不变)。
+  static let expandedTopRowHeight: CGFloat = 40
+  static let segmentedWidth: CGFloat = 208
+  static let segmentedHeight: CGFloat = 34
+  /// 左拼音栏宽 64, 与候选区间隙 8, 左缘 inset 10。
+  static let railWidth: CGFloat = 64
+  /// 删除键 62x40 右下, 底 inset 6, 与候选区间隙 6。
+  static let deleteKeySize = CGSize(width: 62, height: 40)
+
+  private var expandedMode: ExpandedCandidateMode = .frequency
+  private var railSyllables: [String] = []
+  private var deleteRepeatWorkItem: DispatchWorkItem?
+
+  /// 词频/单字分段胶囊: 轨道 capsule 灰, 选中白盘
+  /// (panel) + semibold 墨字, 与预览一致; 深色走 token。
+  lazy var segmentedView: UIView = {
     let view = UIView(frame: .zero)
     view.translatesAutoresizingMaskIntoConstraints = false
-    view.backgroundColor = .clear
+    view.backgroundColor = UIColor {
+      QiziTheme.capsule(dark: $0.userInterfaceStyle == .dark)
+    }
+    view.layer.cornerRadius = Self.segmentedHeight / 2
+    view.layer.cornerCurve = .continuous
     view.isHidden = true
-    view.accessibilityLabel = "标记这组候选有问题"
-    view.accessibilityTraits = .button
-    view.addSubview(flagCircleButton)
-
+    view.addSubview(frequencyButton)
+    view.addSubview(singleCharacterButton)
     NSLayoutConstraint.activate([
-      flagCircleButton.widthAnchor.constraint(equalToConstant: Self.controlCircleDiameter),
-      flagCircleButton.heightAnchor.constraint(equalToConstant: Self.controlCircleDiameter),
-      flagCircleButton.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      flagCircleButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+      frequencyButton.topAnchor.constraint(
+        equalTo: view.topAnchor, constant: 3),
+      frequencyButton.bottomAnchor.constraint(
+        equalTo: view.bottomAnchor, constant: -3),
+      frequencyButton.leadingAnchor.constraint(
+        equalTo: view.leadingAnchor, constant: 3),
+      frequencyButton.widthAnchor.constraint(
+        equalTo: singleCharacterButton.widthAnchor),
+      singleCharacterButton.topAnchor.constraint(
+        equalTo: frequencyButton.topAnchor),
+      singleCharacterButton.bottomAnchor.constraint(
+        equalTo: frequencyButton.bottomAnchor),
+      singleCharacterButton.leadingAnchor.constraint(
+        equalTo: frequencyButton.trailingAnchor),
+      singleCharacterButton.trailingAnchor.constraint(
+        equalTo: view.trailingAnchor, constant: -3),
     ])
-
-    view.addGestureRecognizer(
-      UITapGestureRecognizer(target: self, action: #selector(flagCandidatesTapped)))
     return view
   }()
 
-  lazy var flagCircleButton: UIButton = {
+  private lazy var frequencyButton: UIButton = {
+    makeSegmentButton(title: "词频", mode: .frequency)
+  }()
+
+  private lazy var singleCharacterButton: UIButton = {
+    makeSegmentButton(title: "单字", mode: .singleCharacter)
+  }()
+
+  private func makeSegmentButton(
+    title: String, mode: ExpandedCandidateMode
+  ) -> UIButton {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.backgroundColor = style.toolbarButtonBackgroundColor
-    button.tintColor = style.candidateTextColor
-    button.layer.cornerRadius = Self.controlCircleDiameter / 2
+    button.setTitle(title, for: .normal)
+    button.titleLabel?.font = .systemFont(ofSize: 16)
+    button.layer.cornerRadius = (Self.segmentedHeight - 6) / 2
     button.layer.cornerCurve = .continuous
-    button.clipsToBounds = true
-    let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold, scale: .default)
-    button.setImage(UIImage(systemName: "flag", withConfiguration: config), for: .normal)
-    button.isUserInteractionEnabled = false
-    if let glassView = QiziGlass.makeEffectView(cornerRadius: Self.controlCircleDiameter / 2) {
-      glassView.translatesAutoresizingMaskIntoConstraints = false
-      button.insertSubview(glassView, at: 0)
-      NSLayoutConstraint.activate([
-        glassView.topAnchor.constraint(equalTo: button.topAnchor),
-        glassView.bottomAnchor.constraint(equalTo: button.bottomAnchor),
-        glassView.leadingAnchor.constraint(equalTo: button.leadingAnchor),
-        glassView.trailingAnchor.constraint(equalTo: button.trailingAnchor),
-      ])
-    }
+    button.accessibilityLabel = title
+    button.addAction(
+      UIAction { [weak self] _ in self?.selectExpandedMode(mode) },
+      for: .touchUpInside)
+    return button
+  }
+
+  /// 左拼音栏: 白 panel 整列圆角 16, 音节间发丝线;
+  /// 长按 0.45s 锁定该音节 (走九键边栏同一锁定路径),
+  /// 锁定项主题色 semibold + 圆点。音节多于一屏时
+  /// 纵向滚动, 少时均分整列高 (预览 4 项填满)。
+  lazy var pinyinRailView: UIView = {
+    let view = UIView(frame: .zero)
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.backgroundColor = QiziIcons.panelBackground
+    view.layer.cornerRadius = 16
+    view.layer.cornerCurve = .continuous
+    view.clipsToBounds = true
+    view.isHidden = true
+    view.accessibilityLabel = "拼音栏，长按标记锁定"
+    let scrollView = UIScrollView(frame: .zero)
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.showsVerticalScrollIndicator = false
+    scrollView.alwaysBounceVertical = false
+    view.addSubview(scrollView)
+    scrollView.addSubview(railStackView)
+    NSLayoutConstraint.activate([
+      scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      railStackView.topAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.topAnchor),
+      railStackView.bottomAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+      railStackView.leadingAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+      railStackView.trailingAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+      railStackView.widthAnchor.constraint(
+        equalTo: scrollView.frameLayoutGuide.widthAnchor),
+      railStackView.heightAnchor.constraint(
+        greaterThanOrEqualTo: scrollView.frameLayoutGuide.heightAnchor),
+    ])
+    return view
+  }()
+
+  private lazy var railStackView: UIStackView = {
+    let stack = UIStackView(frame: .zero)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    stack.axis = .vertical
+    stack.distribution = .fillEqually
+    return stack
+  }()
+
+  /// 展开页删除键: 右下白盘圆角 12, 点按删一码,
+  /// 长按连删 (与退格键同动作通道, 反馈/统计一致)。
+  lazy var expandedDeleteButton: UIButton = {
+    let button = UIButton(type: .custom)
+    button.translatesAutoresizingMaskIntoConstraints = false
+    button.backgroundColor = QiziIcons.panelBackground
+    button.tintColor = QiziIcons.ink
+    button.layer.cornerRadius = 12
+    button.layer.cornerCurve = .continuous
+    button.setImage(
+      QiziIcons.image(QiziIcons.delete, size: 24), for: .normal)
+    button.accessibilityLabel = "删除"
+    button.isHidden = true
+    button.addTarget(
+      self, action: #selector(expandedDeleteTouchDown),
+      for: .touchDown)
+    button.addTarget(
+      self, action: #selector(expandedDeleteTouchEnd),
+      for: [.touchUpInside, .touchUpOutside, .touchCancel])
     return button
   }()
 
-  /// 旗帜钮容器宽约束: 展开 44 (热区), 收起 0。
-  private var flagStateWidthConstraint: NSLayoutConstraint?
+  /// 候选区可调约束 (收起/展开两套几何共用一份,
+  /// 状态切换只改 constant/激活, 不重建约束)。
+  private var candidatesLeadingConstraint: NSLayoutConstraint?
+  private var candidatesTopConstraint: NSLayoutConstraint?
+  private var candidatesBottomConstraint: NSLayoutConstraint?
+  private var candidatesTrailingCollapseConstraint: NSLayoutConstraint?
+  private var candidatesTrailingExpandConstraint: NSLayoutConstraint?
+  private var controlTopConstraint: NSLayoutConstraint?
 
   // MARK: - 计算属性
 
@@ -196,14 +296,11 @@ public class CandidateBarView: NibLessView {
   func setupContentView() {
     constructViewHierarchy()
     activateViewConstraints()
-    if keyboardContext.swipePaging {
-      // 旗帜钮宽约束单独持有, 展开/收起时切 44/0。
-      let width = flagStateView.widthAnchor.constraint(equalToConstant: 0)
-      width.isActive = true
-      flagStateWidthConstraint = width
-    }
     setupAppearance()
-    // 坏候选标记第二入口: 长按拼音行 (候选栏顶部编码区)。
+    refreshSegmentedSelection()
+    applyExpandedChrome()
+    // 坏候选标记入口: 长按拼音行 (候选栏顶部编码区;
+    // 270 改版展开页旗帜钮已撤, 长按入口保留)。
     // 手势挂在候选栏本体, delegate 只放行拼音行高度带内
     // 的触摸, 与候选长按菜单 (候选行内) / 横滑翻页 /
     // 下滑展开互不重叠; 内嵌模式无拼音行, 永不放行。
@@ -219,13 +316,21 @@ public class CandidateBarView: NibLessView {
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in
         self?.refreshStateImage()
-        self?.refreshFlagButtonVisibility()
+        self?.applyExpandedChrome()
       }
       .store(in: &cancellables)
     keyboardContext.$candidatesViewState
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in
-        self?.refreshFlagButtonVisibility()
+        self?.applyExpandedChrome()
+      }
+      .store(in: &cancellables)
+    // 展开左栏音节随组字/候选刷新 (锁定后推进到下一段,
+    // 顶部拼音锁定段由工具栏 sink 同步加深)。
+    rimeContext.$suggestions
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.refreshPinyinRailIfExpanded()
       }
       .store(in: &cancellables)
   }
@@ -238,7 +343,9 @@ public class CandidateBarView: NibLessView {
     }
     if keyboardContext.swipePaging {
       addSubview(candidatesArea)
-      addSubview(flagStateView)
+      addSubview(pinyinRailView)
+      addSubview(segmentedView)
+      addSubview(expandedDeleteButton)
       addSubview(controlStateView)
     } else {
       addSubview(candidatesPagingArea)
@@ -260,71 +367,89 @@ public class CandidateBarView: NibLessView {
     let controlStateHeight: CGFloat = keyboardContext.heightOfToolbar
       - (keyboardContext.enableEmbeddedInputMode ? 0 : codingAreaHeight + phoneticTopInset)
     let candidatesView = keyboardContext.swipePaging ? candidatesArea : candidatesPagingArea
+    let embedded = keyboardContext.enableEmbeddedInputMode
+    let candidatesTopAnchor = embedded
+      ? topAnchor : phoneticLabel.bottomAnchor
 
-    /// 内嵌模式
-    if keyboardContext.enableEmbeddedInputMode {
-      if keyboardContext.swipePaging {
-        NSLayoutConstraint.activate([
-          candidatesView.topAnchor.constraint(equalTo: topAnchor),
-          candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
-          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
-          candidatesView.trailingAnchor.constraint(equalTo: flagStateView.leadingAnchor),
-
-          flagStateView.trailingAnchor.constraint(equalTo: controlStateView.leadingAnchor),
-          flagStateView.topAnchor.constraint(equalTo: topAnchor),
-          flagStateView.heightAnchor.constraint(equalToConstant: controlStateHeight),
-
-          controlStateView.widthAnchor.constraint(equalToConstant: Self.controlHitWidth),
-          controlStateView.topAnchor.constraint(equalTo: topAnchor),
-          controlStateView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.controlTrailingInset),
-          controlStateView.heightAnchor.constraint(equalToConstant: controlStateHeight)
-        ])
-      } else {
-        NSLayoutConstraint.activate([
-          candidatesView.topAnchor.constraint(equalTo: topAnchor),
-          candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
-          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
-          candidatesView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -buttonInsets.right)
-        ])
-      }
-    } else {
-      if keyboardContext.swipePaging {
-        NSLayoutConstraint.activate([
-          phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: phoneticLeadingInset),
-          // 右侧留热区+内缩给展开圆钮, 拼音不钻到图标下。
-          phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(Self.controlHitWidth + Self.controlTrailingInset)),
-          phoneticLabel.topAnchor.constraint(equalTo: topAnchor, constant: phoneticTopInset),
-          phoneticLabel.heightAnchor.constraint(equalToConstant: codingAreaHeight),
-
-          candidatesView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
-          candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
-          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
-          candidatesView.trailingAnchor.constraint(equalTo: flagStateView.leadingAnchor),
-
-          flagStateView.trailingAnchor.constraint(equalTo: controlStateView.leadingAnchor),
-          flagStateView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
-          flagStateView.heightAnchor.constraint(equalToConstant: controlStateHeight),
-
-          controlStateView.widthAnchor.constraint(equalToConstant: Self.controlHitWidth),
-          controlStateView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
-          controlStateView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.controlTrailingInset),
-          controlStateView.heightAnchor.constraint(equalToConstant: controlStateHeight)
-        ])
-      } else {
-        NSLayoutConstraint.activate([
-          phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: phoneticLeadingInset),
-          // 右侧留热区+内缩给展开圆钮, 拼音不钻到图标下。
-          phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(Self.controlHitWidth + Self.controlTrailingInset)),
-          phoneticLabel.topAnchor.constraint(equalTo: topAnchor, constant: phoneticTopInset),
-          phoneticLabel.heightAnchor.constraint(equalToConstant: codingAreaHeight),
-
-          candidatesView.topAnchor.constraint(equalTo: phoneticLabel.bottomAnchor),
-          candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
-          candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
-          candidatesView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -buttonInsets.right)
-        ])
-      }
+    if !embedded {
+      NSLayoutConstraint.activate([
+        phoneticLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: phoneticLeadingInset),
+        // 右侧留热区+内缩给展开圆钮, 拼音不钻到图标下。
+        phoneticLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(Self.controlHitWidth + Self.controlTrailingInset)),
+        phoneticLabel.topAnchor.constraint(equalTo: topAnchor, constant: phoneticTopInset),
+        phoneticLabel.heightAnchor.constraint(equalToConstant: codingAreaHeight),
+      ])
     }
+
+    guard keyboardContext.swipePaging else {
+      NSLayoutConstraint.activate([
+        candidatesView.topAnchor.constraint(equalTo: candidatesTopAnchor),
+        candidatesView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        candidatesView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: candidatesLeadingInset),
+        candidatesView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -buttonInsets.right)
+      ])
+      return
+    }
+
+    // 收起几何为初值; 展开几何由 applyExpandedChrome
+    // 改 constant/切换 trailing 约束 (左栏 64+间隙 8、
+    // 顶行 40、底删除行 52、右缘 10)。
+    let leading = candidatesView.leadingAnchor.constraint(
+      equalTo: leadingAnchor, constant: candidatesLeadingInset)
+    let top = candidatesView.topAnchor.constraint(
+      equalTo: candidatesTopAnchor)
+    let bottom = candidatesView.bottomAnchor.constraint(
+      equalTo: bottomAnchor)
+    let trailingCollapse = candidatesView.trailingAnchor.constraint(
+      equalTo: controlStateView.leadingAnchor)
+    let trailingExpand = candidatesView.trailingAnchor.constraint(
+      equalTo: trailingAnchor, constant: -10)
+    candidatesLeadingConstraint = leading
+    candidatesTopConstraint = top
+    candidatesBottomConstraint = bottom
+    candidatesTrailingCollapseConstraint = trailingCollapse
+    candidatesTrailingExpandConstraint = trailingExpand
+
+    let controlTop = controlStateView.topAnchor.constraint(
+      equalTo: candidatesTopAnchor)
+    controlTopConstraint = controlTop
+    NSLayoutConstraint.activate([
+      leading, top, bottom, trailingCollapse, controlTop,
+
+      controlStateView.widthAnchor.constraint(equalToConstant: Self.controlHitWidth),
+      controlStateView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.controlTrailingInset),
+      controlStateView.heightAnchor.constraint(equalToConstant: controlStateHeight),
+
+      // 分段胶囊 208x34 居中于展开顶行 (拼音行下 40 内)。
+      segmentedView.widthAnchor.constraint(
+        equalToConstant: Self.segmentedWidth),
+      segmentedView.heightAnchor.constraint(
+        equalToConstant: Self.segmentedHeight),
+      segmentedView.centerXAnchor.constraint(equalTo: centerXAnchor),
+      segmentedView.topAnchor.constraint(
+        equalTo: candidatesTopAnchor,
+        constant: (Self.expandedTopRowHeight - Self.segmentedHeight) / 2),
+
+      // 左拼音栏 64: 与候选区同高 (顶行下至删除行上)。
+      pinyinRailView.leadingAnchor.constraint(
+        equalTo: leadingAnchor, constant: candidatesLeadingInset),
+      pinyinRailView.widthAnchor.constraint(
+        equalToConstant: Self.railWidth),
+      pinyinRailView.topAnchor.constraint(
+        equalTo: candidatesView.topAnchor),
+      pinyinRailView.bottomAnchor.constraint(
+        equalTo: candidatesView.bottomAnchor),
+
+      // 删除键右下 62x40, 底/右 inset 6/10。
+      expandedDeleteButton.widthAnchor.constraint(
+        equalToConstant: Self.deleteKeySize.width),
+      expandedDeleteButton.heightAnchor.constraint(
+        equalToConstant: Self.deleteKeySize.height),
+      expandedDeleteButton.trailingAnchor.constraint(
+        equalTo: trailingAnchor, constant: -10),
+      expandedDeleteButton.bottomAnchor.constraint(
+        equalTo: bottomAnchor, constant: -6),
+    ])
   }
 
   override public func setupAppearance() {
@@ -332,8 +457,6 @@ public class CandidateBarView: NibLessView {
     phoneticLabel.textColor = style.phoneticTextColor
     controlCircleButton.tintColor = style.candidateTextColor
     controlCircleButton.backgroundColor = style.toolbarButtonBackgroundColor
-    flagCircleButton.tintColor = style.candidateTextColor
-    flagCircleButton.backgroundColor = style.toolbarButtonBackgroundColor
 
     if keyboardContext.swipePaging {
       candidatesArea.setupStyle(style)
@@ -410,21 +533,219 @@ public class CandidateBarView: NibLessView {
     return QiziIcons.chevronLineImage(down: state == .collapse, size: 16)
   }
 
-  // MARK: - 坏候选标记
+  // MARK: - 展开页 chrome (270 改版)
 
-  /// 旗帜钮只在展开候选且引擎候选展示时出现 (联想/纠错
-  /// 态标记无意义); 收起时宽 0, 候选区恢复全宽。
-  private func refreshFlagButtonVisibility() {
+  /// 展开/收起几何与 chrome 显隐: 展开 = 拼音行 +
+  /// 分段顶行 40 + 左栏 64/候选流 + 右下删除键;
+  /// 收起恢复候选横滑条原几何。联想/纠错态不展开,
+  /// chrome 全藏。左栏只在中文九键出现 (音节锁定是
+  /// 九键边栏语义), 26 键展开候选区占满左栏位。
+  private func applyExpandedChrome() {
     guard keyboardContext.swipePaging else { return }
-    let visible = !keyboardContext.candidatesViewState.isCollapse()
+    let expanded = !keyboardContext.candidatesViewState.isCollapse()
       && rimeContext.externalSuggestionsKind == .none
-    flagStateView.isHidden = !visible
-    flagStateWidthConstraint?.constant = visible ? Self.controlHitWidth : 0
+    let showRail = expanded
+      && keyboardContext.keyboardType.isChineseNineGrid
+    segmentedView.isHidden = !expanded
+    pinyinRailView.isHidden = !showRail
+    expandedDeleteButton.isHidden = !expanded
+    let collapseLeading = max(layoutConfig.buttonInsets.left, 10)
+    candidatesLeadingConstraint?.constant = showRail
+      ? collapseLeading + Self.railWidth + 8 : collapseLeading
+    candidatesTopConstraint?.constant = expanded
+      ? Self.expandedTopRowHeight : 0
+    candidatesBottomConstraint?.constant = expanded
+      ? -(6 + Self.deleteKeySize.height + 6) : 0
+    // 收起圆钮与分段胶囊同行居中 (顶行 40, 钮高 36)。
+    controlTopConstraint?.constant = expanded ? 2 : 0
+    candidatesTrailingCollapseConstraint?.isActive = !expanded
+    candidatesTrailingExpandConstraint?.isActive = expanded
+    if expanded {
+      refreshPinyinRailIfExpanded(force: true)
+    } else {
+      expandedDeleteTouchEnd()
+    }
   }
 
-  @objc private func flagCandidatesTapped() {
-    flagCurrentCandidates()
+  private func selectExpandedMode(_ mode: ExpandedCandidateMode) {
+    guard expandedMode != mode else { return }
+    expandedMode = mode
+    refreshSegmentedSelection()
+    candidatesArea.setExpandedMode(mode)
   }
+
+  private func refreshSegmentedSelection() {
+    for (button, mode) in [
+      (frequencyButton, ExpandedCandidateMode.frequency),
+      (singleCharacterButton, .singleCharacter),
+    ] {
+      let selected = expandedMode == mode
+      button.backgroundColor = selected
+        ? QiziIcons.panelBackground : .clear
+      button.setTitleColor(QiziIcons.ink, for: .normal)
+      button.titleLabel?.font = .systemFont(
+        ofSize: 16, weight: selected ? .semibold : .regular)
+      button.layer.shadowColor = UIColor.black.cgColor
+      button.layer.shadowOpacity = selected ? 0.12 : 0
+      button.layer.shadowRadius = 3
+      button.layer.shadowOffset = CGSize(width: 0, height: 1)
+      button.accessibilityTraits = selected
+        ? [.button, .selected] : .button
+    }
+  }
+
+  /// 左栏音节刷新: 与九键边栏同一数据源
+  /// (getPinyinCandidates, 长度降序+字母序), 列表或
+  /// 锁定态没变不重建按钮 (候选每波发布都触发本
+  /// sink, 重建会打断长按)。
+  private func refreshPinyinRailIfExpanded(force: Bool = false) {
+    guard keyboardContext.swipePaging,
+          !keyboardContext.candidatesViewState.isCollapse(),
+          keyboardContext.keyboardType.isChineseNineGrid
+    else { return }
+    let syllables = rimeContext.getPinyinCandidates()
+    let locked = rimeContext.t9LockedSyllables
+    let signature = syllables + ["|"] + locked
+    if !force, signature == railSyllables { return }
+    railSyllables = signature
+    railStackView.arrangedSubviews.forEach {
+      railStackView.removeArrangedSubview($0)
+      $0.removeFromSuperview()
+    }
+    for (index, syllable) in syllables.enumerated() {
+      railStackView.addArrangedSubview(
+        makeRailButton(
+          syllable: syllable,
+          locked: locked.contains(syllable),
+          showHairline: index < syllables.count - 1))
+    }
+  }
+
+  private func makeRailButton(
+    syllable: String, locked: Bool, showHairline: Bool
+  ) -> UIView {
+    let container = UIView(frame: .zero)
+    container.translatesAutoresizingMaskIntoConstraints = false
+    container.heightAnchor.constraint(
+      greaterThanOrEqualToConstant: 49).isActive = true
+    let label = UILabel(frame: .zero)
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.text = syllable
+    label.textAlignment = .center
+    label.font = .systemFont(
+      ofSize: 19, weight: locked ? .semibold : .regular)
+    label.textColor = locked
+      ? UIColor {
+          QiziTheme.themeColor(dark: $0.userInterfaceStyle == .dark)
+        }
+      : QiziIcons.ink
+    container.addSubview(label)
+    let dot = UIView(frame: .zero)
+    dot.translatesAutoresizingMaskIntoConstraints = false
+    dot.backgroundColor = UIColor {
+      QiziTheme.themeColor(dark: $0.userInterfaceStyle == .dark)
+    }
+    dot.layer.cornerRadius = 3.5
+    dot.isHidden = !locked
+    container.addSubview(dot)
+    NSLayoutConstraint.activate([
+      label.centerXAnchor.constraint(
+        equalTo: container.centerXAnchor, constant: locked ? -6 : 0),
+      label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+      dot.widthAnchor.constraint(equalToConstant: 7),
+      dot.heightAnchor.constraint(equalToConstant: 7),
+      dot.leadingAnchor.constraint(
+        equalTo: label.trailingAnchor, constant: 5),
+      dot.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+    ])
+    if showHairline {
+      let hairline = UIView(frame: .zero)
+      hairline.translatesAutoresizingMaskIntoConstraints = false
+      hairline.backgroundColor = UIColor {
+        QiziTheme.hairline(dark: $0.userInterfaceStyle == .dark)
+      }
+      container.addSubview(hairline)
+      NSLayoutConstraint.activate([
+        hairline.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+        hairline.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+        hairline.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        hairline.heightAnchor.constraint(equalToConstant: 1),
+      ])
+    }
+    container.accessibilityLabel = locked
+      ? "\(syllable)，已锁定" : syllable
+    container.accessibilityHint = "长按锁定这个拼音"
+    container.accessibilityTraits = .button
+    let longPress = UILongPressGestureRecognizer(
+      target: self, action: #selector(railSyllableLongPressed(_:)))
+    longPress.minimumPressDuration = 0.45
+    container.addGestureRecognizer(longPress)
+    // 音节存 accessibilityIdentifier, 长按时取回。
+    container.accessibilityIdentifier = syllable
+    return container
+  }
+
+  /// 长按左栏音节 = 锁定: 与九键边栏点选同一路径
+  /// (sidebarTapTarget 定位第一个未锁定段 +
+  /// tryHandleReplaceRemainingInputTexts 锁 span),
+  /// 锁定后左栏推进下一段、顶部拼音锁定段加深
+  /// (工具栏 sink 读 t9LockedSyllables)。列表过期
+  /// 时拒绝并刷新左栏, 不乱锁错段。
+  @objc private func railSyllableLongPressed(
+    _ gesture: UILongPressGestureRecognizer
+  ) {
+    guard gesture.state == .began,
+          let syllable = gesture.view?.accessibilityIdentifier
+    else { return }
+    let (_, remainingKeys) = rimeContext.sidebarRemainder()
+    let segments = RimeContext.displaySegments(
+      preedit: rimeContext.rimeContext?.composition.preedit ?? "",
+      candidates: rimeContext.suggestions).segments
+    guard let target = RimeContext.sidebarTapTarget(
+      symbol: syllable, remainingKeys: remainingKeys,
+      segments: segments)
+    else {
+      refreshPinyinRailIfExpanded(force: true)
+      return
+    }
+    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    if !rimeContext.tryHandleReplaceRemainingInputTexts(
+      syllable, startPos: target.startPos, count: target.count) {
+      refreshPinyinRailIfExpanded(force: true)
+    }
+  }
+
+  // MARK: - 展开页删除键
+
+  @objc private func expandedDeleteTouchDown() {
+    expandedDeleteButton.backgroundColor = UIColor {
+      QiziTheme.selectedTintBackground(
+        dark: $0.userInterfaceStyle == .dark)
+    }
+    actionHandler.handle(.press, on: .backspace)
+    scheduleDeleteRepeat(delay: 0.45)
+  }
+
+  private func scheduleDeleteRepeat(delay: TimeInterval) {
+    deleteRepeatWorkItem?.cancel()
+    let workItem = DispatchWorkItem { [weak self] in
+      guard let self = self,
+            !self.expandedDeleteButton.isHidden else { return }
+      self.actionHandler.handle(.press, on: .backspace)
+      self.scheduleDeleteRepeat(delay: 0.08)
+    }
+    deleteRepeatWorkItem = workItem
+    DispatchQueue.main.asyncAfter(
+      deadline: .now() + delay, execute: workItem)
+  }
+
+  @objc private func expandedDeleteTouchEnd() {
+    deleteRepeatWorkItem?.cancel()
+    deleteRepeatWorkItem = nil
+    expandedDeleteButton.backgroundColor = QiziIcons.panelBackground
+  }
+
+  // MARK: - 坏候选标记 (长按拼音行, 旗帜钮已撤)
 
   @objc private func flagCandidatesLongPressed(_ gesture: UILongPressGestureRecognizer) {
     guard gesture.state == .began else { return }
