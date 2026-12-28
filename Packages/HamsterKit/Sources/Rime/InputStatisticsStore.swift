@@ -686,28 +686,31 @@ public enum InputStatisticsStore {
       "id,timestamp,day,code,pinyin,word,rank,pageFlips,backspaceCorrections,predictionShown,predictionHit,layout,source,category,shownCandidates,selectedCandidate,compositionBackspaceCount,retypedInComposition,retypedAfterCorrection,lockedSyllables",
     ]
     for event in events {
-      let fields = [
-        event.id,
-        iso.string(from: event.timestamp),
-        event.day,
-        event.code,
-        event.pinyin ?? "",
-        event.word,
-        event.rank.map(String.init) ?? "",
-        String(event.pageFlips),
-        String(event.backspaceCorrections),
-        event.predictionShown ? "true" : "false",
-        event.predictionHit ? "true" : "false",
-        event.layout,
-        event.source,
-        event.category ?? "",
-        (event.shownCandidates ?? []).joined(separator: "|"),
-        event.selectedCandidate ?? "",
-        event.compositionBackspaceCount.map(String.init) ?? "",
-        event.retypedInComposition.map { $0 ? "true" : "false" } ?? "",
-        event.retypedAfterCorrection.map { $0 ? "true" : "false" } ?? "",
-        (event.lockedSyllables ?? []).joined(separator: "|"),
-      ]
+      // 264: 逐个 append 并显式 [String], 不写 20 元素混合
+      // 数组字面量——263 CI 在此 type-check 超时
+      // (InputStatisticsStore.swift:689)。列序/取值不变。
+      var fields: [String] = []
+      fields.reserveCapacity(20)
+      fields.append(event.id)
+      fields.append(iso.string(from: event.timestamp))
+      fields.append(event.day)
+      fields.append(event.code)
+      fields.append(event.pinyin ?? "")
+      fields.append(event.word)
+      fields.append(event.rank.map { String($0) } ?? "")
+      fields.append(String(event.pageFlips))
+      fields.append(String(event.backspaceCorrections))
+      fields.append(event.predictionShown ? "true" : "false")
+      fields.append(event.predictionHit ? "true" : "false")
+      fields.append(event.layout)
+      fields.append(event.source)
+      fields.append(event.category ?? "")
+      fields.append((event.shownCandidates ?? []).joined(separator: "|"))
+      fields.append(event.selectedCandidate ?? "")
+      fields.append(event.compositionBackspaceCount.map { String($0) } ?? "")
+      fields.append(event.retypedInComposition.map { $0 ? "true" : "false" } ?? "")
+      fields.append(event.retypedAfterCorrection.map { $0 ? "true" : "false" } ?? "")
+      fields.append((event.lockedSyllables ?? []).joined(separator: "|"))
       lines.append(fields.map(csvEscaped).joined(separator: ","))
     }
     lines.append("")
@@ -715,7 +718,7 @@ public enum InputStatisticsStore {
     lines.append(
       "id,timestamp,day,code,layout,previousWord,candidates,chosenWord,chosenRank,outcome,resolvedAt,category")
     for flagged in flaggedCandidates {
-      let fields = [
+      let fields: [String] = [
         flagged.id,
         iso.string(from: flagged.timestamp),
         flagged.day,
