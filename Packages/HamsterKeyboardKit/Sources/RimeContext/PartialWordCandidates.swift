@@ -3917,10 +3917,17 @@ extension RimeContext {
     // 某输入没有 4 字/只有 1 个 3 字就空着/只放 1 个,
     // 其余位置让给后面的好 2 字与单字。主条同优先级
     // 封顶更小: 5字<=2、4字<=2、3字<=6、2字<=6。
-    let fiveChar = groupedWords(5, cap: 2)
-    let fourChar = groupedWords(4, cap: expanded ? 4 : 2)
-    let threeChar = groupedWords(3, cap: expanded ? 12 : 6)
-    let twoChar = groupedWords(2, cap: expanded ? 12 : 6)
+    // 封顶值提为变量: 268 展开尾溢出组要按同一封顶
+    // 切分 (封顶内进已核验组、封顶外进单字后尾巴),
+    // 两处不许各写一份数字漂移。
+    let fiveCap = 2
+    let fourCap = expanded ? 4 : 2
+    let threeCap = expanded ? 12 : 6
+    let twoCap = expanded ? 12 : 6
+    let fiveChar = groupedWords(5, cap: fiveCap)
+    let fourChar = groupedWords(4, cap: fourCap)
+    let threeChar = groupedWords(3, cap: threeCap)
+    let twoChar = groupedWords(2, cap: twoCap)
     // 单字垫底: 影子单字在前, 引擎单字随后; 组内
     // 生僻沉底 (GB2312 一级→二级→集外, 学过豁免,
     // 同档保传入序), 封顶展开<=12/主条<=6, 生僻
@@ -3957,11 +3964,15 @@ extension RimeContext {
     verified.append(contentsOf: fourChar)
     verified.append(contentsOf: threeChar)
     verified.append(contentsOf: twoChar)
-    // 263 展开缺失修复: 主条仍摘未核验 (不填垃圾行),
-    // 展开表保留至多 24 个未核验排单字之后——旧口径
-    // 有已核验词就整批摘除, 长句展开只剩约 19 个整屏
-    // 空白, 用户找词无处可找。展开本就是深找入口,
-    // 未核验沉尾可达优于缺失; 整句组/已核验组序不变。
+    // 263 展开缺失修复曾保留至多 24 个未核验排单字
+    // 之后防整屏空白; 268 尾准入收紧 (见下方
+    // expandedTail): 未核验池含 D 级/异读/4-5 字简拼,
+    // 旧口径只按字数降序取 24, 5/4 字垃圾打头排满
+    // 单字后整段 (真机截图单字后垃圾尾)。同时已核验
+    // 词封顶外溢出 (3/2 字第 13 个起的好词) 反被整批
+    // 摘除——深找入口先放好词溢出、再放准入未核验。
+    // unverifiedKept 只剩无已核验词兜底 (至多 6 个
+    // 按字数降序排单字前, 主条/展开同口径不变)。
     let unverifiedSorted = unverified
       .filter { $0.text.count <= 5 }
       .enumerated().sorted {
@@ -3969,14 +3980,8 @@ extension RimeContext {
           ? $0.element.text.count > $1.element.text.count
           : $0.offset < $1.offset
       }.map { $0.element }
-    let unverifiedKept: [CandidateSuggestion]
-    if verified.isEmpty {
-      unverifiedKept = Array(unverifiedSorted.prefix(6))
-    } else if expanded {
-      unverifiedKept = Array(unverifiedSorted.prefix(24))
-    } else {
-      unverifiedKept = []
-    }
+    let unverifiedKept: [CandidateSuggestion] = verified.isEmpty
+      ? Array(unverifiedSorted.prefix(6)) : []
     // 相关 emoji 进第一行: 整句组之后、词组之前
     // (不在首位); 无关 emoji 摘除, 不进展开任何位置。
     // 相关性只认整句+前排已核验词, 不认整表 (深位
@@ -4010,9 +4015,98 @@ extension RimeContext {
         irrelevantEmoji.append(candidate)
       }
     }
+    // 268 展开尾准入 (单字之后, 仅展开且有已核验词;
+    // 主条尾巴不变): 三段依次——
+    // (1) 已核验溢出: 5/4/3/2 字组封顶外的已核验词
+    //     (组内精确在前、简拼对齐在后, 同 groupedWords
+    //     序) 至多 24 个。旧口径这批好词被封顶摘除,
+    //     尾巴却填未核验垃圾, 顺序倒置。
+    // (2) 准入未核验至多 12 个, 保池内原序 (影子/
+    //     引擎管线序, 不再字数降序让 5 字垃圾打头):
+    //     只收学过豁免、智能纠错 (-3)、或简拼对齐
+    //     (含精确对齐, 即 4-5 字简拼成语类) 且非 D 级
+    //     (影子 -4 不判 D, 与词组核验同口径)。D 级与
+    //     异读未核验不进尾巴。
+    // (3) 不满屏补位: 整表 (整句+emoji+已核验+单字+
+    //     尾巴) 不足 24 个时, 才从剩余未核验按
+    //     非D> D、简拼对齐>异读 分级补到 24——保 263
+    //     防整屏空白, 但垃圾只在无更好候选且屏幕
+    //     本就空着时出现, 不再常驻单字后。
+    // 超 5 字未核验长句永不进尾 (整句组已封顶 3)。
+    var expandedTail: [CandidateSuggestion] = []
+    if expanded, !verified.isEmpty {
+      let overflowGroups: [(count: Int, cap: Int)] = [
+        (5, fiveCap), (4, fourCap),
+        (3, threeCap), (2, twoCap),
+      ]
+      for group in overflowGroups {
+        let all = groupedWords(group.count, cap: Int.max)
+        if all.count > group.cap {
+          expandedTail.append(
+            contentsOf: all.dropFirst(group.cap))
+        }
+      }
+      expandedTail = Array(expandedTail.prefix(24))
+      let overflowCount = expandedTail.count
+      var tailSeen = Set(expandedTail.map { $0.text })
+      func tailAdmits(_ candidate: CandidateSuggestion) -> Bool {
+        if exemptWords.contains(candidate.text)
+          || candidate.index == -3 {
+          return true
+        }
+        if candidate.index != -4,
+           DictTierStore.shared.tier(of: candidate.text) == .d {
+          return false
+        }
+        return isAbbreviationAlignedPrefixWord(
+          candidate, segments: segments)
+      }
+      for candidate in unverified
+      where candidate.text.count <= 5
+        && tailAdmits(candidate)
+        && tailSeen.insert(candidate.text).inserted {
+        expandedTail.append(candidate)
+        if expandedTail.count >= overflowCount + 12 { break }
+      }
+      let headCount = sentences.count + relevantEmoji.count
+        + verified.count + singles.count
+      if headCount + expandedTail.count < 24 {
+        func fillRank(_ candidate: CandidateSuggestion) -> Int {
+          let isD = candidate.index != -4
+            && !exemptWords.contains(candidate.text)
+            && DictTierStore.shared.tier(
+              of: candidate.text) == .d
+          let aligned = isAbbreviationAlignedPrefixWord(
+            candidate, segments: segments)
+          if !isD, aligned { return 0 }
+          if !isD { return 1 }
+          return aligned ? 2 : 3
+        }
+        // rank 预先算好再排序: 比较器里反复查分级/
+        // 对齐既慢又可能让排序口径漂移。
+        var fillRanked: [(rank: Int, offset: Int,
+                          candidate: CandidateSuggestion)] = []
+        for (offset, candidate) in unverified.enumerated()
+        where candidate.text.count <= 5
+          && !tailSeen.contains(candidate.text) {
+          fillRanked.append(
+            (fillRank(candidate), offset, candidate))
+        }
+        fillRanked.sort {
+          $0.rank != $1.rank
+            ? $0.rank < $1.rank : $0.offset < $1.offset
+        }
+        let fill = fillRanked.map { $0.candidate }
+        for candidate in fill {
+          if headCount + expandedTail.count >= 24 { break }
+          expandedTail.append(candidate)
+        }
+      }
+    }
     // 顺序不变量: 好整句 1-3 → 5/4/3/2 字已核验组
-    // (上限封顶不填组) → 单字 (生僻沉底) → 准入尾。
-    // 未核验兜底只在无已核验词时排单字前。
+    // (上限封顶不填组) → 单字 (生僻沉底) → 展开尾
+    // (溢出/准入未核验) → 准入尾。未核验兜底只在
+    // 无已核验词时排单字前。
     // 266 编译修复: 原 7 段 + 拼接含 3 个三元空数组,
     // Swift 类型推断在 CI 超时 (3994)。逐段 append
     // + 显式类型, 顺序与原表达式逐项一致。
@@ -4024,15 +4118,21 @@ extension RimeContext {
       laid.append(contentsOf: unverifiedKept)
     }
     laid.append(contentsOf: singles)
-    if !verified.isEmpty {
-      laid.append(contentsOf: unverifiedKept)
-    }
+    // 268: 单字后只接展开尾 (主条 expandedTail 恒空,
+    // unverifiedKept 已只剩无已核验兜底排单字前)。
+    laid.append(contentsOf: expandedTail)
     if chineseTexts.isEmpty {
       laid.append(contentsOf: irrelevantEmoji)
     }
-    laid.append(contentsOf: admissionTail.filter {
+    // 非汉字准入尾展开封顶 6 (268): 旧口径无上限,
+    // 单字后整排 CaSO₄/HCl 类; 主条沉尾可达不变。
+    var admissionKept = admissionTail.filter {
       !seen.contains($0.text)
-    })
+    }
+    if expanded {
+      admissionKept = Array(admissionKept.prefix(6))
+    }
+    laid.append(contentsOf: admissionKept)
     // 兜底: 布局把候选摘空时 (全是长残段且无整句)
     // 退回原表, 不能让候选条空白; 仍过 emoji 过滤,
     // 兜底不许把无关 emoji 带回来, 准入尾仍沉尾。
@@ -4144,10 +4244,15 @@ extension RimeContext {
       candidates: exact)
     else { return }
     enqueueEngineOperation(droppable: true, background: { [weak self] in
+      // 268 确定性合并: 删 pendingOperationCount<=1 守卫。
+      // 旧守卫在预取/纠错 op 在队时整单丢弃影子且无人
+      // 重排——同串慢打影子进首表、快打影子被丢, 最终
+      // 表取决于打字速度 (长句短词组在/不在两截图)。
+      // 队列本就串行, 合并段有代数+输入守卫, 排队等
+      // 前面 op 跑完再合并是安全的; 真过期靠代数丢。
       guard let self,
             self.enginePipeline.currentPartialGeneration == generation,
             self.enginePipeline.pendingKeyCount == 0,
-            self.enginePipeline.pendingOperationCount <= 1,
             Rime.shared.getInputKeys() == fullKeys,
             let shadow = isLong
               ? self.captureExpandedShortWordShadow(
@@ -4181,21 +4286,28 @@ extension RimeContext {
           matchingCodes: [fullKeys])
         let exempt = self.learnedExemptWords(
           matchingCodes: [fullKeys])
-        self.suggestions = Self.normalizedHighlight(
-          Self.enforceFullCoverageBeforePrefix(
-            phraseHead + (isLong
-              ? Self.groupedInsertMerge(
-                  old: base, new: Self.sinkEmojiCandidates(merged),
-                  preedit: preedit, pinnedTexts: pinned,
-                  exemptTexts: exempt)
-              : Self.stabilizedMerge(
-                  old: base, new: Self.sinkEmojiCandidates(merged),
-                  preedit: preedit, pinnedTexts: pinned,
-                  exemptTexts: exempt)),
-            preedit: preedit, pinnedTexts: pinned,
-            remainingKeys: sidebarRemainder(
-              fullKeys: fullKeys).remainingKeys,
-            exemptTexts: exempt))
+        // 268: 影子波冻结可见前排 (含常用语头), 新增
+        // 短词只进前排之后; 同表不重复发布。
+        let mergedTable = Self.normalizedHighlight(
+          Self.freezeVisibleFront(
+            old: phraseHead + base,
+            new: Self.enforceFullCoverageBeforePrefix(
+              phraseHead + (isLong
+                ? Self.groupedInsertMerge(
+                    old: base, new: Self.sinkEmojiCandidates(merged),
+                    preedit: preedit, pinnedTexts: pinned,
+                    exemptTexts: exempt)
+                : Self.stabilizedMerge(
+                    old: base, new: Self.sinkEmojiCandidates(merged),
+                    preedit: preedit, pinnedTexts: pinned,
+                    exemptTexts: exempt)),
+              preedit: preedit, pinnedTexts: pinned,
+              remainingKeys: sidebarRemainder(
+                fullKeys: fullKeys).remainingKeys,
+              exemptTexts: exempt)))
+        if !Self.sameCandidateTable(mergedTable, self.suggestions) {
+          self.suggestions = mergedTable
+        }
         self.alignEngineHighlightToDisplayFirst()
       }
     }, main: {})
@@ -4441,7 +4553,8 @@ extension RimeContext {
   /// expandedShortWordsInput (完成)。
   @MainActor
   func applyExpandedShortWordShadow(
-    _ shadow: PartialWordShadow, fullKeys: String, preedit: String
+    _ shadow: PartialWordShadow, fullKeys: String, preedit: String,
+    freezeFront: Bool = false
   ) {
     guard !suggestions.isEmpty else { return }
     var base = suggestions
@@ -4482,11 +4595,20 @@ extension RimeContext {
         matchingCodes: [fullKeys])
       let exemptTail = learnedExemptWords(
         matchingCodes: [fullKeys])
-      suggestions = Self.normalizedHighlight(
+      let tailTable = Self.normalizedHighlight(
         Self.enforceFullCoverageBeforePrefix(
           phraseHead + Self.sinkEmojiCandidates(mergedTail),
           preedit: preedit, pinnedTexts: pinnedTail,
           exemptTexts: exemptTail))
+      // 268: 异步波冻结前排; 预取缓存打开首帧同步
+      // 合并 (freezeFront=false) 不冻, 那是首帧不是波。
+      let publishedTail = freezeFront
+        ? Self.normalizedHighlight(Self.freezeVisibleFront(
+            old: phraseHead + base, new: tailTable))
+        : tailTable
+      if !Self.sameCandidateTable(publishedTail, suggestions) {
+        suggestions = publishedTail
+      }
       expandedShortWordsInput = fullKeys
       if candidateFetchExhausted || suggestions.count >= 48 {
         expandedListCompleteInput = fullKeys
@@ -4504,7 +4626,9 @@ extension RimeContext {
     // 冻结只保类内序, 终局分区沉 class3/4。
     let pinned = pinnedCandidateTexts(matchingCodes: [fullKeys])
     let exempt = learnedExemptWords(matchingCodes: [fullKeys])
-    suggestions = Self.normalizedHighlight(
+    // 268 单波发布: 合并+封顶全算本地表, 末尾赋值
+    // 一次 (旧实现合并一波、封顶再一波)。
+    var mergedTable = Self.normalizedHighlight(
       Self.enforceFullCoverageBeforePrefix(
         phraseHead + (Self.isLongComposition(remainingSegments: segments)
           ? Self.groupedInsertMerge(
@@ -4518,16 +4642,24 @@ extension RimeContext {
         preedit: preedit, pinnedTexts: pinned,
         remainingKeys: sidebarRemainder(
           fullKeys: fullKeys).remainingKeys,
-        exemptTexts: exempt))
+          exemptTexts: exempt))
     // 展开单字封顶 (S3): 影子合并后同样封, 不让影子
     // 单字与续抓单字叠加越过 12/非一级 4。
     if !Self.isLongComposition(remainingSegments: segments) {
       let segmentList = Self.displaySegments(
-        preedit: preedit, candidates: suggestions).segments
-      suggestions = Self.normalizedHighlight(
+        preedit: preedit, candidates: mergedTable).segments
+      mergedTable = Self.normalizedHighlight(
         Self.capExpandedSingles(
-          suggestions, segments: segmentList,
+          mergedTable, segments: segmentList,
           exemptWords: exempt.union(pinned)))
+    }
+    if freezeFront {
+      mergedTable = Self.normalizedHighlight(
+        Self.freezeVisibleFront(
+          old: phraseHead + base, new: mergedTable))
+    }
+    if !Self.sameCandidateTable(mergedTable, suggestions) {
+      suggestions = mergedTable
     }
     expandedShortWordsInput = fullKeys
     // 短词补齐后若续抓已耗尽/已满展开目标, 展开表才
@@ -4560,7 +4692,18 @@ extension RimeContext {
     // 不 bump partialWordGeneration: 那会作废在飞的
     // 主条短词影子合并 (harness 长句主条 8->4)。捕获
     // 有效性靠 appliedInputKeys + 缓存 preedit 对键守。
-    enqueueEngineOperation(background: { [weak self] in
+    // 268: 预取捕获改 droppable, 按键/点选在队时整单
+    // 跳过不堵队列; 跳过销 in-flight 并放行展开视图。
+    enqueueEngineOperation(
+      droppable: true,
+      onSkipped: { [weak self] in
+        guard let self else { return }
+        if self.expandedShortWordsInFlightInput == fullKeys {
+          self.expandedShortWordsInFlightInput = ""
+        }
+        self.noteExpandedFillSettled()
+      },
+      background: { [weak self] in
       guard let self else { return }
       var shadow: PartialWordShadow?
       if self.enginePipeline.pendingKeyCount == 0,
@@ -4585,7 +4728,8 @@ extension RimeContext {
         }
         if self.expandedAttemptedInput == fullKeys {
           self.applyExpandedShortWordShadow(
-            shadow, fullKeys: fullKeys, preedit: preedit)
+            shadow, fullKeys: fullKeys, preedit: preedit,
+            freezeFront: true)
         } else {
           self.expandedShadowCache = shadow
           self.expandedShadowCacheInput = fullKeys
@@ -4614,7 +4758,19 @@ extension RimeContext {
     partialWordGeneration += 1
     enginePipeline.setPartialGeneration(partialWordGeneration)
     let generation = partialWordGeneration
-    enqueueEngineOperation(background: { [weak self] in
+    // 268: 展开影子改 droppable (同预取捕获), 跳过销
+    // in-flight, 重开可重试; 不再排在点选前面跑完整
+    // 影子查询。
+    enqueueEngineOperation(
+      droppable: true,
+      onSkipped: { [weak self] in
+        guard let self else { return }
+        if self.expandedShortWordsInFlightInput == fullKeys {
+          self.expandedShortWordsInFlightInput = ""
+        }
+        self.noteExpandedFillSettled()
+      },
+      background: { [weak self] in
       guard let self else { return }
       var shadow: PartialWordShadow?
       if self.enginePipeline.currentPartialGeneration == generation,
@@ -4644,7 +4800,8 @@ extension RimeContext {
           return
         }
         self.applyExpandedShortWordShadow(
-          shadow, fullKeys: fullKeys, preedit: preedit)
+          shadow, fullKeys: fullKeys, preedit: preedit,
+          freezeFront: true)
       }
     }, main: {})
   }

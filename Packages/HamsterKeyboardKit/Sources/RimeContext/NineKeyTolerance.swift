@@ -279,7 +279,11 @@ extension RimeContext {
         .map { (offset: $0.offset, touch: $0.element,
                 strength: max(abs($0.element.dx), abs($0.element.dy))) }
         .filter { $0.strength > 0.30 }
-        .sorted { $0.strength > $1.strength }
+        .sorted {
+          $0.strength != $1.strength
+            ? $0.strength > $1.strength
+            : $0.offset < $1.offset
+        }
       for item in strong {
         guard let pos = qwertyPosition[chars[item.offset]] else { continue }
         let colStep = item.touch.dx > 0.18 ? 1 : (item.touch.dx < -0.18 ? -1 : 0)
@@ -456,18 +460,21 @@ extension RimeContext {
       }
       variantOffset += 2
       let exhausted = variantOffset >= result.totalVariants
+      // 268 单波纠错: 旧 60ms 预算到点先发一波再继续
+      // 算、再发下一波, 同输入纠错波次随变体耗时浮动
+      // (settle 波次来源之一)。改 200ms 总预算: 预算
+      // 内攒齐全部变体只发一波; 预算到点发已攒部分
+      // 并停, 剩余变体丢弃——波次恒 <=1, 代价是极端
+      // 慢变体时纠错覆盖略降 (统计看 toleranceShown)。
       let budgetHit = ProcessInfo.processInfo.systemUptime
-        - roundsStart >= 0.06
+        - roundsStart >= 0.20
       if exhausted || budgetHit {
         flushSmartCorrectionAccumulated(
           fresh: pendingFresh, selections: pendingSelections,
           updates: pendingUpdates, generation: generation,
           fullKeys: fullKeys)
-        pendingFresh = []
-        pendingSelections = [:]
-        pendingUpdates = [:]
+        return
       }
-      guard !exhausted else { return }
     }
   }
 
@@ -505,10 +512,17 @@ extension RimeContext {
       }
       let correctionGroup = (self.suggestions + toAppend)
         .filter { $0.index == -3 }
+        .enumerated()
         .sorted {
-          (self.toleranceSelections[$0.id]?.score ?? 0)
-            > (self.toleranceSelections[$1.id]?.score ?? 0)
+          let scoreA = self.toleranceSelections[$0.element.id]?.score ?? 0
+          let scoreB = self.toleranceSelections[$1.element.id]?.score ?? 0
+          if scoreA != scoreB { return scoreA > scoreB }
+          if $0.element.text != $1.element.text {
+            return $0.element.text < $1.element.text
+          }
+          return $0.offset < $1.offset
         }
+        .map { $0.element }
       let keptCorrection = Array(correctionGroup.prefix(10))
       let keptIDs = Set(keptCorrection.map { $0.id })
       for candidate in correctionGroup

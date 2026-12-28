@@ -1915,6 +1915,16 @@ public extension RimeContext {
       // 排水, 不等预取补满 (220ms 防抖+300ms 预算)。
       expandedPrefetchWorkItem?.cancel()
       expandedPrefetchWorkItem = nil
+      // 268: 作废在飞影子/纠错的合并代数。它们排在
+      // 点选前面时旧实现先合并重排前排、点选再按 id
+      // 找回 (找回失败走直上屏/丢弃); 作废后前排在
+      // 点选落定前不动, 后台段本身仍串行跑完 (引擎
+      // 独占不可抢占), 省的是合并波与错位风险。分段
+      // 选词续组字时下一 syncContext 会重新调度。
+      partialWordGeneration += 1
+      enginePipeline.setPartialGeneration(partialWordGeneration)
+      toleranceGeneration += 1
+      enginePipeline.setToleranceGeneration(toleranceGeneration)
       enginePipeline.beginUrgentSelection()
       enqueueEngineOperation(background: {}, main: { [weak self] in
         guard let self else {
@@ -3409,6 +3419,16 @@ public extension RimeContext {
       // 落、下一段无处可锁。
       expandedPrefetchWorkItem?.cancel()
       expandedPrefetchWorkItem = nil
+      // 268: 作废在飞影子/纠错的合并代数。它们排在
+      // 点选前面时旧实现先合并重排前排、点选再按 id
+      // 找回 (找回失败走直上屏/丢弃); 作废后前排在
+      // 点选落定前不动, 后台段本身仍串行跑完 (引擎
+      // 独占不可抢占), 省的是合并波与错位风险。分段
+      // 选词续组字时下一 syncContext 会重新调度。
+      partialWordGeneration += 1
+      enginePipeline.setPartialGeneration(partialWordGeneration)
+      toleranceGeneration += 1
+      enginePipeline.setToleranceGeneration(toleranceGeneration)
       enginePipeline.beginUrgentSelection()
       enqueueEngineOperation(background: {}, main: { [weak self] in
         guard let self else {
@@ -5103,16 +5123,28 @@ public extension RimeContext {
     // 学过词最多 rank2, 选多少次都上不去)。选 1 次
     // 只升到第 2 位防误学劫持; >=2 次按次数领衔。
     // 后续全拼分区对等档候选保序, 不会把领衔打回去。
-    let strong = candidates.filter {
-      learnedCount($0.text) >= 2 && $0.text.count == remainingSegments
-    }.sorted { learnedCount($0.text) > learnedCount($1.text) }
+    let strong = candidates.enumerated().filter {
+      learnedCount($0.element.text) >= 2
+        && $0.element.text.count == remainingSegments
+    }.sorted {
+      let countA = learnedCount($0.element.text)
+      let countB = learnedCount($1.element.text)
+      return countA != countB
+        ? countA > countB : $0.offset < $1.offset
+    }.map { $0.element }
     let strongTexts = Set(strong.map { $0.text })
     let remaining = candidates.filter { !strongTexts.contains($0.text) }
     guard let head = remaining.first else { return strong }
     let rest = Array(remaining.dropFirst())
-    let boosted = rest.filter {
-      learnedCount($0.text) > 0 && $0.text.count == remainingSegments
-    }.sorted { learnedCount($0.text) > learnedCount($1.text) }
+    let boosted = rest.enumerated().filter {
+      learnedCount($0.element.text) > 0
+        && $0.element.text.count == remainingSegments
+    }.sorted {
+      let countA = learnedCount($0.element.text)
+      let countB = learnedCount($1.element.text)
+      return countA != countB
+        ? countA > countB : $0.offset < $1.offset
+    }.map { $0.element }
     let boostedTexts = Set(boosted.map { $0.text })
     return strong + [head] + boosted
       + rest.filter { !boostedTexts.contains($0.text) }
@@ -5528,7 +5560,12 @@ public extension RimeContext {
     // 在前段; 纠错候选按 score 降序; 其余保持原序殿后。
     let indexed = Array(candidates.enumerated())
     let corrected = indexed.filter { scores[$0.offset] != nil }
-      .sorted { (scores[$0.offset] ?? 0) > (scores[$1.offset] ?? 0) }
+      .sorted {
+        let scoreA = scores[$0.offset] ?? 0
+        let scoreB = scores[$1.offset] ?? 0
+        return scoreA != scoreB
+          ? scoreA > scoreB : $0.offset < $1.offset
+      }
     let others = indexed.filter { scores[$0.offset] == nil }
     // 纠错候选不越过第一个精确候选之前的位置: 拼回时把纠错组
     // 放在 others 的原首个纠错位置处。
@@ -5943,6 +5980,48 @@ public extension RimeContext {
     }
   }
 
+  /// 268 可见前排冻结: 同输入异步波次 (影子/续抓/
+  /// 预取) 合并后, 已显示前 `count` 项的成员与相对
+  /// 序不变, 新增项只能进前排之后。旧 stabilizedMerge
+  /// 只保类内序、终局分区仍跨类搬动前排, groupedInsert
+  /// 把新增短词插进前排组——用户正看着的前排被晚到
+  /// 波次重排 (闪动/点错位)。纠错波次 (-3) 不走这里:
+  /// 精确弱时前排本是垃圾, 纠错必须能进前排, 靠单波
+  /// 发布收口。首抓池确定性加深后, 续抓才到的精确
+  /// 候选极少, 冻结不再系统性压住精确单字。
+  static func freezeVisibleFront(
+    old: [CandidateSuggestion], new: [CandidateSuggestion],
+    count: Int = 8
+  ) -> [CandidateSuggestion] {
+    guard !old.isEmpty, !new.isEmpty else { return new }
+    let newByText = Dictionary(
+      new.map { ($0.text, $0) }, uniquingKeysWith: { first, _ in first })
+    var front: [CandidateSuggestion] = []
+    var frontTexts = Set<String>()
+    for candidate in old.prefix(count) {
+      if let fresh = newByText[candidate.text],
+         frontTexts.insert(candidate.text).inserted {
+        front.append(fresh)
+      }
+    }
+    guard !front.isEmpty else { return new }
+    return front + new.filter { !frontTexts.contains($0.text) }
+  }
+
+  /// 发布签名比较 (text/index/高亮): 同表不重复赋值,
+  /// @Published 同值也发、每发一轮候选栏 reload。
+  static func sameCandidateTable(
+    _ a: [CandidateSuggestion], _ b: [CandidateSuggestion]
+  ) -> Bool {
+    guard a.count == b.count else { return false }
+    for (x, y) in zip(a, b)
+    where x.text != y.text || x.index != y.index
+      || x.isAutocomplete != y.isAutocomplete {
+      return false
+    }
+    return true
+  }
+
   @MainActor
   private func loadMoreCandidates(
     targetAdditional: Int, autoRoundsLeft: Int, maxTotal: Int = 96,
@@ -5984,7 +6063,21 @@ public extension RimeContext {
       var valid = false
     }
     let box = FetchBox()
-    enqueueEngineOperation(background: { [weak self] in
+    // 268 点选/按键优先: 续抓是纯补满, 改 droppable——
+    // 旧实现非 droppable, 预取续抓排在点选前面整段
+    // 跑完 (至多 4 批 x 80ms + 主段合并) 点选才执行
+    // (tap queue 均值 24.6ms/峰值 211ms 的来源之一)。
+    // 跳过时销 in-flight token 并通知展开视图放行。
+    enqueueEngineOperation(
+      droppable: true,
+      onSkipped: { [weak self] in
+        guard let self else { return }
+        if self.candidateFetchInFlightToken == token {
+          self.candidateFetchInFlightToken = nil
+        }
+        self.noteExpandedFillSettled()
+      },
+      background: { [weak self] in
       guard let self, Rime.shared.getInputKeys() == fullKeys else { return }
       box.valid = true
       // 每批至多 30 个、80ms 截止 (后台不堵帧); 抓到
@@ -5999,8 +6092,9 @@ public extension RimeContext {
           break
         }
         // 263 点选优先: 续抓批间让行, 点选不等补满。
-        if batches > 0,
-           self.enginePipeline.hasUrgentSelection {
+        // 268: 首批前也让行 (旧 batches>0 使正在跑的
+        // 续抓首批 80ms 截止内点选干等)。
+        if self.enginePipeline.hasUrgentSelection {
           break
         }
         batches += 1
@@ -6099,6 +6193,12 @@ public extension RimeContext {
           self.enginePipeline.setAllCandidatesSuppressed(false)
         }
         self.pageIndex += 1
+        // 268 单波发布: 合并全程只算本地表, 末尾冻结
+        // 前排后赋值一次。旧实现一轮续抓主段内最多
+        // 赋值 5 次 (布局/冻结/分区/封顶各一波), 每波
+        // @Published 触发候选栏 reload + 诊断哈希,
+        // 是闪动与 mainBlock 的直接来源。
+        var mergedTable = self.suggestions
         // 同输入冻结 (2026-12-24 候选跳动): 续抓回来
         // 先算新表, 再与已显示表做 append-only 合并,
         // 已显示项位置永不动, 新候选只追加尾部。
@@ -6143,7 +6243,7 @@ public extension RimeContext {
               segments: segmentList, expanded: true,
               exemptWords: self.learnedExemptWords(
                 matchingCodes: matchCodes)))
-          self.suggestions = Self.normalizedHighlight(
+          mergedTable = Self.normalizedHighlight(
             phraseHead + Self.stabilizedMerge(
               old: base, new: laidOut,
               preedit: self.rimeContext?.composition.preedit,
@@ -6166,7 +6266,7 @@ public extension RimeContext {
             phraseHead = [first]
             base = Array(base.dropFirst())
           }
-          self.suggestions = Self.normalizedHighlight(
+          mergedTable = Self.normalizedHighlight(
             Self.sinkEmojiCandidates(
               phraseHead + self.applyDictTierGate(
                 self.demoteNonFullPinyinAndEmoji(
@@ -6179,9 +6279,8 @@ public extension RimeContext {
                   ? fullKeys : remainingKeys,
                 expanded: true, matchingCodes: matchCodes,
                 segments: segmentList)))
-          self.alignEngineHighlightToDisplayFirst()
         } else {
-          self.suggestions = Self.normalizedHighlight(
+          mergedTable = Self.normalizedHighlight(
             Self.sinkEmojiCandidates(
               self.suggestions + candidates))
         }
@@ -6194,9 +6293,9 @@ public extension RimeContext {
         let isShortComposition = (1...4).contains(effectiveSegments)
           && !displayedBeforeRefill.contains(where: { $0.index == -4 })
         if !isShortComposition {
-          self.suggestions = Self.normalizedHighlight(
+          mergedTable = Self.normalizedHighlight(
             Self.stabilizedMerge(
-              old: displayedBeforeRefill, new: self.suggestions,
+              old: displayedBeforeRefill, new: mergedTable,
               preedit: self.rimeContext?.composition.preedit,
               pinnedTexts: refillPinnedTexts,
               exemptTexts: self.learnedExemptWords(
@@ -6204,9 +6303,9 @@ public extension RimeContext {
         }
         // 续抓终局类分区: 迟到精确插回精确组, 冻结只
         // 保类内序; 常用语/准入尾/emoji 一并安置。
-        self.suggestions = Self.normalizedHighlight(
+        mergedTable = Self.normalizedHighlight(
           Self.enforceFullCoverageBeforePrefix(
-            self.suggestions,
+            mergedTable,
             preedit: self.rimeContext?.composition.preedit ?? "",
             pinnedTexts: refillPinnedTexts,
             remainingKeys: remainingKeys,
@@ -6215,12 +6314,19 @@ public extension RimeContext {
         // 展开单字封顶 (候选质量第一批 S3): 短组字展开
         // 单字<=12、非一级<=4, 精确单字前3优先保留。
         // 合并段统一封, 续抓深页单字不整段填尾。
-        self.suggestions = Self.normalizedHighlight(
+        mergedTable = Self.normalizedHighlight(
           Self.capExpandedSingles(
-            self.suggestions, segments: segmentList,
+            mergedTable, segments: segmentList,
             exemptWords: self.learnedExemptWords(
               matchingCodes: matchCodes)
               .union(refillPinnedTexts)))
+        // 268: 冻结可见前排后单次发布; 同表不发。
+        let frozenTable = Self.normalizedHighlight(
+          Self.freezeVisibleFront(
+            old: displayedBeforeRefill, new: mergedTable))
+        if !Self.sameCandidateTable(frozenTable, self.suggestions) {
+          self.suggestions = frozenTable
+        }
         self.alignEngineHighlightToDisplayFirst()
         self.noteCandidatePageFlip()
       } else {
@@ -6229,12 +6335,15 @@ public extension RimeContext {
         let segmentList = Self.displaySegments(
           preedit: self.rimeContext?.composition.preedit ?? "",
           candidates: self.suggestions).segments
-        self.suggestions = Self.normalizedHighlight(
+        let cappedTable = Self.normalizedHighlight(
           Self.capExpandedSingles(
             self.suggestions, segments: segmentList,
             exemptWords: self.learnedExemptWords(
               matchingCodes: matchCodes)
               .union(refillPinned)))
+        if !Self.sameCandidateTable(cappedTable, self.suggestions) {
+          self.suggestions = cappedTable
+        }
       }
       // 过滤后没补够且引擎还有: 自动续抓, 不等用户滚到底
       // 再触发 (展开列表一次补满)。两道止损 (2026-12-26

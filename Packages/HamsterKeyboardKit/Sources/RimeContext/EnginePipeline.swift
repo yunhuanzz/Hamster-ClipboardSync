@@ -331,6 +331,7 @@ extension RimeContext {
   func enqueueEngineOperation(
     isKey: Bool = false,
     droppable: Bool = false,
+    onSkipped: (@MainActor () -> Void)? = nil,
     background: @escaping () -> Void,
     main: @escaping @MainActor () -> Void
   ) {
@@ -358,6 +359,14 @@ extension RimeContext {
          self.enginePipeline.pendingKeyCount > 0
            || self.enginePipeline.hasUrgentSelection {
         TypingDiagnostics.noteSkippedStaleOp()
+        // 268: 跳过必须销调用方的 in-flight 登记
+        // (续抓 token/展开影子 in-flight), 否则该
+        // 输入的补满永久卡死。回调回主线程执行,
+        // 且在 endOperation 前排队, 调用方看到的
+        // pending 口径与正常完成一致。
+        if let onSkipped {
+          DispatchQueue.main.async { onSkipped() }
+        }
         self.enginePipeline.endOperation(isKey: isKey)
         return
       }
@@ -451,29 +460,38 @@ extension RimeContext {
       // 取范围外根本没进表, 分区再对也排不出来; 长句
       // 同理整句没进首表, 前卫队这类残段占首位。
       // candidateFetch p95 1ms, 加深成本远小于选错。
+      // 268 确定性首抓池: minCount == fetchCount, 池深
+      // 不再随截止时间/机器负载在 min..count 间浮动
+      // (旧 15-24 码池深 10..48, 同串两次打开候选池
+      // 不同 -> 重排层扫到的名单不同 -> 前排整表不同,
+      // wo shi yi xia la bu la 两截图)。引擎候选耗尽
+      // 时返回更少仍是确定性的。截止只在抓满后生效
+      // 的语义假设须真机核 candidateFetch p95/max:
+      // 若长句抓满 48 显著变慢, 回退为固定截断池深
+      // 而不是恢复浮动池深。
       switch inputKeys.count {
       case ...4:
         fetchCount = 40
         fetchDeadlineMs = 20
-        fetchMinCount = 28
+        fetchMinCount = 40
       case 5...8:
         fetchCount = 40
         fetchDeadlineMs = 18
-        fetchMinCount = 24
+        fetchMinCount = 40
       case 9...14:
         // 48 与质量评测同深 (mei'you'biao'qian 没有
         // 标签不在前 32 的生成盲区; 两边同口径可比)。
         fetchCount = 48
         fetchDeadlineMs = 14
-        fetchMinCount = 20
+        fetchMinCount = 48
       case 15...24:
         fetchCount = 48
         fetchDeadlineMs = 14
-        fetchMinCount = 10
+        fetchMinCount = 48
       default:
         fetchCount = 12
         fetchDeadlineMs = 12
-        fetchMinCount = 8
+        fetchMinCount = 12
       }
       let fetchStart = ProcessInfo.processInfo.systemUptime
       candidates = candidateListLimit(

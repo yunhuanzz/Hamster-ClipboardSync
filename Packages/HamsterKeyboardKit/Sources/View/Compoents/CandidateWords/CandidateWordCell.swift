@@ -16,19 +16,26 @@ enum ExpandedCandidateBubble {
   static let cornerRadius: CGFloat = 14
   /// 气泡高: 候选字默认 20pt, 38 给上下各约 7pt 呼吸。
   static let bubbleHeight: CGFloat = 38
-  /// cell 内气泡上下内缩; cell 高 = 气泡高 + 2*内缩 = 46。
-  static let cellVerticalInset: CGFloat = 4
+  /// cell 内气泡上下内缩; cell 高 = 气泡高 + 2*内缩 = 44
+  /// (268 间距收紧: 内缩 4->3, 气泡高/14 圆角批准值不动)。
+  static let cellVerticalInset: CGFloat = 3
   static let cellHeight: CGFloat = bubbleHeight + cellVerticalInset * 2
-  /// 气泡内文字左右总留白 (各 14, 与圆角同值)。
-  static let horizontalTextPadding: CGFloat = 28
-  /// 气泡间横向间隙 / 行间隙 (行间隙另含上下内缩各 4,
-  /// 气泡实际纵向间隙 = 2 + 8 = 10)。
-  static let interitemSpacing: CGFloat = 8
-  static let lineSpacing: CGFloat = 2
+  /// 气泡内文字左右总留白 (各 12; 268 由各 14 收紧,
+  /// 长句气泡不再被留白撑宽)。
+  static let horizontalTextPadding: CGFloat = 24
+  /// 气泡间横向间隙 / 行间隙 (268: 横 8->6; 行间隙另含
+  /// 上下内缩各 3, 气泡实际纵向间隙 = 0 + 6 = 6, 旧 10。
+  /// 注意这只是最小间隙: 真机大间隙主因是普通 FlowLayout
+  /// 把行内剩余宽摊进间隙 (justified) 且单项行居中,
+  /// 268 已在 CandidateWordsCollectionView 改左对齐布局,
+  /// 间隙恒等于此 token, 不再被摊大)。
+  static let interitemSpacing: CGFloat = 6
+  static let lineSpacing: CGFloat = 0
   /// 展开网格 section 内缩: 左 2 (候选区本身已有左 inset
-  /// 10), 右 8 与旗帜钮列留距, 底 14 滚动到底留白。
+  /// 10), 右 8 与旗帜钮列留距, 底 10 滚动到底留白
+  /// (268: 上 4->2、底 14->10)。
   static let sectionInsets = UIEdgeInsets(
-    top: 4, left: 2, bottom: 14, right: 8)
+    top: 2, left: 2, bottom: 10, right: 8)
   /// 白气泡底: panel token (浅纯白 / 深 #2C2C33 抬升一档)。
   static var bubbleBackground: UIColor { QiziIcons.panelBackground }
   /// 首选墨盘底: ink token (浅 #1A1A1C / 深 #F2F2F4 反转)。

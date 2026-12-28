@@ -112,8 +112,28 @@ public class CandidateWordsCollectionView: UICollectionView {
       // 262 A 白气泡: 行间分隔线与气泡冲突, 展开改纯
       // flow 左排 (自然流式, 尾部追加永不移动已有
       // cell, 冻结/追加语义与 Separator 版一致)。
-      let layout = UICollectionViewFlowLayout()
+      // 268 间距修复: 普通 UICollectionViewFlowLayout
+      // 默认 justified——minimumInteritemSpacing 只是
+      // 下限, 行内剩余宽被摊进气泡间隙 (一行 2-3 个
+      // 短气泡间隙几十 pt), 且单项行 (长句独占一行)
+      // 被居中。真机截图大间隙/长句居中即此, 与 token
+      // 8/2 无关。改用仓库现成 Aligned 布局左对齐:
+      // 每行首项贴左 inset, 后项恒 token 间隙, 单项行
+      // 贴左不居中; 尾部追加仍不移动已有 cell。
+      // Aligned 的对齐计算读 layout 自身属性而非
+      // delegate (alignToPrecedingItem 用
+      // minimumInteritemSpacing, 对齐轴用
+      // sectionInset.left, 行宽判定用 sectionInset),
+      // 三者必须与 delegate 返回的 token 同值落到
+      // layout 上, 否则默认 10/0 会顶掉 token。
+      let layout = AlignedCollectionViewFlowLayout(
+        horizontalAlignment: .left, verticalAlignment: .center)
       layout.scrollDirection = .vertical
+      layout.minimumInteritemSpacing =
+        ExpandedCandidateBubble.interitemSpacing
+      layout.minimumLineSpacing =
+        ExpandedCandidateBubble.lineSpacing
+      layout.sectionInset = ExpandedCandidateBubble.sectionInsets
       return layout
     }()
 
@@ -482,7 +502,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, insetForSectionAt section: Int) -> UIEdgeInsets {
     // 收起顶 inset 1: 拼音行紧贴候选上方 (编码区 17 后
     // 候选行 31), 右 inset 8 末位胶囊与展开圆钮留距。
-    // 展开走气泡 token 内缩 (上 4/左 2/下 14/右 8)。
+    // 展开走气泡 token 内缩 (上 2/左 2/下 10/右 8)。
     if candidatesViewState.isCollapse() {
       return UIEdgeInsets(top: 1, left: 0, bottom: 0, right: 8)
     }
@@ -494,7 +514,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
   // 对于一个水平滚动的网格，这个值代表连续的列之间的最小间距。
   // 这个间距不应用于标题和第一行之间的空间或最后一行和页脚之间的空间。
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, minimumLineSpacingForSectionAt section: Int) -> CGFloat {
-    // 展开气泡行距 token (含 cell 上下内缩, 气泡间 10);
+    // 展开气泡行距 token (含 cell 上下内缩, 气泡间 6);
     // 收起单行恒 3 不动。
     return candidatesViewState.isCollapse()
       ? 3 : ExpandedCandidateBubble.lineSpacing
@@ -529,7 +549,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
 
     if isVerticalLayout {
       // 262 A 气泡尺寸: 高恒 token cellHeight (气泡 38 +
-      // 上下内缩), 宽 = 测宽 + 气泡内左右留白 28, 上限
+      // 上下内缩), 宽 = 测宽 + 气泡内左右留白 24, 上限
       // 展开区实际宽减 section 内缩 (右侧旗帜/收起钮列
       // 已在候选区外, 不再按屏宽 -60 估)。测宽缓存与
       // 收起共用 (字色反白不影响宽度)。

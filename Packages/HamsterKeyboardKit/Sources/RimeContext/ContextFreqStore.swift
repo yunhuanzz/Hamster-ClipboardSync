@@ -484,8 +484,14 @@ public final class ContextFreqStore {
         merged[next] = max(merged[next] ?? 0, entry.count)
       }
     }
+    // 268 平局键: merged 是 Dictionary, 迭代序随进程
+    // 哈希种子变, 同分预测跨打开顺序不同; 词面作
+    // 确定性平局键。
     return merged
-      .sorted { $0.value > $1.value }
+      .sorted {
+        $0.value != $1.value
+          ? $0.value > $1.value : $0.key < $1.key
+      }
       .prefix(limit)
       .map { $0.key }
   }
