@@ -188,6 +188,20 @@ public struct TypingDiagnosticsSummary: Codable, Equatable {
   public var worstSpikes: [TypingSpikeSummary]?
   /// 最近 200 键逐键时间线 (只记数字, 不记输入内容)。
   public var recentKeys: [TypingKeyTimelineSummary]?
+  /// 263 卡顿补充 (用户 2026-12-28: 候选半秒才稳定/
+  /// 点候选没反应/按键动画延迟): 主线程同步段、流水线
+  /// 主段、点选总耗时/排队、按下/松手到下一帧、候选
+  /// 同输入多波合并的稳定时长与波次数。
+  public var mainBlockMs: TypingLatencySummary?
+  public var mainPhaseMs: TypingLatencySummary?
+  public var candidateTapMs: TypingLatencySummary?
+  public var candidateTapQueueMs: TypingLatencySummary?
+  public var pressToFrameMs: TypingLatencySummary?
+  public var releaseToFrameMs: TypingLatencySummary?
+  public var candidateSettleMs: TypingLatencySummary?
+  public var candidateWaves: TypingLatencySummary?
+  public var candidateTapDropped: Int?
+  public var candidateTapDirectCommit: Int?
 }
 
 /// 一小时的延迟分桶。
@@ -320,6 +334,17 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
   var sessions: [TypingSessionBucket] = []
   var worstSpikes: [TypingSpikeSummary] = []
   var recentKeys: [TypingKeyTimelineSummary] = []
+  // 263 卡顿补充:
+  var mainBlock = TypingLatencyHistogram()
+  var mainPhase = TypingLatencyHistogram()
+  var candidateTap = TypingLatencyHistogram()
+  var candidateTapQueue = TypingLatencyHistogram()
+  var pressToFrame = TypingLatencyHistogram()
+  var releaseToFrame = TypingLatencyHistogram()
+  var candidateSettle = TypingLatencyHistogram()
+  var candidateWaves = TypingLatencyHistogram()
+  var candidateTapDropped: Int = 0
+  var candidateTapDirectCommit: Int = 0
 
   var summary: TypingDiagnosticsSummary {
     let iso = ISO8601DateFormatter()
@@ -376,6 +401,7 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
         "262: hourly=last48h buckets, sessions=last20 keyboard-show sessions, worstSpikes=top20 numeric context only, recentKeys=last200 per-key timelines; no input content recorded",
         "commitMs=syncContext segment where commitText landed; commitFlushMs=userdb F24 persist, commitLearnMs=memory/stats/association learning, commitAssocMs=reset+association show; candidateRenderMs=candidate update to next display frame",
         "worstSpikes kinds: release/sync/commit(+Flush/Learn/Assoc)/engine/queue/frame(>=100ms frame gap, catches between-key stalls); >=50ms except frame",
+        "263: mainBlockMs=sync key path on main thread (engine+syncContext), mainPhaseMs=pipeline main-actor apply segment, candidateTapMs=tap to selection done, candidateTapQueueMs=tap queued behind engine ops, press/releaseToFrameMs=touch to next display frame (animation lag), candidateSettleMs=first to last candidate wave for same input, candidateWaves=waves per input; tapDropped=tap identity lost after drain, tapDirectCommit=displayed text direct-committed instead of dropped",
       ],
       commitMs: commit.summary,
       commitFlushMs: commitFlush.summary,
@@ -405,7 +431,17 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
           memoryWords: $0.memoryWords)
       },
       worstSpikes: worstSpikes,
-      recentKeys: recentKeys)
+      recentKeys: recentKeys,
+      mainBlockMs: mainBlock.summary,
+      mainPhaseMs: mainPhase.summary,
+      candidateTapMs: candidateTap.summary,
+      candidateTapQueueMs: candidateTapQueue.summary,
+      pressToFrameMs: pressToFrame.summary,
+      releaseToFrameMs: releaseToFrame.summary,
+      candidateSettleMs: candidateSettle.summary,
+      candidateWaves: candidateWaves.summary,
+      candidateTapDropped: candidateTapDropped,
+      candidateTapDirectCommit: candidateTapDirectCommit)
   }
 }
 
@@ -461,6 +497,16 @@ extension TypingDiagnosticsAggregate {
     case sessions
     case worstSpikes
     case recentKeys
+    case mainBlock
+    case mainPhase
+    case candidateTap
+    case candidateTapQueue
+    case pressToFrame
+    case releaseToFrame
+    case candidateSettle
+    case candidateWaves
+    case candidateTapDropped
+    case candidateTapDirectCommit
   }
 
   init(from decoder: Decoder) throws {
@@ -512,6 +558,16 @@ commitAssoc = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey:
     sessions = try container.decodeIfPresent([TypingSessionBucket].self, forKey: .sessions) ?? []
     worstSpikes = try container.decodeIfPresent([TypingSpikeSummary].self, forKey: .worstSpikes) ?? []
     recentKeys = try container.decodeIfPresent([TypingKeyTimelineSummary].self, forKey: .recentKeys) ?? []
+    mainBlock = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .mainBlock) ?? TypingLatencyHistogram()
+    mainPhase = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .mainPhase) ?? TypingLatencyHistogram()
+    candidateTap = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .candidateTap) ?? TypingLatencyHistogram()
+    candidateTapQueue = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .candidateTapQueue) ?? TypingLatencyHistogram()
+    pressToFrame = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .pressToFrame) ?? TypingLatencyHistogram()
+    releaseToFrame = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .releaseToFrame) ?? TypingLatencyHistogram()
+    candidateSettle = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .candidateSettle) ?? TypingLatencyHistogram()
+    candidateWaves = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .candidateWaves) ?? TypingLatencyHistogram()
+    candidateTapDropped = try container.decodeIfPresent(Int.self, forKey: .candidateTapDropped) ?? 0
+    candidateTapDirectCommit = try container.decodeIfPresent(Int.self, forKey: .candidateTapDirectCommit) ?? 0
   }
 }
 
@@ -663,6 +719,7 @@ public enum TypingDiagnostics {
     if wasEnabled {
       pendingTouchDownUptime = timestamp
       pendingReleaseUptime = nil
+      pendingPressFrameSince = timestamp
     }
     lock.unlock()
     guard wasEnabled else { return }
@@ -678,6 +735,7 @@ public enum TypingDiagnostics {
     if pendingTouchDownUptime != nil, pendingReleaseUptime == nil {
       pendingReleaseUptime = ProcessInfo.processInfo.systemUptime
     }
+    pendingReleaseFrameSince = ProcessInfo.processInfo.systemUptime
     lock.unlock()
   }
 
@@ -925,6 +983,93 @@ public enum TypingDiagnostics {
     mutate { $0.skippedStaleOps += 1 }
   }
 
+  // MARK: - 263 卡顿补充
+
+  private static var pendingPressFrameSince: TimeInterval?
+  private static var pendingReleaseFrameSince: TimeInterval?
+  private static var settleInputHash: Int = 0
+  private static var settleSignature: Int = 0
+  private static var settleFirstUptime: TimeInterval = 0
+  private static var settleLastUptime: TimeInterval = 0
+  private static var settleWaveCount: Int = 0
+
+  /// 同步按键在主线程整段 (引擎+syncContext): 动画帧
+  /// 被堵的直接量。>=50ms 进 worstSpikes kind=mainBlock。
+  public static func noteMainBlock(ms: Double) {
+    mutate {
+      $0.mainBlock.record(ms: ms)
+      noteSpikeLocked(&$0, kind: "mainBlock", ms: ms)
+    }
+  }
+
+  /// 流水线主线程应用段 (快照应用/影子合并): 后台算完
+  /// 后主线程被占多久, 点选/动画排在它后面。
+  public static func noteMainPhase(ms: Double) {
+    mutate {
+      $0.mainPhase.record(ms: ms)
+      noteSpikeLocked(&$0, kind: "mainPhase", ms: ms)
+    }
+  }
+
+  /// 点选候选: 总耗时 + 排队等待 (无积压 queueMs=0)。
+  public static func noteCandidateTap(ms: Double, queueMs: Double) {
+    mutate {
+      $0.candidateTap.record(ms: ms)
+      $0.candidateTapQueue.record(ms: queueMs)
+      noteSpikeLocked(&$0, kind: "candidateTap", ms: ms)
+    }
+  }
+
+  public static func noteCandidateTapDropped() {
+    mutate { $0.candidateTapDropped += 1 }
+  }
+
+  public static func noteCandidateTapDirectCommit() {
+    mutate { $0.candidateTapDirectCommit += 1 }
+  }
+
+  /// 候选发布波次 (suggestions didSet): 同一输入签名
+  /// 变化记一波; 输入变化/清空时结算上一输入的
+  /// settle=末波-首波 与波次数。只传哈希, 不记内容。
+  public static func noteCandidateWave(
+    inputHash: Int, signature: Int
+  ) {
+    let now = ProcessInfo.processInfo.systemUptime
+    lock.lock()
+    var flushed: (settleMs: Double, waves: Int)?
+    if inputHash != settleInputHash {
+      if settleWaveCount > 1 {
+        flushed = ((settleLastUptime - settleFirstUptime) * 1000,
+                   settleWaveCount)
+      }
+      settleInputHash = inputHash
+      settleSignature = signature
+      settleFirstUptime = now
+      settleLastUptime = now
+      settleWaveCount = inputHash == 0 ? 0 : 1
+    } else if inputHash != 0, signature != settleSignature {
+      if now - settleFirstUptime > 1.5, settleWaveCount > 1 {
+        flushed = ((settleLastUptime - settleFirstUptime) * 1000,
+                   settleWaveCount)
+        settleFirstUptime = now
+        settleWaveCount = 1
+      } else {
+        settleWaveCount += 1
+      }
+      settleSignature = signature
+      settleLastUptime = now
+    }
+    lock.unlock()
+    if let flushed {
+      mutate {
+        $0.candidateSettle.record(ms: flushed.settleMs)
+        $0.candidateWaves.record(ms: Double(flushed.waves))
+        noteSpikeLocked(&$0, kind: "candidateSettle",
+                        ms: flushed.settleMs)
+      }
+    }
+  }
+
   /// 键盘弹出开新会话桶 (startFrameMonitor 调)。
   public static func noteSessionStart() {
     mutate {
@@ -1081,7 +1226,23 @@ public enum TypingDiagnostics {
     let shouldMerge = pendingFrameCount >= 60
     let renderSince = pendingRenderSince
     if renderSince != nil { pendingRenderSince = nil }
+    let pressSince = pendingPressFrameSince
+    if pressSince != nil { pendingPressFrameSince = nil }
+    let releaseSince = pendingReleaseFrameSince
+    if releaseSince != nil { pendingReleaseFrameSince = nil }
     lock.unlock()
+    if let pressSince {
+      let ms = (timestamp - pressSince) * 1000
+      if ms >= 0, ms < 1000 {
+        mutate { $0.pressToFrame.record(ms: ms) }
+      }
+    }
+    if let releaseSince {
+      let ms = (timestamp - releaseSince) * 1000
+      if ms >= 0, ms < 1000 {
+        mutate { $0.releaseToFrame.record(ms: ms) }
+      }
+    }
     if let renderSince {
       let renderMs = (timestamp - renderSince) * 1000
       if renderMs >= 0, renderMs < 1000 {

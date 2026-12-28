@@ -2878,7 +2878,24 @@ extension RimeContext {
         return pinnedTexts.contains(candidates[offset].text)
           || exemptTexts.contains(candidates[offset].text)
           || tierOf(candidates[offset].text) == .a ? 1 : 4
-      case 1: return 2
+      case 1:
+        // 九键简拼口径 (2026-12-28): 3字及以上纯声母/
+        // 压缩简拼 (t'q'z'm'y 式) 九键没人这样写, 降到
+        // 未核验桶之后; 2字无歧义简拼 (k'y) 保桶2。
+        // 判据: 读音全码比段表字母长至少3码。学过/置顶豁免。
+        if candidates[offset].text.count >= 3,
+           !pinnedTexts.contains(candidates[offset].text),
+           !exemptTexts.contains(candidates[offset].text) {
+          let syllables = normalizedAnnotationSyllables(
+            candidates[offset].subtitle)
+          let codeLength = syllables.reduce(0) { $0 + $1.count }
+          let segmentLength = segments.reduce(0) { $0 + $1.count }
+          if syllables.count == candidates[offset].text.count,
+             codeLength >= segmentLength + 3 {
+            return 4
+          }
+        }
+        return 2
       case 2:
         if hasCommittedPrefix, segments.count <= 4,
            candidates[offset].index == -4 {
@@ -3923,14 +3940,21 @@ extension RimeContext {
     // 2-5 字未核验按字数降序排单字前兜底; 超 5 字
     // 未核验长句永不保留 (整句组已封顶 3)。
     let verified = fiveChar + fourChar + threeChar + twoChar
+    // 263 展开缺失修复: 主条仍摘未核验 (不填垃圾行),
+    // 展开表保留至多 24 个未核验排单字之后——旧口径
+    // 有已核验词就整批摘除, 长句展开只剩约 19 个整屏
+    // 空白, 用户找词无处可找。展开本就是深找入口,
+    // 未核验沉尾可达优于缺失; 整句组/已核验组序不变。
+    let unverifiedSorted = unverified
+      .filter { $0.text.count <= 5 }
+      .enumerated().sorted {
+        $0.element.text.count != $1.element.text.count
+          ? $0.element.text.count > $1.element.text.count
+          : $0.offset < $1.offset
+      }.map { $0.element }
     let unverifiedKept = verified.isEmpty
-      ? Array(unverified.filter { $0.text.count <= 5 }
-          .enumerated().sorted {
-            $0.element.text.count != $1.element.text.count
-              ? $0.element.text.count > $1.element.text.count
-              : $0.offset < $1.offset
-          }.map { $0.element }.prefix(6))
-      : []
+      ? Array(unverifiedSorted.prefix(6))
+      : (expanded ? Array(unverifiedSorted.prefix(24)) : [])
     // 相关 emoji 进第一行: 整句组之后、词组之前
     // (不在首位); 无关 emoji 摘除, 不进展开任何位置。
     // 相关性只认整句+前排已核验词, 不认整表 (深位
@@ -3968,7 +3992,9 @@ extension RimeContext {
     // (上限封顶不填组) → 单字 (生僻沉底) → 准入尾。
     // 未核验兜底只在无已核验词时排单字前。
     let laid = sentences + relevantEmoji + verified
-      + unverifiedKept + singles
+      + (verified.isEmpty ? unverifiedKept : [])
+      + singles
+      + (verified.isEmpty ? [] : unverifiedKept)
       + (chineseTexts.isEmpty ? irrelevantEmoji : [])
       + admissionTail.filter { !seen.contains($0.text) }
     // 兜底: 布局把候选摘空时 (全是长残段且无整句)
@@ -4183,6 +4209,11 @@ extension RimeContext {
     // 中途放弃剩余音节查询先交已抓到的, 4 字组
     // 最先被放弃, 不让整批影子堵下一键。
     for syllableCount in [3, 2, 1, 4] where segments.count > syllableCount {
+      // 263 点选优先: 影子查询逐音节让行 (此时输入已
+      // 恢复完整串, 中途放弃安全), 点选不等影子查完。
+      if enginePipeline.hasUrgentSelection {
+        break
+      }
       if (syllableCount == 4 || (forMainBar && syllableCount == 3)),
          enginePipeline.pendingKeyCount > 0 {
         continue
@@ -4459,8 +4490,7 @@ extension RimeContext {
     expandedShortWordsInput = fullKeys
     // 短词补齐后若续抓已耗尽/已满展开目标, 展开表才
     // 算完整 (预取未合并短词时不提前标记, 见续抓)。
-    if candidateFetchExhausted || suggestions.count >= 48
-      || (segments >= 5 && suggestions.count >= 24) {
+    if candidateFetchExhausted || suggestions.count >= 48 {
       expandedListCompleteInput = fullKeys
     }
     alignEngineHighlightToDisplayFirst()

@@ -7,6 +7,7 @@
 
 import HamsterKit
 import OSLog
+import QuartzCore
 import UIKit
 
 public extension KeyboardButton {
@@ -25,6 +26,9 @@ public extension KeyboardButton {
     }
     isPressed = true
     updateButtonStyle(isPressed: true)
+    // 263 按键动画: 按下样式先提交渲染服务器, 后续
+    // 同步引擎/候选段堵主线程时动画不跟着迟到。
+    CATransaction.flush()
     pressAction()
     if touch.tapCount > 1 {
       doubleTapAction()
@@ -77,6 +81,7 @@ public extension KeyboardButton {
     guard isPressed else { return }
     isPressed = false
     updateButtonStyle(isPressed: false)
+    CATransaction.flush()
     touchBeginTimestamp = nil
     dragStartLocation = nil
     longPressDate = nil

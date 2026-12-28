@@ -278,7 +278,7 @@ final class InputStatisticsStoreTest: XCTestCase {
       ]))
     let object = try XCTUnwrap(
       JSONSerialization.jsonObject(with: data) as? [String: Any])
-    XCTAssertEqual(object["schemaVersion"] as? Int, 4)
+    XCTAssertEqual(object["schemaVersion"] as? Int, 5)
     XCTAssertEqual(object["eventCount"] as? Int, 1)
     let events = try XCTUnwrap(object["events"] as? [[String: Any]])
     XCTAssertEqual(events.first?["word"] as? String, "你好")
@@ -291,5 +291,77 @@ final class InputStatisticsStoreTest: XCTestCase {
     XCTAssertEqual(suppressed.first?["word"] as? String, "错词")
     XCTAssertEqual(suppressed.first?["code"] as? String, "cuoci")
     XCTAssertEqual(suppressed.first?["mode"] as? String, "hidden")
+  }
+
+  // 263: shown/选中/退格重打/锁拼音字段导出与聚合,
+  // 未选候选不标负 (basis 声明在顶层)。
+  func testExportAndSummaryNewFields263() throws {
+    let item = InputStatisticsEvent(
+      timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+      code: "38426526", pinyin: "fu hao lan", word: "符号栏", rank: 6,
+      layout: "9", source: "candidate",
+      shownCandidates: ["第一", "第二", "符号栏"],
+      selectedCandidate: "符号栏",
+      compositionBackspaceCount: 2,
+      retypedInComposition: true,
+      retypedAfterCorrection: false,
+      lockedSyllables: ["fu", "hao"])
+    let data = try XCTUnwrap(InputStatisticsStore.exportJSON(
+      events: [item], suppressedWords: [], flaggedCandidates: [],
+      typingDiagnostics: nil, clipboardDismissedCount: 20))
+    let object = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: data) as? [String: Any])
+    XCTAssertEqual(object["schemaVersion"] as? Int, 5)
+    XCTAssertEqual(object["clipboardDismissedCount"] as? Int, 20)
+    XCTAssertTrue(
+      (object["shownCandidatesBasis"] as? String ?? "")
+        .contains("NOT negative"))
+    let events = try XCTUnwrap(object["events"] as? [[String: Any]])
+    XCTAssertEqual(
+      events.first?["shownCandidates"] as? [String],
+      ["第一", "第二", "符号栏"])
+    XCTAssertEqual(events.first?["selectedCandidate"] as? String, "符号栏")
+    XCTAssertEqual(events.first?["compositionBackspaceCount"] as? Int, 2)
+    XCTAssertEqual(events.first?["retypedInComposition"] as? Bool, true)
+    XCTAssertEqual(events.first?["retypedAfterCorrection"] as? Bool, false)
+    XCTAssertEqual(
+      events.first?["lockedSyllables"] as? [String], ["fu", "hao"])
+
+    let csv = InputStatisticsStore.exportCSV(events: [item])
+    XCTAssertTrue(csv.contains("shownCandidates,selectedCandidate"))
+    XCTAssertTrue(csv.contains("第一|第二|符号栏,符号栏,2,true,false,fu|hao"))
+
+    let summary = InputStatisticsStore.summary(of: [item])
+    XCTAssertEqual(summary.lockedCommitCount, 1)
+    XCTAssertEqual(summary.totalLockedSyllables, 2)
+    XCTAssertEqual(summary.totalCompositionBackspaces, 2)
+    XCTAssertEqual(summary.retypedInCompositionCount, 1)
+    XCTAssertEqual(summary.retypedAfterCorrectionCount, 0)
+  }
+
+  // 263 向后兼容: 旧版 JSONL 事件 (无新字段) 照常解码,
+  // 新字段为 nil; 旧事件导出新字段为 null 不崩。
+  func testOldEventJSONDecodesWithoutNewFields() throws {
+    let oldLine = "{\"recordType\":\"commit\",\"event\":{"
+      + "\"id\":\"old-1\",\"timestamp\":700000000,"
+      + "\"day\":\"2026-12-27\",\"code\":\"64426\","
+      + "\"word\":\"你好\",\"rank\":1,\"pageFlips\":0,"
+      + "\"backspaceCorrections\":0,\"predictionShown\":false,"
+      + "\"predictionHit\":false,\"layout\":\"9\","
+      + "\"source\":\"candidate\"}}"
+    let parsed = InputStatisticsStore.parseLines(oldLine)
+    XCTAssertEqual(parsed.count, 1)
+    XCTAssertEqual(parsed.first?.word, "你好")
+    XCTAssertNil(parsed.first?.shownCandidates)
+    XCTAssertNil(parsed.first?.selectedCandidate)
+    XCTAssertNil(parsed.first?.compositionBackspaceCount)
+    XCTAssertNil(parsed.first?.lockedSyllables)
+    let data = try XCTUnwrap(InputStatisticsStore.exportJSON(
+      events: parsed, suppressedWords: [], flaggedCandidates: [],
+      typingDiagnostics: nil, clipboardDismissedCount: 0))
+    let object = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let events = try XCTUnwrap(object["events"] as? [[String: Any]])
+    XCTAssertTrue(events.first?["shownCandidates"] is NSNull)
   }
 }

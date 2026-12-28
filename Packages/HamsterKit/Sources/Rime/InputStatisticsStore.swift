@@ -45,6 +45,24 @@
 //    不是按注释拼音反推的段码——反推码恒为全拼, 永远
 //    检不出)。坏候选标记同口径标首选候选。旧数据无此
 //    字段解码为 nil。
+//  - shownCandidates/selectedCandidate (263, schemaVersion 5):
+//    选词/上屏当刻显示序前 10 名候选 (引擎候选含分段短词/
+//    容错候选, 联想为联想列表; 常用语/emoji 为 nil) 与实际
+//    选中的候选文字。shown 只是「当时展示过什么」的快照:
+//    没被选中的候选不标负样本 (用户可能没看见/翻页/改主意/
+//    本来就想打别的词), 评测侧不得把未选当负例训练。
+//    点选在点按当刻捕获 (排队执行后候选表已换), 空格/顶字
+//    整段上屏在上屏当刻捕获。旧数据无此字段解码为 nil。
+//  - compositionBackspaceCount/retypedInComposition (263):
+//    本次组字 (分段选词为本段之前) 组字中退格删拼音的次数,
+//    与退格后又敲了新码重打 (retypedInComposition)。与
+//    backspaceCorrections (上屏后删已上屏文字) 分开: 前者
+//    量「候选不对被迫改码」, 后者量「上屏后纠错」。
+//    retypedAfterCorrection: 上屏后退格纠错后 120 秒内紧接
+//    的下一次上屏 (删掉重打的落点)。
+//  - lockedSyllables (263): 本次组字里边栏锁拼音锁过的
+//    音节 (按锁定顺序, 如 ["fu", "hao"]); 没锁为 nil。
+//    锁得越多说明默认切分/候选越不合意, 与 shown 一起看。
 //  - layout: "9" 九宫格 / "26" 全键盘 (按当前方案 t9 与否)。
 //  - day: 上屏当天的本地日期 (yyyy-MM-dd), 导出按天分桶
 //    用它, 不受事后改时区影响。
@@ -115,6 +133,19 @@ public struct InputStatisticsEvent: Codable, Equatable, Identifiable {
   /// 自动检测类别: "initial-only" 首音节只读声母 (口径见
   /// 文件头); 无异常为 nil。旧数据无此字段解码为 nil。
   public var category: String?
+  /// 选词/上屏当刻显示序前 10 名候选 (263, 口径见文件头);
+  /// 常用语/emoji 与旧数据为 nil。未选不标负。
+  public var shownCandidates: [String]?
+  /// 实际选中的候选文字 (263); 旧数据为 nil。
+  public var selectedCandidate: String?
+  /// 本次组字中退格删拼音次数 (263); 旧数据为 nil。
+  public var compositionBackspaceCount: Int?
+  /// 组字退格后又敲新码重打 (263); 旧数据为 nil。
+  public var retypedInComposition: Bool?
+  /// 上屏后退格纠错后紧接的下一次上屏 (263); 旧数据为 nil。
+  public var retypedAfterCorrection: Bool?
+  /// 本次组字边栏锁过的拼音音节 (263); 没锁/旧数据为 nil。
+  public var lockedSyllables: [String]?
 
   public init(
     id: String = UUID().uuidString,
@@ -130,7 +161,13 @@ public struct InputStatisticsEvent: Codable, Equatable, Identifiable {
     predictionHit: Bool = false,
     layout: String,
     source: String,
-    category: String? = nil
+    category: String? = nil,
+    shownCandidates: [String]? = nil,
+    selectedCandidate: String? = nil,
+    compositionBackspaceCount: Int? = nil,
+    retypedInComposition: Bool? = nil,
+    retypedAfterCorrection: Bool? = nil,
+    lockedSyllables: [String]? = nil
   ) {
     self.id = id
     self.timestamp = timestamp
@@ -146,6 +183,12 @@ public struct InputStatisticsEvent: Codable, Equatable, Identifiable {
     self.layout = layout
     self.source = source
     self.category = category
+    self.shownCandidates = shownCandidates
+    self.selectedCandidate = selectedCandidate
+    self.compositionBackspaceCount = compositionBackspaceCount
+    self.retypedInComposition = retypedInComposition
+    self.retypedAfterCorrection = retypedAfterCorrection
+    self.lockedSyllables = lockedSyllables
   }
 }
 
@@ -234,6 +277,16 @@ public struct InputStatisticsSummary: Equatable {
   public var predictionHitRate: Double?
   /// 首音节只读声母 (category=initial-only) 的上屏次数。
   public var initialOnlyCount: Int = 0
+  /// 锁过拼音的上屏次数 (263; 旧数据无字段不计)。
+  public var lockedCommitCount: Int = 0
+  /// 锁拼音总音节数 (263)。
+  public var totalLockedSyllables: Int = 0
+  /// 组字中退格删拼音总次数 (263; 与上屏后纠错分开)。
+  public var totalCompositionBackspaces: Int = 0
+  /// 组字退格后重打的上屏次数 (263)。
+  public var retypedInCompositionCount: Int = 0
+  /// 上屏后退格纠错后重打落点的上屏次数 (263)。
+  public var retypedAfterCorrectionCount: Int = 0
 }
 
 /// 高频低排名词一行: 同 (词, 码) 聚合, 只收平均名次 > 1 的。
@@ -261,7 +314,8 @@ public enum InputStatisticsStore {
   static let flushBatchSize = 20
   static let flushDelay: TimeInterval = 0.3
   /// 文件超过这个大小时压缩 (只留最近 maxEvents 条)。
-  /// 阈值必须显著高于压缩后体积: 一条事件约 310B,
+  /// 阈值必须显著高于压缩后体积: 一条事件约 310B
+  /// (263 起带 shownCandidates 前 10 名约 450B),
   /// 20000 条压缩后约 5.9MiB, 旧阈值 5MiB 低于压缩后
   /// 体积, 统计攒到约 1.7 万条后每次刷盘 (攒批 20 条/
   /// 0.3 秒) 都触发全量 parse+重写 6MB, utility 队列
@@ -388,6 +442,16 @@ public enum InputStatisticsStore {
       Double(events.filter { $0.backspaceCorrections > 0 }.count) / Double(events.count)
     result.initialOnlyCount =
       events.filter { $0.category == initialOnlyCategory }.count
+    result.lockedCommitCount =
+      events.filter { !($0.lockedSyllables ?? []).isEmpty }.count
+    result.totalLockedSyllables =
+      events.reduce(0) { $0 + ($1.lockedSyllables?.count ?? 0) }
+    result.totalCompositionBackspaces =
+      events.reduce(0) { $0 + ($1.compositionBackspaceCount ?? 0) }
+    result.retypedInCompositionCount =
+      events.filter { $0.retypedInComposition == true }.count
+    result.retypedAfterCorrectionCount =
+      events.filter { $0.retypedAfterCorrection == true }.count
     result.predictionShownCount = events.filter { $0.predictionShown }.count
     result.predictionHitCount = events.filter { $0.predictionHit }.count
     if result.predictionShownCount > 0 {
@@ -475,6 +539,13 @@ public enum InputStatisticsStore {
     /// 打字卡顿诊断聚合 (schemaVersion 4 起, 见
     /// TypingDiagnostics): 按键延迟分段/帧卡顿/触摸丢失。
     var typingDiagnostics: TypingDiagnosticsSummary?
+    /// shownCandidates 口径声明 (schemaVersion 5 起):
+    /// 未选候选不是负样本, 评测侧不得当负例。
+    var shownCandidatesBasis: String?
+    /// 剪贴板复制气泡忽略列表当前条数 (schemaVersion 5 起,
+    /// 263 复制气泡复活修复的证据字段: 满 20 条即旧截断
+    /// 失效点)。只记条数, 不记内容/哈希。
+    var clipboardDismissedCount: Int?
   }
 
   private struct ExportFlaggedCandidate: Codable {
@@ -507,6 +578,12 @@ public enum InputStatisticsStore {
     var layout: String
     var source: String
     var category: String?
+    var shownCandidates: [String]?
+    var selectedCandidate: String?
+    var compositionBackspaceCount: Int?
+    var retypedInComposition: Bool?
+    var retypedAfterCorrection: Bool?
+    var lockedSyllables: [String]?
   }
 
   /// 导出 JSON: 带 schemaVersion 与名次口径说明, 时间 ISO8601,
@@ -517,17 +594,25 @@ public enum InputStatisticsStore {
   /// 只读声母) schemaVersion 3 起, 事件与标记都有;
   /// typingDiagnostics (打字卡顿诊断聚合, 见
   /// TypingDiagnostics) schemaVersion 4 起, 缺省自动读
-  /// 键盘侧聚合文件, 无数据为 null。
+  /// 键盘侧聚合文件, 无数据为 null。schemaVersion 5 起
+  /// (263) 事件带 shownCandidates/selectedCandidate/
+  /// compositionBackspaceCount/retypedInComposition/
+  /// retypedAfterCorrection/lockedSyllables (口径见文件头,
+  /// 未选不标负), 顶层带 shownCandidatesBasis 声明与
+  /// clipboardDismissedCount。新字段全可选: 旧事件导出为
+  /// null, 旧解析器忽略未知字段即可读 v5 文件。
   public static func exportJSON(
     events: [InputStatisticsEvent],
     suppressedWords: [SuppressedWord] = currentSuppressedWords(),
     flaggedCandidates: [FlaggedCandidate] = [],
     typingDiagnostics: TypingDiagnosticsSummary? = TypingDiagnostics.loadSummary(),
+    clipboardDismissedCount: Int =
+      UserDefaults.hamster.clipboardChipDismissedHashes.count,
     exportedAt: Date = Date()
   ) -> Data? {
     let iso = ISO8601DateFormatter()
     let file = ExportFile(
-      schemaVersion: 4,
+      schemaVersion: 5,
       exportedAt: iso.string(from: exportedAt),
       rankBasis: "1-based display rank; 1 = first candidate",
       eventCount: events.count,
@@ -537,7 +622,13 @@ public enum InputStatisticsStore {
           code: $0.code, pinyin: $0.pinyin, word: $0.word, rank: $0.rank,
           pageFlips: $0.pageFlips, backspaceCorrections: $0.backspaceCorrections,
           predictionShown: $0.predictionShown, predictionHit: $0.predictionHit,
-          layout: $0.layout, source: $0.source, category: $0.category)
+          layout: $0.layout, source: $0.source, category: $0.category,
+          shownCandidates: $0.shownCandidates,
+          selectedCandidate: $0.selectedCandidate,
+          compositionBackspaceCount: $0.compositionBackspaceCount,
+          retypedInComposition: $0.retypedInComposition,
+          retypedAfterCorrection: $0.retypedAfterCorrection,
+          lockedSyllables: $0.lockedSyllables)
       },
       suppressedWords: suppressedWords,
       flaggedCount: flaggedCandidates.count,
@@ -549,7 +640,11 @@ public enum InputStatisticsStore {
           chosenRank: $0.chosenRank, outcome: $0.outcome,
           resolvedAt: $0.resolvedAt.map { iso.string(from: $0) }, category: $0.category)
       },
-      typingDiagnostics: typingDiagnostics)
+      typingDiagnostics: typingDiagnostics,
+      shownCandidatesBasis:
+        "shownCandidates is the top-10 display snapshot at selection; "
+        + "unselected candidates are NOT negative labels",
+      clipboardDismissedCount: clipboardDismissedCount)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     // 导出不能静默失败 (用户反馈统计没法发): 诊断聚合里
@@ -567,14 +662,18 @@ public enum InputStatisticsStore {
     }
     Logger.statistics.error("input statistics export: full encode failed")
     let minimal = ExportFile(
-      schemaVersion: 4, exportedAt: file.exportedAt,
+      schemaVersion: 5, exportedAt: file.exportedAt,
       rankBasis: file.rankBasis, eventCount: 0, events: [],
       suppressedWords: [], flaggedCount: 0, flaggedCandidates: [],
-      typingDiagnostics: nil)
+      typingDiagnostics: nil,
+      shownCandidatesBasis: file.shownCandidatesBasis,
+      clipboardDismissedCount: file.clipboardDismissedCount)
     return try? encoder.encode(minimal)
   }
 
-  /// 导出 CSV: 第一节一行一事件, 列与 JSON 一致; 空行后
+  /// 导出 CSV: 第一节一行一事件, 列与 JSON 一致 (263 新列
+  /// 追加在节尾, 旧列序不变; shownCandidates/lockedSyllables
+  /// 以 "|" 连接保序); 空行后
   /// 第二节 flaggedCandidates 一行一标记 (candidates 以
   /// "|" 连接保序), 与 JSON 同名字段。两节各有表头,
   /// 按节拆开即可分别读表。
@@ -584,7 +683,7 @@ public enum InputStatisticsStore {
   ) -> String {
     let iso = ISO8601DateFormatter()
     var lines = [
-      "id,timestamp,day,code,pinyin,word,rank,pageFlips,backspaceCorrections,predictionShown,predictionHit,layout,source,category",
+      "id,timestamp,day,code,pinyin,word,rank,pageFlips,backspaceCorrections,predictionShown,predictionHit,layout,source,category,shownCandidates,selectedCandidate,compositionBackspaceCount,retypedInComposition,retypedAfterCorrection,lockedSyllables",
     ]
     for event in events {
       let fields = [
@@ -602,6 +701,12 @@ public enum InputStatisticsStore {
         event.layout,
         event.source,
         event.category ?? "",
+        (event.shownCandidates ?? []).joined(separator: "|"),
+        event.selectedCandidate ?? "",
+        event.compositionBackspaceCount.map(String.init) ?? "",
+        event.retypedInComposition.map { $0 ? "true" : "false" } ?? "",
+        event.retypedAfterCorrection.map { $0 ? "true" : "false" } ?? "",
+        (event.lockedSyllables ?? []).joined(separator: "|"),
       ]
       lines.append(fields.map(csvEscaped).joined(separator: ","))
     }

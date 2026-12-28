@@ -413,13 +413,25 @@ extension RimeContext {
   ) {
     var cache = cache
     var variantOffset = variantOffset
+    // 263 候选稳定: 纠错轮次先攒后合并 (至多约 60ms
+    // 或轮次结束才发布一波), 不再每 2 变体一波重排
+    // 候选栏 (打完拼音半秒才稳定的一波来源)。
+    var pendingFresh: [CandidateSuggestion] = []
+    var pendingSelections: [UUID: ToleranceSelection] = [:]
+    var pendingUpdates: [String: [(text: String, subtitle: String?, engineIndex: Int)]] = [:]
+    let roundsStart = ProcessInfo.processInfo.systemUptime
     while true {
       guard enginePipeline.currentToleranceGeneration == generation,
-            enginePipeline.pendingKeyCount == 0
+            enginePipeline.pendingKeyCount == 0,
+            !enginePipeline.hasUrgentSelection
       else { return }
       // 本 op + idle prefetch = 2 是常态; 更多说明有
       // 用户 op (展开/续抓) 排队, 续排队尾让行。
       if enginePipeline.pendingOperationCount > 2 {
+        flushSmartCorrectionAccumulated(
+          fresh: pendingFresh, selections: pendingSelections,
+          updates: pendingUpdates, generation: generation,
+          fullKeys: fullKeys)
         let offset = variantOffset
         let cacheSnapshot = cache
         enqueueEngineOperation(droppable: true, background: { [weak self] in
@@ -435,71 +447,89 @@ extension RimeContext {
         exact: exact, fullKeys: fullKeys, remaining: remaining,
         variantOffset: variantOffset, variantLimit: 2, cache: cache)
       cache.merge(result.cacheUpdates) { _, new in new }
-      let fresh = result.candidates
-      let selections = result.selections
-      let updates = result.cacheUpdates
-      if !fresh.isEmpty || !updates.isEmpty {
-        dispatchMainAndWait { [weak self] in
-          guard let self else { return }
-          // 缓存与输入无关, 过期也合并; 候选追加只在
-          // 代数仍当前且显示的仍是这段组字时做。
-          for (key, value) in updates {
-            if self.toleranceCandidateCache.count >= 256 {
-              self.toleranceCandidateCache.removeAll()
-            }
-            self.toleranceCandidateCache[key] = value
-          }
-          guard self.toleranceGeneration == generation,
-                self.enginePipeline.appliedInputKeys == fullKeys,
-                !self.suggestions.isEmpty
-          else { return }
-          let existing = Set(self.suggestions.map { $0.text })
-          let toAppend = fresh.filter { !existing.contains($0.text) }
-          guard !toAppend.isEmpty else { return }
-          for candidate in toAppend {
-            if let selection = selections[candidate.id] {
-              self.toleranceSelections[candidate.id] = selection
-            }
-          }
-          // 纠错组按变体 DP 分重排封顶 10: 先到轮次的
-          //  垃圾句不许把后轮次的正确句挤出
-          // 显示组 (用户例正确变体 DP 第 7, 前轮垃圾
-          // 天气也德阳类先占位)。
-          let correctionGroup = (self.suggestions + toAppend)
-            .filter { $0.index == -3 }
-            .sorted {
-              (self.toleranceSelections[$0.id]?.score ?? 0)
-                > (self.toleranceSelections[$1.id]?.score ?? 0)
-            }
-          let keptCorrection = Array(correctionGroup.prefix(10))
-          let keptIDs = Set(keptCorrection.map { $0.id })
-          for candidate in correctionGroup
-          where !keptIDs.contains(candidate.id) {
-            self.toleranceSelections[candidate.id] = nil
-          }
-          let baseSuggestions = self.suggestions.filter {
-            $0.index != -3
-          }
-          // 容错追加过终局类分区: 容错候选 class3,
-          // 不越已核验精确, 也不被准入尾/异读压住;
-          // 常用语/置顶按终局规则安置。
-          self.suggestions = Self.normalizedHighlight(
-            Self.enforceFullCoverageBeforePrefix(
-              baseSuggestions + keptCorrection,
-              preedit: self.rimeContext?.composition.preedit
-                ?? "",
-              pinnedTexts: self.pinnedCandidateTexts(
-                matchingCodes: [fullKeys]),
-              remainingKeys: self.sidebarRemainder(
-                fullKeys: fullKeys).remainingKeys,
-              exemptTexts: self.learnedExemptWords(
-                matchingCodes: [fullKeys])))
-          self.alignEngineHighlightToDisplayFirst()
-          TypingDiagnostics.noteToleranceShown(count: toAppend.count)
-        }
+      pendingFresh.append(contentsOf: result.candidates)
+      for (key, value) in result.selections {
+        pendingSelections[key] = value
+      }
+      for (key, value) in result.cacheUpdates {
+        pendingUpdates[key] = value
       }
       variantOffset += 2
-      guard variantOffset < result.totalVariants else { return }
+      let exhausted = variantOffset >= result.totalVariants
+      let budgetHit = ProcessInfo.processInfo.systemUptime
+        - roundsStart >= 0.06
+      if exhausted || budgetHit {
+        flushSmartCorrectionAccumulated(
+          fresh: pendingFresh, selections: pendingSelections,
+          updates: pendingUpdates, generation: generation,
+          fullKeys: fullKeys)
+        pendingFresh = []
+        pendingSelections = [:]
+        pendingUpdates = [:]
+      }
+      guard !exhausted else { return }
+    }
+  }
+
+  /// 攒批后的纠错合并 (后台段调, 主段一次发布一波)。
+  func flushSmartCorrectionAccumulated(
+    fresh: [CandidateSuggestion],
+    selections: [UUID: ToleranceSelection],
+    updates: [String: [(text: String, subtitle: String?, engineIndex: Int)]],
+    generation: Int, fullKeys: String
+  ) {
+    guard !fresh.isEmpty || !updates.isEmpty else { return }
+    dispatchMainAndWait { [weak self] in
+      guard let self else { return }
+      for (key, value) in updates {
+        if self.toleranceCandidateCache.count >= 256 {
+          self.toleranceCandidateCache.removeAll()
+        }
+        self.toleranceCandidateCache[key] = value
+      }
+      guard self.toleranceGeneration == generation,
+            self.enginePipeline.appliedInputKeys == fullKeys,
+            !self.suggestions.isEmpty
+      else { return }
+      let existing = Set(self.suggestions.map { $0.text })
+      var seenFresh = Set<String>()
+      let toAppend = fresh.filter {
+        !existing.contains($0.text)
+          && seenFresh.insert($0.text).inserted
+      }
+      guard !toAppend.isEmpty else { return }
+      for candidate in toAppend {
+        if let selection = selections[candidate.id] {
+          self.toleranceSelections[candidate.id] = selection
+        }
+      }
+      let correctionGroup = (self.suggestions + toAppend)
+        .filter { $0.index == -3 }
+        .sorted {
+          (self.toleranceSelections[$0.id]?.score ?? 0)
+            > (self.toleranceSelections[$1.id]?.score ?? 0)
+        }
+      let keptCorrection = Array(correctionGroup.prefix(10))
+      let keptIDs = Set(keptCorrection.map { $0.id })
+      for candidate in correctionGroup
+      where !keptIDs.contains(candidate.id) {
+        self.toleranceSelections[candidate.id] = nil
+      }
+      let baseSuggestions = self.suggestions.filter {
+        $0.index != -3
+      }
+      self.suggestions = Self.normalizedHighlight(
+        Self.enforceFullCoverageBeforePrefix(
+          baseSuggestions + keptCorrection,
+          preedit: self.rimeContext?.composition.preedit ?? "",
+          pinnedTexts: self.pinnedCandidateTexts(
+            matchingCodes: [fullKeys]),
+          remainingKeys: self.sidebarRemainder(
+            fullKeys: fullKeys).remainingKeys,
+          exemptTexts: self.learnedExemptWords(
+            matchingCodes: [fullKeys])))
+      self.alignEngineHighlightToDisplayFirst()
+      TypingDiagnostics.noteToleranceShown(count: toAppend.count)
     }
   }
 

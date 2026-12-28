@@ -94,7 +94,7 @@ class InputStatisticsViewController: NibLessViewController {
 
     contentStack.addArrangedSubview(makeSection(
       title: "记录",
-      footer: "只在本机记录选词名次、翻页、退格纠错与联想命中, 不上云、不进备份。关掉后停记, 已记数据保留; 最多保留最近 20000 条上屏。",
+      footer: "只在本机记录选词名次、翻页、退格纠错、联想命中, 以及选词当刻展示的前 10 名候选、组字退格重打与锁拼音, 不上云、不进备份。未被选中的候选不标负样本。关掉后停记, 已记数据保留; 最多保留最近 20000 条上屏。",
       rows: [makeToggleRow()]))
 
     if events.isEmpty {
@@ -129,6 +129,12 @@ class InputStatisticsViewController: NibLessViewController {
             title: "首音节只读声母",
             value: "\(summary.initialOnlyCount) 次"),
           makeValueRow(
+            title: "锁拼音",
+            value: "\(summary.lockedCommitCount) 次上屏 · 共 \(summary.totalLockedSyllables) 个音节"),
+          makeValueRow(
+            title: "组字退格重打",
+            value: "退格 \(summary.totalCompositionBackspaces) 次 · 重打 \(summary.retypedInCompositionCount) 次 · 删后重打 \(summary.retypedAfterCorrectionCount) 次"),
+          makeValueRow(
             title: "智能纠错",
             value: {
               let diag = TypingDiagnostics.loadSummary()
@@ -156,7 +162,7 @@ class InputStatisticsViewController: NibLessViewController {
 
     contentStack.addArrangedSubview(makeSection(
       title: "数据",
-      footer: "导出 JSON 含每条上屏的编码、词、名次、翻页、退格、联想、布局与日期, 当前抑制词列表 (删除/降权的词), 以及坏候选标记 (flaggedCandidates); CSV 第一节上屏事件、第二节坏候选标记。分享到哪里由你决定。",
+      footer: "导出 JSON 含每条上屏的编码、词、名次、翻页、退格、联想、布局与日期, 选词当刻展示的前 10 名候选与实际选中、组字退格重打、锁拼音音节 (未选候选不标负样本), 当前抑制词列表 (删除/降权的词), 以及坏候选标记 (flaggedCandidates); CSV 第一节上屏事件、第二节坏候选标记。分享到哪里由你决定。",
       rows: [
         makeButtonRow(title: "导出 JSON", action: #selector(exportJSONTapped(_:))),
         makeButtonRow(title: "导出 CSV", action: #selector(exportCSVTapped(_:))),

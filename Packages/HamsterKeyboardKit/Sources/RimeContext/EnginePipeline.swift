@@ -68,12 +68,22 @@ final class EnginePipelineState {
   private var keyDrainScheduled = false
   private var toleranceGeneration = 0
   private var partialGeneration = 0
+  /// 263 点选优先: 有点选排队时影子/纠错整单跳过或
+  /// 中途放弃, 不让预取/影子堵在点选前面 (用户:
+  /// 点候选词没反应)。
+  private var urgentSelections = 0
   private var startupClaimed = false
 
   /// 已应用组字达到此码长后按键走后台队列。
-  static let asyncCompositionLengthThreshold = 4
+  /// 263: 4->2。261 段 1-8 码同步段 engine avg14.4ms
+  /// + syncContext avg15.5ms, 整段堵主线程近两帧,
+  /// 按键动画/候选点选全排在后面; 第 2 码起转后台,
+  /// 主线程只应用快照。首键仍同步 (单码引擎便宜且
+  /// 空格门/短词判定读即时状态)。
+  static let asyncCompositionLengthThreshold = 2
   /// 同步引擎耗时超过此值, 本段组字余下按键走后台。
-  static let stickyEngineMs = 12.0
+  /// 263: 12->8ms (半帧@60Hz, 一帧@120Hz)。
+  static let stickyEngineMs = 8.0
 
   var hasPendingWork: Bool {
     lock.lock(); defer { lock.unlock() }
@@ -203,6 +213,21 @@ final class EnginePipelineState {
     lock.lock(); toleranceGeneration = value; lock.unlock()
   }
 
+  var hasUrgentSelection: Bool {
+    lock.lock(); defer { lock.unlock() }
+    return urgentSelections > 0
+  }
+
+  func beginUrgentSelection() {
+    lock.lock(); urgentSelections += 1; lock.unlock()
+  }
+
+  func endUrgentSelection() {
+    lock.lock()
+    urgentSelections = max(0, urgentSelections - 1)
+    lock.unlock()
+  }
+
   /// 入队登记: 返回本操作的代数。
   func beginOperation(isKey: Bool) -> Int {
     lock.lock(); defer { lock.unlock() }
@@ -330,7 +355,8 @@ extension RimeContext {
             (ProcessInfo.processInfo.systemUptime - enqueuedAt) * 1000)
       }
       if droppable,
-         self.enginePipeline.pendingKeyCount > 0 {
+         self.enginePipeline.pendingKeyCount > 0
+           || self.enginePipeline.hasUrgentSelection {
         TypingDiagnostics.noteSkippedStaleOp()
         self.enginePipeline.endOperation(isKey: isKey)
         return
@@ -342,9 +368,13 @@ extension RimeContext {
         guard let self,
               self.enginePipeline.beginMainPhase(generation: generation)
         else { return }
+        let mainPhaseStart = ProcessInfo.processInfo.systemUptime
         TestRecorder.shared.withOperation(recorderOperationId) {
           main()
         }
+        TypingDiagnostics.noteMainPhase(
+          ms: (ProcessInfo.processInfo.systemUptime
+            - mainPhaseStart) * 1000)
         self.enginePipeline.endMainPhase()
       }
       semaphore.wait()
@@ -360,7 +390,11 @@ extension RimeContext {
       defer { semaphore.signal() }
       guard let self else { return }
       self.enginePipeline.beginAuxiliaryMainPhase()
+      let mainPhaseStart = ProcessInfo.processInfo.systemUptime
       main()
+      TypingDiagnostics.noteMainPhase(
+        ms: (ProcessInfo.processInfo.systemUptime
+          - mainPhaseStart) * 1000)
       self.enginePipeline.endAuxiliaryMainPhase()
     }
     semaphore.wait()

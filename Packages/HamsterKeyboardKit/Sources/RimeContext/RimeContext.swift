@@ -198,6 +198,11 @@ public class RimeContext {
   /// 这里只是防御未来 processor 变化导致递归)。
   private var isFlushingUserDictionary = false
 
+  /// 262 上屏尖峰修复的延迟合并落盘计时 (见
+  /// scheduleDeferredUserDictionaryFlush)。存储属性必须放类本体,
+  /// extension 里不允许 (263 修 262 编译错)。
+  private var deferredFlushWorkItem: DispatchWorkItem?
+
   /// 用户选择的候选拼音
   /// 注意：只保存最近一次选择的拼音和拼音开始位置及长度
   public lazy var selectCandidatePinyin: (String, Int, Int)? = nil
@@ -232,6 +237,19 @@ public class RimeContext {
     didSet {
       // 一致性测试记录器钩子 1/9: 全部候选发布落点。
       TestRecorder.shared.candidatePublished(context: self)
+      // 263 候选稳定检测: 同输入多波发布 (首表/影子/
+      // 纠错/预取续抓) 的波次与首末间隔, 只传哈希。
+      var hasher = Hasher()
+      for candidate in suggestions.prefix(12) {
+        hasher.combine(candidate.text)
+        hasher.combine(candidate.index)
+        hasher.combine(candidate.isAutocomplete)
+      }
+      hasher.combine(suggestions.count)
+      TypingDiagnostics.noteCandidateWave(
+        inputHash: suggestions.isEmpty
+          ? 0 : enginePipeline.appliedInputKeys.hashValue,
+        signature: hasher.finalize())
     }
   }
 
@@ -492,6 +510,33 @@ public class RimeContext {
   /// 见 noteBackspaceBeforeDelete)。
   @MainActor
   private var statsLastCommit: (id: String, remainingText: String, at: Date)?
+
+  /// 输入统计 (263): 点按当刻捕获的显示序前 10 名候选,
+  /// 下一次 recordStatsEvent 消费。点选有积压排队执行时
+  /// 候选表已换, 必须在点按入口抓, 不能等选词落定再读
+  /// suggestions (那已是下一段/联想的表)。未选不标负,
+  /// 口径见 InputStatisticsStore 文件头。
+  @MainActor
+  private var statsPendingShownCandidates: [String]?
+
+  /// 输入统计 (263): 本次组字中退格删拼音次数与退格后
+  /// 重打标记, 下一次选词/上屏事件消费清零 (分段选词
+  /// 归到下一个选中的段, 与 statsPageFlips 同口径)。
+  @MainActor
+  private var statsCompositionBackspaces = 0
+  @MainActor
+  private var statsRetypedInComposition = false
+
+  /// 输入统计 (263): 上屏后退格纠错发生的时刻, 紧接的
+  /// 下一次上屏记 retypedAfterCorrection 并消费;
+  /// 超过 120 秒过期不记 (与联想链时效一致)。
+  @MainActor
+  private var statsCorrectionRetypeAt: Date?
+
+  /// 输入统计 (263): 本次组字边栏锁拼音锁过的音节
+  /// (锁定顺序), 下一次选词/上屏事件消费清零。
+  @MainActor
+  private var statsLockedSyllables: [String] = []
 
   /// 坏候选标记: 当前组字里标记过、还没定稿的快照。
   /// 标记当刻已落盘 (pending), 从这次组字选词上屏时
@@ -1005,7 +1050,7 @@ public extension RimeContext {
   /// shutdown 立即 flush, 忘词立即 flush 不变。风险:
   /// 延迟窗内进程被杀, 最后几词 userdb 学习可能丢,
   /// 记忆词日志 (异步已落) 种子恢复兜底。
-  private var deferredFlushWorkItem: DispatchWorkItem?
+  /// (deferredFlushWorkItem 在类本体里声明。)
   func scheduleDeferredUserDictionaryFlush() {
     deferredFlushWorkItem?.cancel()
     let item = DispatchWorkItem { [weak self] in
@@ -1825,12 +1870,65 @@ public extension RimeContext {
         context: self)
     }
     defer { TestRecorder.shared.endOp() }
+    // 输入统计 (263): 点按当刻抓 shown 前 10 (排队执行
+    // 后表已换, 见 statsPendingShownCandidates)。
+    captureStatsShownCandidates()
+    let tapped = (index >= 0 && index < suggestions.count)
+      ? suggestions[index] : nil
+    selectTappedCandidate(tapped, displayIndex: index,
+                          tapInput: enginePipeline.appliedInputKeys)
+  }
+
+  /// 展开快照点选入口: 显示项可能已不在 suggestions
+  /// (续抓/影子波次换表), 旧 didSelect 按文字找不到就
+  /// 静默无反应。按身份找回走正常点选; 找不到且输入
+  /// 未变时直上屏显示文字 (显示什么上屏什么)。
+  @MainActor
+  func selectDisplayedCandidate(
+    _ candidate: CandidateSuggestion, displayedInput: String
+  ) {
+    // 输入统计 (263): 展开快照点按当刻抓 shown 前 10
+    // (展开表与主条同源, 主条前 10 即展示口径)。
+    captureStatsShownCandidates()
+    if let current = suggestions.firstIndex(
+      where: { $0.id == candidate.id })
+      ?? suggestions.firstIndex(
+        where: { $0.text == candidate.text
+          && $0.index == candidate.index }) {
+      selectCandidate(index: current)
+      return
+    }
+    selectTappedCandidate(candidate, displayIndex: -1,
+                          tapInput: displayedInput)
+  }
+
+  @MainActor
+  private func selectTappedCandidate(
+    _ tapped: CandidateSuggestion?, displayIndex index: Int,
+    tapInput: String
+  ) {
+    let tapStart = ProcessInfo.processInfo.systemUptime
     if enginePipeline.hasPendingWork,
        !enginePipeline.isExecutingMainPhase {
-      let tapped = (index >= 0 && index < suggestions.count)
-        ? suggestions[index] : nil
+      // 263 点选优先: 取消停顿预取, 影子/纠错见
+      // urgent 标志整单跳过/中途放弃, 点选只等按键
+      // 排水, 不等预取补满 (220ms 防抖+300ms 预算)。
+      expandedPrefetchWorkItem?.cancel()
+      expandedPrefetchWorkItem = nil
+      enginePipeline.beginUrgentSelection()
       enqueueEngineOperation(background: {}, main: { [weak self] in
-        guard let self else { return }
+        guard let self else {
+          EnginePipelineState.shared.endUrgentSelection()
+          return
+        }
+        defer {
+          self.enginePipeline.endUrgentSelection()
+          TypingDiagnostics.noteCandidateTap(
+            ms: (ProcessInfo.processInfo.systemUptime
+              - tapStart) * 1000,
+            queueMs: (ProcessInfo.processInfo.systemUptime
+              - tapStart) * 1000)
+        }
         guard let tapped else {
           self.selectCandidateNow(index: index)
           return
@@ -1841,13 +1939,40 @@ public extension RimeContext {
         } else if let current = self.suggestions.firstIndex(
           where: { $0.text == tapped.text && $0.index == tapped.index }) {
           self.selectCandidateNow(index: current)
+        } else if tapped.index >= 0,
+                  self.externalSuggestionsKind == .none,
+                  !tapInput.isEmpty,
+                  self.enginePipeline.appliedInputKeys == tapInput {
+          // 输入没变只是波次换表把点选项挤出表: 直上屏
+          // 显示文字, 不再静默丢弃 (点候选没反应)。
+          TypingDiagnostics.noteCandidateTapDirectCommit()
+          self.selectionCommittedPrefix = self.committedPrefixText()
+          self.directCommitDisplayedCandidate(
+            tapped, rank: index >= 0 ? index + 1 : nil)
         } else {
+          TypingDiagnostics.noteCandidateTapDropped()
           Logger.statistics.info("selectCandidate dropped: tapped candidate '\(tapped.text)' no longer in list after engine queue drained")
         }
       })
       return
     }
-    selectCandidateNow(index: index)
+    if let tapped, index < 0 {
+      // 展开快照项且无积压: 表里没有、输入未变才直上屏。
+      if tapped.index >= 0, externalSuggestionsKind == .none,
+         !tapInput.isEmpty,
+         enginePipeline.appliedInputKeys == tapInput {
+        TypingDiagnostics.noteCandidateTapDirectCommit()
+        selectionCommittedPrefix = committedPrefixText()
+        directCommitDisplayedCandidate(tapped, rank: nil)
+      } else {
+        TypingDiagnostics.noteCandidateTapDropped()
+      }
+    } else {
+      selectCandidateNow(index: index)
+    }
+    TypingDiagnostics.noteCandidateTap(
+      ms: (ProcessInfo.processInfo.systemUptime - tapStart) * 1000,
+      queueMs: 0)
   }
 
   @MainActor
@@ -2367,6 +2492,46 @@ public extension RimeContext {
 
   // MARK: - 输入统计记录 (本地 only, 口径见 InputStatisticsStore)
 
+  /// 输入统计 (263): 点按当刻抓显示序前 10 名候选。
+  /// 引擎候选含分段短词 (-4)/容错 (-3) 候选 (它们占
+  /// 显示名次), 常用语 (-1)/emoji (-2) 不入列; 联想
+  /// 列表整表即展示。只抓文字不抓注释, 每键零开销,
+  /// 只在点选时跑一次 prefix(10)。
+  @MainActor
+  private func captureStatsShownCandidates() {
+    if externalSuggestionsKind == .association {
+      statsPendingShownCandidates =
+        Array(suggestions.prefix(10).map { $0.text })
+      return
+    }
+    guard externalSuggestionsKind == .none else {
+      statsPendingShownCandidates = nil
+      return
+    }
+    let shown = suggestions
+      .filter { $0.index >= 0 || $0.index == -3 || $0.index == -4 }
+      .prefix(10)
+      .map { $0.text }
+    statsPendingShownCandidates = shown.isEmpty ? nil : Array(shown)
+  }
+
+  /// 输入统计 (263): 新组字首键清掉上一组字取消后残留
+  /// 的退格/重打/锁拼音/shown 计数 (与 statsPageFlips
+  /// 同为消费清零, 但取消组字没有事件消费, 不清会串到
+  /// 下一组字头上)。组字为空且不在联想展示时才清:
+  /// 分段选词后剩余段非空不清, 联想点选不经按键不清
+  /// retypedAfterCorrection 的消费机会。
+  @MainActor
+  private func clearStaleStatsCompositionIfFresh() {
+    guard externalSuggestionsKind == .none,
+          enginePipeline.appliedInputKeys.isEmpty,
+          suggestions.isEmpty else { return }
+    statsCompositionBackspaces = 0
+    statsRetypedInComposition = false
+    statsLockedSyllables = []
+    statsPendingShownCandidates = nil
+  }
+
   /// 记一条输入统计事件并消费本次组字的翻页数与联想展示
   /// 标记。开关关时 store 直接丢弃, 这里仍消费标记免得
   /// 开关重开后把旧标记算到新事件头上。
@@ -2402,6 +2567,35 @@ public extension RimeContext {
     if source == "candidate" || source == "whole" || source == "direct" {
       learnedExemptStale = true
     }
+    // 输入统计 (263) 新字段消费: 无论 shouldRecord 是否
+    // 过滤 (emoji 等) 都消费清零, 免得串到下一事件。
+    // shown 只给候选/整段/顶字/联想: 点选吃点按当刻的
+    // 捕获, 空格/顶字整段上屏没点选捕获时现抓当刻表
+    // (reset 前 suggestions 仍是上屏前那张); 常用语/
+    // emoji 不记 shown (不进候选评测, 免得污染)。
+    var shownCandidates = statsPendingShownCandidates
+    statsPendingShownCandidates = nil
+    if shownCandidates == nil,
+       source == "whole" || source == "direct" {
+      captureStatsShownCandidates()
+      shownCandidates = statsPendingShownCandidates
+      statsPendingShownCandidates = nil
+    }
+    if source == "phrase" || source == "emoji" {
+      shownCandidates = nil
+    }
+    let compositionBackspaces = statsCompositionBackspaces
+    statsCompositionBackspaces = 0
+    let retypedInComposition = statsRetypedInComposition
+    statsRetypedInComposition = false
+    let lockedSyllables = statsLockedSyllables
+    statsLockedSyllables = []
+    var retypedAfterCorrection = false
+    if let correctionAt = statsCorrectionRetypeAt {
+      statsCorrectionRetypeAt = nil
+      retypedAfterCorrection =
+        Date().timeIntervalSince(correctionAt) <= 120
+    }
     guard InputStatisticsStore.shouldRecord(word: word) else { return }
     // 首音节只读声母自动检测 (口径见 InputStatisticsStore):
     // 只对引擎候选上屏判, 用实际消耗码 (分段/顶字传入的
@@ -2420,7 +2614,13 @@ public extension RimeContext {
       predictionHit: predictionHit,
       layout: currentSchema?.schemaId == "t9" ? "9" : "26",
       source: source,
-      category: category)
+      category: category,
+      shownCandidates: shownCandidates,
+      selectedCandidate: LearnedWordJournal.cleanedWord(word),
+      compositionBackspaceCount: compositionBackspaces,
+      retypedInComposition: retypedInComposition,
+      retypedAfterCorrection: retypedAfterCorrection,
+      lockedSyllables: lockedSyllables.isEmpty ? nil : lockedSyllables)
     InputStatisticsStore.record(event)
     if UserDefaults.hamster.inputStatisticsEnabled {
       statsLastCommit = (id: event.id, remainingText: event.word, at: event.timestamp)
@@ -2542,6 +2742,9 @@ public extension RimeContext {
       return
     }
     InputStatisticsStore.recordBackspaceCorrection(eventId: last.id)
+    // 输入统计 (263): 删掉刚上屏的文字后紧接的上屏是
+    // 「退格重打」的落点, 记时刻供下一事件消费。
+    statsCorrectionRetypeAt = Date()
     last.remainingText = String(last.remainingText.dropLast())
     statsLastCommit = last.remainingText.isEmpty ? nil : last
   }
@@ -2812,6 +3015,14 @@ public extension RimeContext {
       call: "tryHandleInputText", args: ["text": text],
       context: self)
     defer { TestRecorder.shared.endOp() }
+    // 输入统计 (263): 新组字首键清残留; 组字退格后敲
+    // 新码 = 重打。空格/回车是上屏不是重打, 不标。
+    if text != " ", text != "\n", text != "\r" {
+      clearStaleStatsCompositionIfFresh()
+      if statsCompositionBackspaces > 0 {
+        statsRetypedInComposition = true
+      }
+    }
     // 短词打头时空格选短词 (与点选一致): 无积压才
     // 拦截, 有积压时显示已陈旧, 空格照常入队提交
     // 引擎高亮项。常用语补全在首位时短词居次, 同选。
@@ -2834,6 +3045,13 @@ public extension RimeContext {
     if enginePipeline.shouldUseAsyncKey {
       enqueueEngineKey(.text(text))
       return true
+    }
+    // 263 主线程阻塞量: 同步段整段计时 (动画帧被堵量)。
+    let mainBlockStart = ProcessInfo.processInfo.systemUptime
+    defer {
+      TypingDiagnostics.noteMainBlock(
+        ms: (ProcessInfo.processInfo.systemUptime
+          - mainBlockStart) * 1000)
     }
     // 刚提交的归属 (第 14 轮第 5 项 a): 先快照输入码、清掉旧的 lastCommit,
     // 再让引擎处理; 这次按键若提交, syncContext 会用快照记下 (码, 词)。
@@ -2871,6 +3089,10 @@ public extension RimeContext {
 
   @MainActor
   func tryHandleReplaceInputTexts(_ text: String, startPos: Int, count: Int) -> Bool {
+    // 输入统计 (263): 唯一调用方是九键锁拼音后退格解锁
+    // (KIVC deleteBackward), 同样计一次组字退格——不计
+    // 的话锁过拼音的组字退格恒少一次。
+    statsCompositionBackspaces += 1
     // 有积压排队执行, 返回 true 表示已接管 (坐标以
     // 排空后的组字为准, 与边栏点选同口径)。
     if hasPendingEngineWork, !enginePipeline.isExecutingMainPhase {
@@ -3181,8 +3403,20 @@ public extension RimeContext {
     // true 表示已接管; 执行时守卫不通过则无操作,
     // 左栏随下一次 sync 刷新自愈。
     if hasPendingEngineWork, !enginePipeline.isExecutingMainPhase {
+      // 263 锁拼音同点选优先 (人工集打清单给我锁 da
+      // 后 rail 不前进): 取消预取 + urgent, 影子/纠错
+      // 让行, 锁只等按键排水不等补满, 否则锁迟迟不
+      // 落、下一段无处可锁。
+      expandedPrefetchWorkItem?.cancel()
+      expandedPrefetchWorkItem = nil
+      enginePipeline.beginUrgentSelection()
       enqueueEngineOperation(background: {}, main: { [weak self] in
-        _ = self?.tryHandleReplaceRemainingInputTextsNow(text, startPos: startPos, count: count)
+        guard let self else {
+          EnginePipelineState.shared.endUrgentSelection()
+          return
+        }
+        defer { self.enginePipeline.endUrgentSelection() }
+        _ = self.tryHandleReplaceRemainingInputTextsNow(text, startPos: startPos, count: count)
       })
       return true
     }
@@ -3250,12 +3484,15 @@ public extension RimeContext {
     // 区间替换 (保组字但不钉音节), 再不行走下面的旧路径。
     if Rime.shared.lockInputSpan(text, startPos: spanPos, count: count) {
       Logger.statistics.warning("sidebar tap lock-span pos=\(spanPos) count=\(count) text='\(text)'")
+      // 输入统计 (263): 记锁过的音节, 下一事件消费。
+      statsLockedSyllables.append(text)
       self.selectCandidatePinyin = (text, startPos, count)
       self.syncContext()
       return true
     }
     if Rime.shared.replaceInputSpan(text, startPos: spanPos, count: count) {
       Logger.statistics.warning("sidebar tap span-replace pos=\(spanPos) count=\(count) text='\(text)'")
+      statsLockedSyllables.append(text)
       self.selectCandidatePinyin = (text, startPos, count)
       self.syncContext()
       return true
@@ -3285,6 +3522,7 @@ public extension RimeContext {
       }
     }
     self.selectCandidatePinyin = (text, startPos, count)  // 剩余输入内的相对坐标, reset 之后再记
+    statsLockedSyllables.append(text)
     self.syncContext()
     return true
   }
@@ -3306,6 +3544,17 @@ public extension RimeContext {
     _ code: Int32, modifier: Int32 = 0,
     fallbackToSpecificCode: Bool = true
   ) -> Bool {
+    // 输入统计 (263): 同 tryHandleInputText 口径; 退格码
+    // 走这里时同样计组字退格 (deleteBackward 是主路,
+    // 两路只会走一条, 不重复计)。
+    if code == XK_BackSpace {
+      statsCompositionBackspaces += 1
+    } else if code > 0x20, code < 0x7f {
+      clearStaleStatsCompositionIfFresh()
+      if statsCompositionBackspaces > 0 {
+        statsRetypedInComposition = true
+      }
+    }
     if code == 0x20, externalSuggestionsKind == .none,
        !hasPendingEngineWork,
        let partialIndex = suggestions.prefix(2)
@@ -3332,6 +3581,12 @@ public extension RimeContext {
        externalSuggestionsKind == .none {
       Logger.statistics.info("space swallowed: all candidates permanently suppressed")
       return true
+    }
+    let mainBlockStart = ProcessInfo.processInfo.systemUptime
+    defer {
+      TypingDiagnostics.noteMainBlock(
+        ms: (ProcessInfo.processInfo.systemUptime
+          - mainBlockStart) * 1000)
     }
     pendingCommitCode = Rime.shared.getInputKeys()
     lastCommit = nil
@@ -4275,6 +4530,10 @@ public extension RimeContext {
         var firstClass = 0
         var hasMismatch = false
         var lengthRank = 0
+        // 九键简拼口径 (2026-12-28): 3字及以上纯声母
+        // 简拼 (t'q'z'm'y 式) 九键没人这样写, 降级到
+        // 对齐/不判之后; 2字无歧义简拼 (k'y) 保留。
+        var abbrev3Plus = false
       }
       var infos: [AlignmentInfo] = []
       infos.reserveCapacity(candidates.count)
@@ -4341,6 +4600,27 @@ public extension RimeContext {
           info.coverageRank = syllables.count == segments.count
             ? 0 : (syllables.count < segments.count ? 1 : 2)
           info.exactCount = classes.filter { $0 == 3 }.count
+          // 简拼判定: >=3字且读音全码比输入数字长
+          // 至少3码 (每字平均不足1.5键), 即靠声母/半拼
+          // 压缩凑出的长词; 全拼输入码长相等不误伤,
+          // 尾段半拼长句 exactCount 接近字数亦豁免。
+          if candidate.text.count >= 3, isDigits,
+             info.exactCount < candidate.text.count - 1 {
+            let digitMap: [Character: Character] = [
+              "a": "2", "b": "2", "c": "2", "d": "3", "e": "3",
+              "f": "3", "g": "4", "h": "4", "i": "4", "j": "5",
+              "k": "5", "l": "5", "m": "6", "n": "6", "o": "6",
+              "p": "7", "q": "7", "r": "7", "s": "7", "t": "8",
+              "u": "8", "v": "8", "w": "9", "x": "9", "y": "9",
+              "z": "9",
+            ]
+            let codeLength = syllables.reduce(0) {
+              $0 + $1.filter { digitMap[$0] != nil }.count
+            }
+            if codeLength >= input.count + 3 {
+              info.abbrev3Plus = true
+            }
+          }
           info.totalScore = classes.reduce(0, +)
           info.firstClass = classes.first ?? 0
           info.hasMismatch = classes.contains(0)
@@ -4435,16 +4715,30 @@ public extension RimeContext {
         }
         return $0.0 < $1.0
       }
+      // 3+字纯声母简拼降级: 排在对齐/不判之后、
+      // 不对齐之前; 学过词豁免不降。全部候选都是
+      // 简拼时相对序不变 (纯声母输入仍可达)。
+      // (263 合并: 组序以 262 为准, 只把 aligned
+      // 拆 main/abbrev, abbrev 沉到 unjudged 后。)
+      let alignedMain = aligned.filter {
+        !infos[$0.0].abbrev3Plus
+          || exemptSet.contains($0.1.text)
+      }
+      let alignedAbbrev = aligned.filter {
+        infos[$0.0].abbrev3Plus
+          && !exemptSet.contains($0.1.text)
+      }
       let ranked: [Indexed]
       if segments.count == 1 {
         // 前 3 位只给全拼精确单字, 简拼/补全词从
         // 第 4 位起 (bu: 不/步/部 -> 不同 -> 拜托)。
         ranked = Array(exactSingles.prefix(3)) + unjudgedSingles
-          + aligned + Array(exactSingles.dropFirst(3))
-          + exemptPromoted + unjudged + misaligned + emoji
+          + alignedMain + Array(exactSingles.dropFirst(3))
+          + exemptPromoted + unjudged + alignedAbbrev
+          + misaligned + emoji
       } else {
-        ranked = aligned + exemptPromoted + unjudgedSingles
-          + unjudged + misaligned + emoji
+        ranked = alignedMain + exemptPromoted + unjudgedSingles
+          + unjudged + alignedAbbrev + misaligned + emoji
       }
       let result = ranked.map { $0.1 }
       return result.isEmpty ? candidates : result
@@ -5531,7 +5825,7 @@ public extension RimeContext {
           !isShowingPrefixCandidates,
           expandedAttemptedInput != fullKeys,
           Self.effectiveSegmentCount(
-            preedit: preedit, candidates: suggestions) >= 2,
+            preedit: preedit, candidates: suggestions) >= 1,
           expandedListCompleteInput != fullKeys
             || (expandedShortWordsInput != fullKeys
               && expandedShadowCacheInput != fullKeys)
@@ -5584,12 +5878,24 @@ public extension RimeContext {
     // 开仍会补短词, 不会因预取"补满"只剩垃圾整句。
     let preedit = rimeContext?.composition.preedit ?? ""
     if !prefetchOnly {
-      guard expandedAttemptedInput != fullKeys else { return }
+      // 263 展开缺失修复: attempted 冻结只保已补满的表。
+      // 上次补满被预算/低收益止损截断 (真机 e 只剩 32、
+      // 长句只剩约 19 且整屏空白) 时重开必须能续补,
+      // 否则同输入永远缺失; 总量封顶 48 + 深页准入
+      // 过滤仍在, 不回到旧版无限续抓垃圾。
+      if expandedAttemptedInput == fullKeys {
+        guard suggestions.count < 48,
+              !candidateFetchExhausted else { return }
+        expandedAttemptedInput = ""
+        expandedListCompleteInput = ""
+      }
       expandedAttemptedInput = fullKeys
     } else if expandedAttemptedInput == fullKeys {
       return
     }
-    if expandedShortWordsInput != fullKeys {
+    if expandedShortWordsInput != fullKeys,
+       Self.effectiveSegmentCount(
+         preedit: preedit, candidates: suggestions) >= 2 {
       let remainingKeys =
         sidebarRemainder(fullKeys: fullKeys).remainingKeys
       if !prefetchOnly,
@@ -5621,7 +5927,11 @@ public extension RimeContext {
     // 短组字保持 48 (候选词 9 码 19->48 仅 134ms)。
     let segments = Self.effectiveSegmentCount(
       preedit: preedit, candidates: suggestions)
-    let expandTarget = segments >= 5 ? 24 : 48
+    // 263: 长组字目标 24 实测只剩约 19 且不满屏 (分组
+    // 封顶/未核验摘除再砍一截), 用户判缺失严重。目标
+    // 统一 48; 300ms 预算 + 低收益止损仍封单轮耗时,
+    // 深页靠滚动 nextPage 到 96。
+    let expandTarget = 48
     let missing = expandTarget - suggestions.count
     if missing > 0 {
       loadMoreCandidates(
@@ -5686,6 +5996,11 @@ public extension RimeContext {
       while box.raw.count < want, batches < 4 {
         if batches > 0,
            ProcessInfo.processInfo.systemUptime >= fillDeadline {
+          break
+        }
+        // 263 点选优先: 续抓批间让行, 点选不等补满。
+        if batches > 0,
+           self.enginePipeline.hasUrgentSelection {
           break
         }
         batches += 1
@@ -5937,12 +6252,13 @@ public extension RimeContext {
           targetAdditional: targetAdditional - candidates.count,
           autoRoundsLeft: autoRoundsLeft - 1, maxTotal: maxTotal,
           fillDeadlineUptime: fillDeadline)
-      } else if maxTotal <= 48 {
-        // 展开补满终局: 补满/引擎耗尽/轮次用完/过滤后
-        // 补不够都标记完成, 同输入不再重试续抓 (旧口径
-        // 轮次用完不标记, 重开/预取反复抓深页追加)。
-        // 短词影子由 expandedAttemptedInput 独立保证
-        // 真打开时补一次, 不靠 complete 标记放行。
+      } else if maxTotal <= 48,
+                self.candidateFetchExhausted
+                  || self.suggestions.count >= maxTotal {
+        // 263: complete 只在真补满/引擎耗尽时落。预算
+        // 到点/低收益/轮次用完只是本轮止损, 旧口径一律
+        // 标完整使同输入再也不补, 展开只剩 19-32 个。
+        // 未满时重开/不满屏续抓可再补一轮 (封顶 48)。
         self.expandedListCompleteInput = fullKeys
       }
       // 本轮无新候选合并时 suggestions 没发布: 展开补
@@ -5980,6 +6296,9 @@ public extension RimeContext {
 
   @MainActor
   func deleteBackward() {
+    // 输入统计 (263): 组字中退格删拼音计数 (VC 只在
+    // 组字时走这里, 无组字删文档走 noteBackspaceBeforeDelete)。
+    statsCompositionBackspaces += 1
     // 一致性测试记录器钩子 4/9 (VC 入口已记时嵌套合并)。
     TestRecorder.shared.beginOp(
       ["type": "backspace"], call: "deleteBackward",
@@ -5991,6 +6310,12 @@ public extension RimeContext {
     if enginePipeline.shouldUseAsyncKey {
       enqueueEngineKey(.backspace)
       return
+    }
+    let mainBlockStart = ProcessInfo.processInfo.systemUptime
+    defer {
+      TypingDiagnostics.noteMainBlock(
+        ms: (ProcessInfo.processInfo.systemUptime
+          - mainBlockStart) * 1000)
     }
     let engineStart = ProcessInfo.processInfo.systemUptime
     _ = Rime.shared.inputKeyCode(XK_BackSpace)

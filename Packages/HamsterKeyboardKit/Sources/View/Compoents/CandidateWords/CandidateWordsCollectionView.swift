@@ -8,6 +8,7 @@
 import Combine
 import HamsterKit
 import OSLog
+import QuartzCore
 import UIKit
 
 /**
@@ -68,9 +69,20 @@ public class CandidateWordsCollectionView: UICollectionView {
   private func suggestionIndex(forDisplayed item: Int) -> Int? {
     let displayed = displayedCandidates()
     guard item < displayed.count else { return nil }
-    let text = displayed[item].text
-    return rimeContext.suggestions.firstIndex { $0.text == text }
+    let candidate = displayed[item]
+    return rimeContext.suggestions.firstIndex {
+      $0.id == candidate.id
+    } ?? rimeContext.suggestions.firstIndex {
+      $0.text == candidate.text && $0.index == candidate.index
+    } ?? rimeContext.suggestions.firstIndex {
+      $0.text == candidate.text
+    }
   }
+
+  /// 263 候选稳定: 收起态同输入、可见前排签名未变
+  /// (预取/续抓只往深处追加) 时跳过整条 reloadData+
+  /// layoutIfNeeded, 主条不被 220ms 预取波惊动。
+  private var lastCollapseSignature: [String] = []
 
   private func refreshCachedToolbarFlags() {
     let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar
@@ -184,6 +196,21 @@ public class CandidateWordsCollectionView: UICollectionView {
     let inputChanged = currentUserInputKey != rimeContext.userInputKey
     if inputChanged {
       currentUserInputKey = rimeContext.userInputKey
+    }
+    if candidatesViewState.isCollapse(), !inputChanged {
+      let signature = suggestions.prefix(16).map {
+        "\($0.text)|\($0.index)|\($0.isAutocomplete)"
+      }
+      if signature == lastCollapseSignature,
+         contentOffset.x <= 1,
+         numberOfItems(inSection: 0) >= signature.count {
+        return
+      }
+      lastCollapseSignature = signature
+    } else if inputChanged {
+      lastCollapseSignature = suggestions.prefix(16).map {
+        "\($0.text)|\($0.index)|\($0.isAutocomplete)"
+      }
     }
     // 展开态同输入 (2026-12-24 底部行延迟刷新): 预取
     // 已补满时打开即完整表, 这里通常无事发生; 续抓/
@@ -406,7 +433,14 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
     // 打开时 loadMoreCandidatesForExpandedView), 免得
     // 静止看着时底部自行长出新行。追加走 insertItems
     // 纯尾部插入, 可见行与 offset 不动。
-    if contentOffset.y > 1,
+    // 263 展开缺失修复: 内容不满一屏时 contentOffset
+    // 永远到不了 >1 (无可滚动溢出), 旧守卫使 nextPage
+    // 永不触发, 32/19 个候选整屏空白无从补。不满屏
+    // 时尾部项 willDisplay 即续抓一页 (token 去重,
+    // 封顶 96), 补到可滚动后恢复下滑触发。
+    let underfilledViewport =
+      contentSize.height <= bounds.height + 1
+    if (contentOffset.y > 1 || underfilledViewport),
        indexPath.item + 8 >= displayedCandidates().count {
       rimeContext.nextPage()
     }
@@ -418,12 +452,26 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
     actionHandler.handle(.press, on: .character(""))
     if let index = suggestionIndex(forDisplayed: indexPath.item) {
       self.rimeContext.selectCandidate(index: index)
+    } else {
+      // 263: 显示项已不在 suggestions (波次换表) 不再
+      // 静默无反应, 按显示身份走直上屏/丢弃计数。
+      let displayed = displayedCandidates()
+      if indexPath.item < displayed.count {
+        rimeContext.selectDisplayedCandidate(
+          displayed[indexPath.item],
+          displayedInput: candidatesViewState.isCollapse()
+            ? rimeContext.userInputKey : expandedSnapshotInput)
+      } else {
+        TypingDiagnostics.noteCandidateTapDropped()
+      }
     }
   }
 
   public func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
     if let cell = collectionView.cellForItem(at: indexPath) {
       cell.isHighlighted = true
+      // 263: 高亮先提交渲染, 不等后续主线程段跑完。
+      CATransaction.flush()
     }
   }
 }
