@@ -119,15 +119,50 @@ class CandidateWordCell: UICollectionViewCell {
     return label
   }()
 
+  /// 胶囊/气泡圆角统一落点 (264 方块气泡修复)。
+  /// 旧实现只在 layoutSubviews 里按 capsuleView.bounds.height/2
+  /// 写半径: cell 首次布局/复用换模式时 bounds 可能还是 0 或
+  /// 上一任尺寸, 写下 0/旧半径后, 若 cell frame 不再变化
+  /// (同尺寸复用、收起<->展开只改内缩约束), layoutSubviews
+  /// 不再触发, 首选胶囊就以方块上屏 (用户截图 o 首选)。
+  /// 修: 半径按几何算 (展开恒 14; 收起 = (cell高-上下内缩6)/2,
+  /// cell 高未定用栏高几何兜底 28 -> 11), 永不写 0; 且
+  /// applyContent / prepareForReuse / 入窗都重刷, 不单靠
+  /// layoutSubviews。玻璃层同步半径 + masksToBounds, 防
+  /// UIGlassEffect 形状在零尺寸创建时定格成方块。
+  private func applyCapsuleCornerRadius() {
+    let radius: CGFloat
+    if isExpandedBubble {
+      radius = ExpandedCandidateBubble.cornerRadius
+    } else {
+      let cellHeight = bounds.height > 0 ? bounds.height : 28
+      radius = max(1, (cellHeight - 6) / 2)
+    }
+    capsuleView.layer.cornerRadius = radius
+    capsuleView.layer.cornerCurve = .continuous
+    capsuleView.clipsToBounds = true
+    capsuleView.layer.masksToBounds = true
+    if let glassView = glassView {
+      glassView.layer.cornerRadius = radius
+      glassView.layer.cornerCurve = .continuous
+      glassView.clipsToBounds = true
+      glassView.layer.masksToBounds = true
+    }
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
-    // 收起态真胶囊: 半径随实际高度走 (两端始终全圆);
-    // 展开气泡恒 14pt 圆角 (262 A 批准值), 不随高变。
-    let radius = isExpandedBubble
-      ? ExpandedCandidateBubble.cornerRadius
-      : capsuleView.bounds.height / 2
-    capsuleView.layer.cornerRadius = radius
-    glassView?.layer.cornerRadius = radius
+    applyCapsuleCornerRadius()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    // 入窗时几何已定: 再刷一次半径并请求重排, 兜住
+    // 出窗期间零尺寸布局写下的旧值。
+    if window != nil {
+      applyCapsuleCornerRadius()
+      setNeedsLayout()
+    }
   }
 
   @available(*, unavailable)
@@ -171,6 +206,14 @@ class CandidateWordCell: UICollectionViewCell {
     capsuleBottomConstraint?.constant = -verticalInset
     capsuleLeadingConstraint?.constant = isExpandedBubble ? 0 : 2
     capsuleTrailingConstraint?.constant = isExpandedBubble ? 0 : -2
+    // 模式/内缩刚变就同步刷半径并请求重排 (264 方块修复):
+    // 收起分支旧实现不 setNeedsLayout, 同尺寸复用换模式时
+    // 半径停在上一任 (含零尺寸布局的 0)。
+    applyCapsuleCornerRadius()
+    setNeedsLayout()
+    // 系统背景恒 clear: prepareForReuse 旧实现置 nil 后,
+    // 高亮/选中时系统默认背景可能以方块垫在胶囊下。
+    backgroundConfiguration = UIBackgroundConfiguration.clear()
 
     let isPreferred = candidateSuggestion?.isAutocomplete ?? false
     if let style = style, let suggestion = candidateSuggestion {
@@ -232,6 +275,9 @@ class CandidateWordCell: UICollectionViewCell {
           glass.leadingAnchor.constraint(equalTo: capsuleView.leadingAnchor),
           glass.trailingAnchor.constraint(equalTo: capsuleView.trailingAnchor),
         ])
+        // 玻璃在零尺寸时创建: 立刻按几何刷半径+裁切,
+        // 不等 layoutSubviews (264 方块修复)。
+        applyCapsuleCornerRadius()
         setNeedsLayout()
       }
     }
@@ -275,11 +321,18 @@ class CandidateWordCell: UICollectionViewCell {
     showIndex = false
     showComment = false
     capsuleView.isHidden = true
+    capsuleView.backgroundColor = nil
     candidateLabel.attributedText = nil
     contentConfiguration = nil
-    backgroundConfiguration = nil
+    // 不置 nil (264 方块修复): nil 时系统默认背景可能在
+    // 高亮/选中时以方块出现; 恒 clear, 胶囊是唯一底。
+    backgroundConfiguration = UIBackgroundConfiguration.clear()
     layer.removeAllAnimations()
     contentView.layer.removeAllAnimations()
+    capsuleView.layer.removeAllAnimations()
+    glassView?.layer.removeAllAnimations()
+    // 半径回几何兜底值, 不把上一任的 0/旧半径带给下一任。
+    applyCapsuleCornerRadius()
   }
 }
 

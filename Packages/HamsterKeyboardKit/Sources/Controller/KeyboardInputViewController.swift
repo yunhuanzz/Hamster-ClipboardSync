@@ -234,6 +234,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
    */
 
   open func viewWillSetupKeyboard() {
+    // 底行按宿主字段排 (@/. 只在邮箱框): 建视图前先把
+    // context 的 proxy 指到当前宿主, 否则 layout provider
+    // 读到的是旧字段/预览 proxy 的 keyboardType。
+    keyboardContext.textDocumentProxy = textDocumentProxy
+    // 每次弹出都新建根视图, 旧根视图不摘会叠在下面继续
+    // 订阅字段变化并重建隐藏键盘, 还占内存: 只留最新一个。
+    view.subviews.compactMap { $0 as? KeyboardRootView }.forEach { $0.removeFromSuperview() }
     let keyboardRootView = KeyboardRootView(
       keyboardLayoutProvider: keyboardLayoutProvider,
       appearance: keyboardAppearance,
@@ -252,6 +259,12 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       keyboardRootView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       keyboardRootView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
     ])
+    // 新根视图已按当前字段排好底行: 记基线, 之后签名
+    // 再变才是真切换, 必须重排。
+    keyboardContext.noteHostFieldType(
+      keyboardType: textDocumentProxy.keyboardType,
+      returnKeyType: textDocumentProxy.returnKeyType,
+      isBaseline: true)
   }
 
   deinit {
@@ -589,12 +602,21 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   override open func selectionWillChange(_ textInput: UITextInput?) {
     super.selectionWillChange(textInput)
     resetAutocomplete()
+    // 键盘不收起、点进另一个输入框时, 系统主要发选区
+    // 变化回调, 不一定发 textWillChange/textDidChange:
+    // 字段签名在这里也要喂, 否则邮箱 @/. 不跟随。
+    keyboardContext.noteHostFieldType(
+      keyboardType: textDocumentProxy.keyboardType,
+      returnKeyType: textDocumentProxy.returnKeyType)
   }
 
   /// 当文档中的选择发生变化时，通知输入委托。
   override open func selectionDidChange(_ textInput: UITextInput?) {
     super.selectionDidChange(textInput)
     resetAutocomplete()
+    keyboardContext.noteHostFieldType(
+      keyboardType: textDocumentProxy.keyboardType,
+      returnKeyType: textDocumentProxy.returnKeyType)
   }
 
   /// 当 Document 中的 text 即将发生变化时，通知输入委托。

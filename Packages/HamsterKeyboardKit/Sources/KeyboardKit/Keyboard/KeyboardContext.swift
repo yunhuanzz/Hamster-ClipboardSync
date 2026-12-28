@@ -186,14 +186,15 @@ public class KeyboardContext: ObservableObject {
   }
   private var lastHostFieldSignature: String?
 
-  func noteHostFieldType(keyboardType: UIKeyboardType?, returnKeyType: UIReturnKeyType?) {
+  /// isBaseline=true 只记签名不发通知: 键盘视图刚按当前
+  /// 字段建好时调用。真实字段变化一律发——旧版把「第一次
+  /// 记录」当基线吞掉, 若首次回调恰好发生在切进邮箱框后,
+  /// 那次切换就永远不重排 (邮箱界面没修好的主因之一)。
+  func noteHostFieldType(keyboardType: UIKeyboardType?, returnKeyType: UIReturnKeyType?, isBaseline: Bool = false) {
     let signature = "\(keyboardType?.rawValue ?? -1)/\(returnKeyType?.rawValue ?? -1)"
     guard signature != lastHostFieldSignature else { return }
-    let isFirst = lastHostFieldSignature == nil
     lastHostFieldSignature = signature
-    // 首次只是建基线 (键盘刚建时底行已按当前字段排),
-    // 不触发无谓重建。
-    if !isFirst { hostFieldTypeSubject.send(()) }
+    if !isBaseline { hostFieldTypeSubject.send(()) }
   }
 
   /**

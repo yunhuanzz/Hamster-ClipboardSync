@@ -424,8 +424,17 @@ class KeyboardRootView: NibLessView {
     keyboardContext.hostFieldTypePublished
       .receive(on: DispatchQueue.main)
       .sink { [weak self] in
-        guard let self = self, currentKeyboardType.isAlphabetic else { return }
-        rebuildKeyboardView(type: currentKeyboardType)
+        guard let self = self else { return }
+        // 标准布局 (英文/中文26键/数字/符号/自定义) 底行
+        // 都读宿主字段 (邮箱 @/.、returnKey 文案), 同类型
+        // 也要重建; 九宫格/表情/分类符号底行固定, 不重建
+        // 免得组字中途换视图。
+        switch currentKeyboardType {
+        case .alphabetic, .chinese, .numeric, .symbolic, .chineseNumeric, .chineseSymbolic, .custom:
+          rebuildKeyboardView(type: currentKeyboardType)
+        default:
+          break
+        }
       }
       .store(in: &subscriptions)
   }

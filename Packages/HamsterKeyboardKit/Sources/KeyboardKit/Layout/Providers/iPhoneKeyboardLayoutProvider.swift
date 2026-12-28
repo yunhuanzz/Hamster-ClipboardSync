@@ -216,7 +216,10 @@ open class iPhoneKeyboardLayoutProvider: SystemKeyboardLayoutProvider {
       result.append(.keyboardType(context.returnToChineseKeyboardType))
     }
 
-    if context.textDocumentProxy.keyboardType == .emailAddress {
+    // 邮箱 @/. 只出英文底行: 中文 26 键底行混入 @/. 会
+    // 挤压空格且与中英键重复, 切英文后自然出现。
+    if context.keyboardType.isAlphabetic,
+       context.textDocumentProxy.keyboardType == .emailAddress {
       result.append(.symbol(.init(char: "@")))
       result.append(.symbol(.init(char: ".")))
     }
