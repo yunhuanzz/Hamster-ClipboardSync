@@ -487,13 +487,21 @@ public final class ContextFreqStore {
     // 268 平局键: merged 是 Dictionary, 迭代序随进程
     // 哈希种子变, 同分预测跨打开顺序不同; 词面作
     // 确定性平局键。
-    return merged
-      .sorted {
-        $0.value != $1.value
-          ? $0.value > $1.value : $0.key < $1.key
-      }
-      .prefix(limit)
-      .map { $0.key }
+    // 269 同类扫: Dictionary sorted 三元链拆显式
+    // 类型数组 + if 排序, 序与 268 一致。
+    var ranked: [(key: String, value: Double)] = []
+    for (key, value) in merged {
+      ranked.append((key: key, value: value))
+    }
+    ranked.sort {
+      if $0.value != $1.value { return $0.value > $1.value }
+      return $0.key < $1.key
+    }
+    var result: [String] = []
+    for item in ranked.prefix(limit) {
+      result.append(item.key)
+    }
+    return result
   }
 
   /// 已学对子总数 (设置页「清空学习数据」行显示)。

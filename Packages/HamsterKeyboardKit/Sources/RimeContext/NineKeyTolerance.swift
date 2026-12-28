@@ -275,15 +275,24 @@ extension RimeContext {
     let aligned = touches.count == chars.count
       && zip(touches, chars).allSatisfy { $0.character == String($1) }
     if aligned {
-      let strong = touches.enumerated()
-        .map { (offset: $0.offset, touch: $0.element,
-                strength: max(abs($0.element.dx), abs($0.element.dy))) }
-        .filter { $0.strength > 0.30 }
-        .sorted {
-          $0.strength != $1.strength
-            ? $0.strength > $1.strength
-            : $0.offset < $1.offset
+      // 269 编译修复: enumerated/map/filter/sorted 链
+      // + 元组推断在 278 行 type-check 超时; 拆显式
+      // 类型循环 + if 排序, 序与 268 一致。
+      var strong: [(offset: Int, touch: TouchBiasStore.Touch,
+                    strength: Double)] = []
+      for (offset, touch) in touches.enumerated() {
+        let strength: Double = max(abs(touch.dx), abs(touch.dy))
+        if strength > 0.30 {
+          strong.append((offset: offset, touch: touch,
+                         strength: strength))
         }
+      }
+      strong.sort {
+        if $0.strength != $1.strength {
+          return $0.strength > $1.strength
+        }
+        return $0.offset < $1.offset
+      }
       for item in strong {
         guard let pos = qwertyPosition[chars[item.offset]] else { continue }
         let colStep = item.touch.dx > 0.18 ? 1 : (item.touch.dx < -0.18 ? -1 : 0)
@@ -510,19 +519,32 @@ extension RimeContext {
           self.toleranceSelections[candidate.id] = selection
         }
       }
-      let correctionGroup = (self.suggestions + toAppend)
-        .filter { $0.index == -3 }
-        .enumerated()
-        .sorted {
-          let scoreA = self.toleranceSelections[$0.element.id]?.score ?? 0
-          let scoreB = self.toleranceSelections[$1.element.id]?.score ?? 0
-          if scoreA != scoreB { return scoreA > scoreB }
-          if $0.element.text != $1.element.text {
-            return $0.element.text < $1.element.text
-          }
-          return $0.offset < $1.offset
+      // 269 同类扫: 拼接/filter/enumerated/sorted/map
+      // 长链拆显式类型循环, 序与 268 一致。
+      var correctionIndexed: [(offset: Int,
+                               element: CandidateSuggestion)] = []
+      var correctionOffset = 0
+      for candidate in self.suggestions + toAppend
+      where candidate.index == -3 {
+        correctionIndexed.append(
+          (offset: correctionOffset, element: candidate))
+        correctionOffset += 1
+      }
+      correctionIndexed.sort {
+        let scoreA: Double =
+          self.toleranceSelections[$0.element.id]?.score ?? 0
+        let scoreB: Double =
+          self.toleranceSelections[$1.element.id]?.score ?? 0
+        if scoreA != scoreB { return scoreA > scoreB }
+        if $0.element.text != $1.element.text {
+          return $0.element.text < $1.element.text
         }
-        .map { $0.element }
+        return $0.offset < $1.offset
+      }
+      var correctionGroup: [CandidateSuggestion] = []
+      for item in correctionIndexed {
+        correctionGroup.append(item.element)
+      }
       let keptCorrection = Array(correctionGroup.prefix(10))
       let keptIDs = Set(keptCorrection.map { $0.id })
       for candidate in correctionGroup

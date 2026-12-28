@@ -5123,28 +5123,42 @@ public extension RimeContext {
     // 学过词最多 rank2, 选多少次都上不去)。选 1 次
     // 只升到第 2 位防误学劫持; >=2 次按次数领衔。
     // 后续全拼分区对等档候选保序, 不会把领衔打回去。
-    let strong = candidates.enumerated().filter {
-      learnedCount($0.element.text) >= 2
-        && $0.element.text.count == remainingSegments
-    }.sorted {
-      let countA = learnedCount($0.element.text)
-      let countB = learnedCount($1.element.text)
-      return countA != countB
-        ? countA > countB : $0.offset < $1.offset
-    }.map { $0.element }
+    // 269 同类扫: enumerated/filter/sorted/map 长链
+    // 拆显式类型循环 + if 排序, 序与 268 一致。
+    var strongIndexed: [(offset: Int,
+                         element: CandidateSuggestion)] = []
+    for (offset, candidate) in candidates.enumerated()
+    where learnedCount(candidate.text) >= 2
+      && candidate.text.count == remainingSegments {
+      strongIndexed.append((offset: offset, element: candidate))
+    }
+    strongIndexed.sort {
+      let countA: Int = learnedCount($0.element.text)
+      let countB: Int = learnedCount($1.element.text)
+      if countA != countB { return countA > countB }
+      return $0.offset < $1.offset
+    }
+    var strong: [CandidateSuggestion] = []
+    for item in strongIndexed { strong.append(item.element) }
     let strongTexts = Set(strong.map { $0.text })
     let remaining = candidates.filter { !strongTexts.contains($0.text) }
     guard let head = remaining.first else { return strong }
     let rest = Array(remaining.dropFirst())
-    let boosted = rest.enumerated().filter {
-      learnedCount($0.element.text) > 0
-        && $0.element.text.count == remainingSegments
-    }.sorted {
-      let countA = learnedCount($0.element.text)
-      let countB = learnedCount($1.element.text)
-      return countA != countB
-        ? countA > countB : $0.offset < $1.offset
-    }.map { $0.element }
+    var boostedIndexed: [(offset: Int,
+                          element: CandidateSuggestion)] = []
+    for (offset, candidate) in rest.enumerated()
+    where learnedCount(candidate.text) > 0
+      && candidate.text.count == remainingSegments {
+      boostedIndexed.append((offset: offset, element: candidate))
+    }
+    boostedIndexed.sort {
+      let countA: Int = learnedCount($0.element.text)
+      let countB: Int = learnedCount($1.element.text)
+      if countA != countB { return countA > countB }
+      return $0.offset < $1.offset
+    }
+    var boosted: [CandidateSuggestion] = []
+    for item in boostedIndexed { boosted.append(item.element) }
     let boostedTexts = Set(boosted.map { $0.text })
     return strong + [head] + boosted
       + rest.filter { !boostedTexts.contains($0.text) }
@@ -5558,15 +5572,29 @@ public extension RimeContext {
     guard scores.contains(where: { ($0 ?? 0) > 0.12 }) else { return candidates }
     // 稳定重排: 精确候选 (score nil 且注释匹配输入) 保持原位序
     // 在前段; 纠错候选按 score 降序; 其余保持原序殿后。
-    let indexed = Array(candidates.enumerated())
-    let corrected = indexed.filter { scores[$0.offset] != nil }
-      .sorted {
-        let scoreA = scores[$0.offset] ?? 0
-        let scoreB = scores[$1.offset] ?? 0
-        return scoreA != scoreB
-          ? scoreA > scoreB : $0.offset < $1.offset
+    // 269 同类扫: filter/sorted 三元链拆显式类型。
+    var indexed: [(offset: Int,
+                   element: CandidateSuggestion)] = []
+    for (offset, candidate) in candidates.enumerated() {
+      indexed.append((offset: offset, element: candidate))
+    }
+    var corrected: [(offset: Int,
+                     element: CandidateSuggestion)] = []
+    var others: [(offset: Int,
+                  element: CandidateSuggestion)] = []
+    for item in indexed {
+      if scores[item.offset] != nil {
+        corrected.append(item)
+      } else {
+        others.append(item)
       }
-    let others = indexed.filter { scores[$0.offset] == nil }
+    }
+    corrected.sort {
+      let scoreA: Double = scores[$0.offset] ?? 0
+      let scoreB: Double = scores[$1.offset] ?? 0
+      if scoreA != scoreB { return scoreA > scoreB }
+      return $0.offset < $1.offset
+    }
     // 纠错候选不越过第一个精确候选之前的位置: 拼回时把纠错组
     // 放在 others 的原首个纠错位置处。
     guard let firstCorrected = indexed.firstIndex(where: { scores[$0.offset] != nil }) else { return candidates }

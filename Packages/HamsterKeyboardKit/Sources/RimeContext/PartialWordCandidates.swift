@@ -4092,9 +4092,10 @@ extension RimeContext {
           fillRanked.append(
             (fillRank(candidate), offset, candidate))
         }
+        // 269 同类扫: 三元排序改 if, 序不变。
         fillRanked.sort {
-          $0.rank != $1.rank
-            ? $0.rank < $1.rank : $0.offset < $1.offset
+          if $0.rank != $1.rank { return $0.rank < $1.rank }
+          return $0.offset < $1.offset
         }
         let fill = fillRanked.map { $0.candidate }
         for candidate in fill {
