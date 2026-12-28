@@ -531,8 +531,12 @@ extension RimeContext {
           singles.append(suggestion)
         }
         if !singles.isEmpty {
-          result = Array(result.prefix(2)) + [singles[0]]
-            + Array(result.dropFirst(2)) + Array(singles.dropFirst())
+          var reordered: [CandidateSuggestion] = []
+          reordered.append(contentsOf: result.prefix(2))
+          reordered.append(singles[0])
+          reordered.append(contentsOf: result.dropFirst(2))
+          reordered.append(contentsOf: singles.dropFirst())
+          result = reordered
         }
       }
     }
@@ -573,13 +577,21 @@ extension RimeContext {
           }
       if !wholeHead.isEmpty {
         let headTexts = Set(wholeHead.map { $0.text })
-        return wholeHead + Array(partial.prefix(3))
-          + rest.filter { !headTexts.contains($0.text) }
-          + Array(partial.dropFirst(3))
+        var merged: [CandidateSuggestion] = []
+        merged.append(contentsOf: wholeHead)
+        merged.append(contentsOf: partial.prefix(3))
+        merged.append(contentsOf: rest.filter {
+          !headTexts.contains($0.text)
+        })
+        merged.append(contentsOf: partial.dropFirst(3))
+        return merged
       }
     }
-    return Array(partial.prefix(3)) + rest
-      + Array(partial.dropFirst(3))
+    var merged: [CandidateSuggestion] = []
+    merged.append(contentsOf: partial.prefix(3))
+    merged.append(contentsOf: rest)
+    merged.append(contentsOf: partial.dropFirst(3))
+    return merged
   }
 
   // MARK: - 统一候选分类与终局分区 (2026-12-25 审计)
@@ -2927,8 +2939,9 @@ extension RimeContext {
     let emojiOffsets = candidates.indices.filter {
       isEmoji($0) && !isPinned($0)
     }
-    let specialOffsets = Set(
-      pinnedOffsets + phraseOffsets + emojiOffsets)
+    var specialOffsets = Set<Int>(pinnedOffsets)
+    specialOffsets.formUnion(phraseOffsets)
+    specialOffsets.formUnion(emojiOffsets)
     let bodyOffsets = candidates.indices.filter {
       !specialOffsets.contains($0)
     }
@@ -3939,7 +3952,11 @@ extension RimeContext {
     // 后冒头)。一组已核验词都没有时才留至多 6 个
     // 2-5 字未核验按字数降序排单字前兜底; 超 5 字
     // 未核验长句永不保留 (整句组已封顶 3)。
-    let verified = fiveChar + fourChar + threeChar + twoChar
+    var verified: [CandidateSuggestion] = []
+    verified.append(contentsOf: fiveChar)
+    verified.append(contentsOf: fourChar)
+    verified.append(contentsOf: threeChar)
+    verified.append(contentsOf: twoChar)
     // 263 展开缺失修复: 主条仍摘未核验 (不填垃圾行),
     // 展开表保留至多 24 个未核验排单字之后——旧口径
     // 有已核验词就整批摘除, 长句展开只剩约 19 个整屏
@@ -3952,9 +3969,14 @@ extension RimeContext {
           ? $0.element.text.count > $1.element.text.count
           : $0.offset < $1.offset
       }.map { $0.element }
-    let unverifiedKept = verified.isEmpty
-      ? Array(unverifiedSorted.prefix(6))
-      : (expanded ? Array(unverifiedSorted.prefix(24)) : [])
+    let unverifiedKept: [CandidateSuggestion]
+    if verified.isEmpty {
+      unverifiedKept = Array(unverifiedSorted.prefix(6))
+    } else if expanded {
+      unverifiedKept = Array(unverifiedSorted.prefix(24))
+    } else {
+      unverifiedKept = []
+    }
     // 相关 emoji 进第一行: 整句组之后、词组之前
     // (不在首位); 无关 emoji 摘除, 不进展开任何位置。
     // 相关性只认整句+前排已核验词, 不认整表 (深位
@@ -3991,20 +4013,37 @@ extension RimeContext {
     // 顺序不变量: 好整句 1-3 → 5/4/3/2 字已核验组
     // (上限封顶不填组) → 单字 (生僻沉底) → 准入尾。
     // 未核验兜底只在无已核验词时排单字前。
-    let laid = sentences + relevantEmoji + verified
-      + (verified.isEmpty ? unverifiedKept : [])
-      + singles
-      + (verified.isEmpty ? [] : unverifiedKept)
-      + (chineseTexts.isEmpty ? irrelevantEmoji : [])
-      + admissionTail.filter { !seen.contains($0.text) }
+    // 266 编译修复: 原 7 段 + 拼接含 3 个三元空数组,
+    // Swift 类型推断在 CI 超时 (3994)。逐段 append
+    // + 显式类型, 顺序与原表达式逐项一致。
+    var laid: [CandidateSuggestion] = []
+    laid.append(contentsOf: sentences)
+    laid.append(contentsOf: relevantEmoji)
+    laid.append(contentsOf: verified)
+    if verified.isEmpty {
+      laid.append(contentsOf: unverifiedKept)
+    }
+    laid.append(contentsOf: singles)
+    if !verified.isEmpty {
+      laid.append(contentsOf: unverifiedKept)
+    }
+    if chineseTexts.isEmpty {
+      laid.append(contentsOf: irrelevantEmoji)
+    }
+    laid.append(contentsOf: admissionTail.filter {
+      !seen.contains($0.text)
+    })
     // 兜底: 布局把候选摘空时 (全是长残段且无整句)
     // 退回原表, 不能让候选条空白; 仍过 emoji 过滤,
     // 兜底不许把无关 emoji 带回来, 准入尾仍沉尾。
-    return laid.isEmpty
-      ? sinkEmojiCandidates(exact.filter {
-          !isNonHanAdmissionTail($0.text)
-        }) + admissionTail
-      : laid
+    if laid.isEmpty {
+      var fallback = sinkEmojiCandidates(exact.filter {
+        !isNonHanAdmissionTail($0.text)
+      })
+      fallback.append(contentsOf: admissionTail)
+      return fallback
+    }
+    return laid
   }
 
   /// 主线程合并短词影子结果: 过滤 permanent 忘记的
@@ -4273,8 +4312,11 @@ extension RimeContext {
     }
     relockSegmentSpans(lockedSpans, fullKeys: fullKeys)
     // 按字数从多到少: 4 字、3 字、2 字、单字。
-    let result = (byLength[4] ?? []) + (byLength[3] ?? [])
-      + (byLength[2] ?? []) + (byLength[1] ?? [])
+    var result: [CandidateSuggestion] = []
+    result.append(contentsOf: byLength[4] ?? [])
+    result.append(contentsOf: byLength[3] ?? [])
+    result.append(contentsOf: byLength[2] ?? [])
+    result.append(contentsOf: byLength[1] ?? [])
     guard !result.isEmpty else { return nil }
     return PartialWordShadow(
       candidates: result, selections: selections,

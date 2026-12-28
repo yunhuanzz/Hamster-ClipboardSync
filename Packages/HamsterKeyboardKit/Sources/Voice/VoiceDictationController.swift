@@ -308,6 +308,11 @@ final class VoiceDictationController {
     case .cancelled:
       teardownSessionUI()
       state = .idle
+    case .preRoll:
+      // 正常路径预录松开走 abandonPreRoll 不进这里
+      // (spaceVoiceClaimed 只在听写接管后为真);
+      // 防御兜底同样整段丢弃, 不留麦克风开着。
+      abandonPreRoll()
     case .idle, .finishing:
       break
     }
