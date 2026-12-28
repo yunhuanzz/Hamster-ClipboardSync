@@ -442,6 +442,10 @@ public enum QiziNineGridGeometry {
     top: 3, left: 3, bottom: 3, right: 3)
   /// 边列 (符号列/右列/底行首尾键) 宽度占比 (竖屏)。
   public static let portraitEdgeWidthPercentage: CGFloat = 0.173
+  /// 键帽圆角: 中文九键与数字九键共用同一值 (此前中文
+  /// 16、数字落 14 分支, 同尺寸键面看着圆角不一样;
+  /// 2026-12-28 反馈)。左符号列 (nonStandard) 同引此值。
+  public static let keyCornerRadius: CGFloat = 16
   /// 按压/上滑气泡固定尺寸, 与键面无关。
   public static let calloutPopSize = CGSize(width: 80, height: 92)
   /// 气泡颈宽 (固定, 不随键面宽变化)。

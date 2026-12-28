@@ -190,23 +190,24 @@ open class iPhoneChineseKeyboardLayoutProvider: SystemKeyboardLayoutProvider {
       result.append(.keyboardType(.classifySymbolic))
     }
 
-    // 26 键中文主键盘底行: [123][符号?][表情][.][，][空格]
-    // [中/英][发送]。只在中文主键盘 (.chinese) 上加表情/. /，
-    // 三键, 数字/符号键盘 (chineseNumeric/chineseSymbolic
+    // 26 键中文主键盘底行: [123][符号?][表情][，][空格]
+    // [中/英][发送]。只在中文主键盘 (.chinese) 上加表情/，
+    // 两键, 数字/符号键盘 (chineseNumeric/chineseSymbolic
     // 也走本 provider 的 bottomActions) 的底行不动。
     // 表情键: .keyboardType(.emojis), 与九宫格右列表情键同一机制;
     // 栖字设置关掉表情键时底行直接去掉这一键 (空格吃掉多出的宽度)。
-    // '.' 键紧贴表情键右侧 (英文句点直达, 不必进 123 页);
+    // '.' 键 267 按用户要求删掉 (英文 26 键底行 '.' 保留,
+    // 邮箱 @/. 也不受影响); 中文句号走逗号键上滑 。。
     // 逗号键: .symbol(，), 上滑是 。(见 KeySwipe.withDefaultCommaUpSwipe);
     // 标点样式为 english 时逗号键是英文 , (上滑 .)。
-    // 宽度: '.'/，走 .input (字母键宽), 其余系统键 12.3%、
-    // 发送 19%, 空格吃剩余约 24% (符号键开着时系统键/发送
-    // 收窄, 见 bottomSystemButtonWidth/smallBottomWidth)。
+    // 宽度: ，走 .input (字母键宽), 其余系统键 12.3%、
+    // 发送 19%, 空格吃剩余 (比删 '.' 前多一个字母键宽;
+    // 符号键开着时系统键/发送收窄, 见
+    // bottomSystemButtonWidth/smallBottomWidth)。
     if context.keyboardType.isChinesePrimaryKeyboard {
       if context.displayEmojiButton {
         result.append(.keyboardType(.emojis))
       }
-      result.append(.symbol(Symbol(char: ".")))
       result.append(.symbol(Symbol(char: context.isEnglishPunctuationStyle ? "," : "，")))
     }
 
@@ -260,7 +261,7 @@ open class iPhoneChineseKeyboardLayoutProvider: SystemKeyboardLayoutProvider {
    */
   open func bottomSystemButtonWidth(for context: KeyboardContext) -> KeyboardLayoutItemWidth {
     // 中文主键盘底行键多 (123/符号/表情/中英四把系统键 +
-    // '.'/，): 符号键开着时系统键收窄到 10.5%, 把宽度还给
+    // ，): 符号键开着时系统键收窄到 10.5%, 把宽度还给
     // 空格 (否则空格只剩约 12%); 符号键关时保持 12.3%。
     if isPortrait(context), context.keyboardType.isChinesePrimaryKeyboard,
        context.displayClassifySymbolButton {

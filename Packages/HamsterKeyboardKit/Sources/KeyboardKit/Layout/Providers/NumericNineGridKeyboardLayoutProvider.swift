@@ -142,8 +142,13 @@ open class NumericNineGridKeyboardLayoutProvider: KeyboardLayoutProvider {
     for actions: KeyboardActionRows,
     context: KeyboardContext
   ) -> KeyboardActions {
-    // 右列第三行: @ 键 (build-121 前的布局; 数字页不再
-    // 放表情键, 表情入口留在中文九键右列/26键底行)。
+    // 右列第三行: 表情键 (与中文九键右列第三行同位,
+    // build-121 曾如此, 123 恢复 @ 时被摘掉, 267 恢复)。
+    // @ 不再占键, 从左侧符号栏/符号页输入。栖字设置关掉
+    // 表情键时这一格回退 @ 键, 不留空位。
+    if context.displayEmojiButton {
+      return [.keyboardType(.emojis)]
+    }
     let action: KeyboardAction = keyboardContext.rightSymbolProcessByRimeOnNineGridOfNumericKeyboard
       ? .characterOfDark("@")
       : .symbolOfDark(.init(char: "@"))

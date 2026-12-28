@@ -102,7 +102,7 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
       pressedForegroundColor: QiziTheme.ink(dark: dark),
       borderColor: .clear,
       shadowColor: .clear,
-      cornerRadius: 16,
+      cornerRadius: QiziNineGridGeometry.keyCornerRadius,
       keyBackgroundColor: QiziTheme.key(dark: dark),
       keyPressedBackgroundColor: QiziTheme.keyPressed(dark: dark)
     )
@@ -441,9 +441,17 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   ///
   /// 用于特定操作的圆角半径。
   open func buttonCornerRadius(for action: KeyboardAction) -> CGFloat {
-    // 栖字 v4: 九键 16pt / 26键 14pt 大圆角 (iPad 保持原配置)
+    // 栖字 v4: 九键 (中文+数字) 共用 keyCornerRadius /
+    // 26键 14pt 大圆角 (iPad 保持原配置)。数字九键此前
+    // 落 14 分支, 与中文九键同尺寸键面圆角不一致
+    // (2026-12-28 反馈), 现同引一处常量防再分叉。
     if keyboardContext.deviceType == .pad { return keyboardLayoutConfiguration.buttonCornerRadius }
-    return keyboardContext.keyboardType == .chineseNineGrid ? 16 : 14
+    switch keyboardContext.keyboardType {
+    case .chineseNineGrid, .numericNineGrid:
+      return QiziNineGridGeometry.keyCornerRadius
+    default:
+      return 14
+    }
   }
 
   open func buttonCornerRadius(for action: KeyboardAction, hamsterColor: HamsterKeyboardColor) -> CGFloat {
