@@ -69,16 +69,28 @@ public class CandidateWordsCollectionView: UICollectionView {
   /// 当前展开排法 (分段控件驱动, 收起态不用)。
   private(set) var expandedMode: ExpandedCandidateMode = .frequency
 
-  /// 显示懒载 (270 改版): 首屏只显示 16 个, 滚动近底
-  /// 每批 +12; 冻结表本身照旧定格 (补满/短词/确定性
-  /// 不变), 懒的只是显示与深页续抓时机——不再打开
-  /// 就把 48 个全摆上屏。已载量按 composition+排法
-  /// 记住, 同串收起重开恢复已载表原样 (成员+顺序+
-  /// 已载量), 输入变化才重置回首屏 16。
+  /// 显示懒载: 首屏 36 个, 滚动近底每批 +18; 冻结
+  /// 表本身照旧定格 (补满/短词/确定性不变)。274:
+  /// 旧首屏 16 在 44 高气泡下一行 4 个正好 4 行、
+  /// 下方整片空白且不满屏自动续载没触发 (273
+  /// ha'ha 截图), 气泡收窄后一行 6~8 个, 16 只够
+  /// 2~3 行。36 保证首屏至少 5 行量级, 不足视口
+  /// 再由视口补满循环放行/深抓 (见
+  /// fillExpandedViewportIfNeeded), 首屏永不留
+  /// 大空白。已载量按 composition+排法记住, 同串
+  /// 收起重开恢复原样, 输入变化才重置回首屏 36。
   private var expandedVisibleLimit: [ExpandedCandidateMode: Int] = [:]
   private var expandedLimitInput: String = ""
-  static let expandedFirstScreenCount = 16
-  static let expandedBatchCount = 12
+  static let expandedFirstScreenCount = 36
+  static let expandedBatchCount = 18
+
+  /// 视口补满深抓轮次 (按 composition+排法封顶,
+  /// 防引擎耗尽/单字真没有时 nextPage 空转; 输入
+  /// 变化重置)。每轮 nextPage +24, 4 轮足够单字
+  /// 页从冻结表 24 深挖到单字成行。
+  private var expandedFillAttempts: [ExpandedCandidateMode: Int] = [:]
+  private var isViewportFillScheduled = false
+  private var lastExpandedBoundsHeight: CGFloat = 0
 
   private func visibleLimit() -> Int {
     expandedVisibleLimit[expandedMode]
@@ -109,14 +121,111 @@ public class CandidateWordsCollectionView: UICollectionView {
     guard expandedMode != mode else { return }
     expandedMode = mode
     guard !candidatesViewState.isCollapse() else { return }
-    collectionViewLayout.invalidateLayout()
+    // 274 闪退修复 (273 切词频->单字 abort, 栈在
+    // applyReload performBatchUpdates invalid number
+    // of items): reloadData 只标记待重载, 内部 item
+    // 计数要到下一轮布局才更新; 切页后补满波次在
+    // 布局前到达, applyReload 按单字显示数算
+    // insert 区间, 内部计数却还是词频的 16, 校验
+    // 必崩。修: 切页 reload 后立刻 layoutIfNeeded
+    // 同步落计数, 回顶用 contentOffset 不用
+    // scrollToItem (后者同样读旧计数有越界风险);
+    // insert 侧再加计数守卫兜底 (见
+    // insertExpandedItems), 两道一起封死同类。
     reloadData()
-    if numberOfItems(inSection: 0) > 0 {
-      scrollToItem(
-        at: IndexPath(item: 0, section: 0), at: .top,
-        animated: false)
-    }
+    layoutIfNeeded()
     contentOffset = .zero
+    // 单字页可能整页空白: 冻结表前 24 全是两字词
+    // 时过滤结果为 0 (273 ha'ha), 必须深抓补单字,
+    // 不能只过滤现表干等。视口补满统一处理。
+    scheduleExpandedViewportFill()
+  }
+
+  /// 展开尾部追加唯一入口: insert 前先核内部计数
+  /// 与数据源旧显示数一致, 不一致说明有 reloadData
+  /// 还没落布局 (切页/换布局/样式刷新), 此时整表
+  /// reload+layout 同步计数, 绝不带旧计数进
+  /// performBatchUpdates (273 invalid number of
+  /// items 闪退同类全封)。
+  private func insertExpandedItems(
+    from oldCount: Int, to newCount: Int
+  ) {
+    guard newCount > oldCount else { return }
+    guard numberOfItems(inSection: 0) == oldCount else {
+      reloadData()
+      layoutIfNeeded()
+      return
+    }
+    let offset = contentOffset
+    performBatchUpdates {
+      insertItems(at: (oldCount..<newCount).map {
+        IndexPath(item: $0, section: 0)
+      })
+    }
+    if contentOffset != offset {
+      setContentOffset(offset, animated: false)
+    }
+  }
+
+  /// 视口补满调度 (合并多次触发, 下一轮 runloop
+  /// 执行, 等本轮 reload/布局落定再量几何)。
+  private func scheduleExpandedViewportFill() {
+    guard !candidatesViewState.isCollapse(),
+          !isViewportFillScheduled else { return }
+    isViewportFillScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.isViewportFillScheduled = false
+      self.fillExpandedViewportIfNeeded()
+    }
+  }
+
+  /// 展开首屏不满视口 (内容高不含底内缩 <= 视口
+  /// 高, 没有下一行露头) 时补满: 显示未追上冻结
+  /// 表先放行一批; 已追上仍不满 (含单字页过滤
+  /// 为 0/太少) 就 nextPage 深抓, 回来经
+  /// applyReload 追加后再次调度本检查, 直到填满
+  /// 或轮次封顶/引擎耗尽。补满在飞时不重复抓,
+  /// 排空波次的 applyReload 会重新调度。已填满
+  /// (含同串重开恢复的冻结表) 零动作, 不破坏
+  /// 重开原样。
+  private func fillExpandedViewportIfNeeded() {
+    guard !candidatesViewState.isCollapse(),
+          bounds.height > 0, bounds.width > 0,
+          rimeContext.externalSuggestionsKind == .none,
+          !rimeContext.userInputKey.isEmpty,
+          !rimeContext.suggestions.isEmpty
+    else { return }
+    // 量几何前先落布局: contentSize/bounds 可能是
+    // 换高/切页前的旧值 (273 不满屏续载没触发的
+    // 一半原因就是 willDisplay 时几何还没定)。
+    layoutIfNeeded()
+    let contentHeight = contentSize.height
+      - ExpandedCandidateBubble.sectionInsets.bottom
+    guard contentHeight <= bounds.height + 1 else { return }
+    let fullCount = fullExpandedCandidates().count
+    if displayedCandidates().count < fullCount {
+      growExpandedDisplayIfNeeded()
+      scheduleExpandedViewportFill()
+      return
+    }
+    guard !rimeContext.expandedFillInFlight else { return }
+    let attempts = expandedFillAttempts[expandedMode] ?? 0
+    guard attempts < 4 else { return }
+    expandedFillAttempts[expandedMode] = attempts + 1
+    rimeContext.nextPage()
+  }
+
+  /// 展开几何变化 (键盘高/顶行约束落定) 后补查
+  /// 视口: willDisplay 可能在最终 bounds 前触发,
+  /// 只靠它会漏补 (273 只有 4 行+空白)。
+  override public func layoutSubviews() {
+    super.layoutSubviews()
+    if !candidatesViewState.isCollapse(),
+       abs(bounds.height - lastExpandedBoundsHeight) > 0.5 {
+      lastExpandedBoundsHeight = bounds.height
+      scheduleExpandedViewportFill()
+    }
   }
 
   /// 近底续载一批显示: 只 insertItems 尾部追加, 已显
@@ -132,15 +241,7 @@ public class CandidateWordsCollectionView: UICollectionView {
       expandedVisibleLimit[expandedMode] = newLimit
       let newShown = min(newLimit, fullCount)
       guard newShown > shown else { return }
-      let offset = contentOffset
-      performBatchUpdates {
-        insertItems(at: (shown..<newShown).map {
-          IndexPath(item: $0, section: 0)
-        })
-      }
-      if contentOffset != offset {
-        setContentOffset(offset, animated: false)
-      }
+      insertExpandedItems(from: shown, to: newShown)
     } else if fullCount > 0 {
       rimeContext.nextPage()
     }
@@ -282,6 +383,9 @@ public class CandidateWordsCollectionView: UICollectionView {
   }
 
   private func applyReload() {
+    // 本轮落定后补查展开视口 (追加/深抓回来/切页
+    // 后都靠它续补; 已填满时零动作)。
+    scheduleExpandedViewportFill()
     refreshCachedToolbarFlags()
     let suggestions = rimeContext.suggestions
     // 展开态选完词触发下文联想时必须收起 (2026-12-23):
@@ -298,10 +402,11 @@ public class CandidateWordsCollectionView: UICollectionView {
     let inputChanged = currentUserInputKey != rimeContext.userInputKey
     if inputChanged {
       currentUserInputKey = rimeContext.userInputKey
-      // 新 composition: 显示懒载回首屏 16 (两排法都重置)。
+      // 新 composition: 显示懒载回首屏 36 (两排法都重置)。
       if expandedLimitInput != rimeContext.userInputKey {
         expandedLimitInput = rimeContext.userInputKey
         expandedVisibleLimit = [:]
+        expandedFillAttempts = [:]
       }
     }
     if candidatesViewState.isCollapse(), !inputChanged {
@@ -380,17 +485,10 @@ public class CandidateWordsCollectionView: UICollectionView {
           visibleLimit() + Self.expandedBatchCount
       }
       let shownAfterAdditions = displayedCandidates().count
-      if shownAfterAdditions > shownBeforeAdditions {
-        let offset = contentOffset
-        performBatchUpdates {
-          insertItems(
-            at: (shownBeforeAdditions..<shownAfterAdditions)
-              .map { IndexPath(item: $0, section: 0) })
-        }
-        if contentOffset != offset {
-          setContentOffset(offset, animated: false)
-        }
-      }
+      // 计数守卫入口: 切页 reload 未落布局时内部
+      // 计数还是旧排法数, 直 insert 必崩 (273)。
+      insertExpandedItems(
+        from: shownBeforeAdditions, to: shownAfterAdditions)
       // 270: 追加放行后回存显示序为冻结表 (在飞
       // 时 context 侧守卫跳过, 排空那波再存)。
       rimeContext.noteExpandedDisplayedSnapshot(
@@ -406,7 +504,9 @@ public class CandidateWordsCollectionView: UICollectionView {
       if candidatesViewState.isCollapse() {
         ensureSelectedCandidateFullyVisible(resetToStart: inputChanged)
       } else if inputChanged {
-        scrollToItem(at: IndexPath(item: 0, section: 0), at: .top, animated: false)
+        // 回顶不用 scrollToItem: reloadData 后内部
+        // 计数未落布局时它读旧计数 (同 273 闪退类)。
+        contentOffset = .zero
       }
       if inputChanged {
         return
@@ -512,6 +612,7 @@ public class CandidateWordsCollectionView: UICollectionView {
       }
       collectionViewLayout.invalidateLayout()
       reloadData()
+      layoutIfNeeded()
       setCollectionViewLayout(self.horizontalLayout, animated: false) { [unowned self] _ in
         self.alwaysBounceHorizontal = true
         self.alwaysBounceVertical = false
@@ -525,13 +626,18 @@ public class CandidateWordsCollectionView: UICollectionView {
       rimeContext.loadMoreCandidatesForExpandedView()
       expandedSnapshotInput = rimeContext.userInputKey
       expandedSnapshot = rimeContext.suggestions
-      // 同串重开保留已载量 (冻结恢复原样); 新串回 16。
+      // 同串重开保留已载量 (冻结恢复原样); 新串回 36。
       if expandedLimitInput != rimeContext.userInputKey {
         expandedLimitInput = rimeContext.userInputKey
         expandedVisibleLimit = [:]
+        expandedFillAttempts = [:]
       }
       collectionViewLayout.invalidateLayout()
       reloadData()
+      // 计数同步落布局再换布局 (257 同类 + 273
+      // 切页计数类一并封)。
+      layoutIfNeeded()
+      scheduleExpandedViewportFill()
       setCollectionViewLayout(self.verticalLayout, animated: false) { [unowned self] _ in
         self.alwaysBounceHorizontal = false
         self.alwaysBounceVertical = true
@@ -586,16 +692,17 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
     // 时尾部项 willDisplay 即续抓一页 (token 去重,
     // 封顶 96), 补到可滚动后恢复下滑触发。
     let underfilledViewport =
-      contentSize.height <= bounds.height + 1
-    // 显示懒载: 内容不满一屏时放行下一批填满首屏
-    // (5 行), 满屏后只认滚动近底 (scrollViewDidScroll),
-    // 打开静止不自行长行。
+      contentSize.height
+        - ExpandedCandidateBubble.sectionInsets.bottom
+        <= bounds.height + 1
+    // 内容不满一屏: 交视口补满统一处理 (放行显示
+    // 批次或深抓, 含单字页为空)。旧实现只在
+    // visibleLimit<全表时放行, 全表本身不满屏
+    // (冻结 24/单字过滤 0) 时什么都不做, 首屏
+    // 留大空白 (273)。满屏后只认滚动近底。
     if underfilledViewport,
-       indexPath.item + 1 >= displayedCandidates().count,
-       visibleLimit() < fullExpandedCandidates().count {
-      DispatchQueue.main.async { [weak self] in
-        self?.growExpandedDisplayIfNeeded()
-      }
+       indexPath.item + 1 >= displayedCandidates().count {
+      scheduleExpandedViewportFill()
       return
     }
     // 270: 冻结后不满屏不再自动 nextPage (旧
@@ -662,7 +769,7 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, insetForSectionAt section: Int) -> UIEdgeInsets {
     // 收起顶 inset 1: 拼音行紧贴候选上方 (编码区 17 后
     // 候选行 31), 右 inset 8 末位胶囊与展开圆钮留距。
-    // 展开走气泡 token 内缩 (只底 14)。
+    // 展开走气泡 token 内缩 (只底 52, 躲悬浮删除键)。
     if candidatesViewState.isCollapse() {
       return UIEdgeInsets(top: 1, left: 0, bottom: 0, right: 8)
     }
@@ -708,11 +815,10 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
     let showComment = cachedShowComment ?? false
 
     if isVerticalLayout {
-      // 262 A 气泡尺寸: 高恒 token cellHeight (气泡 38 +
-      // 上下内缩), 宽 = 测宽 + 气泡内左右留白 24, 上限
-      // 展开区实际宽减 section 内缩 (左拼音栏/删除键
-      // 已在候选区外, 不再按屏宽 -60 估)。测宽缓存与
-      // 收起共用 (字色反白不影响宽度)。
+      // 气泡尺寸: 高恒 token cellHeight (36), 宽 =
+      // 测宽 + 左右留白 16 (两字 52, GistFlow 同宽),
+      // 上限展开区实际宽减 section 内缩 (左拼音栏
+      // 在候选区外)。测宽缓存与收起共用。
       let insets = ExpandedCandidateBubble.sectionInsets
       let availableWidth = bounds.width > 0
         ? bounds.width - insets.left - insets.right
@@ -724,10 +830,21 @@ extension CandidateWordsCollectionView: UICollectionViewDelegateFlowLayout {
         targetWidth: max(0, availableWidth - padding),
         fontSizeOverride: ExpandedCandidateBubble.fontSize)
       if candidate.title.count == 1,
-         !(showComment && candidate.subtitle != nil),
-         let minWidth = UILabel.fontSizeAndMinWidthMapping[
-           ExpandedCandidateBubble.fontSize] {
-        bubbleLabelWidth = minWidth
+         !(showComment && candidate.subtitle != nil) {
+        // 单汉字气泡钳 36 宽 (GistFlow 35): 测宽
+        // 18+留白 16=34, 取 token 宽; emoji 等非
+        // 汉字单字不钳, 按测宽防截字。
+        let isHan = candidate.title.unicodeScalars
+          .allSatisfy { (0x4E00...0x9FFF).contains($0.value) }
+        if isHan {
+          bubbleLabelWidth =
+            ExpandedCandidateBubble.singleCharacterBubbleWidth
+            - padding
+        } else if let minWidth =
+          UILabel.fontSizeAndMinWidthMapping[
+            ExpandedCandidateBubble.fontSize] {
+          bubbleLabelWidth = max(bubbleLabelWidth, minWidth)
+        }
       }
       return CGSize(
         width: min(bubbleLabelWidth + padding, availableWidth),

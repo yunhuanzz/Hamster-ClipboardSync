@@ -72,6 +72,14 @@ final class EnginePipelineState {
   /// 中途放弃, 不让预取/影子堵在点选前面 (用户:
   /// 点候选词没反应)。
   private var urgentSelections = 0
+  /// 274 重输优先: 有清组字排队时, 前面的影子/纠错/
+  /// 预取/续抓 (droppable) 整单跳过, 按键排水不再抓
+  /// 影子也不再发布陈旧快照。旧实现 reset 只是普通
+  /// 有序操作排在全部积压之后, 长组字一轮影子+
+  /// 纠错+预取 (deadlineMs=0) 要跑 1 秒以上, 重输
+  /// 点了像没反应 (273 视频: 连点两次高亮无变化,
+  /// 约 1.5 秒后才清)。
+  private var urgentClears = 0
   private var startupClaimed = false
 
   /// 已应用组字达到此码长后按键走后台队列。
@@ -230,6 +238,31 @@ final class EnginePipelineState {
     lock.unlock()
   }
 
+  var hasUrgentClear: Bool {
+    lock.lock(); defer { lock.unlock() }
+    return urgentClears > 0
+  }
+
+  func beginUrgentClear() {
+    lock.lock(); urgentClears += 1; lock.unlock()
+  }
+
+  func endUrgentClear() {
+    lock.lock()
+    urgentClears = max(0, urgentClears - 1)
+    lock.unlock()
+  }
+
+  /// 重输点下时丢弃尚未排水的按键缓冲: 它们是清
+  /// 组字之前的键, 排水若在 reset 前把它们应用,
+  /// 组字会先闪回再清; 若排水在 reset 后取走,
+  /// 又会把已清的组字打回来。重输之后新打的键
+  /// 重新进缓冲, finishKeyDrain 会再调度排水,
+  /// 且排在 reset 操作之后, 不受影响。
+  func discardBufferedKeys() {
+    lock.lock(); keyBuffer = []; lock.unlock()
+  }
+
   /// 入队登记: 返回本操作的代数。
   func beginOperation(isKey: Bool) -> Int {
     lock.lock(); defer { lock.unlock() }
@@ -359,7 +392,8 @@ extension RimeContext {
       }
       if droppable,
          self.enginePipeline.pendingKeyCount > 0
-           || self.enginePipeline.hasUrgentSelection {
+           || self.enginePipeline.hasUrgentSelection
+           || self.enginePipeline.hasUrgentClear {
         TypingDiagnostics.noteSkippedStaleOp()
         // 268: 跳过必须销调用方的 in-flight 登记
         // (续抓 token/展开影子 in-flight), 否则该
@@ -379,6 +413,23 @@ extension RimeContext {
         guard let self,
               self.enginePipeline.beginMainPhase(generation: generation)
         else { return }
+        // 274 卡顿/重输: droppable 波次 (影子/纠错/
+        // 预取/续抓合并) 后台算完时若已有新键缓冲
+        // 或重输排队, 本波已陈旧——发布只会多一轮
+        // syncContext 合并+候选渲染, 下一键快照会
+        // 重新调度影子并发布最新表。跳过发布, 走
+        // onSkipped 销 in-flight 登记 (与后台段跳过
+        // 同口径), 不留卡死登记。统计: 候选波次
+        // avg3.17/组字、settle avg238ms, 每波主线
+        // 程合并+渲染是卡顿尖峰的组成部分。
+        if droppable,
+           self.enginePipeline.bufferedKeyCount > 0
+             || self.enginePipeline.hasUrgentClear {
+          TypingDiagnostics.noteSkippedStaleOp()
+          onSkipped?()
+          self.enginePipeline.endMainPhase()
+          return
+        }
         let mainPhaseStart = ProcessInfo.processInfo.systemUptime
         TestRecorder.shared.withOperation(recorderOperationId) {
           main()
@@ -477,9 +528,16 @@ extension RimeContext {
         fetchDeadlineMs = 20
         fetchMinCount = 40
       case 5...8:
-        fetchCount = 40
+        // 274 卡顿: 40->32, 与 9-14 码同池深
+        // (minCount==fetchCount 确定性不变)。
+        // 统计 1-8 码 syncContext avg13.9ms 为各
+        // 桶最高、占抓取量 74%, 每键强制生成+
+        // 重排扫描 40 个候选; 展开深度靠预取/
+        // 续抓补到 48/96, 主条前排不受影响。
+        // <=4 码保留 40 (单音节单字深度)。
+        fetchCount = 32
         fetchDeadlineMs = 18
-        fetchMinCount = 40
+        fetchMinCount = 32
       case 9...14:
         // 270 卡顿: 固定截断池 48->32 (minCount==
         // fetchCount 确定性不变)。269 统计引擎
@@ -527,7 +585,8 @@ extension RimeContext {
     var fullParseShadow: PartialWordShadow?
     if status.isComposing, prefixShadow == nil,
        !candidates.isEmpty,
-       enginePipeline.pendingKeyCount == 0 {
+       enginePipeline.pendingKeyCount == 0,
+       !enginePipeline.hasUrgentClear {
       fullParseShadow = captureFullParseShadow(
         preedit: preedit, fullKeys: inputKeys,
         remainingKeys: remainingKeysForSnapshot(
@@ -550,13 +609,15 @@ extension RimeContext {
         // 微信式布局的前缀词影子 (2/3/1 音节): 有按键
         // 积压时跳过, 先把长句布局发出去, 下一版快照
         // 再补短词, 不拖候选显示。
-        if enginePipeline.pendingKeyCount == 0 {
+        if enginePipeline.pendingKeyCount == 0,
+           !enginePipeline.hasUrgentClear {
           partialShadow = captureExpandedShortWordShadow(
             preedit: preedit, fullKeys: inputKeys,
             remainingKeys: remainingKeys, forMainBar: true,
             candidates: candidates)
         }
-      } else if enginePipeline.bufferedKeyCount == 0 {
+      } else if enginePipeline.bufferedKeyCount == 0,
+                !enginePipeline.hasUrgentClear {
         // 262: 非长组字影子同样让位于已积压的下一键。
         partialShadow = capturePartialWordShadow(
           preedit: preedit, fullKeys: inputKeys,
@@ -750,6 +811,15 @@ extension RimeContext {
         if self.enginePipeline.finishKeyDrain() {
           self.scheduleKeyDrain()
         }
+      }
+      // 274 重输: 清组字已排队时本排水快照已陈旧,
+      // 不发布 (显示已由 reset 乐观清空), 免组字
+      // 闪回一帧再被清; defer 的 finishKeyDrain
+      // 照常再调度重输之后的新键。提交快照例外:
+      // commitText 非空必须上屏, 不能吞。
+      if self.enginePipeline.hasUrgentClear,
+         box.snapshot?.commitText.isEmpty ?? true {
+        return
       }
       if box.swallowed { return }
       if box.onlyBackspaces, box.barrierKey == nil {

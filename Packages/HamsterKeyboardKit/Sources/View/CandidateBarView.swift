@@ -123,14 +123,18 @@ public class CandidateBarView: NibLessView {
 
   // MARK: - 展开页改版 (270, 用户确认预览 2026-12-28)
 
-  /// 展开顶行高 (分段胶囊行): 拼音行下 40pt, 胶囊
-  /// 208x34 居中 (预览由 292 收窄至 208, 高不变)。
-  static let expandedTopRowHeight: CGFloat = 40
+  /// 展开顶行高 (分段胶囊行): 拼音行下 38pt, 胶囊
+  /// 208x34 居中。274 由 40 收 2pt, 与气泡 36 高
+  /// 一起保证键盘原高内候选区放满 5 行。
+  static let expandedTopRowHeight: CGFloat = 38
   static let segmentedWidth: CGFloat = 208
   static let segmentedHeight: CGFloat = 34
   /// 左拼音栏宽 64, 与候选区间隙 8, 左缘 inset 10。
   static let railWidth: CGFloat = 64
-  /// 删除键 62x40 右下, 底 inset 6, 与候选区间隙 6。
+  /// 删除键 62x40 右下悬浮 (274: 不再预留删除行,
+  /// 旧版候选区底让 52pt 是展开页底部大空白主因;
+  /// 悬浮压住右下约一格候选, 与 GistFlow 截图同
+  /// 形态, 滚动到底靠 section 底内缩 52 躲开)。
   static let deleteKeySize = CGSize(width: 62, height: 40)
 
   private var expandedMode: ExpandedCandidateMode = .frequency
@@ -252,6 +256,16 @@ public class CandidateBarView: NibLessView {
     button.tintColor = QiziIcons.ink
     button.layer.cornerRadius = 12
     button.layer.cornerCurve = .continuous
+    // 悬浮在候选气泡之上: 发丝边+轻影定界, 免得与
+    // 同为白盘的气泡糊成一片。
+    button.layer.borderWidth = 0.5
+    button.layer.borderColor = UIColor {
+      QiziTheme.hairline(dark: $0.userInterfaceStyle == .dark)
+    }.cgColor
+    button.layer.shadowColor = UIColor.black.cgColor
+    button.layer.shadowOpacity = 0.14
+    button.layer.shadowRadius = 6
+    button.layer.shadowOffset = CGSize(width: 0, height: 2)
     button.setImage(
       QiziIcons.image(QiziIcons.delete, size: 24), for: .normal)
     button.accessibilityLabel = "删除"
@@ -393,7 +407,7 @@ public class CandidateBarView: NibLessView {
 
     // 收起几何为初值; 展开几何由 applyExpandedChrome
     // 改 constant/切换 trailing 约束 (左栏 64+间隙 8、
-    // 顶行 40、底删除行 52、右缘 10)。
+    // 顶行 38、底 4、右缘 10, 删除键悬浮)。
     let leading = candidatesView.leadingAnchor.constraint(
       equalTo: leadingAnchor, constant: candidatesLeadingInset)
     let top = candidatesView.topAnchor.constraint(
@@ -430,7 +444,7 @@ public class CandidateBarView: NibLessView {
         equalTo: candidatesTopAnchor,
         constant: (Self.expandedTopRowHeight - Self.segmentedHeight) / 2),
 
-      // 左拼音栏 64: 与候选区同高 (顶行下至删除行上)。
+      // 左拼音栏 64: 与候选区同高 (顶行下至底边上 4)。
       pinyinRailView.leadingAnchor.constraint(
         equalTo: leadingAnchor, constant: candidatesLeadingInset),
       pinyinRailView.widthAnchor.constraint(
@@ -536,7 +550,7 @@ public class CandidateBarView: NibLessView {
   // MARK: - 展开页 chrome (270 改版)
 
   /// 展开/收起几何与 chrome 显隐: 展开 = 拼音行 +
-  /// 分段顶行 40 + 左栏 64/候选流 + 右下删除键;
+  /// 分段顶行 38 + 左栏 64/候选流 + 右下悬浮删除键;
   /// 收起恢复候选横滑条原几何。联想/纠错态不展开,
   /// chrome 全藏。左栏只在中文九键出现 (音节锁定是
   /// 九键边栏语义), 26 键展开候选区占满左栏位。
@@ -554,10 +568,11 @@ public class CandidateBarView: NibLessView {
       ? collapseLeading + Self.railWidth + 8 : collapseLeading
     candidatesTopConstraint?.constant = expanded
       ? Self.expandedTopRowHeight : 0
-    candidatesBottomConstraint?.constant = expanded
-      ? -(6 + Self.deleteKeySize.height + 6) : 0
-    // 收起圆钮与分段胶囊同行居中 (顶行 40, 钮高 36)。
-    controlTopConstraint?.constant = expanded ? 2 : 0
+    // 274: 候选区直达底边上 4pt, 删除键悬浮其上,
+    // 不再整行让位。
+    candidatesBottomConstraint?.constant = expanded ? -4 : 0
+    // 收起圆钮与分段胶囊同行居中 (顶行 38, 钮高 36)。
+    controlTopConstraint?.constant = expanded ? 1 : 0
     candidatesTrailingCollapseConstraint?.isActive = !expanded
     candidatesTrailingExpandConstraint?.isActive = expanded
     if expanded {

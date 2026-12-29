@@ -1439,7 +1439,8 @@ extension RimeContext {
       // 按键 (truncated 不入缓存, 下一版快照重试);
       // 100ms 读法截止已删 (读法至多 3 个固定量全
       // 查, settled 表不随负载在有/无第三读法间跳)。
-      if enginePipeline.pendingKeyCount > 0 {
+      if enginePipeline.pendingKeyCount > 0
+        || enginePipeline.hasUrgentClear {
         truncated = true
         break
       }
@@ -2751,12 +2752,24 @@ extension RimeContext {
     if candidates.contains(where: {
       hasHanCandidateText($0.text) && $0.index >= 0
     }) {
+      // 274: 前 3 改前 8——分区前表序是引擎/学习序
+      // 不是显示序, ha'ha 的哈哈在分区前不在前 3,
+      // 😂 被判无关摘除 (273 无 emoji 根因之一);
+      // 仍有界, 深位关键词不招 emoji。
       let frontTexts = candidates.filter {
         hasHanCandidateText($0.text) && $0.index >= 0
-      }.prefix(3).map { $0.text }
+      }.prefix(8).map { $0.text }
       var relevantKept = 0
       var droppedHardJunk = false
       var core: [CandidateSuggestion] = []
+      // 274: 相关 emoji 只有一个名额, 联想 emoji (-2,
+      // 哈哈->😂) 优先于引擎 emoji (😄 同样命中哈哈
+      // 关键词先占名额, 😂 被摘, 随后 😄 又在影子波
+      // 被 sink, 结果一个 emoji 都没有)。
+      let associationEmojiKept = candidates.contains {
+        $0.index == -2
+          && isRelevantEmoji($0, chineseTexts: frontTexts)
+      }
       for candidate in candidates {
         let isEmoji = candidate.index == -2
           || isEmojiOrSymbolCandidate(candidate.text)
@@ -2765,7 +2778,8 @@ extension RimeContext {
         if isEmoji, !exempt {
           if isRelevantEmoji(
                candidate, chineseTexts: frontTexts),
-             relevantKept < 1 {
+             relevantKept < 1,
+             candidate.index == -2 || !associationEmojiKept {
             relevantKept += 1
             core.append(candidate)
           } else {
@@ -2855,6 +2869,77 @@ extension RimeContext {
       && (2...4).contains(segments.count)
     let unverifiedSink = segments.count >= 5
       || (hasCommittedPrefix && segments.count >= 3)
+    // 274: 码全覆盖 exact 集 (注释音节数==字数>=2 且
+    // 音节九键码拼串==剩余总码)。273 真机: ka'dun'ha
+    // 展开切分被句生成拉夫你啊 (la'fu'ni'a) 抢走,
+    // 卡顿哈成异读 class3 非 A 桶4 rank21; la'ji'ci
+    // 垃圾词同理被 2/4 字垃圾与 -3 纠错压前。切分
+    // 只是同码读法之一, 码全覆盖本身才是 exact 证据,
+    // 不许因默认切分选了拼句读法就把真词沉底。
+    // 音节经济: 同码 exact 里音节数最少者每字全拼
+    // 最满 (卡顿哈 3 音节 vs 拉夫你啊 4 音节同吃
+    // 5238642); 音节更多且整词非高频、无高频分解的
+    // 是句生成拼凑, 降桶2+软垃圾, 不抢 exact 组。
+    let totalDigitCode = segments.map {
+      isDigitSegment($0) ? $0 : t9DigitCode($0)
+    }.joined()
+    var exactCodeSyllables: [Int: Int] = [:]
+    for offset in candidates.indices {
+      let candidate = candidates[offset]
+      guard candidate.index >= 0 || candidate.index == -4,
+            candidate.text.count >= 2,
+            hasHanCandidateText(candidate.text)
+      else { continue }
+      let syllables = normalizedAnnotationSyllables(
+        candidate.subtitle)
+      guard syllables.count == candidate.text.count,
+            syllables.map({ t9DigitCode($0) }).joined()
+              == totalDigitCode
+      else { continue }
+      exactCodeSyllables[offset] = syllables.count
+    }
+    let minExactSyllables = exactCodeSyllables.values.min()
+    let hasExactCode = !exactCodeSyllables.isEmpty
+    func hasHighDecomposition274(_ text: String) -> Bool {
+      let chars = Array(text)
+      var covered = [Bool](repeating: false,
+                           count: chars.count + 1)
+      covered[0] = true
+      for start in chars.indices
+      where covered[start] && start + 2 <= chars.count {
+        for length in 2...(chars.count - start)
+        where highFreqOf(
+          String(chars[start..<(start + length)])) {
+          covered[start + length] = true
+        }
+      }
+      return covered[chars.count]
+    }
+    func isSentenceEconomyJunk(_ offset: Int) -> Bool {
+      let candidate = candidates[offset]
+      guard let syllableCount = exactCodeSyllables[offset],
+            let minCount = minExactSyllables,
+            syllableCount > minCount,
+            candidate.text.count >= 3,
+            !pinnedTexts.contains(candidate.text),
+            !exemptTexts.contains(candidate.text),
+            !contextStrongTexts.contains(candidate.text),
+            !highFreqOf(candidate.text),
+            !hasHighDecomposition274(candidate.text)
+      else { return false }
+      return true
+    }
+    // -3 纠错组内名次 (原序即容错分序): 前 4 保桶2,
+    // 其余桶4。旧桶1+封顶10 让纠错整排占前 2-11 位
+    // (la'ji'ci 垃圾不/哈利哎/开盖/看海…), 精确
+    // 全拼在场时纠错只是近失变体, 不许填充前排。
+    var correctionRank: [Int: Int] = [:]
+    var correctionSeen = 0
+    for offset in candidates.indices
+    where candidates[offset].index == -3 {
+      correctionRank[offset] = correctionSeen
+      correctionSeen += 1
+    }
     // 三字及以上压缩简拼判据 (bucket 与展开前 20
     // 质量门共用): 字数>=3、非置顶/学过, 且读音
     // 全码比段表字母长至少2码; 无注释或注释音节数
@@ -2915,6 +3000,26 @@ extension RimeContext {
       // 525 看不见/零部件/警察局同理)。exact 全拼
       // 候选全码与段表等长, 判据天然不命中。
       if isAbbreviation3Plus(offset) { return 5 }
+      // 274 句生成拼凑 (音节经济差) 降桶2, 不进
+      // exact 组抢位 (拉夫你啊/力度你啊类)。
+      if isSentenceEconomyJunk(offset) { return 2 }
+      // 274 码全覆盖 exact 进桶0, 不因默认切分异读
+      // 沉桶4 (卡顿哈/垃圾词); 非 A 两字异读保旧
+      // 容错尾 (捧走类, 两字异读真词靠 A 档保底),
+      // 单段保旧窄桶 (精确单字首桶规则在下)。
+      if segments.count >= 2,
+         exactCodeSyllables[offset] != nil {
+        let candidate = candidates[offset]
+        if candidate.text.count == 2,
+           isSameCodeAlternateReading(
+             candidate, segments: segments),
+           !pinnedTexts.contains(candidate.text),
+           !exemptTexts.contains(candidate.text),
+           tierOf(candidate.text) != .a {
+          return 4
+        }
+        return 0
+      }
       // 强上下文晋升 (262): 码全覆盖的同码异读候选
       // (class0/3, 吃满全部数字码) 进 exact 桶0 与段表
       // 对齐 exact 同覆盖重排——帮我优化->候选词吧、
@@ -2974,7 +3079,12 @@ extension RimeContext {
         // (前 10 无真全覆盖), 纠错整句排精确组后、
         // 简拼/前缀单字前——旧容错尾桶 4 把纠错句压到
         // 单字之后, 打错一位时等于没有。
-        if candidates[offset].index == -3 { return 1 }
+        if candidates[offset].index == -3 {
+          // 274: 纠错排 exact 组后桶2, 且只前 4 个;
+          // 其余桶4 不填充前排 (天气怎么样无 exact
+          // 时仍在桶2 前部可达)。
+          return (correctionRank[offset] ?? 0) < 4 ? 2 : 4
+        }
         // 同码异读全长只留 A 档排精确后、简拼池前 (身子/
         // 江西/协议不被 shen'zh/liang'zh 简拼池沉底);
         // 非 A 2-3 字异读进容错尾桶4, 相对沉底不删除。
@@ -3105,6 +3215,33 @@ extension RimeContext {
             let cls = effectiveClass(offset)
       else { return false }
       if isAbbreviation3Plus(offset) { return true }
+      // 274 三类旧门全漏的填充垃圾:
+      // (a) 句生成拼凑 (音节经济差, 拉夫你啊类):
+      //     >=4 字旧口径不判常用度/字数!=段数不判
+      //     low/有 A 片 (你啊) 质量键放行。
+      // (b) -3 纠错变体: cls3 旧门 guard cls<=2 直接
+      //     放行; 有码全覆盖 exact 在场时纠错是近失
+      //     变体, 非高频整词沉出前 20 (无 exact 时
+      //     天气怎么样类保底不判)。
+      // (c) 两字异读补全填充 (ha'ha 的还不/害处/
+      //     海潮/改变): 旧门只判 >=3 字, 两字永不判;
+      //     有 exact 在场且本词非码全覆盖、cls3 时
+      //     沉到 exact/emoji/单字之后, 不填充前排。
+      //     无 exact 时不判 (补全可能是本意)。
+      if isSentenceEconomyJunk(offset) { return true }
+      if candidate.index == -3, hasExactCode,
+         !highFreqOf(candidate.text) { return true }
+      if candidate.text.count == 2, segments.count >= 2,
+         hasExactCode, exactCodeSyllables[offset] == nil,
+         cls == 3, candidate.index >= 0 { return true }
+      // (d) >=3 字非码全覆盖异读拼句 (拉夫你不/
+      //     卡弗马/垃圾粗类): 字数!=段数或 cls3 旧门
+      //     全漏; 有 exact 在场时沉出前排, 高频整词
+      //     豁免 (真词异读靠高频保底)。
+      if candidate.text.count >= 3, segments.count >= 2,
+         hasExactCode, exactCodeSyllables[offset] == nil,
+         cls == 3, candidate.index >= 0,
+         !highFreqOf(candidate.text) { return true }
       // 外文音译人名 (雷·阿伦式含间隔号) 降级: 日常
       // 组字极少打间隔号人名, 学过/置顶豁免在上。
       if candidate.text.contains("·") { return true }
@@ -3179,20 +3316,68 @@ extension RimeContext {
       let table = table.filter { candidate in
         guard let offset = offsetById[candidate.id]
         else { return true }
-        return !isAbbreviation3Plus(offset)
+        if isAbbreviation3Plus(offset) { return false }
+        // 274: 姓氏打头非 exact 候选 (赖着你/武松类
+        // 人名代理) 有 exact 在场时直接删, 不沉尾
+        // 填充短表前 20; exact 人名 (打全拼本意) 与
+        // 学过/置顶 (isSoftJunk 豁免口径) 不删。
+        if hasExactCode, exactCodeSyllables[offset] == nil,
+           (2...3).contains(candidate.text.count),
+           !highFreqOf(candidate.text),
+           !pinnedTexts.contains(candidate.text),
+           !exemptTexts.contains(candidate.text),
+           let first = candidate.text.first,
+           commonSurnames.contains(first) {
+          return false
+        }
+        return true
       }
       guard table.count > 1 else { return table }
       let front = Array(table.prefix(20))
       let junkFront = front.filter(isSoftJunk)
       guard !junkFront.isEmpty else { return table }
       let goodFront = front.filter { !isSoftJunk($0) }
+      // 274: 软垃圾分两层处置。码全覆盖且音节最经济
+      // 的 exact 拼凑 (垃圾词/卡顿哈/普通级) 仍沉到
+      // 好候选+补位之后 (保 270 审核口径), 但排在
+      // 其它垃圾 (2 字填充/-3 变体/4 字拼句) 之前——
+      // 273 投诉正是后者抢在 intended 前。补位只替
+      // 其它垃圾计数, exact 层不被深位好词挤出前 20。
+      func isExactLayerJunk(_ candidate: CandidateSuggestion)
+        -> Bool {
+        guard let offset = offsetById[candidate.id],
+              let syllables = exactCodeSyllables[offset],
+              let minCount = minExactSyllables
+        else { return false }
+        return syllables == minCount
+      }
+      let exactJunk = junkFront.filter(isExactLayerJunk)
+      let otherJunk = junkFront.filter {
+        !isExactLayerJunk($0)
+      }
       let rest = Array(table.dropFirst(20))
       let fillers = Array(
         rest.filter { !isSoftJunk($0) }
-          .prefix(junkFront.count))
+          .prefix(otherJunk.count))
       let fillerIds = Set(fillers.map { $0.id })
       let remainder = rest.filter { !fillerIds.contains($0.id) }
-      return goodFront + fillers + junkFront + remainder
+      // 274: exact 层排在好 exact (桶<=1) 之后、影子
+      // 短词/单字/前缀词 (桶>=2 的 goodRest) 之前——
+      // 三字全拼 intended 不被两字影子/前缀抢前位
+      // (273 item2); 其它垃圾仍沉到补位之后。
+      func isGoodExact(_ candidate: CandidateSuggestion)
+        -> Bool {
+        guard let offset = offsetById[candidate.id]
+        else { return false }
+        return bucket(offset) <= 1
+      }
+      let goodExact = goodFront.filter(isGoodExact)
+      let goodRest = goodFront.filter { !isGoodExact($0) }
+      // 274: 其它垃圾沉到整表尾 (不填充前 20; 补位
+      // 不足时旧口径仍滑回前排, 人名代理 赖着你/
+      // 武松进前 20)。生成不足就短表, 展开滚动仍可达。
+      return goodExact + exactJunk + goodRest + fillers
+        + remainder + otherJunk
     }
     // 触发判定: 类序/桶序倒置、尾助词类内倒置、常用
     // 语压 class0、emoji 压中文精确、置顶不在头。
@@ -4516,6 +4701,7 @@ extension RimeContext {
       guard let self,
             self.enginePipeline.currentPartialGeneration == generation,
             self.enginePipeline.pendingKeyCount == 0,
+            !self.enginePipeline.hasUrgentClear,
             Rime.shared.getInputKeys() == fullKeys,
             let shadow = isLong
               ? self.captureExpandedShortWordShadow(
@@ -4600,14 +4786,21 @@ extension RimeContext {
     // 补全词埋在引擎深页进不了展开表 (评测 T1 组
     // intended 展开缺席 93%, 锁首段后 53/57 可达)。
     if segments.count == 2 {
-      return captureTailCompletionShadow(
+      if let tail = captureTailCompletionShadow(
         segments: segments, fullKeys: fullKeys,
-        remainingKeys: remainingKeys, candidates: candidates)
+        remainingKeys: remainingKeys, candidates: candidates) {
+        return tail
+      }
+      // 274: 两段全拼 (ha'ha) 尾段补全影子被
+      // remaining>=5/首段>=3 码挡住, 展开表无单字、
+      // 全是两字异读补全填充 (还不/害处/海潮)。
+      // 落空时走下面通用影子只查首音节单字组:
+      // 没有好词就出单字, 不拿填充词凑表。
     }
     // 剩余码>=3 即查 (用户 2026-12-28: 简拼删后
     // 没有好词后面放单字; 旧>=6 把 977/559 三字
     // 简拼短串挡在影子外, 删简拼后只剩短表)。
-    guard segments.count >= 3, remainingKeys.count >= 3 else { return nil }
+    guard segments.count >= 2, remainingKeys.count >= 3 else { return nil }
     let committedKeys = String(fullKeys.dropLast(remainingKeys.count))
     // 整串换入换出会丢已锁段 (六例 an 被重切 a'n),
     // 循环结束后按原区间重锁。
@@ -4627,10 +4820,12 @@ extension RimeContext {
     // 不是分区/门成本是影子深度); 有按键积压时
     // 中途放弃剩余音节查询先交已抓到的, 4 字组
     // 最先被放弃, 不让整批影子堵下一键。
-    for syllableCount in [3, 2, 1, 4] where segments.count > syllableCount {
+    for syllableCount in (segments.count == 2 ? [1] : [3, 2, 1, 4])
+    where segments.count > syllableCount {
       // 263 点选优先: 影子查询逐音节让行 (此时输入已
       // 恢复完整串, 中途放弃安全), 点选不等影子查完。
-      if enginePipeline.hasUrgentSelection {
+      if enginePipeline.hasUrgentSelection
+        || enginePipeline.hasUrgentClear {
         break
       }
       // 270 卡顿+确定性: 按键积压时逐音节让行。
@@ -4638,7 +4833,8 @@ extension RimeContext {
       // 预取整批作废返回 nil 不入缓存、不定格
       // 半成品影子 (旧只跳 4 字组, 其余音节组
       // 随积压时机缺席, 尾部组别每开不同)。
-      if enginePipeline.pendingKeyCount > 0 {
+      if enginePipeline.pendingKeyCount > 0
+        || enginePipeline.hasUrgentClear {
         if forMainBar {
           break
         }
@@ -4766,7 +4962,8 @@ extension RimeContext {
       if result.count >= 80 { break }
       // 270: 积压让行整批作废不入缓存/不定格
       // 半成品 (同展开影子口径), 重开重试。
-      if enginePipeline.pendingKeyCount > 0 {
+      if enginePipeline.pendingKeyCount > 0
+        || enginePipeline.hasUrgentClear {
         return nil
       }
       let locked = Rime.shared.lockInputSpan(
@@ -4941,10 +5138,12 @@ extension RimeContext {
           mergedTable, segments: segmentList,
           exemptWords: exempt.union(pinned)))
       // 单字封顶删单字后软垃圾会滑回展开前 20,
-      // 终局门再收口 (269 审计)。
-      suggestions = Self.normalizedHighlight(
+      // 终局门再收口 (269 审计)。274 修: 旧代码对
+      // 旧 suggestions 过门并赋值, 随后被 mergedTable
+      // 覆盖, 门等于没跑 (展开垃圾滑回前排一源)。
+      mergedTable = Self.normalizedHighlight(
         Self.enforceFullCoverageBeforePrefix(
-          suggestions, preedit: preedit, pinnedTexts: pinned,
+          mergedTable, preedit: preedit, pinnedTexts: pinned,
           remainingKeys: sidebarRemainder(
             fullKeys: fullKeys).remainingKeys,
           exemptTexts: exempt))
@@ -5010,6 +5209,7 @@ extension RimeContext {
       guard let self else { return }
       var shadow: PartialWordShadow?
       if self.enginePipeline.pendingKeyCount == 0,
+            !self.enginePipeline.hasUrgentClear,
          Rime.shared.getInputKeys() == fullKeys {
         shadow = self.captureExpandedShortWordShadow(
           preedit: preedit, fullKeys: fullKeys,
@@ -5095,6 +5295,7 @@ extension RimeContext {
       var shadow: PartialWordShadow?
       if self.enginePipeline.currentPartialGeneration == generation,
          self.enginePipeline.pendingKeyCount == 0,
+            !self.enginePipeline.hasUrgentClear,
          Rime.shared.getInputKeys() == fullKeys {
         shadow = self.captureExpandedShortWordShadow(
           preedit: preedit, fullKeys: fullKeys,

@@ -367,6 +367,22 @@ extension RimeContext {
         isNineKey: isNineKey)
     }
     if covers.isEmpty { return true }
+    // 274: 中码 (<=8) 前 24 有 <=3 字全拼码全覆盖
+    // exact (卡顿哈/垃圾词, 垃圾词引擎 rank11 旧
+    // prefix10 看不见) 即用户打对了全拼, 不触发
+    // 纠错——旧口径 exact 全非 A 档就触发, -3 变体
+    // 整排填充前位。>=4 字拼句 exact (喇叭摸了类)
+    // 不在此列, 卡爆了类错码纠错照常触发; 长码
+    // >=9 照常触发 (假全覆盖拼凑句救援)。
+    if remaining.count <= 8,
+       exact.prefix(24).contains(where: {
+         $0.text.count <= 3
+           && coversRemaining(
+             subtitle: $0.subtitle, remaining: remaining,
+             isNineKey: isNineKey)
+       }) {
+      return false
+    }
     if remaining.count >= 9 { return true }
     if remaining.count >= 6,
        covers.allSatisfy({
@@ -443,7 +459,8 @@ extension RimeContext {
     while true {
       guard enginePipeline.currentToleranceGeneration == generation,
             enginePipeline.pendingKeyCount == 0,
-            !enginePipeline.hasUrgentSelection
+            !enginePipeline.hasUrgentSelection,
+            !enginePipeline.hasUrgentClear
       else { return }
       // 本 op + idle prefetch = 2 是常态; 更多说明有
       // 用户 op (展开/续抓) 排队, 续排队尾让行。

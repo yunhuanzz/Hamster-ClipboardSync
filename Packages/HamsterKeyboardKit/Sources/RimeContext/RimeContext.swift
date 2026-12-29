@@ -152,13 +152,56 @@ public class RimeContext {
     return preview.replaceT9pinyin
   }
 
-  /// 顶部拼音锁定段 (270): 剩余码里字母段即边栏锁定
-  /// 的音节, 按出现顺序; 拼音行据此深色, 其余浅色。
+  /// 顶部拼音锁定段 (270, 274 修多段锁定变浅):
+  /// 剩余码里字母即边栏锁定的音节, 但连续锁两段
+  /// 后剩余码是字母连写 (houxuan+数字, 无分隔),
+  /// 旧实现按非字母切分得到单个 "houxuan", 在
+  /// 显示拼音 "hou'xuan'..." 里搜不到, 于是锁第
+  /// 二段后第一段也变浅、后续全不深。现按显示
+  /// 拼音逐段与剩余码对齐: 段与剩余码当前位置
+  /// 的字母逐字相等 = 已锁定段; 剩余码当前位置
+  /// 是数字 = 未锁定段, 按段长消费数字 (显示段
+  /// 长与已打码长同口径: 全拼段长=码长, 简拼/
+  /// 前缀段长=已打位数)。对齐失败即停, 不猜。
+  @MainActor
+  public func t9LockedSyllables(in phonetic: String) -> [String] {
+    let remaining = Array(sidebarRemainder().remainingKeys)
+    var locked: [String] = []
+    var pos = 0
+    for rawSegment in phonetic.split(separator: "'") {
+      // 首段可能带已提交中文前缀, 只取尾部字母段对齐。
+      let segment = String(rawSegment.filter {
+        ($0 >= "a" && $0 <= "z") || $0.isNumber
+      })
+      guard !segment.isEmpty, pos < remaining.count else { break }
+      if remaining[pos].isNumber {
+        // 未锁定段: 消费同长数字 (不足则消费到尾)。
+        var consumed = 0
+        while consumed < segment.count,
+              pos < remaining.count,
+              remaining[pos].isNumber {
+          pos += 1
+          consumed += 1
+        }
+        if consumed == 0 { break }
+      } else {
+        let letters = Array(segment)
+        guard segment.allSatisfy({ $0 >= "a" && $0 <= "z" }),
+              pos + letters.count <= remaining.count,
+              Array(remaining[pos..<(pos + letters.count)])
+                == letters
+        else { break }
+        locked.append(segment)
+        pos += letters.count
+      }
+    }
+    return locked
+  }
+
+  /// 展开页左栏锁定态用: 与顶部显示拼音同源对齐。
   @MainActor
   public var t9LockedSyllables: [String] {
-    sidebarRemainder().remainingKeys
-      .split(whereSeparator: { !$0.isLowercase })
-      .map(String.init)
+    t9LockedSyllables(in: t9UserInputKey)
   }
 
   /// rime option 选项对应的值的缓存
@@ -855,9 +898,36 @@ public extension RimeContext {
   /// 的内部 reset 走内联。
   @MainActor
   func reset() {
-    performOrderedMainOperation { [weak self] in
-      self?.resetNow()
+    // 274 重输无反应 (273 视频长组字连点重输约
+    // 1.5 秒才清): 有积压时旧实现只是把 reset
+    // 排到全部影子/纠错/预取/续抓之后逐个跑完。
+    // 现登记 urgentClear: 前面的 droppable 整单
+    // 跳过、按键排水不抓影子不发布陈旧快照、未
+    // 排水按键缓冲丢弃; 同时乐观清空显示 (候选+
+    // 拼音行立即消失 = 点下即有反应), 引擎侧
+    // resetNow 仍按序在积压后执行, 不并发摸引擎。
+    // 内联路径 (无积压/应用段内, 含提交后清组字)
+    // 行为不变。
+    if enginePipeline.isExecutingMainPhase
+      || !enginePipeline.hasPendingWork {
+      resetNow()
+      return
     }
+    enginePipeline.beginUrgentClear()
+    enginePipeline.discardBufferedKeys()
+    expandedPrefetchWorkItem?.cancel()
+    expandedPrefetchWorkItem = nil
+    toleranceWorkItem?.cancel()
+    suggestions = []
+    userInputKey = ""
+    enqueueEngineOperation(background: {}, main: { [weak self] in
+      guard let self else {
+        EnginePipelineState.shared.endUrgentClear()
+        return
+      }
+      defer { self.enginePipeline.endUrgentClear() }
+      self.resetNow()
+    })
   }
 
   @MainActor
@@ -5600,7 +5670,14 @@ public extension RimeContext {
       hasHanCandidateText($0.text)
     }) {
       candidates = candidates.filter {
+        // 274: 单字 emoji (😂/🙏) 的 Unicode 类别是
+        // Symbol, isNonHanAdmissionTail 判真, 旧过滤
+        // 在 emoji 相关性判定之前就把联想 emoji 摘掉
+        // (ha'ha 无 😂 真根因)。emoji 走下面相关性
+        // 名额判定, 不进单字准入尾过滤。
         !($0.text.count == 1
+          && $0.index != -2
+          && !isEmojiOrSymbolCandidate($0.text)
           && isNonHanAdmissionTail($0.text))
       }
     }
@@ -5613,15 +5690,23 @@ public extension RimeContext {
     guard !chinese.isEmpty else {
       return candidates
     }
-    // 相关性只认前 3 个中文候选, 不认整表深位命中。
-    let chineseTexts = chinese.prefix(3).map { $0.text }
+    // 相关性只认前 8 个中文候选, 不认整表深位命中。
+    // 274: 代码旧为 prefix(3) 与注释不符, 分区前表序
+    // 下哈哈不在前 3 时 😂 在影子合并被摘除。
+    let chineseTexts = chinese.prefix(8).map { $0.text }
     var relevant: [CandidateSuggestion] = []
+    // 274: 联想 emoji (-2) 优先占唯一相关名额 (同终局分区)。
+    let associationKept = candidates.contains {
+      $0.index == -2
+        && isRelevantEmoji($0, chineseTexts: chineseTexts)
+    }
     for candidate in candidates
     where isEmojiOrSymbolCandidate(candidate.text) {
       // -2 联想 emoji 同过相关性: 生成后首选可能已
       // 被学习/上下文层换掉, 无条件保留会把无关
       // emoji 硬留在第一行。
       if relevant.count < 1,
+         candidate.index == -2 || !associationKept,
          isRelevantEmoji(candidate, chineseTexts: chineseTexts) {
         relevant.append(candidate)
       }
@@ -5997,9 +6082,19 @@ public extension RimeContext {
   /// emoji 分支。
   @MainActor
   private func appendingEmojiAssociation(to candidates: [CandidateSuggestion]) -> [CandidateSuggestion] {
+    // 274: 只认首个引擎候选时, 首选在分区前是填充词
+    // (ha'ha 分区前还不领衔) 就永不生成 😂; 认前 8
+    // 个汉字候选任一命中联想表 (与终局相关性口径
+    // frontTexts 前 8 一致), 分区再安置到第一行非首位。
     guard UserDefaults.hamster.emojiAssociationEnabled,
-          let first = candidates.first(where: { $0.index >= 0 }),
-          let emoji = EmojiAssociation.emoji(forCandidateText: first.text) else {
+          !candidates.contains(where: { $0.index == -2 }),
+          let emoji = candidates
+            .filter({ $0.index >= 0 })
+            .prefix(8)
+            .compactMap({
+              EmojiAssociation.emoji(forCandidateText: $0.text)
+            })
+            .first else {
       return candidates
     }
     var result = candidates
@@ -6233,7 +6328,8 @@ public extension RimeContext {
     let workItem = DispatchWorkItem { [weak self] in
       guard let self,
             self.enginePipeline.appliedInputKeys == fullKeys,
-            self.externalSuggestionsKind == .none
+            self.externalSuggestionsKind == .none,
+            !self.enginePipeline.hasUrgentClear
       else { return }
       if self.enginePipeline.pendingKeyCount > 0 {
         if attemptsLeft > 0 {
@@ -6520,7 +6616,8 @@ public extension RimeContext {
         // 随中止时机变), 记 incomplete 重开重试;
         // 点选落定后 composition 已变, 多数情况
         // 重试自然作废。
-        if self.enginePipeline.hasUrgentSelection {
+        if self.enginePipeline.hasUrgentSelection
+          || self.enginePipeline.hasUrgentClear {
           box.aborted = true
           break
         }

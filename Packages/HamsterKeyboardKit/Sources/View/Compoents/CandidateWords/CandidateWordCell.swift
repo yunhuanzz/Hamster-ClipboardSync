@@ -7,33 +7,43 @@
 
 import UIKit
 
-/// 展开候选气泡 (270 展开页改版, 用户确认预览
-/// 2026-12-28): 气泡高 44、圆角 12、字 20、横竖间隙
-/// 6、内边距左右各 16, 首屏 5 行 (5*44+4*6=244)。
+/// 展开候选气泡 (274 按 273 真机截图 ha'ha 对标
+/// GistFlow 实测收窄): GistFlow 440pt 宽截图量得
+/// 两字气泡宽 51.7、单字 35.0、4 字 85.7、间隙
+/// 6.3、字约 18; 栖字旧值两字 66.7、单字 56.7,
+/// 一行只放 4 个、右缘空 51pt。274: 气泡高 36、
+/// 圆角 10、字 18、左右内边距各 8 (两字 52、
+/// 3 字 70、4 字 88, 与 GistFlow 同宽), 单汉字
+/// 气泡宽钳 36; 高比 GistFlow 的 43.7 矮一截是
+/// 为在键盘原高内放满 5 行 (5*36+4*6=204, 见
+/// KeyboardRootView 展开高不再长高)。
 /// 首选不再墨盘黑底: 主题色浅底 + 主题色 semibold +
 /// 1.5pt 内描边 (与候选栏首选同一套主题语言, 深色走
 /// token)。几何只此一份, cell 与
 /// CandidateWordsCollectionView 的 size/spacing/inset
 /// 共用, 两处不许各写一份。收起态不走这套。
 enum ExpandedCandidateBubble {
-  static let cornerRadius: CGFloat = 12
-  static let bubbleHeight: CGFloat = 44
+  static let cornerRadius: CGFloat = 10
+  static let bubbleHeight: CGFloat = 36
   /// cell 即气泡本体 (无上下内缩), 行间隙由 lineSpacing
   /// 给 6, 气泡纵向间隙恒 6。
   static let cellVerticalInset: CGFloat = 0
   static let cellHeight: CGFloat = bubbleHeight
-  /// 气泡内文字左右总留白 (各 16, 预览值)。
-  static let horizontalTextPadding: CGFloat = 32
+  /// 气泡内文字左右总留白 (各 8, GistFlow 实测)。
+  static let horizontalTextPadding: CGFloat = 16
+  /// 单汉字气泡宽 (GistFlow 实测 35, 取 36 与高
+  /// 等边; emoji/注释单字不钳, 按测宽走)。
+  static let singleCharacterBubbleWidth: CGFloat = 36
   static let interitemSpacing: CGFloat = 6
   static let lineSpacing: CGFloat = 6
-  /// 展开网格 section 内缩: 候选区外框已由
-  /// CandidateBarView 给左栏/右缘/删除行留位, 这里只留
-  /// 滚动到底的底白。
+  /// 展开网格 section 内缩: 删除键 274 改悬浮右下
+  /// (不再预留整行), 底内缩 52 只作滚动到底时
+  /// 末行躲开删除键的余量, 不占首屏高度。
   static let sectionInsets = UIEdgeInsets(
-    top: 0, left: 0, bottom: 14, right: 0)
-  /// 展开气泡字号 (预览 20pt, 不随候选栏字号设置漂移,
-  /// 免得 5 行几何被大字号撑破)。
-  static let fontSize: CGFloat = 20
+    top: 0, left: 0, bottom: 52, right: 0)
+  /// 展开气泡字号 (18pt, GistFlow 实测; 不随候选栏
+  /// 字号设置漂移, 免得 5 行几何被大字号撑破)。
+  static let fontSize: CGFloat = 18
   /// 白气泡底: panel token (浅纯白 / 深 #2C2C33)。
   static var bubbleBackground: UIColor { QiziIcons.panelBackground }
   /// 首选主题浅底 (selectedTintBackground: 主题色浅调,

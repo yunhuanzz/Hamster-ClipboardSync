@@ -56,6 +56,12 @@ class KeyboardRootView: NibLessView {
   /// 候选文字视图状态
   private var candidateViewState: CandidateBarView.State
 
+  /// 收起态键盘总高缓存 (工具栏+键区): 展开时键区
+  /// 已摘除、bounds 不可信, 展开高恒取此值, 键盘
+  /// 不长高 (274)。每次收起布局刷新, 旋转/换键盘
+  /// 类型后收起即更新。
+  private var collapsedKeyboardHeight: CGFloat = 0
+
   /// 非主键盘的临时键盘Cache
   // private var tempKeyboardViewCache: [KeyboardType: UIView] = [:]
 
@@ -488,22 +494,34 @@ class KeyboardRootView: NibLessView {
     // 候选栏收起
     if candidateViewState.isCollapse() {
       // 键盘显示
+      if primaryKeyboardView.bounds.height > 0 {
+        collapsedKeyboardHeight =
+          primaryKeyboardView.bounds.height
+          + keyboardContext.heightOfToolbar
+      }
       toolbarHeightConstraint?.constant = keyboardContext.heightOfToolbar
       addSubview(primaryKeyboardView)
       NSLayoutConstraint.deactivate(toolbarExpandDynamicConstraints)
       NSLayoutConstraint.activate(toolbarCollapseDynamicConstraints)
     } else {
-      // 键盘隐藏。270 展开页改版: 竖屏手机展开高
-      // 355pt (拼音 19 + 分段顶行 40 + 候选 5 行
-      // 244 + 删除行 52, 用户确认预览真比例), 比
-      // 键盘原高 (工具栏 55 + 键区约 212) 高一截,
-      // 输入视图随 toolbar 高度约束长高; 横屏/iPad
-      // 键区本身更高或屏幕高受限, 保持原高不长。
-      let baseHeight = primaryKeyboardView.bounds.height
-        + keyboardContext.heightOfToolbar
-      let toolbarHeight = keyboardContext.deviceType != .pad
-        && keyboardContext.interfaceOrientation == .portrait
-        ? max(baseHeight, 355) : baseHeight
+      // 键盘隐藏。274: 展开高恒等于键盘原高, 不许
+      // 长高 (270 的 max(base,355) 比原高约 275 高
+      // 80pt, 273 真机判展开页变高+底部大空白)。
+      // 5 行靠气泡收窄 (36 高) + 删除键悬浮不占行
+      // 放进原高: 拼音 19 + 顶行 38 + 候选 204
+      // (5*36+4*6) + 底 4 = 265 <= 原高 267~275。
+      // 原高取收起缓存; 缓存未建立 (首开即展开)
+      // 用键区现高, 再不行按行高x4 估, 绝不用
+      // 355 之类固定大值兜底。
+      if primaryKeyboardView.bounds.height > 0 {
+        collapsedKeyboardHeight =
+          primaryKeyboardView.bounds.height
+          + keyboardContext.heightOfToolbar
+      }
+      let toolbarHeight = collapsedKeyboardHeight > 0
+        ? collapsedKeyboardHeight
+        : keyboardContext.heightOfToolbar
+          + layoutConfig.rowHeight * 4
       primaryKeyboardView.removeFromSuperview()
 
       toolbarHeightConstraint?.constant = toolbarHeight

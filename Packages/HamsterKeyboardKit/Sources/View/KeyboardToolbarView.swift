@@ -896,7 +896,10 @@ class KeyboardToolbarView: NibLessView {
       // self.phoneticArea.text = inputKeys + " | " + self.rimeContext.t9UserInputKey
       // 270 学 GistFlow: 未锁定拼音浅色, 锁定段深色 semibold。
       let phonetic = self.rimeContext.t9UserInputKey
-      let locked = self.rimeContext.t9LockedSyllables
+      // 274: 按显示拼音逐段对齐剩余码取锁定段,
+      // 多段连锁 (hou'xuan) 每段都深色, 不再因
+      // 剩余码字母连写搜不到而整行变浅。
+      let locked = self.rimeContext.t9LockedSyllables(in: phonetic)
       let baseFont = candidateBarView.phoneticLabel.font
         ?? .systemFont(ofSize: 14)
       let attributed = NSMutableAttributedString(
