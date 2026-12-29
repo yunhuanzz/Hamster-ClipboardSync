@@ -2814,20 +2814,24 @@ class KeyboardToolbarView: NibLessView {
       self?.insertPanelText(text)
       self?.dismissTextListPanel()
     }
-    panel.onDeleteClipboardItem = { [weak self] (index: Int) in
-      var history = UserDefaults.hamster.clipboardHistory
-      guard history.indices.contains(index) else { return }
+    // 272: 271 显式 (index: Int) 仍 ambiguous (2817/2824)——
+    // 改强类型局部闭包 + [String] 显式标注, 切断推断链。
+    let deleteClipboardItem: (Int) -> Void = { [weak self] index in
+      var history: [String] = UserDefaults.hamster.clipboardHistory
+      guard index >= 0, index < history.count else { return }
       history.remove(at: index)
       UserDefaults.hamster.clipboardHistory = history
       self?.refreshClipboardPhrasesPanel()
     }
-    panel.onDeletePhrase = { [weak self] (index: Int) in
-      var phrases = UserDefaults.hamster.commonPhrases
-      guard phrases.indices.contains(index) else { return }
+    panel.onDeleteClipboardItem = deleteClipboardItem
+    let deletePhrase: (Int) -> Void = { [weak self] index in
+      var phrases: [String] = UserDefaults.hamster.commonPhrases
+      guard index >= 0, index < phrases.count else { return }
       phrases.remove(at: index)
       UserDefaults.hamster.commonPhrases = phrases
       self?.refreshClipboardPhrasesPanel()
     }
+    panel.onDeletePhrase = deletePhrase
     panel.onAddClipboardToPhrases = { [weak self] text in
       guard !text.isEmpty else { return }
       var phrases = UserDefaults.hamster.commonPhrases
@@ -2837,9 +2841,9 @@ class KeyboardToolbarView: NibLessView {
       self?.refreshClipboardPhrasesPanel()
     }
     panel.rimeContext = rimeContext
-    panel.onSavePhrase = { [weak self] (index: Int?, text: String) in
-      var phrases = UserDefaults.hamster.commonPhrases
-      if let index, phrases.indices.contains(index) {
+    let savePhrase: (Int?, String) -> Void = { [weak self] index, text in
+      var phrases: [String] = UserDefaults.hamster.commonPhrases
+      if let index, index >= 0, index < phrases.count {
         phrases[index] = text
       } else if !phrases.contains(text) {
         phrases.append(text)
@@ -2847,6 +2851,7 @@ class KeyboardToolbarView: NibLessView {
       UserDefaults.hamster.commonPhrases = phrases
       self?.refreshClipboardPhrasesPanel()
     }
+    panel.onSavePhrase = savePhrase
     panel.onEditingChanged = { [weak self] editing in
       self?.setTextListPanelEditingLayout(editing)
     }
