@@ -232,8 +232,6 @@ class CandidateWordCell: UICollectionViewCell {
       // ink3 降档; 字号恒 20 (预览几何)。
       candidateLabel.attributedText = suggestion.attributeString(
         showIndex: showIndex, showComment: showComment, style: style,
-        fontSizeOverride: isExpandedBubble
-          ? ExpandedCandidateBubble.fontSize : nil,
         textColorOverride: isExpandedBubble
           ? (isPreferred
             ? style.preferredCandidateTextColor : QiziIcons.ink)
@@ -242,7 +240,9 @@ class CandidateWordCell: UICollectionViewCell {
           ? (isPreferred
             ? ExpandedCandidateBubble.preferredCommentText
             : QiziIcons.ink3)
-          : nil)
+          : nil,
+        fontSizeOverride: isExpandedBubble
+          ? ExpandedCandidateBubble.fontSize : nil)
     } else {
       // 无候选/无样式时清掉旧字, 绝不留上一任的文字。
       candidateLabel.attributedText = nil

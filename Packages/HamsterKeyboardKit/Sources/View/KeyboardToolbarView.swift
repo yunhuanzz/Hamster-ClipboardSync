@@ -2814,14 +2814,14 @@ class KeyboardToolbarView: NibLessView {
       self?.insertPanelText(text)
       self?.dismissTextListPanel()
     }
-    panel.onDeleteClipboardItem = { [weak self] index in
+    panel.onDeleteClipboardItem = { [weak self] (index: Int) in
       var history = UserDefaults.hamster.clipboardHistory
       guard history.indices.contains(index) else { return }
       history.remove(at: index)
       UserDefaults.hamster.clipboardHistory = history
       self?.refreshClipboardPhrasesPanel()
     }
-    panel.onDeletePhrase = { [weak self] index in
+    panel.onDeletePhrase = { [weak self] (index: Int) in
       var phrases = UserDefaults.hamster.commonPhrases
       guard phrases.indices.contains(index) else { return }
       phrases.remove(at: index)
@@ -2837,7 +2837,7 @@ class KeyboardToolbarView: NibLessView {
       self?.refreshClipboardPhrasesPanel()
     }
     panel.rimeContext = rimeContext
-    panel.onSavePhrase = { [weak self] index, text in
+    panel.onSavePhrase = { [weak self] (index: Int?, text: String) in
       var phrases = UserDefaults.hamster.commonPhrases
       if let index, phrases.indices.contains(index) {
         phrases[index] = text

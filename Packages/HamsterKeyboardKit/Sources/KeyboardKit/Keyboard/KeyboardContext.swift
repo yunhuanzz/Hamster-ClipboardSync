@@ -419,6 +419,14 @@ public class KeyboardContext: ObservableObject {
     reloadHamsterConfiguration()
   }
 
+  /// 键盘内自己写了 hamster.plist 后登记新 mtime (270):
+  /// 下次弹出 reloadHamsterConfigurationIfChanged 不把
+  /// 自己刚写的值当外部改动重读/回滚; 外部 (设置 App)
+  /// 再写仍按 mtime 变化重读。
+  func noteHamsterPlistWritten() {
+    hamsterConfigurationPlistMtime = Self.hamsterPlistMtime()
+  }
+
   var handleInputModeBuilder: ((_ from: UIView, _ with: UIEvent) -> Void)?
   @objc func handleInputModeListFromView(from: UIView, with: UIEvent) {
     handleInputModeBuilder?(from, with)
