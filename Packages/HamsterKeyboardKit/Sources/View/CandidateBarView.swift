@@ -606,8 +606,17 @@ public class CandidateBarView: NibLessView {
     candidatesBottomConstraint?.constant = expanded ? -4 : 0
     // 收起圆钮与分段胶囊同行居中 (顶行 38, 钮高 36)。
     controlTopConstraint?.constant = expanded ? 1 : 0
-    candidatesTrailingCollapseConstraint?.isActive = !expanded
-    candidatesTrailingExpandConstraint?.isActive = expanded
+    // 276: 先关旧的再开新的, 与 KeyboardRootView
+    // 展开/收起同口径。旧序收起时先激活 collapse
+    // trailing 再关 expand, 两条 trailing 约束同活
+    // 一瞬过约束, AutoLayout 随机断一条并刷日志。
+    if expanded {
+      candidatesTrailingCollapseConstraint?.isActive = false
+      candidatesTrailingExpandConstraint?.isActive = true
+    } else {
+      candidatesTrailingExpandConstraint?.isActive = false
+      candidatesTrailingCollapseConstraint?.isActive = true
+    }
     if !expanded {
       expandedDeleteTouchEnd()
     }
@@ -686,11 +695,22 @@ public class CandidateBarView: NibLessView {
       $0.removeFromSuperview()
     }
     for (index, syllable) in syllables.enumerated() {
-      railStackView.addArrangedSubview(
-        makeRailButton(
-          syllable: syllable,
-          locked: locked.contains(syllable),
-          showHairline: index < syllables.count - 1))
+      let railButton = makeRailButton(
+        syllable: syllable,
+        locked: locked.contains(syllable),
+        showHairline: index < syllables.count - 1)
+      railStackView.addArrangedSubview(railButton)
+      // 276 展开闪退根因: 275 在 makeRailButton 里
+      // 容器尚未入层级就激活参照 pinyinRailView 的
+      // 高度约束, 两视图无共同祖先, NSLayoutConstraint
+      // 激活即抛 NSException (275 真机日志栈
+      // makeRailButton -> refreshPinyinRailIfExpanded
+      // -> applyExpandedChrome, SIGABRT)。恒 4 栏高
+      // 约束必须等 addArrangedSubview 入层级后激活;
+      // makeRailButton 内部只激活容器子树内部约束。
+      railButton.heightAnchor.constraint(
+        equalTo: pinyinRailView.heightAnchor,
+        multiplier: 0.25).isActive = true
     }
     // 275: 空表隐藏整栏回收宽度, 有表占回左栏位。
     updateRailVisibility()
@@ -701,11 +721,11 @@ public class CandidateBarView: NibLessView {
   ) -> UIView {
     let container = UIView(frame: .zero)
     container.translatesAutoresizingMaskIntoConstraints = false
-    // 275: 恒 4 栏高 (栏高/4), 多于4个上下滑动,
-    // 少于4个不拉高成两大块 (wo/yo 截图)。
-    container.heightAnchor.constraint(
-      equalTo: pinyinRailView.heightAnchor,
-      multiplier: 0.25).isActive = true
+    // 275 恒 4 栏高 (栏高/4) 约束不在这里激活:
+    // container 此刻是孤儿视图, 参照 pinyinRailView
+    // 无共同祖先, 激活必抛异常 (276 展开闪退)。
+    // 调用方 addArrangedSubview 后再激活, 见
+    // refreshPinyinRailIfExpanded。
     let label = UILabel(frame: .zero)
     label.translatesAutoresizingMaskIntoConstraints = false
     label.text = syllable

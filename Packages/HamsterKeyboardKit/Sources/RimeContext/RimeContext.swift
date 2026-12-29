@@ -468,6 +468,14 @@ public class RimeContext {
   let fullParseShadowCacheLock = NSLock()
   @MainActor
   var partialWordGeneration = 0
+  /// 276 整音节/短词影子异步化登记: 代数作废旧波,
+  /// in-flight 输入进展开冻结判定 (定格等影子排空)。
+  @MainActor
+  var fullParseGeneration = 0
+  @MainActor
+  var fullParseShadowInFlightInput = ""
+  @MainActor
+  var partialShadowInFlightInput = ""
 
   @MainActor
   var toleranceWorkItem: DispatchWorkItem?
@@ -825,6 +833,8 @@ public class RimeContext {
     expandedShadowCachePreedit = ""
     expandedShadowCache = nil
     expandedFillIncompleteInput = ""
+    fullParseShadowInFlightInput = ""
+    partialShadowInFlightInput = ""
   }
   @MainActor
   func pruneExpandedFillState(forInput input: String) {
@@ -844,6 +854,12 @@ public class RimeContext {
     }
     if expandedFillIncompleteInput != input {
       expandedFillIncompleteInput = ""
+    }
+    if fullParseShadowInFlightInput != input {
+      fullParseShadowInFlightInput = ""
+    }
+    if partialShadowInFlightInput != input {
+      partialShadowInFlightInput = ""
     }
   }
   /// 补满排空时定格冻结表。只在真打开过
@@ -917,6 +933,13 @@ public class RimeContext {
   var expandedFillInFlight: Bool {
     candidateFetchInFlightToken != nil
       || !expandedShortWordsInFlightInput.isEmpty
+      // 276: 整音节/短词影子在飞时展开不定格,
+      // 否则冻结表缺锚点/短词且重开恢复旧表。
+      || (!expandedAttemptedInput.isEmpty
+        && (fullParseShadowInFlightInput
+              == expandedAttemptedInput
+          || partialShadowInFlightInput
+              == expandedAttemptedInput))
   }
   /// 展开补满收尾通知: 最后一波没有新候选可合并时
   /// suggestions 不会发布, 展开视图扣住的追加就没人
@@ -1026,6 +1049,8 @@ public extension RimeContext {
     self.partialWordSelections = [:]
     self.partialWordGeneration += 1
     enginePipeline.setPartialGeneration(partialWordGeneration)
+    self.fullParseGeneration += 1
+    enginePipeline.setFullParseGeneration(fullParseGeneration)
     self.toleranceWorkItem?.cancel()
     self.toleranceGeneration += 1
     enginePipeline.setToleranceGeneration(toleranceGeneration)
@@ -1133,13 +1158,74 @@ public extension RimeContext {
     let target = QiziLayoutSchema.applyToSharedDefaults(isNineGrid: isNineGrid)
     // 本进程的 lazy 缓存与 defaults 对齐 (didSet 会再写一遍, 无害)。
     selectSchemas = UserDefaults.hamster.selectSchemas
-    let changed = currentSchema?.schemaId != target.schemaId
+    let cachedSchemaId = currentSchema?.schemaId
     latestSchema = QiziLayoutSchema.schema(isNineGrid: !isNineGrid)
     currentSchema = target
-    if changed, isRunning {
-      let handle = Rime.shared.setSchema(target.schemaId)
-      Logger.statistics.info("layout schema binding: engine set schema \(target.schemaId), handle = \(handle)")
-      applyAsciiPunctOption()
+    // 276 切回九键纯数字根因类: 旧门只看缓存
+    // currentSchema 变没变。缓存与引擎一旦失同步
+    // (工具栏保险路径先写缓存后排队 setSchema、
+    // 引擎未启动时跳过 setSchema 却更新缓存、
+    // 陈旧 schema 通知回写缓存, 任一即可), 缓存
+    // 已是 t9 而引擎仍是 rime_ice 时 changed=false,
+    // 永不补切, 九键数字喂给 26 键方案只能直出
+    // 数字, 直到再切一轮缓存先变走才恢复。是否
+    // 切引擎只认引擎实际方案 (status.schemaId),
+    // 缓存只作日志对账; 引擎已是目标方案时不
+    // setSchema, 不清组字 (shift 大小写等同布局
+    // 通知频繁走这里)。
+    guard isRunning else { return }
+    let engineSchemaId = Rime.shared.currentSchema()?.schemaId
+    guard engineSchemaId != target.schemaId else { return }
+    let handle = Rime.shared.setSchema(target.schemaId)
+    Logger.statistics.info(
+      "layout schema binding: engine \(engineSchemaId ?? "nil") -> \(target.schemaId), cached was \(cachedSchemaId ?? "nil"), handle = \(handle)")
+    if !handle {
+      Logger.statistics.error(
+        "layout schema binding: setSchema \(target.schemaId) failed, engine still \(Rime.shared.currentSchema()?.schemaId ?? "nil")")
+    }
+    applyAsciiPunctOption()
+  }
+
+  /// 布局 -> 引擎状态单操作对账 (276): 切方案与
+  /// 退 asciiMode 必须在同一个有序操作里按序做完。
+  /// 旧实现 controller sink 里 exitAsciiMode 与
+  /// applyLayoutSchema 是两个独立排队操作, 中间可
+  /// 插入按键/通知 flush/下一次切换的操作, 且各自
+  /// 读缓存判重, 失同步后无一处以引擎实际状态
+  /// 为准补切。clearAsciiMode=true 用于真实切入
+  /// 中文主键盘 (方案切完再清 ascii, 顺序恒定);
+  /// 键盘弹出对账传 false, 只修方案失同步并把
+  /// ascii 缓存与引擎对齐, 不擅自取消用户上次
+  /// 会话的英文态。已对齐时零 setSchema/零 defaults
+  /// 写 (弹出路径每回都走, 不能给弹出加成本)。
+  @MainActor
+  func reconcileChineseLayoutEngineState(
+    isNineGrid: Bool, clearAsciiMode: Bool = true
+  ) {
+    if performOrderedMainOperation({ [weak self] in
+      self?.reconcileChineseLayoutEngineStateNow(
+        isNineGrid: isNineGrid, clearAsciiMode: clearAsciiMode)
+    }) { return }
+  }
+
+  @MainActor
+  private func reconcileChineseLayoutEngineStateNow(
+    isNineGrid: Bool, clearAsciiMode: Bool
+  ) {
+    let target = QiziLayoutSchema.schema(isNineGrid: isNineGrid)
+    let engineAligned = isRunning
+      && Rime.shared.currentSchema()?.schemaId == target.schemaId
+    let cacheAligned = currentSchema?.schemaId == target.schemaId
+      && QiziLayoutSchema.bundled.allSatisfy {
+        selectSchemas.contains($0)
+      }
+    if !engineAligned || !cacheAligned {
+      applyLayoutSchemaNow(isNineGrid: isNineGrid)
+    }
+    if clearAsciiMode {
+      exitAsciiModeNow()
+    } else if isRunning {
+      setAsciiMode(Rime.shared.isAsciiMode())
     }
   }
 
@@ -1329,15 +1415,25 @@ public extension RimeContext {
   func scheduleDeferredUserDictionaryFlush() {
     deferredFlushWorkItem?.cancel()
     let item = DispatchWorkItem { [weak self] in
-      self?.flushUserDictionary()
+      self?.flushUserDictionary(deferred: true)
     }
     deferredFlushWorkItem = item
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: item)
   }
 
-  func flushUserDictionary() {
+  func flushUserDictionary(deferred: Bool = false) {
     deferredFlushWorkItem?.cancel()
     deferredFlushWorkItem = nil
+    // 276: 空闲落盘计时到点时若已在打新组字/有点选
+    // 排队, F24 不进串行队列挡按键点选, 顺延重试;
+    // shutdown/忘词直调 (deferred=false) 照常立即落。
+    if deferred,
+       !enginePipeline.appliedInputKeys.isEmpty
+         || enginePipeline.hasUrgentSelection
+         || enginePipeline.hasUrgentClear {
+      scheduleDeferredUserDictionaryFlush()
+      return
+    }
     // 一致性测试记录期间不触发 userdb 落盘 (LearningFreeze)。
     guard !LearningFreeze.isFrozen else { return }
     // 有积压且不在应用段内时排队, F24 不能与后台
@@ -2198,6 +2294,8 @@ public extension RimeContext {
       // 选词续组字时下一 syncContext 会重新调度。
       partialWordGeneration += 1
       enginePipeline.setPartialGeneration(partialWordGeneration)
+      fullParseGeneration += 1
+      enginePipeline.setFullParseGeneration(fullParseGeneration)
       toleranceGeneration += 1
       enginePipeline.setToleranceGeneration(toleranceGeneration)
       enginePipeline.beginUrgentSelection()
@@ -3282,9 +3380,14 @@ extension RimeContext: IRimeNotificationDelegate {
       ]
     }
 
-    // 中英模式
+    // 中英模式: 缓存只认引擎实际值 (276)。通知
+    // flush 是排队异步的, 陈旧 ascii_mode 通知
+    // (切布局清 ascii 前排队的) 若按通知值回写
+    // 缓存, isDirectInputKeyboard 等读缓存处会
+    // 与引擎反着判。引擎没启动时才用通知值。
     if option.hasSuffix("ascii_mode") {
-      self.setAsciiMode(optionState)
+      self.setAsciiMode(
+        isRunning ? Rime.shared.isAsciiMode() : optionState)
     }
 
     // 设置 rime option 对应的值
@@ -3294,13 +3397,30 @@ extension RimeContext: IRimeNotificationDelegate {
   @MainActor
   private func handleLoadingSchema(_ loadSchema: String) {
     Logger.statistics.info("HamsterRimeNotification: onLoadingSchema, schema: \(loadSchema)")
+    guard let schemaID = loadSchema.split(separator: "/").first.map(String.init),
+          !schemaID.isEmpty else { return }
+    // 276: 陈旧 schema 通知不许回写缓存。flush
+    // 排队期间用户已切回另一布局并切完引擎时,
+    // 先前方案的通知才到达, 旧实现照单把
+    // currentSchema 写回旧方案, 缓存/引擎失同步
+    // (applyLayoutSchemaNow 旧缓存门随即误判)。
+    // 通知与引擎实际方案对不上即丢弃; switcher
+    // 热键等引擎内部切方案时两者一致, 照常收。
+    // 引擎未运行 (主 App 部署收尾) 无实际值可比,
+    // 保持旧行为。
+    if isRunning,
+       let engineSchemaId = Rime.shared.currentSchema()?.schemaId,
+       engineSchemaId != schemaID {
+      Logger.statistics.info(
+        "HamsterRimeNotification: stale schema \(schemaID) ignored, engine is \(engineSchemaId)")
+      return
+    }
     // 引擎内部切方案 (switcher 热键等) 同样重置 switch 选项,
     // 英文标点重打一次 (见 asciiPunct)。这一步的 setOption
     // 正是旧实现自死锁的那一调, 现在在 Notify 之外执行。
     applyAsciiPunctOption()
     let currentSchema = self.currentSchema
-    guard let schemaID = loadSchema.split(separator: "/").first.map(String.init),
-          !schemaID.isEmpty, currentSchema?.schemaId != schemaID else { return }
+    guard currentSchema?.schemaId != schemaID else { return }
     // 从当前全部方案列表中获取
     guard let changeSchema = self.schemas.first(where: { $0.schemaId == schemaID }) else { return }
     self.setCurrentSchema(changeSchema)
@@ -3728,6 +3848,8 @@ public extension RimeContext {
       // 选词续组字时下一 syncContext 会重新调度。
       partialWordGeneration += 1
       enginePipeline.setPartialGeneration(partialWordGeneration)
+      fullParseGeneration += 1
+      enginePipeline.setFullParseGeneration(fullParseGeneration)
       toleranceGeneration += 1
       enginePipeline.setToleranceGeneration(toleranceGeneration)
       enginePipeline.beginUrgentSelection()
@@ -4250,10 +4372,9 @@ public extension RimeContext {
         recencyBoosted, code: sidebarFullKeys, moveHighlight: true,
         remainingKeys: remainingKeys, preedit: userInputText)
     }
-    // 九键自研容错 (见 NineKeyTolerance): 影子查询进
-    // 后台引擎队列增量追加, 按键路径零影子成本。
-    scheduleNineKeyTolerance(
-      exact: pinned, fullKeys: sidebarFullKeys, remaining: remainingKeys)
+    // 276: 容错调度推迟到发布后、整音节/短词影子
+    // 之后入队 (见 syncContext 末尾), settled 合并序
+    // 与 275 快照内影子先行一致, 纠错波最后。
     let learnedBoosted = applyLearnedSelectionBoost(
       pinned, code: sidebarFullKeys, remainingKeys: remainingKeys,
       remainingSegments: effectiveSegments)
@@ -4362,6 +4483,17 @@ public extension RimeContext {
     // 工具栏/展开面板 sink 同步读 t9UserInputKey,
     // 必须与本帧候选同源 (324346462 数字段定格)。
     self.userInputKey = userInputText
+    // 276: 整音节影子未命中缓存时发布后异步补
+    // (首波不等影子; 原始抓取表作读法证据)。
+    if snapshot.fullParseShadow == nil {
+      scheduleFullParseShadow(
+        exact: candidates, fullKeys: sidebarFullKeys,
+        remainingKeys: remainingKeys, preedit: userInputText)
+    }
+    // 九键自研容错 (见 NineKeyTolerance): 影子查询进
+    // 后台引擎队列增量追加, 按键路径零影子成本。
+    scheduleNineKeyTolerance(
+      exact: pinned, fullKeys: sidebarFullKeys, remaining: remainingKeys)
     // 展开列表预取防抖 (停顿 220ms 才后台补满, 见
     // scheduleExpandedCandidatePrefetch): 打开展开即
     // 完整表, 不在展开态里延迟刷新底部行。
@@ -6443,6 +6575,17 @@ public extension RimeContext {
         }
         return
       }
+      // 276 停顿补齐: 打字中被新键让行的整音节/
+      // 短词影子在此重调度 (in-flight/缓存去重),
+      // 锚点不因快打永久缺席; 合并仍认 urgent。
+      let remainingKeys =
+        self.sidebarRemainder(fullKeys: fullKeys).remainingKeys
+      self.scheduleFullParseShadow(
+        exact: self.suggestions, fullKeys: fullKeys,
+        remainingKeys: remainingKeys, preedit: preedit)
+      // 短词影子不于此补齐: sync 已调度, 被让行后
+      // 展开影子补; 预取队列先给展开捕获/续抓,
+      // 首帧完整优先于主条短词二次合并。
       self.loadMoreCandidatesForExpandedView(prefetchOnly: true)
     }
     expandedPrefetchWorkItem = workItem
@@ -6514,6 +6657,14 @@ public extension RimeContext {
       }
       return
     }
+    // 276 展开补齐: 整音节影子被打字/点选让行后
+    // 打开展开在此重调度 (缓存命中同步合并进首帧,
+    // 在飞登记挡冻结定格), 锚点展开可达不丢。
+    scheduleFullParseShadow(
+      exact: suggestions, fullKeys: fullKeys,
+      remainingKeys: sidebarRemainder(
+        fullKeys: fullKeys).remainingKeys,
+      preedit: preedit)
     if !prefetchOnly {
       // 首填还在飞时重开: 不再启动第二轮续抓/
       // 影子, 展开视图 append-only 等在飞波次
@@ -6530,7 +6681,10 @@ public extension RimeContext {
          expandedFillInFlight {
         return
       }
-      if expandedAttemptedInput == fullKeys { return }
+      // 276: incomplete (续抓被在飞 token/影子让行
+      // 挡住) 时重开重试补满, 不被 attempted 永久挡。
+      if expandedAttemptedInput == fullKeys,
+         expandedFillIncompleteInput != fullKeys { return }
       expandedAttemptedInput = fullKeys
     } else if expandedAttemptedInput == fullKeys {
       return
@@ -6655,9 +6809,16 @@ public extension RimeContext {
     // 记 incomplete 不定格半成品, 见下)。
     guard externalSuggestionsKind == .none,
           !isShowingPrefixCandidates,
-          !candidateFetchExhausted,
-          candidateFetchInFlightToken == nil else { return }
+          !candidateFetchExhausted else { return }
     let fullKeys = enginePipeline.appliedInputKeys
+    // 276: 预取续抓在飞时展开续抓被 token 挡住,
+    // 记 incomplete 待重开重试, 不定格半成品表。
+    guard candidateFetchInFlightToken == nil else {
+      if expandedAttemptedInput == fullKeys {
+        expandedFillIncompleteInput = fullKeys
+      }
+      return
+    }
     guard !fullKeys.isEmpty else { return }
     // 总量硬上限 (2026-12-26: 旧续抓只有下限没有上限,
     // 一批 30 全追加, 展开表 18->112、滚动分页 117->
@@ -8139,7 +8300,7 @@ public extension RimeContext {
     let learnedStrong = remainingKeys.map {
       learnedStrongCounts(matchingCodes: [$0])
     } ?? [:]
-    self.suggestions = Self.normalizedHighlight(
+    let table = Self.normalizedHighlight(
       preedit.map {
         Self.enforceFullCoverageBeforePrefix(
           sunk, preedit: $0, pinnedTexts: pinnedTexts,
@@ -8148,6 +8309,12 @@ public extension RimeContext {
           contextStrongTexts: contextStrongTexts,
           learnedStrongCounts: learnedStrong)
       } ?? sunk)
+    // 276: 同表不重发 (每发一轮候选栏 reload+拼音
+    // 行派生; userInputKey 随后照常发布驱动拼音行)。
+    if !Self.sameCandidateTable(table, self.suggestions)
+      || externalSuggestionsKind != .none {
+      self.suggestions = table
+    }
     setExternalSuggestionsKindIfChanged(.none)
   }
 

@@ -535,8 +535,14 @@ extension RimeContext {
         }
         self.toleranceCandidateCache[key] = value
       }
+      // 276: dispatchMainAndWait 合并绕过 droppable
+      // 发布守卫, 自认 urgent/新键/冻结恢复。
       guard self.toleranceGeneration == generation,
             self.enginePipeline.appliedInputKeys == fullKeys,
+            !self.enginePipeline.hasUrgentSelection,
+            !self.enginePipeline.hasUrgentClear,
+            self.enginePipeline.bufferedKeyCount == 0,
+            self.expandedFrozenRestoredInput != fullKeys,
             !self.suggestions.isEmpty
       else { return }
       let existing = Set(self.suggestions.map { $0.text })
@@ -604,7 +610,7 @@ extension RimeContext {
       let baseSuggestions = self.suggestions.filter {
         $0.index != -3
       }
-      self.suggestions = Self.normalizedHighlight(
+      let correctionTable = Self.normalizedHighlight(
         Self.enforceFullCoverageBeforePrefix(
           baseSuggestions + keptCorrection,
           preedit: self.rimeContext?.composition.preedit ?? "",
@@ -616,6 +622,11 @@ extension RimeContext {
             matchingCodes: [fullKeys]),
           learnedStrongCounts: self.learnedStrongCounts(
             matchingCodes: [fullKeys])))
+      // 276: enforce 截尾时保留已追加尾表 (同影子合并)。
+      let correctionTexts = Set(correctionTable.map { $0.text })
+      self.suggestions = correctionTable + baseSuggestions.filter {
+        !correctionTexts.contains($0.text)
+      }
       self.alignEngineHighlightToDisplayFirst()
       TypingDiagnostics.noteToleranceShown(count: toAppend.count)
     }
@@ -730,6 +741,14 @@ extension RimeContext {
     var shadowQueries = 0
     for variant in variants {
       if result.count >= 4 { break }
+      // 276: 变体间检查点认新键/点选/重输 (旧只在
+      // 轮间查, 一轮 2 变体整段挡 urgent)。中途
+      // 放弃的半轮结果由轮间守卫整单丢弃不发布。
+      if enginePipeline.hasNewerKeyWork
+        || enginePipeline.hasUrgentSelection
+        || enginePipeline.hasUrgentClear {
+        break
+      }
       // 热修复: 影子查询封顶 3 次 (缓存命中不计)。
       if cache[committedPrefix + variant] == nil,
          cacheUpdates[committedPrefix + variant] == nil,

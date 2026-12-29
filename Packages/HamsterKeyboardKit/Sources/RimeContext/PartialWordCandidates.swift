@@ -1554,7 +1554,8 @@ extension RimeContext {
   /// 失败整批作废不合并 (宁可维持原表)。
   func captureFullParseShadow(
     preedit: String, fullKeys: String, remainingKeys: String,
-    candidates: [CandidateSuggestion]
+    candidates: [CandidateSuggestion],
+    generation: Int? = nil
   ) -> PartialWordShadow? {
     fullParseShadowCacheLock.lock()
     let cached = fullParseShadowCache[fullKeys]
@@ -1658,8 +1659,16 @@ extension RimeContext {
       // 按键 (truncated 不入缓存, 下一版快照重试);
       // 100ms 读法截止已删 (读法至多 3 个固定量全
       // 查, settled 表不随负载在有/无第三读法间跳)。
+      // 276: 点选/锁拼音 urgent 同样让行 (旧检查点只
+      // 认新键/重输, urgent 点选排在整批影子后)。
+      // truncated 不入缓存且合并段认 urgent 不发布,
+      // 半批结果永不进表。
       if enginePipeline.hasNewerKeyWork
-        || enginePipeline.hasUrgentClear {
+        || enginePipeline.hasUrgentSelection
+        || enginePipeline.hasUrgentClear
+        || (generation != nil
+          && enginePipeline.currentFullParseGeneration
+            != generation) {
         truncated = true
         break
       }
@@ -1880,7 +1889,13 @@ extension RimeContext {
     // 上屏显示文字 (resolveSelectGate 既有路径),
     // 显示什么上屏什么。素材成立必查, 不吃
     // deadline (理由见函数头注)。
-    if let composition {
+    if let composition, !truncated,
+       !enginePipeline.hasNewerKeyWork,
+       !enginePipeline.hasUrgentSelection,
+       !enginePipeline.hasUrgentClear,
+       generation == nil
+         || enginePipeline.currentFullParseGeneration
+           == generation {
       // 区间替换剩余段查尾段读法 (整串替换会丢已选
       // 前缀区间的段锁), 恢复同理区间换回。
       let replaceStart = ProcessInfo.processInfo.systemUptime
@@ -2121,6 +2136,13 @@ extension RimeContext {
         let current = Rime.shared.getInputKeys()
         return Rime.shared.replaceInputKeys(
           input, startPos: 0, count: current.count)
+      }
+      // 276: 尾字查询前让行新键/点选/重输 (单次查询
+      // 块, 不入负缓存, 停顿/展开补齐重试)。
+      if enginePipeline.hasNewerKeyWork
+        || enginePipeline.hasUrgentSelection
+        || enginePipeline.hasUrgentClear {
+        return nil
       }
       let spanReplaced = Rime.shared.replaceInputKeys(
         tailReading, startPos: committedKeys.count,
@@ -4982,7 +5004,34 @@ extension RimeContext {
       preedit: preedit, remainingKeys: remainingKeys,
       candidates: exact)
     else { return }
-    enqueueEngineOperation(droppable: true, background: { [weak self] in
+    // 276 停顿补齐去重: 带尾巴的短词登记已在显示
+    // 表 = 短词已合并, 不重查重合并 (sync 首调表内
+    // 无此类项不受影响; 整音节影子 -4 尾巴为空,
+    // 不误挡短词补齐)。
+    if exact.contains(where: {
+      $0.index == -4
+        && !(partialWordSelections[$0.id]?.tailKeys
+          .isEmpty ?? true)
+    }) {
+      return
+    }
+    // 276: 短词影子恒异步后, 在飞登记进展开冻结
+    // 判定 (expandedFillInFlight), 展开定格等它排空
+    // 或被跳过记 incomplete, 不定格缺短词的半成品。
+    partialShadowInFlightInput = fullKeys
+    enqueueEngineOperation(
+      droppable: true,
+      onSkipped: { [weak self] in
+        guard let self else { return }
+        if self.partialShadowInFlightInput == fullKeys {
+          self.partialShadowInFlightInput = ""
+        }
+        if self.expandedAttemptedInput == fullKeys {
+          self.expandedFillIncompleteInput = fullKeys
+        }
+        self.noteExpandedFillSettled()
+      },
+      background: { [weak self] in
       // 268 确定性合并: 删 pendingOperationCount<=1 守卫。
       // 旧守卫在预取/纠错 op 在队时整单丢弃影子且无人
       // 重排——同串慢打影子进首表、快打影子被丢, 最终
@@ -4992,24 +5041,69 @@ extension RimeContext {
       guard let self,
             self.enginePipeline.currentPartialGeneration == generation,
             !self.enginePipeline.hasNewerKeyWork,
+            !self.enginePipeline.hasUrgentSelection,
             !self.enginePipeline.hasUrgentClear,
-            Rime.shared.getInputKeys() == fullKeys,
-            let shadow = isLong
-              ? self.captureExpandedShortWordShadow(
-                  preedit: preedit, fullKeys: fullKeys,
-                  remainingKeys: remainingKeys, forMainBar: true,
-                  candidates: exact)
-              : self.capturePartialWordShadow(
-                  preedit: preedit, fullKeys: fullKeys,
-                  remainingKeys: remainingKeys, candidates: exact)
-      else { return }
+            Rime.shared.getInputKeys() == fullKeys
+      else {
+        // 276: 让行/过期销 in-flight (展开冻结判定
+        // 不被陈旧登记永久挡住), incomplete 记账
+        // 同合并段口径。
+        self?.dispatchMainAndWait { [weak self] in
+          guard let self else { return }
+          if self.partialShadowInFlightInput == fullKeys {
+            self.partialShadowInFlightInput = ""
+          }
+          if self.expandedAttemptedInput == fullKeys,
+             self.enginePipeline.appliedInputKeys == fullKeys {
+            self.expandedFillIncompleteInput = fullKeys
+          }
+          self.noteExpandedFillSettled()
+        }
+        return
+      }
+      let shadow = isLong
+        ? self.captureExpandedShortWordShadow(
+            preedit: preedit, fullKeys: fullKeys,
+            remainingKeys: remainingKeys, forMainBar: true,
+            candidates: exact)
+        : self.capturePartialWordShadow(
+            preedit: preedit, fullKeys: fullKeys,
+            remainingKeys: remainingKeys, candidates: exact)
+      guard let shadow else {
+        self.dispatchMainAndWait { [weak self] in
+          guard let self else { return }
+          if self.partialShadowInFlightInput == fullKeys {
+            self.partialShadowInFlightInput = ""
+          }
+          self.noteExpandedFillSettled()
+        }
+        return
+      }
+      // 276: dispatchMainAndWait 合并绕过 droppable
+      // 发布守卫, 合并段自认 urgent/新键: 点选已排队
+      // 时不发布, 前排在手指下不动 (旧合并可抢在
+      // 点选落定前重排)。
       self.dispatchMainAndWait { [weak self] in
-        guard let self,
-              self.partialWordGeneration == generation,
+        guard let self else { return }
+        if self.partialShadowInFlightInput == fullKeys {
+          self.partialShadowInFlightInput = ""
+        }
+        guard self.partialWordGeneration == generation,
               self.enginePipeline.appliedInputKeys == fullKeys,
+              !self.enginePipeline.hasUrgentSelection,
+              !self.enginePipeline.hasUrgentClear,
+              self.enginePipeline.bufferedKeyCount == 0,
+              self.expandedFrozenRestoredInput != fullKeys,
               self.externalSuggestionsKind == .none,
               !self.suggestions.isEmpty
-        else { return }
+        else {
+          if self.expandedAttemptedInput == fullKeys,
+             self.enginePipeline.appliedInputKeys == fullKeys {
+            self.expandedFillIncompleteInput = fullKeys
+          }
+          self.noteExpandedFillSettled()
+          return
+        }
         // 常用语补全项 (-1) 不再无条件打头: 留在表里
         // 由终局分区安置 (有 class0 时排其组后)。
         var base = self.suggestions
@@ -5026,12 +5120,13 @@ extension RimeContext {
           matchingCodes: [fullKeys])
         let exempt = self.learnedExemptWords(
           matchingCodes: [fullKeys])
-        // 268: 影子波冻结可见前排 (含常用语头), 新增
-        // 短词只进前排之后; 同表不重复发布。
+        // 276: 短词影子恒异步后冻结前排会把短词 intended
+        // 埋在首波前排之后 (天气真的 rank1->7 实测),
+        // settled 质量优先: 单波合并认 stabilized/
+        // grouped+终局分区定序 (与整音节合并同权衡,
+        // 打字中/点选排队时合并守卫不发布)。
         let mergedTable = Self.normalizedHighlight(
-          Self.freezeVisibleFront(
-            old: phraseHead + base,
-            new: Self.enforceFullCoverageBeforePrefix(
+          Self.enforceFullCoverageBeforePrefix(
               phraseHead + (isLong
                 ? Self.groupedInsertMerge(
                     old: base, new: Self.sinkEmojiCandidates(merged),
@@ -5046,11 +5141,19 @@ extension RimeContext {
                 fullKeys: fullKeys).remainingKeys,
               exemptTexts: exempt,
               learnedStrongCounts: learnedStrongCounts(
-                matchingCodes: [fullKeys]))))
-        if !Self.sameCandidateTable(mergedTable, self.suggestions) {
-          self.suggestions = mergedTable
+                matchingCodes: [fullKeys])))
+        // 276: enforce 质量门只定前 20, 会截掉预取
+        // 已追加的尾表 (folded 24->8 实测); 合并保留
+        // 尾部成员追加在后, 前 20 口径不变、总量不丢。
+        let mergedTexts = Set(mergedTable.map { $0.text })
+        let tableWithTail = mergedTable + base.filter {
+          !mergedTexts.contains($0.text)
+        }
+        if !Self.sameCandidateTable(tableWithTail, self.suggestions) {
+          self.suggestions = tableWithTail
         }
         self.alignEngineHighlightToDisplayFirst()
+        self.noteExpandedFillSettled()
       }
     }, main: {})
   }
@@ -5254,6 +5357,7 @@ extension RimeContext {
       // 270: 积压让行整批作废不入缓存/不定格
       // 半成品 (同展开影子口径), 重开重试。
       if enginePipeline.hasNewerKeyWork
+        || enginePipeline.hasUrgentSelection
         || enginePipeline.hasUrgentClear {
         return nil
       }
@@ -5458,6 +5562,182 @@ extension RimeContext {
     captureExpandedFrozenTableIfSettled()
   }
 
+
+  /// 276 整音节影子异步调度: 首波 exact 发布后以
+  /// droppable op 后台查影子, 完成且输入未变/无
+  /// urgent/无新键时单波合并。合并认终局分区把
+  /// exact 全覆盖影子插回 exact 组 (符号栏/先不做
+  /// 锚点不埋前排冻结之后), 代价是停手后一波可见
+  /// 重排; 打字中影子在读法检查点让行新键、点选
+  /// urgent 让行合并, 显示表在手指下不动, 被让行
+  /// 的锚点靠停顿预取/展开补齐 (同入口重调度,
+  /// in-flight 去重, 缓存/负缓存命中零成本)。
+  /// exact 传原始抓取表 (读法证据序与 275 快照内
+  /// 同口径), 合并进当前显示表。
+  @MainActor
+  func scheduleFullParseShadow(
+    exact: [CandidateSuggestion], fullKeys: String,
+    remainingKeys: String, preedit: String
+  ) {
+    guard !exact.isEmpty, !fullKeys.isEmpty,
+          externalSuggestionsKind == .none,
+          expandedFrozenRestoredInput != fullKeys
+    else { return }
+    // 触发预检与 capture 内同口径: 纯数字剩余须有
+    // 整音节读法; 含字母 = 已锁段, 只补尾段组合。
+    let hasLockedLetters = remainingKeys.contains {
+      $0 >= "a" && $0 <= "z"
+    }
+    guard hasLockedLetters
+      || Self.fullParseShadowReadings(
+        preedit: preedit, remainingKeys: remainingKeys,
+        candidates: exact) != nil
+    else { return }
+    fullParseShadowCacheLock.lock()
+    let cached = fullParseShadowCache[fullKeys]
+    let negative = fullParseShadowNegativeCache
+      .contains(fullKeys)
+    fullParseShadowCacheLock.unlock()
+    if let cached, cached.prefixKeys == remainingKeys {
+      mergeFullParseShadow(
+        cached, fullKeys: fullKeys,
+        remainingKeys: remainingKeys, preedit: preedit)
+      return
+    }
+    if negative { return }
+    guard fullParseShadowInFlightInput != fullKeys
+    else { return }
+    fullParseGeneration += 1
+    enginePipeline.setFullParseGeneration(fullParseGeneration)
+    let generation = fullParseGeneration
+    fullParseShadowInFlightInput = fullKeys
+    enqueueEngineOperation(
+      droppable: true,
+      onSkipped: { [weak self] in
+        guard let self else { return }
+        if self.fullParseShadowInFlightInput == fullKeys {
+          self.fullParseShadowInFlightInput = ""
+        }
+        if self.expandedAttemptedInput == fullKeys {
+          self.expandedFillIncompleteInput = fullKeys
+        }
+        self.noteExpandedFillSettled()
+      },
+      background: { [weak self] in
+        guard let self,
+              self.enginePipeline.currentFullParseGeneration
+                == generation,
+              !self.enginePipeline.hasNewerKeyWork,
+              !self.enginePipeline.hasUrgentSelection,
+              !self.enginePipeline.hasUrgentClear,
+              Rime.shared.getInputKeys() == fullKeys
+        else {
+          // 让行/过期: 销 in-flight, 停顿/展开重调度。
+          self?.dispatchMainAndWait { [weak self] in
+            guard let self else { return }
+            if self.fullParseShadowInFlightInput == fullKeys {
+              self.fullParseShadowInFlightInput = ""
+            }
+            if self.expandedAttemptedInput == fullKeys,
+               self.enginePipeline.appliedInputKeys
+                 == fullKeys {
+              self.expandedFillIncompleteInput = fullKeys
+            }
+            self.noteExpandedFillSettled()
+          }
+          return
+        }
+        let shadow = self.captureFullParseShadow(
+          preedit: preedit, fullKeys: fullKeys,
+          remainingKeys: remainingKeys, candidates: exact,
+          generation: generation)
+        self.dispatchMainAndWait { [weak self] in
+          guard let self else { return }
+          if self.fullParseShadowInFlightInput == fullKeys {
+            self.fullParseShadowInFlightInput = ""
+          }
+          guard let shadow,
+                self.fullParseGeneration == generation,
+                self.enginePipeline.appliedInputKeys
+                  == fullKeys,
+                !self.enginePipeline.hasUrgentSelection,
+                !self.enginePipeline.hasUrgentClear,
+                self.enginePipeline.bufferedKeyCount == 0,
+                self.expandedFrozenRestoredInput != fullKeys,
+                self.externalSuggestionsKind == .none,
+                !self.suggestions.isEmpty
+          else {
+            if self.expandedAttemptedInput == fullKeys,
+               self.enginePipeline.appliedInputKeys
+                 == fullKeys {
+              self.expandedFillIncompleteInput = fullKeys
+            }
+            self.noteExpandedFillSettled()
+            return
+          }
+          self.mergeFullParseShadow(
+            shadow, fullKeys: fullKeys,
+            remainingKeys: remainingKeys, preedit: preedit)
+          self.noteExpandedFillSettled()
+        }
+      }, main: {})
+  }
+
+  /// 整音节影子单波合并 (主线程纯数组): 与 275
+  /// 快照内路径同序——applyFullParseShadow 后同
+  /// 口径学习/近期加权, 终局分区收口, 同表不发。
+  @MainActor
+  func mergeFullParseShadow(
+    _ shadow: PartialWordShadow, fullKeys: String,
+    remainingKeys: String, preedit: String
+  ) {
+    guard !suggestions.isEmpty,
+          enginePipeline.appliedInputKeys == fullKeys
+    else { return }
+    // 276: 停顿/展开补齐重复调度时影子已在表内
+    // 整单 no-op, 不再重跑加权/分区制造一波跳变。
+    let presentTexts = Set(suggestions.map { $0.text })
+    if shadow.candidates.allSatisfy({
+      presentTexts.contains($0.text)
+    }) { return }
+    var base = suggestions
+    var phraseHead: [CandidateSuggestion] = []
+    if let first = base.first, first.index == -1 {
+      phraseHead = [first]
+      base = Array(base.dropFirst())
+    }
+    let merged = applyFullParseShadow(
+      shadow, into: base, fullKeys: fullKeys)
+    let segments = Self.effectiveSegmentCount(
+      preedit: preedit, candidates: merged)
+    let boosted = applyLearnedSelectionBoost(
+      applySessionRecencyBoost(
+        merged, remainingSegments: segments),
+      code: fullKeys, remainingKeys: remainingKeys,
+      remainingSegments: segments)
+    let pinned = pinnedCandidateTexts(
+      matchingCodes: [fullKeys, remainingKeys])
+    let exempt = learnedExemptWords(
+      matchingCodes: [fullKeys, remainingKeys])
+    let table = Self.normalizedHighlight(
+      Self.enforceFullCoverageBeforePrefix(
+        phraseHead + boosted, preedit: preedit,
+        pinnedTexts: pinned,
+        remainingKeys: remainingKeys,
+        exemptTexts: exempt,
+        learnedStrongCounts: learnedStrongCounts(
+          matchingCodes: [fullKeys, remainingKeys])))
+    // 276: 同 partial 合并, enforce 截尾时保留尾表。
+    let tableTexts = Set(table.map { $0.text })
+    let tableWithTail = table + base.filter {
+      !tableTexts.contains($0.text)
+    }
+    if !Self.sameCandidateTable(tableWithTail, suggestions) {
+      suggestions = tableWithTail
+    }
+    alignEngineHighlightToDisplayFirst()
+  }
+
   /// 停顿预取只捕获展开短词影子进缓存, 不合并
   /// (2026-12-26 展开后约 1 秒追加): 旧设计影子只在
   /// 真打开展开时现查 (至多 4 个音节长 x 前缀/恢复
@@ -5500,6 +5780,7 @@ extension RimeContext {
       guard let self else { return }
       var shadow: PartialWordShadow?
       if !self.enginePipeline.hasNewerKeyWork,
+            !self.enginePipeline.hasUrgentSelection,
             !self.enginePipeline.hasUrgentClear,
          Rime.shared.getInputKeys() == fullKeys {
         shadow = self.captureExpandedShortWordShadow(
@@ -5588,6 +5869,7 @@ extension RimeContext {
       var shadow: PartialWordShadow?
       if self.enginePipeline.currentPartialGeneration == generation,
          !self.enginePipeline.hasNewerKeyWork,
+            !self.enginePipeline.hasUrgentSelection,
             !self.enginePipeline.hasUrgentClear,
          Rime.shared.getInputKeys() == fullKeys {
         shadow = self.captureExpandedShortWordShadow(

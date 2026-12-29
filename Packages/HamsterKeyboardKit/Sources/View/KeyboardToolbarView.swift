@@ -1405,23 +1405,20 @@ class KeyboardToolbarView: NibLessView {
     let toNineGrid = !currentChineseLayoutIsNineGrid
     UserDefaults.hamster.chinesePrimaryKeyboardIsNineGrid = toNineGrid
     keyboardContext.setKeyboardType(toNineGrid ? .chineseNineGrid : .chinese(.lowercased))
-    // 布局→方案绑定 (第 10 轮, 保险): 九宫格只能用 t9 (数字字母表 +
-    // t9_processor, rime_ice 收不到数字); 切到九宫格时若当前方案不是
-    // t9, 强制切到 t9 (并记进 selectSchemas, 下次部署的 schema_list
-    // 补齐也能看到它), 否则九宫格打数字只进边栏、不出候选。
-    // 26 键不强制 (rime_ice/t9 都能出字, 不动用户在 RIME 设置里的选择)。
-    // 注意: 设置页里改布局不走这里, 但方案是持久化的, 一旦切到 t9 就
-    // 一直是 t9, 直到用户在 RIME 设置里另选。
-    if toNineGrid, rimeContext.currentSchema?.schemaId != "t9" {
-      let t9 = rimeContext.schemas.first { $0.schemaId == "t9" }
-        ?? RimeSchema(schemaId: "t9", schemaName: "中文九键")
-      if !rimeContext.selectSchemas.contains(t9) {
-        rimeContext.appendSelectSchema(t9)
-      }
-      rimeContext.setCurrentSchema(t9)
-      rimeContext.setupRimeInputSchema()
-      Logger.statistics.info("切换九宫格: 输入方案强制切到 t9")
-    }
+    // 276: 删第 10 轮的"保险"第二写者。它在
+    // setKeyboardType 后同步读可能已陈旧的
+    // currentSchema 缓存、先写缓存再排队
+    // setupRimeInputSchema (执行时又读缓存定方案),
+    // 与 controller sink 的布局对账是两个无协调
+    // 写者: 缓存先被写成 t9、排队切方案被后续
+    // 操作改序/覆盖时, 缓存=t9 而引擎=rime_ice,
+    // 旧 applyLayoutSchemaNow 的缓存门随即误判
+    // "没变"永不补切, 切回九键纯数字。现在布局
+    // ->方案/ascii 只有一个写者: controller 对
+    // keyboardTypePublished 的 sink 单操作对账
+    // (以引擎实际方案为准), 弹出时再对账一次;
+    // selectSchemas 补齐两套内置方案由
+    // QiziLayoutSchema.applyToSharedDefaults 做。
   }
 
   // MARK: - 工具栏按钮重建 (定制工具栏, 自由顺序)

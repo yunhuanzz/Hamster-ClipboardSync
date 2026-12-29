@@ -1258,6 +1258,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func setKeyboardCase(_ casing: KeyboardCase) {
+    // 276: 九宫格没有大小写档。旧实现九键落到最后
+    // 的 alphabetic 分支, 任何误触发的 shift/自动
+    // 大写回落都会把九键踢成英文 26 键。九键直接
+    // 不动 (中英切换走中英键/空格上滑, 不走这里)。
+    if keyboardContext.keyboardType.isChineseNineGrid {
+      return
+    }
     if keyboardContext.keyboardType.isChinesePrimaryKeyboard {
       keyboardContext.setKeyboardType(.chinese(casing))
       return
@@ -1584,6 +1591,16 @@ private extension KeyboardInputViewController {
       rimeContext.reconcileRecorderUserDataDirectory(
         hasFullAccess: true, isNineGrid: initialIsNineGrid,
         simplifiedModeKey: keyboardContext.hamsterConfiguration?.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? "")
+      // 276: 引擎常驻跨收起/弹出, 上次会话或设置
+      // App 部署留下的方案失同步不会有 keyboardType
+      // 变化通知来修 (类型没变 sink 不发), 九键停在
+      // rime_ice 上就是纯数字直到再切一轮。每次弹出
+      // 按当前中文布局对账一次 (已对齐零成本, 不清
+      // ascii 英文态)。
+      if let initialIsNineGrid {
+        rimeContext.reconcileChineseLayoutEngineState(
+          isNineGrid: initialIsNineGrid, clearAsciiMode: false)
+      }
       return
     }
     if let maximumNumberOfCandidateWords = keyboardContext.hamsterConfiguration?.rime?.maximumNumberOfCandidateWords {
@@ -1601,6 +1618,15 @@ private extension KeyboardInputViewController {
     rimeContext.startOrdered(
       hasFullAccess: true, isNineGrid: initialIsNineGrid,
       simplifiedModeKey: simplifiedModeKey)
+    // 276: 启动是对有序操作排队执行的, initialIsNineGrid
+    // 是弹出瞬间捕获的; 启动期间用户切布局的 sink
+    // 对账排在后面以最新布局为准, 这里再排一次弹出
+    // 布局对账兜住"启动完成时引擎方案与当前布局
+    // 不一致且再无类型变化通知"的残留 (已对齐零成本)。
+    if let initialIsNineGrid {
+      rimeContext.reconcileChineseLayoutEngineState(
+        isNineGrid: initialIsNineGrid, clearAsciiMode: false)
+    }
   }
 
   func shutdownRIME() {
@@ -1734,12 +1760,18 @@ private extension KeyboardInputViewController {
       .sink { [weak self] type in
         guard let self = self else { return }
         guard type.isChinesePrimaryKeyboard || type.isChineseNineGrid || type.isCustom else { return }
-        self.rimeContext.exitAsciiMode()
         // 布局决定方案 (栖字): 切到九宫格绑中文九键、切到 26 键
         // 绑雾凇拼音, 所有切布局路子一个点全覆盖 (工具栏切换/
-        // 设置页改完下次打开/大小写回落)。自定义布局不参与。
+        // 长按中英气泡/123 返回/表情返回/大小写回落)。
+        // 276: 切方案+退 ascii 合并为单个有序对账操作
+        // (旧两步各自排队、各自读缓存判重, 缓存/引擎
+        // 失同步后切回九键不补切 t9, 纯数字)。自定义
+        // 布局不绑方案, 只退 ascii。
         if type.isChineseNineGrid || type.isChinesePrimaryKeyboard {
-          self.rimeContext.applyLayoutSchema(isNineGrid: type.isChineseNineGrid)
+          self.rimeContext.reconcileChineseLayoutEngineState(
+            isNineGrid: type.isChineseNineGrid)
+        } else {
+          self.rimeContext.exitAsciiMode()
         }
       }
       .store(in: &cancellables)

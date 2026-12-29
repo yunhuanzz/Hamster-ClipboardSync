@@ -68,6 +68,9 @@ final class EnginePipelineState {
   private var keyDrainScheduled = false
   private var toleranceGeneration = 0
   private var partialGeneration = 0
+  /// 276 整音节影子代数镜像: 影子移出按键快照后
+  /// 独立 droppable op 跑, 检查点/合并靠它作废旧波。
+  private var fullParseGeneration = 0
   /// 263 点选优先: 有点选排队时影子/纠错整单跳过或
   /// 中途放弃, 不让预取/影子堵在点选前面 (用户:
   /// 点候选词没反应)。
@@ -209,6 +212,11 @@ final class EnginePipelineState {
     return toleranceGeneration
   }
 
+  var currentFullParseGeneration: Int {
+    lock.lock(); defer { lock.unlock() }
+    return fullParseGeneration
+  }
+
   func setStickyAsync() {
     lock.lock(); stickyAsync = true; lock.unlock()
   }
@@ -248,6 +256,10 @@ final class EnginePipelineState {
 
   func setToleranceGeneration(_ value: Int) {
     lock.lock(); toleranceGeneration = value; lock.unlock()
+  }
+
+  func setFullParseGeneration(_ value: Int) {
+    lock.lock(); fullParseGeneration = value; lock.unlock()
   }
 
   var hasUrgentSelection: Bool {
@@ -517,9 +529,7 @@ extension RimeContext {
 
   /// 抓取 syncContext 需要的全部引擎读数。调用方须
   /// 保证独占引擎: 后台队列段内, 或无积压的主线程。
-  func captureEngineSnapshot(
-    includePartialShadow: Bool = false
-  ) -> EngineSnapshot {
+  func captureEngineSnapshot() -> EngineSnapshot {
     let context = Rime.shared.context()
     let preedit = context.composition?.preedit ?? ""
     let commitText = Rime.shared.getCommitText()
@@ -610,53 +620,32 @@ extension RimeContext {
         finalContext = prefixShadow.restoredContext ?? context
       }
     }
-    // 默认整音节影子: 触发条件在 captureFullParse
-    // Shadow 内 (剩余纯数字 >=6、首段简拼、表内无
-    // 整音节证据), 不满足零成本返回。按键后台段与
-    // 同步抓取共用; 后面还有新键积压时跳过, 本版
-    // 状态已过期, 下一版快照再查, 不拖下一键。
+    // 276 卡拼音根因修复: 整音节影子 (至多 5 读法 x
+    // 锁段+抓取+恢复两次重译, 外加尾段组合一次) 与
+    // 分段短词影子 (长组字至多 4 音节组 x 换入+恢复)
+    // 原在快照内同步跑完才发布首波——exact 候选早已
+    // 抓齐, 拼音行/候选却等影子; 同步路径 (点选/锁
+    // 拼音/退格后 syncContext) 更是在主线程跑整批
+    // 影子。现快照只带缓存命中的整音节影子 (零引擎
+    // 调用, 同串重打首波即含锚点不跳变), 未命中由
+    // syncContext 发布后调度 droppable 影子 op 异步
+    // 合并 (scheduleFullParseShadow), 短词影子同理
+    // 恒走 schedulePartialWordCandidates。影子 op 在
+    // 读法/音节组检查点认新键/点选/重输让行, 点选
+    // 至多等一个检查点块, 不等整批影子。
     var fullParseShadow: PartialWordShadow?
     if status.isComposing, prefixShadow == nil,
-       !candidates.isEmpty,
-       !enginePipeline.hasNewerKeyWork,
-       !enginePipeline.hasUrgentClear {
-      fullParseShadow = captureFullParseShadow(
-        preedit: preedit, fullKeys: inputKeys,
-        remainingKeys: remainingKeysForSnapshot(
-          preedit: preedit, fullKeys: inputKeys),
-        candidates: candidates)
-    }
-    // 分段短词影子只在后台抓取时做 (按键路径);
-    // 主线程同步抓取走 schedulePartialWordCandidates
-    // 异步合并, 选词当刻不堵帧。
-    var partialShadow: PartialWordShadow?
-    if includePartialShadow, status.isComposing,
-       prefixShadow == nil, !candidates.isEmpty {
+       !candidates.isEmpty {
       let remainingKeys = remainingKeysForSnapshot(
         preedit: preedit, fullKeys: inputKeys)
-      // 有效段数: 无空格数字串转不出时用候选推段数,
-      // 长组字影子/分组不因段表只剩 1 段整条失效。
-      let segments = Self.effectiveSegmentCount(
-        preedit: preedit, candidates: candidates)
-      if Self.isLongComposition(remainingSegments: segments) {
-        // 微信式布局的前缀词影子 (2/3/1 音节): 有按键
-        // 积压时跳过, 先把长句布局发出去, 下一版快照
-        // 再补短词, 不拖候选显示。
-        if !enginePipeline.hasNewerKeyWork,
-           !enginePipeline.hasUrgentClear {
-          partialShadow = captureExpandedShortWordShadow(
-            preedit: preedit, fullKeys: inputKeys,
-            remainingKeys: remainingKeys, forMainBar: true,
-            candidates: candidates)
-        }
-      } else if enginePipeline.bufferedKeyCount == 0,
-                !enginePipeline.hasUrgentClear {
-        // 262: 非长组字影子同样让位于已积压的下一键。
-        partialShadow = capturePartialWordShadow(
-          preedit: preedit, fullKeys: inputKeys,
-          remainingKeys: remainingKeys, candidates: candidates)
+      fullParseShadowCacheLock.lock()
+      let cached = fullParseShadowCache[inputKeys]
+      fullParseShadowCacheLock.unlock()
+      if let cached, cached.prefixKeys == remainingKeys {
+        fullParseShadow = cached
       }
     }
+    let partialShadow: PartialWordShadow? = nil
     return EngineSnapshot(
       context: finalContext,
       commitText: commitText,
@@ -805,8 +794,7 @@ extension RimeContext {
         }
         if hitBarrier {
           if box.handled, !box.swallowed {
-            box.snapshot = self.captureEngineSnapshot(
-              includePartialShadow: true)
+            box.snapshot = self.captureEngineSnapshot()
           }
           break
         }
@@ -815,8 +803,7 @@ extension RimeContext {
         if self.enginePipeline.bufferedKeyCount > 0 {
           continue
         }
-        box.snapshot = self.captureEngineSnapshot(
-          includePartialShadow: true)
+        box.snapshot = self.captureEngineSnapshot()
         // 270 卡顿: 抓取期间又有新键入缓冲时本快照
         // 已陈旧一音节, 旧实现仍发布 + 整轮
         // syncContext 波次。组字中且无提交时丢弃

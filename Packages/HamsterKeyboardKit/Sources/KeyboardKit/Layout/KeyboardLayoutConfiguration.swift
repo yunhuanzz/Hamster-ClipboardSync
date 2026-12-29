@@ -82,12 +82,19 @@ public extension KeyboardLayoutConfiguration
     // 偏好设置键盘高度: 只缩放行高, 键内距/圆角不动,
     // 工具栏与候选栏高度也不动 (它们不走这里)。
     config.rowHeight *= context.keyboardHeightScale
-    // 275: 九键/26键总高一致 (274 九键行高-3 使九键
-    // 比26键矮12pt)。两边行高同 -2 (26键学 GistFlow
-    // 紧凑), 九键键面较274 +1/行, 工具栏+4 给候选
-    // 气泡; 总高两边同为 4*(base-2)+59。iPad 不动。
+    // 276: 整体高/键高 = GistFlow (2026-12-29 23:58
+    // 同机九键截图像素实测 @440pt: GistFlow 行距57/
+    // 键面49/工具栏58/总高286; 275 为 56/48/59/283,
+    // 矮 3pt 全在行高)。竖屏行高 base-1 (Pro Max
+    // 58-1=57, 键面 57-2*4=49), 工具栏 59->58
+    // (KeyboardContext.heightOfToolbar), 总高
+    // 58+4*57=286 与 GistFlow 一致; 九键/26键共用
+    // 本行高+工具栏, 两边同高不变。横屏无 GistFlow
+    // 实测, 保持 275 的 -2 不动。iPad 不动。
+    // 注: keyboardHeightScale != 1 时总高按比例偏离
+    // 286, 属用户设置优先。
     if context.deviceType != .pad {
-      config.rowHeight -= 2
+      config.rowHeight -= context.interfaceOrientation.isPortrait ? 1 : 2
     }
     return config
   }
@@ -236,9 +243,18 @@ public extension KeyboardLayoutConfiguration
 
    您可以更改该值以影响全局默认值。
    */
+  // 276: 26键紧凑 (用户: 间隔太大)。buttonInsets 只
+  // 被 26键 provider 取用 (九键/数字九键视图层覆盖为
+  // 4pt, 不受影响)。横向 3->2: 键间隙 6->4pt, 边距
+  // 2pt, 键面宽 +2 (440pt 宽: 38->40); 推导: GistFlow
+  // 九键间隙/键距 = 8/95 ~= 8.4%, 26键键距 44pt
+  // 同比 ~= 3.7, 取 4。竖向 6/5.5->4: 26键键面高 =
+  // 行高-8, 与九键/GistFlow 同为 49 (Pro Max)。
+  // 触控区是整格 (44x57), insets 只改键面视觉
+  // (apple_design 44pt touch target 不受影响)。
   static var standardPhone = KeyboardLayoutConfiguration(
     buttonCornerRadius: 8,
-    buttonInsets: .horizontal(3, vertical: 6),
+    buttonInsets: .horizontal(2, vertical: 4),
     rowHeight: standardPhoneRowHeight)
 
   /**
@@ -281,7 +297,7 @@ public extension KeyboardLayoutConfiguration
    */
   static var standardPhoneProMax = KeyboardLayoutConfiguration(
     buttonCornerRadius: 8,
-    buttonInsets: .horizontal(3, vertical: 5.5),
+    buttonInsets: .horizontal(2, vertical: 4),
     rowHeight: standardPhoneProMaxRowHeight)
 
   /**
