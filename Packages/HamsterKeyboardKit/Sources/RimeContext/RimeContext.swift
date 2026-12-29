@@ -5,8 +5,8 @@
 //  Created by morse on 2023/6/30.
 //
 
-import Combine
 import Foundation
+import Combine
 import HamsterKit
 import OSLog
 import RimeKit
@@ -125,7 +125,29 @@ public class RimeContext {
         + segments.joined(separator: "'")
     }
     var preview = preedit
-    if let highlightIndex = rimeContext?.menu.highlightedCandidateIndex,
+    // 275 硬转旁路同口径 (code-audit P1-2): preedit
+    // 全单数字段 (>=3 段) 且前 10 有 B 类尾段补全
+    // 时不拿引擎高亮注释硬转——967 高亮三字简拼
+    // 注释硬转出 y'm's, 完全不经段表口径, 修好
+    // displaySegments 也会被旁路锚回。跳过硬转后
+    // preview 含数字, 落 phoneticFallback 尾段回退
+    // 显 wo's。无 B 时硬转是纯声母显示的唯一证据
+    // (977 x's's/559 k'k'z), 保留, 不裸显数字。
+    let preeditDigitSegments = Self.remainingPreeditSegments(
+      preedit.lowercased()).segments
+    let pureInitialPreedit = preeditDigitSegments.count >= 3
+      && preeditDigitSegments.allSatisfy {
+        Self.isDigitSegment($0) && $0.count == 1
+      }
+    let hasTailCompletion = remaining.count >= 2
+      && remaining.allSatisfy { $0 >= "2" && $0 <= "9" }
+      && suggestions.prefix(10).contains {
+        let tier = Self.digitCoverageTier(
+          $0, totalDigits: remaining)
+        return tier == 1 || tier == 2
+      }
+    if !(pureInitialPreedit && hasTailCompletion),
+       let highlightIndex = rimeContext?.menu.highlightedCandidateIndex,
        let candidates = rimeContext?.menu.candidates,
        highlightIndex < candidates.count
     {
@@ -315,14 +337,14 @@ public class RimeContext {
          expandedAttemptedInput
            == enginePipeline.appliedInputKeys,
          suggestions.count > 3 {
-        let frozenTexts =
-          Set(expandedFrozenTable.map { $0.text })
-        let newcomers = suggestions.filter {
-          !frozenTexts.contains($0.text)
-        }
-        if !newcomers.isEmpty {
-          expandedFrozenTable += newcomers
-        }
+        // 275: 旧 append-only 只追加新成员、保定格序,
+        // 迟到波次 (纠错/影子) 已把可见表重排后,
+        // 重开恢复却回退到定格序——用户看到的表与
+        // 重开表不同 (gate repeat-expand e1!=e2,
+        // e2==e3)。恢复锁定前冻结表跟踪最新发布表
+        // (成员+序), 重开=上次所见; 锁定后不再更新。
+        expandedFrozenTable =
+          Self.normalizedHighlight(suggestions)
       }
     }
   }
@@ -784,6 +806,46 @@ public class RimeContext {
     expandedFrozenTable = []
     expandedFrozenRestoredInput = ""
   }
+  /// 275 重打不稳定根因: attempted/complete/
+  /// shortWords/shadowCache 只按 fullKeys 对键,
+  /// reset 与输入变化都不清——同串清掉重打 (或退格
+  /// 改串再打回) 时 loadMore 误认"本 composition
+  /// 已展开补满"整单返回, 展开表=折叠表、预取也
+  /// 被挡, 与首打的补满表必然不同 (gate 同串重打
+  /// 前5不一致/重复展开差异一源)。这些状态只对
+  /// 当前 composition 的当前输入有效: reset 全清,
+  /// syncContext 里输入与对键不符即清该项。
+  @MainActor
+  func clearExpandedFillState() {
+    expandedAttemptedInput = ""
+    expandedListCompleteInput = ""
+    expandedShortWordsInput = ""
+    expandedShortWordsInFlightInput = ""
+    expandedShadowCacheInput = ""
+    expandedShadowCachePreedit = ""
+    expandedShadowCache = nil
+    expandedFillIncompleteInput = ""
+  }
+  @MainActor
+  func pruneExpandedFillState(forInput input: String) {
+    if expandedAttemptedInput != input {
+      expandedAttemptedInput = ""
+    }
+    if expandedListCompleteInput != input {
+      expandedListCompleteInput = ""
+    }
+    if expandedShortWordsInput != input {
+      expandedShortWordsInput = ""
+    }
+    if expandedShadowCacheInput != input {
+      expandedShadowCacheInput = ""
+      expandedShadowCachePreedit = ""
+      expandedShadowCache = nil
+    }
+    if expandedFillIncompleteInput != input {
+      expandedFillIncompleteInput = ""
+    }
+  }
   /// 补满排空时定格冻结表。只在真打开过
   /// (attempted) 且无在飞补满、无 incomplete 时
   /// 定格; 预取排空不算 (用户还没打开, 首帧合并
@@ -941,7 +1003,7 @@ public extension RimeContext {
     self.candidateFetchExhausted = false
     // 270: composition 结束, 展开冻结表失效。
     clearExpandedFrozenTable()
-    self.expandedFillIncompleteInput = ""
+    clearExpandedFillState()
     self.userInputKey = ""
     self.selectCandidatePinyin = nil
     // 组字没了, 边栏快照也随之失效 (下次列表生成时重捕); 不清会留一
@@ -3908,6 +3970,8 @@ public extension RimeContext {
     if enginePipeline.appliedInputKeys != expandedFrozenInput {
       clearExpandedFrozenTable()
     }
+    pruneExpandedFillState(
+      forInput: enginePipeline.appliedInputKeys)
 
     // 注意：commitText 值的修改需要在修改 userInputKey 之前，
     // 因为 userInputKey 是 @Published，观测其值时会用到 commitText，所以如果 commitText 值修改滞后，会造成读取 commitText 不正确
@@ -4712,6 +4776,18 @@ public extension RimeContext {
           + unannotatedParticleWords + exactSingles
           + completions + rest + emoji
       }
+      // 275 (code-audit P0-2): exact/助词全空但有 B
+      // 类尾段补全时返回 completions + rest, 不再
+      // 整组丢弃落穿——967 无 exact, 我是/我去本已
+      // 算进 completions, 旧返回条件全空把它丢掉,
+      // 后面字母段分区因段表数字单段不触发, 学习序
+      // 的哟原样首位。无注释全长候选已在上进
+      // exactWords (字数吃满段数), 不在 rest 里被
+      // 误沉; 长码 (>6 位) 保旧落穿, 纠错/长句
+      // 分区口径不变。C/D 次序由终局数字覆盖桶收口。
+      if digits.count <= 6, !completions.isEmpty {
+        return completions + rest + emoji
+      }
     }
     // 逐段对齐分区 (1-4 段字母切分, 通用口径): 旧 tier
     // 只看剩余码的 DP 对齐, 不看切分段——ma 的没错
@@ -5388,6 +5464,32 @@ public extension RimeContext {
     guard !counts.isEmpty || !prefixCounts.isEmpty else {
       return candidates
     }
+    // 275 学习领衔覆盖门 (code-audit P1-3): 表内有
+    // B 类尾段补全时, C/D 部分覆盖候选不得借学习
+    // 领衔/升位——单段形态 remainingSegments=1,
+    // 单字哟只要学过就合法领衔, 后续分区等档保序
+    // 打不回去。同码学过 (counts 精确码命中) 豁免:
+    // 用户在 967 下反复选哟仍可领衔, 是个人化本意;
+    // 段词前缀学习 (prefixCounts) 不是同码整词学习,
+    // 不豁免。锁定字母输入不判。
+    let digitRemaining = remainingKeys.count >= 2
+      && remainingKeys.allSatisfy { $0 >= "2" && $0 <= "9" }
+      ? remainingKeys : nil
+    let hasTailCompletion = digitRemaining.map { digits in
+      candidates.contains {
+        let tier = Self.digitCoverageTier(
+          $0, totalDigits: digits)
+        return tier == 1 || tier == 2
+      }
+    } ?? false
+    func coverageGated(_ candidate: CandidateSuggestion) -> Bool {
+      guard hasTailCompletion, let digits = digitRemaining,
+            let tier = Self.digitCoverageTier(
+              candidate, totalDigits: digits),
+            tier >= 3
+      else { return false }
+      return counts[candidate.text] == nil
+    }
     // 反复选过 (>=2 次) 必须能升到首位 (2026-12-24
     // 识别成第三次仍 rank2: 旧实现 head 永远钉死,
     // 学过词最多 rank2, 选多少次都上不去)。选 1 次
@@ -5399,7 +5501,8 @@ public extension RimeContext {
                          element: CandidateSuggestion)] = []
     for (offset, candidate) in candidates.enumerated()
     where learnedCount(candidate.text) >= 2
-      && candidate.text.count == remainingSegments {
+      && candidate.text.count == remainingSegments
+      && !coverageGated(candidate) {
       strongIndexed.append((offset: offset, element: candidate))
     }
     strongIndexed.sort {
@@ -5418,7 +5521,8 @@ public extension RimeContext {
                           element: CandidateSuggestion)] = []
     for (offset, candidate) in rest.enumerated()
     where learnedCount(candidate.text) > 0
-      && candidate.text.count == remainingSegments {
+      && candidate.text.count == remainingSegments
+      && !coverageGated(candidate) {
       boostedIndexed.append((offset: offset, element: candidate))
     }
     boostedIndexed.sort {

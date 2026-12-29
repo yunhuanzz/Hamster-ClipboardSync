@@ -110,6 +110,33 @@ final class EnginePipelineState {
     return pendingKeyOperations + keyBuffer.count
   }
 
+  /// 275 锚点回归根因: 排水 op 本身 isKey 登记,
+  /// 其后台段抓快照时 pendingKeyCount 恒 >=1 (含
+  /// 自身), 影子守卫 pendingKeyCount==0 在按键
+  /// 路径永不成立——整音节影子 (符号栏/先不做/
+  /// 旧的问题生成路) 与长组字短词影子在 settled
+  /// 快照里整类缺席, 只剩句生成拼凑表。守卫本意
+  /// 是"后面还有更新的键, 本版已陈旧", 应排除
+  /// 正在执行的排水自身: 缓冲有新键, 或另有排水
+  /// op 排队, 才算有更新按键工作。非排水 op 里
+  /// keyDrainExecuting 恒 false (队列串行), 与旧
+  /// pendingKeyCount>0 等价。
+  private var keyDrainExecuting = false
+
+  var hasNewerKeyWork: Bool {
+    lock.lock(); defer { lock.unlock() }
+    return !keyBuffer.isEmpty
+      || pendingKeyOperations > (keyDrainExecuting ? 1 : 0)
+  }
+
+  func beginKeyDrainExecution() {
+    lock.lock(); keyDrainExecuting = true; lock.unlock()
+  }
+
+  func endKeyDrainExecution() {
+    lock.lock(); keyDrainExecuting = false; lock.unlock()
+  }
+
   /// 按键合并缓冲 (2026-12-23 候选滞后): 快速打字时
   /// 后续键只进缓冲, 排水操作一次取走全部积压键合并
   /// 翻译, 不再逐键排队逐键翻译逐键抓候选。
@@ -422,8 +449,14 @@ extension RimeContext {
         // 同口径), 不留卡死登记。统计: 候选波次
         // avg3.17/组字、settle avg238ms, 每波主线
         // 程合并+渲染是卡顿尖峰的组成部分。
+        // 275 点选优先补齐: 点选已排队时 droppable
+        // 波次同样不发布 (旧只认新键缓冲/重输, 影子/
+        // 续抓波会在点选落定前再合并重排一波, 前排
+        // 在手指下跳变)。跳过走 onSkipped 销登记,
+        // 点选按波次前表身份落定。
         if droppable,
            self.enginePipeline.bufferedKeyCount > 0
+             || self.enginePipeline.hasUrgentSelection
              || self.enginePipeline.hasUrgentClear {
           TypingDiagnostics.noteSkippedStaleOp()
           onSkipped?()
@@ -585,7 +618,7 @@ extension RimeContext {
     var fullParseShadow: PartialWordShadow?
     if status.isComposing, prefixShadow == nil,
        !candidates.isEmpty,
-       enginePipeline.pendingKeyCount == 0,
+       !enginePipeline.hasNewerKeyWork,
        !enginePipeline.hasUrgentClear {
       fullParseShadow = captureFullParseShadow(
         preedit: preedit, fullKeys: inputKeys,
@@ -609,7 +642,7 @@ extension RimeContext {
         // 微信式布局的前缀词影子 (2/3/1 音节): 有按键
         // 积压时跳过, 先把长句布局发出去, 下一版快照
         // 再补短词, 不拖候选显示。
-        if enginePipeline.pendingKeyCount == 0,
+        if !enginePipeline.hasNewerKeyWork,
            !enginePipeline.hasUrgentClear {
           partialShadow = captureExpandedShortWordShadow(
             preedit: preedit, fullKeys: inputKeys,
@@ -712,6 +745,8 @@ extension RimeContext {
     let box = ResultBox()
     enqueueEngineOperation(isKey: true, background: { [weak self] in
       guard let self else { return }
+      self.enginePipeline.beginKeyDrainExecution()
+      defer { self.enginePipeline.endKeyDrainExecution() }
       let drainStart = ProcessInfo.processInfo.systemUptime
       var firstBatch = true
       while true {

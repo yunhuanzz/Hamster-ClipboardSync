@@ -24,7 +24,7 @@ import UIKit
 /// 共用, 两处不许各写一份。收起态不走这套。
 enum ExpandedCandidateBubble {
   static let cornerRadius: CGFloat = 10
-  static let bubbleHeight: CGFloat = 36
+  static let bubbleHeight: CGFloat = 38
   /// cell 即气泡本体 (无上下内缩), 行间隙由 lineSpacing
   /// 给 6, 气泡纵向间隙恒 6。
   static let cellVerticalInset: CGFloat = 0

@@ -58,8 +58,18 @@ public class CandidateWordsCollectionView: UICollectionView {
   /// 候选表, 续抓/影子回来只在下方追加新项, 已显示
   /// 与上方行永不重排/消失——下滑找词时列表在变是
   /// 旧病。输入变化 (新组字) 才重置快照。收起态不用。
-  private var expandedSnapshot: [CandidateSuggestion] = []
+  private var expandedSnapshot: [CandidateSuggestion] = [] {
+    didSet { recomputeSingleCharacterCandidates() }
+  }
   private var expandedSnapshotInput: String = ""
+
+  /// 单字页显示表 (275): 快照每次定格/追加时重算
+  /// 一次, 数据源回调只读。旧实现每次
+  /// fullExpandedCandidates() 现过滤 title.count==1:
+  /// title 与 text 不一致的候选 (显示单字、上屏
+  /// 多字) 能漏进单字页, 且生僻字按冻结表原序混
+  /// 在常用字前。现口径见 recompute 函数。
+  private var singleCharacterCandidates: [CandidateSuggestion] = []
 
   /// 纯读: 展开态只认快照, 不在数据源回调里偷偷
   /// 追加 (旧实现 numberOfItems/cellForItem 调用中途
@@ -92,9 +102,133 @@ public class CandidateWordsCollectionView: UICollectionView {
   private var isViewportFillScheduled = false
   private var lastExpandedBoundsHeight: CGFloat = 0
 
+  /// 展开点选不回键盘 (275): 分段点选后组字还剩
+  /// 一段时, 中间波次会短暂出现 userInputKey 空 /
+  /// 外部联想 / suggestions 空 (先上屏一段、再把
+  /// 剩余码重新喂引擎), 旧 applyReload 见 terminal
+  /// 态立刻收起, 剩余组字回来时已经回到键盘。
+  /// 修: 展开态点选后 terminal 态先 defer——点选
+  /// 后 0.45s 宽限内、或引擎流水线还有积压时
+  /// (封顶 2s) 冻结展开网格不收起, 每 0.12s
+  /// 复查; 组字恢复 (非 terminal) 立刻取消 defer
+  /// 继续展开渲染, 真结束 (联想/清空且积压排空)
+  /// 才收起。非点选触发的 terminal (删除删空/
+  /// 手动收起) 不 defer, 照旧即时收起。
+  private var expandedSelectionTapTime: Date?
+  private var expandedCollapseWorkItem: DispatchWorkItem?
+
+  /// 当前是否 terminal 态 (展开无意义的中间/终局)。
+  private var isExpandedTerminalState: Bool {
+    rimeContext.externalSuggestionsKind != .none
+      || rimeContext.userInputKey.isEmpty
+      || rimeContext.suggestions.isEmpty
+  }
+
+  /// 是否正 defer 收起 (CandidateBarView chrome
+  /// 同步读: defer 期间分段/左栏/删除键不许先
+  /// 藏, 否则视觉上已经回键盘)。组字一恢复
+  /// terminal 消失, 本值同步变 false, 不等
+  /// applyReload 的异步波次。
+  var isDeferringExpandedCollapse: Bool {
+    expandedCollapseWorkItem != nil
+      && !candidatesViewState.isCollapse()
+      && isExpandedTerminalState
+  }
+
+  private var shouldDeferExpandedCollapse: Bool {
+    guard let tapTime = expandedSelectionTapTime else {
+      return false
+    }
+    let elapsed = Date().timeIntervalSince(tapTime)
+    if elapsed < 0.45 { return true }
+    return elapsed < 2.0 && rimeContext.enginePipeline.hasPendingWork
+  }
+
+  private func scheduleExpandedCollapseCheck() {
+    expandedCollapseWorkItem?.cancel()
+    let workItem = DispatchWorkItem { [weak self] in
+      guard let self = self,
+            !self.candidatesViewState.isCollapse() else { return }
+      if !self.isExpandedTerminalState {
+        self.cancelExpandedCollapseDefer()
+        self.scheduleReload()
+        return
+      }
+      if self.shouldDeferExpandedCollapse {
+        self.scheduleExpandedCollapseCheck()
+        return
+      }
+      self.collapseExpandedToKeyboard()
+      self.reloadData()
+    }
+    expandedCollapseWorkItem = workItem
+    DispatchQueue.main.asyncAfter(
+      deadline: .now() + 0.12, execute: workItem)
+  }
+
+  /// 只取消复查不清除点选时刻: 中间波次顺序不
+  /// 定, 先来一波非 terminal 再来 terminal 时
+  /// 仍须 defer。点选时刻只在真收起/换布局时清。
+  private func cancelExpandedCollapseDefer() {
+    expandedCollapseWorkItem?.cancel()
+    expandedCollapseWorkItem = nil
+  }
+
+  /// 展开收起唯一入口 (applyReload terminal/空表
+  /// 与 defer 复查共用, 状态三处同步不许各写)。
+  private func collapseExpandedToKeyboard() {
+    cancelExpandedCollapseDefer()
+    expandedSelectionTapTime = nil
+    candidatesViewState = .collapse
+    keyboardContext.candidatesViewState = .collapse
+    changeLayout(.collapse)
+  }
+
   private func visibleLimit() -> Int {
     expandedVisibleLimit[expandedMode]
       ?? Self.expandedFirstScreenCount
+  }
+
+  /// 单字页重算 (275): 只留真单字——text 与 title
+  /// 必须同时单字 (老乡类多字词 title 再怎么伪装
+  /// 也进不来), emoji 不是单字一并排除; 同字多读
+  /// 只留冻结表中最靠前一条 (点选上屏同字, 重复
+  /// 气泡无意义)。生僻沉底: GB2312 一级常用在
+  /// 前、二级次之、集外再后、非汉字单字 (字母/
+  /// 符号) 最后, 档内保冻结表原相对序 (稳定
+  /// 分区, 不动词频页/主条排序)。首选/常用语
+  /// 豁免沉底; 表内无首选时首项补首选高亮 (首选
+  /// 是多字词被过滤后单字页不能没有主题气泡)。
+  private func recomputeSingleCharacterCandidates() {
+    var seen = Set<String>()
+    var singles: [CandidateSuggestion] = []
+    for candidate in expandedSnapshot
+    where candidate.text.count == 1
+      && candidate.title.count == 1
+      && candidate.subtitle != "Emoji" {
+      guard seen.insert(candidate.text).inserted else { continue }
+      singles.append(candidate)
+    }
+    func rank(_ candidate: CandidateSuggestion) -> Int {
+      if candidate.isAutocomplete || candidate.index == -1 {
+        return 0
+      }
+      guard let character = candidate.text.first else { return 3 }
+      switch RimeContext.gb2312Level(character) {
+      case 1: return 0
+      case 2: return 1
+      case 0: return 2
+      default: return 3
+      }
+    }
+    var partitioned = [0, 1, 2, 3].flatMap { group in
+      singles.filter { rank($0) == group }
+    }
+    if !partitioned.isEmpty,
+       !partitioned.contains(where: { $0.isAutocomplete }) {
+      partitioned[0].isAutocomplete = true
+    }
+    singleCharacterCandidates = partitioned
   }
 
   /// 冻结表按当前排法过滤后的全表 (未截断)。
@@ -103,7 +237,7 @@ public class CandidateWordsCollectionView: UICollectionView {
     case .frequency:
       return expandedSnapshot
     case .singleCharacter:
-      return expandedSnapshot.filter { $0.title.count == 1 }
+      return singleCharacterCandidates
     }
   }
 
@@ -392,12 +526,25 @@ public class CandidateWordsCollectionView: UICollectionView {
     // 联想只有一两条, 还留在展开网格里就是整屏空白。
     // 组字已结束 (userInputKey 空) 或当前是外部建议
     // (联想/纠错) 时, 展开无意义, 先收起再渲染。
-    if candidatesViewState != .collapse,
-       rimeContext.externalSuggestionsKind != .none
-        || rimeContext.userInputKey.isEmpty {
-      candidatesViewState = .collapse
-      keyboardContext.candidatesViewState = .collapse
-      changeLayout(.collapse)
+    // 275 例外: 刚在展开页点选且可能还有剩余组字
+    // 时 terminal 只是中间波次, defer 复查不收起
+    // (见 expandedSelectionTapTime), 网格冻结在
+    // 点选前一帧, 组字恢复后本函数走 inputChanged
+    // 换新快照继续展开。suggestions 单独为空只
+    // defer 不直接收起, 终局仍由文末空表分支收。
+    if candidatesViewState != .collapse {
+      if isExpandedTerminalState {
+        if shouldDeferExpandedCollapse {
+          scheduleExpandedCollapseCheck()
+          return
+        }
+        if rimeContext.externalSuggestionsKind != .none
+          || rimeContext.userInputKey.isEmpty {
+          collapseExpandedToKeyboard()
+        }
+      } else {
+        cancelExpandedCollapseDefer()
+      }
     }
     let inputChanged = currentUserInputKey != rimeContext.userInputKey
     if inputChanged {
@@ -514,9 +661,9 @@ public class CandidateWordsCollectionView: UICollectionView {
     }
 
     if suggestions.isEmpty, candidatesViewState != .collapse {
-      candidatesViewState = .collapse
-      keyboardContext.candidatesViewState = .collapse
-      changeLayout(.collapse)
+      // 275: 点选后中间空表已在函数头 defer, 走到
+      // 这里是真空表, 收起入口统一。
+      collapseExpandedToKeyboard()
     }
   }
 
@@ -602,6 +749,12 @@ public class CandidateWordsCollectionView: UICollectionView {
     // (258 手工套 crash-257 patch: 256 展开注释使
     // patch 上下文漂移 apply 失败, 内容等价。)
     candidatesViewState = state
+    // 275: 换布局 (手动收起/重新展开) 后旧点选
+    // 时刻作废, 不许 defer 下一轮 terminal。
+    // collapseExpandedToKeyboard 先清再调本函数,
+    // 重复清无副作用。
+    cancelExpandedCollapseDefer()
+    expandedSelectionTapTime = nil
     if state.isCollapse() {
       // 270: 收起时回存实际显示序为冻结表, 重开
       // 原样恢复 (含滚动追加; 在飞/输入已变时
@@ -735,6 +888,12 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
 
   public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
     guard let _ = collectionView.cellForItem(at: indexPath) else { return }
+    // 275: 展开态点选先记时刻再选词, 中间
+    // terminal 波次靠它 defer 收起 (组字还剩时
+    // 不回键盘)。收起态点选不记, 联想照旧即时。
+    if !candidatesViewState.isCollapse() {
+      expandedSelectionTapTime = Date()
+    }
     // 用于触发反馈
     actionHandler.handle(.press, on: .character(""))
     if let index = suggestionIndex(forDisplayed: indexPath.item) {
@@ -965,7 +1124,11 @@ extension CandidateWordsCollectionView {
         }
       },
       onSelectAlternative: { [weak self] displayIndex in
-        self?.rimeContext.selectCandidate(index: displayIndex)
+        guard let self = self else { return }
+        if !self.candidatesViewState.isCollapse() {
+          self.expandedSelectionTapTime = Date()
+        }
+        self.rimeContext.selectCandidate(index: displayIndex)
       })
   }
 }

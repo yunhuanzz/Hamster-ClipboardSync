@@ -458,7 +458,7 @@ extension RimeContext {
     var pendingUpdates = carriedUpdates
     while true {
       guard enginePipeline.currentToleranceGeneration == generation,
-            enginePipeline.pendingKeyCount == 0,
+            !enginePipeline.hasNewerKeyWork,
             !enginePipeline.hasUrgentSelection,
             !enginePipeline.hasUrgentClear
       else { return }

@@ -94,7 +94,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var iconButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziMark.image(size: QiziIcons.toolbarIconSize, bold: true), for: .normal) // 栖字标记菜单钮 (B 版加粗笔画, 与填充工具图标同重量)
+    button.setImage(QiziMark.image(size: QiziIcons.toolbarIconSize + 4, bold: true), for: .normal) // 栖字标记菜单钮 (B 版加粗笔画, 与填充工具图标同重量)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(menuButtonTouchDownAction), for: .touchDown)
@@ -108,7 +108,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var dismissKeyboardButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize + 4), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(dismissKeyboardTouchDownAction), for: .touchDown)
@@ -122,7 +122,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var clipboardButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.symbolImage(QiziIcons.clipboard, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.clipboard, size: QiziIcons.toolbarIconSize + 4), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(clipboardButtonTouchDownAction), for: .touchDown)
@@ -136,7 +136,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var phrasesButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.symbolImage(QiziIcons.phrases, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.phrases, size: QiziIcons.toolbarIconSize + 4), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(phrasesButtonTouchDownAction), for: .touchDown)
@@ -150,7 +150,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var switchLayoutButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.symbolImage(QiziIcons.switchLayout, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.switchLayout, size: QiziIcons.toolbarIconSize + 4), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(switchLayoutButtonTouchDownAction), for: .touchDown)
@@ -164,7 +164,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var syncNowButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.symbolImage(QiziIcons.syncNow, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.syncNow, size: QiziIcons.toolbarIconSize + 4), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(syncNowButtonTouchDownAction), for: .touchDown)
@@ -178,7 +178,7 @@ class KeyboardToolbarView: NibLessView {
   lazy var settingsButton: UIButton = {
     let button = QiziToolCircleButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.symbolImage(QiziIcons.settings, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.settings, size: QiziIcons.toolbarIconSize + 4), for: .normal)
     button.tintColor = style.toolbarButtonFrontColor
     button.backgroundColor = style.toolbarButtonBackgroundColor
     button.addTarget(self, action: #selector(settingsButtonTouchDownAction), for: .touchDown)
@@ -225,7 +225,7 @@ class KeyboardToolbarView: NibLessView {
   private lazy var pasteRowExpandButton: UIButton = {
     let button = UIButton(type: .custom)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.setImage(QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize), for: .normal)
+    button.setImage(QiziIcons.symbolImage(QiziIcons.dismissKeyboard, size: QiziIcons.toolbarIconSize + 4), for: .normal)
     button.accessibilityLabel = "展开复制内容"
     button.tintColor = .label
     button.addTarget(self, action: #selector(pasteRowExpandTapped), for: .touchUpInside)

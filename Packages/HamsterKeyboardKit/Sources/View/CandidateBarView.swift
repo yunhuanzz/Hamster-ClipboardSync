@@ -139,6 +139,12 @@ public class CandidateBarView: NibLessView {
 
   private var expandedMode: ExpandedCandidateMode = .frequency
   private var railSyllables: [String] = []
+  /// 左栏当前是否有音节可显示 (275 空栏修复):
+  /// 全段锁定/无 preedit 时 getPinyinCandidates
+  /// 合法返回空, 旧 chrome 只看展开+九键就显示
+  /// 左栏并让候选区让出 64+8, 屏上是一整列空白
+  /// 白 panel。空时整栏隐藏、候选区回收宽度。
+  private var railHasSyllables = false
   private var deleteRepeatWorkItem: DispatchWorkItem?
 
   /// 词频/单字分段胶囊: 轨道 capsule 灰, 选中白盘
@@ -216,6 +222,7 @@ public class CandidateBarView: NibLessView {
     scrollView.translatesAutoresizingMaskIntoConstraints = false
     scrollView.showsVerticalScrollIndicator = false
     scrollView.alwaysBounceVertical = false
+    scrollView.delaysContentTouches = false
     view.addSubview(scrollView)
     scrollView.addSubview(railStackView)
     NSLayoutConstraint.activate([
@@ -233,8 +240,6 @@ public class CandidateBarView: NibLessView {
         equalTo: scrollView.contentLayoutGuide.trailingAnchor),
       railStackView.widthAnchor.constraint(
         equalTo: scrollView.frameLayoutGuide.widthAnchor),
-      railStackView.heightAnchor.constraint(
-        greaterThanOrEqualTo: scrollView.frameLayoutGuide.heightAnchor),
     ])
     return view
   }()
@@ -243,7 +248,8 @@ public class CandidateBarView: NibLessView {
     let stack = UIStackView(frame: .zero)
     stack.translatesAutoresizingMaskIntoConstraints = false
     stack.axis = .vertical
-    stack.distribution = .fillEqually
+    stack.distribution = .fill
+    stack.alignment = .fill
     return stack
   }()
 
@@ -345,6 +351,22 @@ public class CandidateBarView: NibLessView {
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in
         self?.refreshPinyinRailIfExpanded()
+      }
+      .store(in: &cancellables)
+    // 275 左栏空白: 音节表还随输入码/preedit 变,
+    // 只听 suggestions 时, 输入变了但候选没重发
+    // (或展开瞬间候选已定格) 左栏停在旧/空表。
+    // 输入码与键盘类型变化都补刷 (签名守卫防重建)。
+    rimeContext.userInputKeyPublished
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.refreshPinyinRailIfExpanded()
+      }
+      .store(in: &cancellables)
+    keyboardContext.keyboardTypePublished
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.applyExpandedChrome()
       }
       .store(in: &cancellables)
   }
@@ -556,10 +578,21 @@ public class CandidateBarView: NibLessView {
   /// 九键边栏语义), 26 键展开候选区占满左栏位。
   private func applyExpandedChrome() {
     guard keyboardContext.swipePaging else { return }
+    // 275: 展开点选后中间 terminal 波次 defer
+    // 收起期间 chrome 保持展开形态, 不许分段/
+    // 左栏/删除键先藏、几何先缩 (视觉回键盘)。
+    let deferring = candidatesArea.isDeferringExpandedCollapse
     let expanded = !keyboardContext.candidatesViewState.isCollapse()
-      && rimeContext.externalSuggestionsKind == .none
+      && (rimeContext.externalSuggestionsKind == .none || deferring)
+    // 先刷音节表再定左栏显隐: 展开瞬间以当前
+    // 组字为准, 不拿上一串的 railHasSyllables
+    // 决定这一串的几何。defer 期间冻结不刷。
+    if expanded, !deferring {
+      refreshPinyinRailIfExpanded(force: true)
+    }
     let showRail = expanded
       && keyboardContext.keyboardType.isChineseNineGrid
+      && railHasSyllables
     segmentedView.isHidden = !expanded
     pinyinRailView.isHidden = !showRail
     expandedDeleteButton.isHidden = !expanded
@@ -575,11 +608,28 @@ public class CandidateBarView: NibLessView {
     controlTopConstraint?.constant = expanded ? 1 : 0
     candidatesTrailingCollapseConstraint?.isActive = !expanded
     candidatesTrailingExpandConstraint?.isActive = expanded
-    if expanded {
-      refreshPinyinRailIfExpanded(force: true)
-    } else {
+    if !expanded {
       expandedDeleteTouchEnd()
     }
+  }
+
+  /// 左栏显隐/候选区左缘同步 (275): 音节表由空
+  /// 变有/由有变空时, 不等下一次展开才改几何——
+  /// 空栏立刻隐藏回收 64+8, 音节回来立刻占回。
+  /// defer 收起期间冻结, 防中间波次闪烁移位。
+  private func updateRailVisibility() {
+    guard keyboardContext.swipePaging,
+          !candidatesArea.isDeferringExpandedCollapse
+    else { return }
+    let expanded = !keyboardContext.candidatesViewState.isCollapse()
+      && rimeContext.externalSuggestionsKind == .none
+    let showRail = expanded
+      && keyboardContext.keyboardType.isChineseNineGrid
+      && railHasSyllables
+    pinyinRailView.isHidden = !showRail
+    let collapseLeading = max(layoutConfig.buttonInsets.left, 10)
+    candidatesLeadingConstraint?.constant = showRail
+      ? collapseLeading + Self.railWidth + 8 : collapseLeading
   }
 
   private func selectExpandedMode(_ mode: ExpandedCandidateMode) {
@@ -616,12 +666,20 @@ public class CandidateBarView: NibLessView {
   private func refreshPinyinRailIfExpanded(force: Bool = false) {
     guard keyboardContext.swipePaging,
           !keyboardContext.candidatesViewState.isCollapse(),
-          keyboardContext.keyboardType.isChineseNineGrid
+          keyboardContext.keyboardType.isChineseNineGrid,
+          // 275: defer 收起中间波次音节表短暂为空,
+          // 冻结左栏不重建, 组字恢复后由
+          // suggestions/输入码 sink 补刷到新段。
+          !candidatesArea.isDeferringExpandedCollapse
     else { return }
     let syllables = rimeContext.getPinyinCandidates()
     let locked = rimeContext.t9LockedSyllables
     let signature = syllables + ["|"] + locked
-    if !force, signature == railSyllables { return }
+    railHasSyllables = !syllables.isEmpty
+    if !force, signature == railSyllables {
+      updateRailVisibility()
+      return
+    }
     railSyllables = signature
     railStackView.arrangedSubviews.forEach {
       railStackView.removeArrangedSubview($0)
@@ -634,6 +692,8 @@ public class CandidateBarView: NibLessView {
           locked: locked.contains(syllable),
           showHairline: index < syllables.count - 1))
     }
+    // 275: 空表隐藏整栏回收宽度, 有表占回左栏位。
+    updateRailVisibility()
   }
 
   private func makeRailButton(
@@ -641,8 +701,11 @@ public class CandidateBarView: NibLessView {
   ) -> UIView {
     let container = UIView(frame: .zero)
     container.translatesAutoresizingMaskIntoConstraints = false
+    // 275: 恒 4 栏高 (栏高/4), 多于4个上下滑动,
+    // 少于4个不拉高成两大块 (wo/yo 截图)。
     container.heightAnchor.constraint(
-      greaterThanOrEqualToConstant: 49).isActive = true
+      equalTo: pinyinRailView.heightAnchor,
+      multiplier: 0.25).isActive = true
     let label = UILabel(frame: .zero)
     label.translatesAutoresizingMaskIntoConstraints = false
     label.text = syllable
@@ -695,6 +758,12 @@ public class CandidateBarView: NibLessView {
       target: self, action: #selector(railSyllableLongPressed(_:)))
     longPress.minimumPressDuration = 0.45
     container.addGestureRecognizer(longPress)
+    // 275: 点按即锁定 (274 只有长按, 用户点不了);
+    // 长按保留同义。scrollView 需 cancelsTouches=false
+    // 才不吞点按, 见 pinyinRailView。
+    let tap = UITapGestureRecognizer(
+      target: self, action: #selector(railSyllableTapped(_:)))
+    container.addGestureRecognizer(tap)
     // 音节存 accessibilityIdentifier, 长按时取回。
     container.accessibilityIdentifier = syllable
     return container
@@ -706,12 +775,24 @@ public class CandidateBarView: NibLessView {
   /// 锁定后左栏推进下一段、顶部拼音锁定段加深
   /// (工具栏 sink 读 t9LockedSyllables)。列表过期
   /// 时拒绝并刷新左栏, 不乱锁错段。
+  @objc private func railSyllableTapped(
+    _ gesture: UITapGestureRecognizer
+  ) {
+    guard let syllable = gesture.view?.accessibilityIdentifier
+    else { return }
+    lockRailSyllable(syllable)
+  }
+
   @objc private func railSyllableLongPressed(
     _ gesture: UILongPressGestureRecognizer
   ) {
     guard gesture.state == .began,
           let syllable = gesture.view?.accessibilityIdentifier
     else { return }
+    lockRailSyllable(syllable)
+  }
+
+  private func lockRailSyllable(_ syllable: String) {
     let (_, remainingKeys) = rimeContext.sidebarRemainder()
     let segments = RimeContext.displaySegments(
       preedit: rimeContext.rimeContext?.composition.preedit ?? "",
