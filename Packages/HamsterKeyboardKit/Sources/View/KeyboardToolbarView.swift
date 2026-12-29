@@ -2814,44 +2814,23 @@ class KeyboardToolbarView: NibLessView {
       self?.insertPanelText(text)
       self?.dismissTextListPanel()
     }
-    // 272: 271 显式 (index: Int) 仍 ambiguous (2817/2824)——
-    // 改强类型局部闭包 + [String] 显式标注, 切断推断链。
-    let deleteClipboardItem: (Int) -> Void = { [weak self] index in
-      var history: [String] = UserDefaults.hamster.clipboardHistory
-      guard index >= 0, index < history.count else { return }
-      history.remove(at: index)
-      UserDefaults.hamster.clipboardHistory = history
-      self?.refreshClipboardPhrasesPanel()
+    // 273 根因: 面板回调签名是 ((Int, String) -> Void)? (下标+期望
+    // 文本), 270/271/272 的删除闭包只写了单个 Int 参数, 与签名对不上
+    // 才报 ambiguous——不是推断链问题。重写: 闭包只做显式类型转发,
+    // 业务逻辑抽到下方具名方法, 不再靠闭包推断。
+    panel.onDeleteClipboardItem = { [weak self] (index: Int, expectedText: String) -> Void in
+      self?.deleteClipboardHistoryItem(index: index, expectedText: expectedText)
     }
-    panel.onDeleteClipboardItem = deleteClipboardItem
-    let deletePhrase: (Int) -> Void = { [weak self] index in
-      var phrases: [String] = UserDefaults.hamster.commonPhrases
-      guard index >= 0, index < phrases.count else { return }
-      phrases.remove(at: index)
-      UserDefaults.hamster.commonPhrases = phrases
-      self?.refreshClipboardPhrasesPanel()
+    panel.onDeletePhrase = { [weak self] (index: Int, expectedText: String) -> Void in
+      self?.deleteCommonPhrase(index: index, expectedText: expectedText)
     }
-    panel.onDeletePhrase = deletePhrase
-    panel.onAddClipboardToPhrases = { [weak self] text in
-      guard !text.isEmpty else { return }
-      var phrases = UserDefaults.hamster.commonPhrases
-      guard !phrases.contains(text) else { return }
-      phrases.append(text)
-      UserDefaults.hamster.commonPhrases = phrases
-      self?.refreshClipboardPhrasesPanel()
+    panel.onAddClipboardToPhrases = { [weak self] (text: String) -> Void in
+      self?.addClipboardTextToPhrases(text: text)
     }
     panel.rimeContext = rimeContext
-    let savePhrase: (Int?, String) -> Void = { [weak self] index, text in
-      var phrases: [String] = UserDefaults.hamster.commonPhrases
-      if let index, index >= 0, index < phrases.count {
-        phrases[index] = text
-      } else if !phrases.contains(text) {
-        phrases.append(text)
-      }
-      UserDefaults.hamster.commonPhrases = phrases
-      self?.refreshClipboardPhrasesPanel()
+    panel.onSavePhrase = { [weak self] (index: Int?, text: String) -> Void in
+      self?.saveCommonPhrase(index: index, text: text)
     }
-    panel.onSavePhrase = savePhrase
     panel.onEditingChanged = { [weak self] editing in
       self?.setTextListPanelEditingLayout(editing)
     }
@@ -2883,6 +2862,58 @@ class KeyboardToolbarView: NibLessView {
     textListPanelEditingHeightConstraint = editingHeight
     panel.reload(clipboardItems: UserDefaults.hamster.clipboardHistory, phrases: UserDefaults.hamster.commonPhrases)
     textListPanel = panel
+  }
+
+  /// 删除剪贴板历史一条: 下标与期望文本都对上才删 (面板传回的
+  /// row 已经过 resolveRow 校验, 这里再对存储校验一次, 防同步
+  /// 期间列表变化删错条); 对不上只刷新面板, 不删。
+  private func deleteClipboardHistoryItem(index: Int, expectedText: String) {
+    var history: [String] = UserDefaults.hamster.clipboardHistory
+    guard index >= 0, index < history.count, history[index] == expectedText else {
+      refreshClipboardPhrasesPanel()
+      return
+    }
+    _ = history.remove(at: index)
+    let updatedHistory: [String] = history
+    UserDefaults.hamster.clipboardHistory = updatedHistory
+    refreshClipboardPhrasesPanel()
+  }
+
+  /// 删除常用语一条: 同上, 下标+文本双校验。
+  private func deleteCommonPhrase(index: Int, expectedText: String) {
+    var phrases: [String] = UserDefaults.hamster.commonPhrases
+    guard index >= 0, index < phrases.count, phrases[index] == expectedText else {
+      refreshClipboardPhrasesPanel()
+      return
+    }
+    _ = phrases.remove(at: index)
+    let updatedPhrases: [String] = phrases
+    UserDefaults.hamster.commonPhrases = updatedPhrases
+    refreshClipboardPhrasesPanel()
+  }
+
+  /// 剪贴板条目加入常用语 (已存在不重复加)。
+  private func addClipboardTextToPhrases(text: String) {
+    guard !text.isEmpty else { return }
+    var phrases: [String] = UserDefaults.hamster.commonPhrases
+    guard !phrases.contains(text) else { return }
+    phrases.append(text)
+    let updatedPhrases: [String] = phrases
+    UserDefaults.hamster.commonPhrases = updatedPhrases
+    refreshClipboardPhrasesPanel()
+  }
+
+  /// 常用语内联编辑保存: 下标有效则替换, 否则新增 (已存在不重复)。
+  private func saveCommonPhrase(index: Int?, text: String) {
+    var phrases: [String] = UserDefaults.hamster.commonPhrases
+    if let index: Int = index, index >= 0, index < phrases.count {
+      phrases[index] = text
+    } else if !phrases.contains(text) {
+      phrases.append(text)
+    }
+    let updatedPhrases: [String] = phrases
+    UserDefaults.hamster.commonPhrases = updatedPhrases
+    refreshClipboardPhrasesPanel()
   }
 
   /// 面板开着时从共享 UserDefaults 重读两页数据并刷新 (删条、同步完成时调用)。
