@@ -25,6 +25,17 @@
 //  - 容错影子查询也进同一队列 (见 NineKeyTolerance),
 //    代数过期或后面还有按键积压时直接跳过, 容错永远
 //    让位于按键与帧预算。
+//  - 279 真取消: 串行 DispatchQueue FIFO 无法移除/
+//    重排未执行操作, 旧实现 droppable 只能排到队首
+//    再整单跳过 (统计 skippedStale 83%, tap 排队
+//    25ms 里大半是逐个唤醒陈旧影子 op 销账)。现
+//    操作先进自有调度队列 (EnginePipelineState.
+//    operationQueue), 单 worker 在原串行队列上逐个
+//    取; 未执行的 droppable 在新意图入队当刻被真
+//    移除 (不占 worker、不跑后台段), 只销 in-flight
+//    登记与 pending 计数。非 droppable (按键排水/
+//    点选/锁拼音/reset/有序操作) 之间仍严格 FIFO,
+//    代数只进不退, 主段应用序不变。
 //
 //  (CI: macos-15 队列取消了 build-151/152 的排队 job,
 //  本提交仅重触发构建, 无代码变更。)
@@ -91,6 +102,25 @@ final class EnginePipelineState {
   private var urgentClears = 0
   private var startupClaimed = false
 
+  /// 279 真取消调度队列: 操作描述符先入此队列,
+  /// 单 worker (runWorkerLoop, 跑在原串行 queue 上)
+  /// 逐个取走执行。epoch = 入队时 inputGeneration
+  /// (续排 op 传原波代数); droppable 的 epoch 小于
+  /// 当前 inputGeneration 即陈旧, 入队/取队当刻真
+  /// 移除。execute 跑完整后台段+主段信号量等待;
+  /// cancel 只销账 (onSkipped 回主线程 + pending
+  /// 计数), 两者恰一执行, 计数不重不漏。
+  struct QueuedOperation {
+    let generation: Int
+    let isKey: Bool
+    let droppable: Bool
+    let epoch: Int
+    let execute: () -> Void
+    let cancel: () -> Void
+  }
+  private var operationQueue: [QueuedOperation] = []
+  private var workerRunning = false
+
   /// 已应用组字达到此码长后按键走后台队列。
   /// 263: 4->2。261 段 1-8 码同步段 engine avg14.4ms
   /// + syncContext avg15.5ms, 整段堵主线程近两帧,
@@ -136,6 +166,102 @@ final class EnginePipelineState {
     lock.lock(); defer { lock.unlock() }
     return !keyBuffer.isEmpty
       || pendingKeyOperations > (keyDrainExecuting ? 1 : 0)
+  }
+
+  /// 279 影子抢占检查点统一口径: 新键缓冲/排水
+  /// 排队/点选/重输任一在队, 正在跑的影子应在下
+  /// 一个子查询边界停算 (引擎输入已恢复完整串的
+  /// 位置), 不等整批读法/音节组查完。exact 快照
+  /// 抓取永不认此口径 (首波完整度优先)。
+  var shouldPreemptShadow: Bool {
+    lock.lock(); defer { lock.unlock() }
+    return urgentSelections > 0 || urgentClears > 0
+      || !keyBuffer.isEmpty
+      || pendingKeyOperations > (keyDrainExecuting ? 1 : 0)
+  }
+
+  /// 279 入队 + 真取消 (锁内改队列, 锁外销账):
+  /// - 非 droppable 入队 (按键排水/点选/锁拼音/
+  ///   reset/有序操作): 未执行的 droppable 全部
+  ///   移除。它们捕获的是本操作之前的组字状态,
+  ///   本操作执行后其发布守卫 (代数/urgent/缓冲/
+  ///   appliedInput) 本就会整单丢弃, 留在队列只
+  ///   是逐个唤醒销账堵 tap。移除当刻 onSkipped
+  ///   回主线程销 in-flight/incomplete 登记 (与旧
+  ///   队首跳过同口径), 不等 worker 轮到它。
+  /// - droppable 入队: epoch 更旧的未执行
+  ///   droppable 移除 (最新输入的影子胜出); 同
+  ///   epoch 不互杀 (同输入不同段/同串重调度靠
+  ///   各段代数守卫收口, 且旧 onSkipped 按
+  ///   fullKeys 销登记, 同串互杀会误清新登记)。
+  /// 取消销账在 worker 启动前发出, onSkipped 的
+  /// 主线程投递序先于新操作的主段, 与旧 FIFO
+  /// 跳过序一致。入队可来自主线程/后台段 (续排),
+  /// 全程不持锁等任何东西, 无死锁面。
+  func enqueueOperation(_ operation: QueuedOperation) {
+    lock.lock()
+    let cancelled: [QueuedOperation]
+    if operation.droppable {
+      cancelled = operationQueue.filter {
+        $0.droppable && $0.epoch < operation.epoch
+      }
+    } else {
+      cancelled = operationQueue.filter { $0.droppable }
+    }
+    if !cancelled.isEmpty {
+      let cancelledGenerations =
+        Set(cancelled.map { $0.generation })
+      operationQueue.removeAll {
+        cancelledGenerations.contains($0.generation)
+      }
+    }
+    operationQueue.append(operation)
+    let shouldStartWorker = !workerRunning
+    if shouldStartWorker { workerRunning = true }
+    lock.unlock()
+    for cancelledOperation in cancelled {
+      cancelledOperation.cancel()
+    }
+    if shouldStartWorker {
+      queue.async { self.runWorkerLoop() }
+    }
+  }
+
+  /// 单 worker 循环 (原串行 queue 上): 取队前先
+  /// 扫除 epoch 已陈旧的 droppable (续排 op 在
+  /// 新意图入队之后才入队、没被入队取消覆盖的
+  /// 竞态; epoch < inputGeneration 的影子捕获的
+  /// 必是上一意图的组字, 发布守卫同样会丢)。
+  /// 其余严格 FIFO: 非 droppable 保序, droppable
+  /// 与同 epoch 操作保序, 主段代数只进不退。
+  private func runWorkerLoop() {
+    while true {
+      lock.lock()
+      let cancelled = operationQueue.filter {
+        $0.droppable && $0.epoch < inputGeneration
+      }
+      if !cancelled.isEmpty {
+        let cancelledGenerations =
+          Set(cancelled.map { $0.generation })
+        operationQueue.removeAll {
+          cancelledGenerations.contains($0.generation)
+        }
+      }
+      guard !operationQueue.isEmpty else {
+        workerRunning = false
+        lock.unlock()
+        for cancelledOperation in cancelled {
+          cancelledOperation.cancel()
+        }
+        return
+      }
+      let next = operationQueue.removeFirst()
+      lock.unlock()
+      for cancelledOperation in cancelled {
+        cancelledOperation.cancel()
+      }
+      next.execute()
+    }
   }
 
   func beginKeyDrainExecution() {
@@ -420,6 +546,7 @@ extension RimeContext {
   func enqueueEngineOperation(
     isKey: Bool = false,
     droppable: Bool = false,
+    epoch: Int? = nil,
     onSkipped: (@MainActor () -> Void)? = nil,
     background: @escaping () -> Void,
     main: @escaping @MainActor () -> Void
@@ -428,15 +555,25 @@ extension RimeContext {
     // 执行时后面已有按键积压则整单跳过 (不跑后台段、
     // 不占主线程应用段), 下一版快照自然重查。选词/
     // 提交等有序操作永不 droppable。
+    // 279 真取消: 操作先入调度队列, 未执行的
+    // droppable 被更新意图入队当刻真移除 (见
+    // EnginePipelineState.enqueueOperation), 不再
+    // 排到队首逐个唤醒跳过。epoch 默认取入队时
+    // inputGeneration; 续排 op (单波 tolerance
+    // 续排/纠错让行) 传原波代数, 新意图已发生时
+    // 取队扫描即取消, 不冒充新输入的影子跑一轮。
     let generation = enginePipeline.beginOperation(isKey: isKey)
     // 一致性测试记录器钩子 7/9: 异步任务创建时捕获
     // operationId, 主线程段恢复归属 (v1.1 事件关联)。
     let recorderOperationId = TestRecorder.shared.capturedOperationId
     let enqueuedAt = ProcessInfo.processInfo.systemUptime
-    enginePipeline.queue.async { [weak self] in
+    let operationEpoch =
+      epoch ?? enginePipeline.currentInputGeneration
+    let pipeline = enginePipeline
+    let execute = { [weak self] in
       guard let self else {
         // 实例已释放也要销账, 否则 pending 永远 >0。
-        EnginePipelineState.shared.endOperation(isKey: isKey)
+        pipeline.endOperation(isKey: isKey)
         return
       }
       if isKey {
@@ -444,10 +581,15 @@ extension RimeContext {
           queueWaitMs:
             (ProcessInfo.processInfo.systemUptime - enqueuedAt) * 1000)
       }
+      // 279: 真取消覆盖绝大多数陈旧 droppable, 此
+      // 守卫只剩竞态 (worker 已取走本 op 后 urgent/
+      // 按键才登记, 或入队后意图才 bump): 整单
+      // 跳过不跑后台段, 口径同旧队首跳过。
       if droppable,
-         self.enginePipeline.pendingKeyCount > 0
-           || self.enginePipeline.hasUrgentSelection
-           || self.enginePipeline.hasUrgentClear {
+         pipeline.pendingKeyCount > 0
+           || pipeline.hasUrgentSelection
+           || pipeline.hasUrgentClear
+           || pipeline.currentInputGeneration > operationEpoch {
         TypingDiagnostics.noteSkippedStaleOp()
         // 268: 跳过必须销调用方的 in-flight 登记
         // (续抓 token/展开影子 in-flight), 否则该
@@ -457,7 +599,7 @@ extension RimeContext {
         if let onSkipped {
           DispatchQueue.main.async { onSkipped() }
         }
-        self.enginePipeline.endOperation(isKey: isKey)
+        pipeline.endOperation(isKey: isKey)
         return
       }
       background()
@@ -500,8 +642,26 @@ extension RimeContext {
         self.enginePipeline.endMainPhase()
       }
       semaphore.wait()
-      self.enginePipeline.endOperation(isKey: isKey)
+      pipeline.endOperation(isKey: isKey)
     }
+    // 279 真取消销账: 与 execute 恰一执行。计数
+    // 在移除当刻销 (pending 立即反映真实积压,
+    // tolerance 让行判定不再被陈旧 op 撑大),
+    // onSkipped 仍回主线程且先于 endOperation
+    // 投递 (同旧跳过口径)。不强引用 RimeContext,
+    // 实例已释放时 onSkipped 自行 no-op、计数照销。
+    let cancel = {
+      TypingDiagnostics.noteSkippedStaleOp()
+      if let onSkipped {
+        DispatchQueue.main.async { onSkipped() }
+      }
+      pipeline.endOperation(isKey: isKey)
+    }
+    pipeline.enqueueOperation(
+      EnginePipelineState.QueuedOperation(
+        generation: generation, isKey: isKey,
+        droppable: droppable, epoch: operationEpoch,
+        execute: execute, cancel: cancel))
   }
 
   /// 后台段中途需要主线程段 (容错分段追加): 同步等

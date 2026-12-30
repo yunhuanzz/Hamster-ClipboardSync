@@ -519,6 +519,21 @@ public class RimeContext {
   var fullParseShadowCache: [String: PartialWordShadow] = [:]
   var fullParseShadowNegativeCache: Set<String> = []
   let fullParseShadowCacheLock = NSLock()
+  /// 279A 增量段缓存: 短词/展开影子按前缀段
+  /// (prefixFullInput+段表前缀+音节组+抓取档) 缓存
+  /// 核验后候选池。长句逐键追加尾码时首 1-4 音节
+  /// 前缀不变, 旧实现每键对同一前缀整串换入重译+
+  /// 抓取+恢复重译 (展开影子至多 4 组 x2 次重译),
+  /// 是单波合并发布后仍 waves/queue 不降的主因之一。
+  /// 命中只按当前 tailKeys 重建回放登记, 零引擎调用;
+  /// 池存核验全集 (不按当时 seen 截断), 组装时再
+  /// 按当前 seen 过滤+原 takeLimit 截取, 与现查等价。
+  /// 提交/分段学习失效同 fullParse (见
+  /// invalidateFullParseShadowCache), reset 不清。
+  var partialPrefixShadowCache:
+    [String: [(text: String, subtitle: String?,
+               engineIndex: Int)]] = [:]
+  let partialPrefixShadowCacheLock = NSLock()
   @MainActor
   var partialWordGeneration = 0
   /// 276 整音节/短词影子异步化登记: 代数作废旧波,
@@ -935,7 +950,21 @@ public class RimeContext {
           fullParseCached = cached
         } else if !negative,
                   fullParseShadowInFlightInput != fullKeys {
-          fullParseWanted = true
+          // 279A 长句封顶触发: 剩余 >=9 码且首选已是
+          // A 档全覆盖真词时, 整音节影子只补替代读法
+          // 尾部候选, 不改首选/前排, 每键付至多 3 读法
+          // 锁段重译+组合查询不值; 本波跳过, 停顿预取/
+          // 展开打开仍走 scheduleFullParseShadow 补齐
+          // (锚点不永久缺席)。符号栏 8 码/先不做首选
+          // 非 A 全覆盖/旧的问题首选非 A 时不封顶。
+          let strongHead = remainingKeys.count >= 9
+            && Self.hasStrongExactHead(
+              exact: fullParseExactList,
+              remaining: remainingKeys,
+              isNineKey: remainingKeys.allSatisfy {
+                $0 >= "2" && $0 <= "9"
+              }, headCount: 1)
+          fullParseWanted = !strongHead
         }
       }
     }
@@ -995,6 +1024,10 @@ public class RimeContext {
       var toleranceCacheState:
         [String: [(text: String, subtitle: String?,
                    engineIndex: Int)]]? = nil
+      // 279A: 变体表整波只生成一次 (旧每轮 2 变体
+      // 重跑全位置编辑枚举+DP 评分, 长码 24 变体=
+      // 12 轮重复生成), 轮间/让行续排携带。
+      var toleranceVariants: [String]? = nil
       var toleranceVariantOffset = 0
       var toleranceYieldCount = 0
       var waveFinished = false
@@ -1020,6 +1053,12 @@ public class RimeContext {
     let arm = box.publishArm
     enqueueEngineOperation(
       droppable: true,
+      // 279: epoch 认本波代数而非入队当刻代数——
+      // tolerance 续排在后台入队时用户可能已打
+      // 下一键/点选, 续排冒充新代数会躲过真取消
+      // 再跑一轮陈旧纠错堵 tap; 认原代数则入队/
+      // 取队当刻被真移除, onSkipped 销登记同旧跳过。
+      epoch: generation,
       onSkipped: { [weak self] in
         guard let self else { return }
         if partialWanted,
@@ -1102,7 +1141,17 @@ public class RimeContext {
           // 纠错全变体时长拖住 partial 合并是 long15
           // step13 表塌单字根因; 旧三波 partial 本就
           // 先合并。调度仍单波一计划、代数守卫不变。
+          // 279 检查点加密: partial/fullParse 捕获
+          // 期间已有新键/点选/重输时不再续排纠错
+          // op (旧实现无条件续排, 续排 op 排在 tap
+          // 前面靠队首跳过销账); 已捕获段照常走
+          // 主段发布守卫, 纠错段记 incomplete。
           box.tolerancePhaseStarted = true
+          guard checkpoint() else {
+            box.incompleteSegments = true
+            box.waveFinished = true
+            return
+          }
           box.publishArm += 1
           enqueueWave()
           box.waveFinished = true
@@ -1154,11 +1203,18 @@ public class RimeContext {
               enqueueWave()
               return
             }
+            if box.toleranceVariants == nil {
+              box.toleranceVariants =
+                Self.smartCorrectionVariants(
+                  remaining: remainingKeys,
+                  isNineKey: toleranceIsNineKey)
+            }
             let result = self.computeToleranceCandidates(
               exact: toleranceExact, fullKeys: fullKeys,
               remaining: remainingKeys,
               variantOffset: variantOffset, variantLimit: 2,
-              cache: cache)
+              cache: cache,
+              precomputedVariants: box.toleranceVariants)
             cache.merge(result.cacheUpdates) { _, new in new }
             fresh.append(contentsOf: result.candidates)
             for (key, value) in result.selections {
@@ -7671,8 +7727,12 @@ public extension RimeContext {
         // 随中止时机变), 记 incomplete 重开重试;
         // 点选落定后 composition 已变, 多数情况
         // 重试自然作废。
-        if self.enginePipeline.hasUrgentSelection
-          || self.enginePipeline.hasUrgentClear {
+        // 279: 新键同让行 (旧只认 urgent, 打字时
+        // 续抓至多 4 批堵在按键排水前面整段跑完,
+        // 排水只能等; 现批间认 shouldPreemptShadow
+        // 中止, 主段回滚分页游标记 incomplete,
+        // 下一版快照/重开按原深度重试同池)。
+        if self.enginePipeline.shouldPreemptShadow {
           box.aborted = true
           break
         }

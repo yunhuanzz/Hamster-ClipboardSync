@@ -662,6 +662,15 @@ extension RimeContext {
       loadedIndex()?.tier(of: word) ?? .a
     }
 
+    /// 279A: 分级表是否真加载 (tier 未加载 fail-open
+    /// 全 A)。以 A 档为据的封顶触发必须先认此标志,
+    /// 否则启动初期/缺表时把拼凑句误判真词封顶纠错。
+    var isTierTableLoaded: Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return index != nil
+    }
+
     /// 高频档查询: 表未加载/资源缺失恒 false
     /// (fail-open 旧行为), 按键路径零解码成本。
     func isHighFreq(_ word: String) -> Bool {

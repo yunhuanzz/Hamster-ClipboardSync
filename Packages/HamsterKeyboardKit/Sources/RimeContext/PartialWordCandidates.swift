@@ -658,9 +658,39 @@ extension RimeContext {
     let committedKeys = String(
       fullKeys.dropLast(remainingKeys.count))
     let prefixFullInput = committedKeys + prefixKeys
+    // 279A 增量段缓存: 前缀段 (首 2 音节) 不变时
+    // 命中零引擎调用, 只按当前 tailKeys 重建回放
+    // 登记; 长句逐键追加尾码不再每键整串换入换出
+    // 重译同一前缀。键含段表前缀 (核验口径)。
+    let poolKey = "p|" + prefixFullInput + "|"
+      + segments.prefix(2).joined(separator: "'")
+    if let pool = partialPrefixPool(poolKey) {
+      var hitResult: [CandidateSuggestion] = []
+      var hitSelections: [UUID: PartialWordSelection] = [:]
+      for item in pool.prefix(6) {
+        let suggestion = CandidateSuggestion(
+          index: -4, label: "", text: item.text,
+          title: item.text, isAutocomplete: false,
+          subtitle: item.subtitle)
+        hitSelections[suggestion.id] = PartialWordSelection(
+          prefixFullInput: prefixFullInput,
+          engineIndex: item.engineIndex, tailKeys: tailKeys)
+        hitResult.append(suggestion)
+      }
+      guard !hitResult.isEmpty else { return nil }
+      return PartialWordShadow(
+        candidates: hitResult, selections: hitSelections,
+        prefixKeys: prefixKeys, keepWholeFirst: false)
+    }
     let lockedSpans = Self.lockedSegmentSpans(
       preedit: preedit, fullKeys: fullKeys,
       remainingKeys: remainingKeys, candidates: candidates)
+    // 279 检查点加密: 换入查询前认抢占 (调用方段
+    // 检查点之后、真正摸引擎之前新键/点选已到时
+    // 整单不查, 不做无谓的换入+抓取+恢复重译)。
+    guard !enginePipeline.shouldPreemptShadow else {
+      return nil
+    }
     guard Rime.shared.replaceInputKeys(
       prefixFullInput, startPos: 0, count: fullKeys.count)
     else { return nil }
@@ -679,13 +709,18 @@ extension RimeContext {
       return nil
     }
     relockSegmentSpans(lockedSpans, fullKeys: fullKeys)
-    var result: [CandidateSuggestion] = []
-    var selections: [UUID: PartialWordSelection] = [:]
-    var seenTexts = Set<String>()
+    // 279A: 核验全集入池缓存 (旧只取前 6, 同一
+    // raw 多收零引擎成本), 显示仍取前 6 不变。
+    // 279 组装合并: queue 的抓取后抢占检查移到
+    // 入池之后 (见下), 已付的引擎抓取不浪费,
+    // 下一键同前缀零引擎命中; 加工只是过滤 12 条。
+    var pool: [(text: String, subtitle: String?,
+                engineIndex: Int)] = []
+    var poolSeen = Set<String>()
     for candidate in raw {
-      guard result.count < 6,
-            candidate.text.count >= 2, candidate.text.count <= 3,
-            !seenTexts.contains(candidate.text)
+      guard candidate.text.count >= 2,
+            candidate.text.count <= 3,
+            !poolSeen.contains(candidate.text)
       else { continue }
       // 影子来源+字数核验 (注释归一解析, 无注释按
       // 前缀查询来源接受; 任一段注释异读仍拒)。
@@ -693,16 +728,32 @@ extension RimeContext {
         candidate, segments: segments,
         syllableCount: candidate.text.count)
       else { continue }
-      seenTexts.insert(candidate.text)
+      poolSeen.insert(candidate.text)
+      pool.append((
+        text: candidate.text, subtitle: candidate.subtitle,
+        engineIndex: candidate.index))
+    }
+    storePartialPrefixPool(poolKey, pool)
+    // 279 检查点加密 (queue, 组装合并后移至入池后):
+    // 抓取期间已有新键/点选时不再组装注定被发布
+    // 守卫丢弃的影子表 (引擎已恢复+重锁, 中止安全;
+    // 池已入缓存, 下一键同前缀直接命中)。
+    guard !enginePipeline.shouldPreemptShadow else {
+      return nil
+    }
+    var result: [CandidateSuggestion] = []
+    var selections: [UUID: PartialWordSelection] = [:]
+    for item in pool.prefix(6) {
       let suggestion = CandidateSuggestion(
-        index: -4, label: "", text: candidate.text,
-        title: candidate.text, isAutocomplete: false,
-        subtitle: candidate.subtitle)
+        index: -4, label: "", text: item.text,
+        title: item.text, isAutocomplete: false,
+        subtitle: item.subtitle)
       selections[suggestion.id] = PartialWordSelection(
         prefixFullInput: prefixFullInput,
-        engineIndex: candidate.index, tailKeys: tailKeys)
+        engineIndex: item.engineIndex, tailKeys: tailKeys)
       result.append(suggestion)
     }
+    var seenTexts = Set(result.map { $0.text })
     // 剩余 3 音节时再查首音节单字 (先理解... 里用户
     // 要的是单字「先」排 29): 取前 2 个单字候选,
     // 混排顺序 2 字前二 + 单字首选 + 其余。
@@ -1363,12 +1414,43 @@ extension RimeContext {
   }
 
   /// 整音节影子缓存失效: 提交/分段学习改变引擎
-  /// 候选序后调用, 防旧序压住学习提升。
+  /// 候选序后调用, 防旧序压住学习提升。279A 前缀
+  /// 段缓存同失效点 (学习后前缀词序可变)。
   func invalidateFullParseShadowCache() {
     fullParseShadowCacheLock.lock()
     fullParseShadowCache.removeAll()
     fullParseShadowNegativeCache.removeAll()
     fullParseShadowCacheLock.unlock()
+    partialPrefixShadowCacheLock.lock()
+    partialPrefixShadowCache.removeAll()
+    partialPrefixShadowCacheLock.unlock()
+  }
+
+  /// 279A 前缀段候选池缓存读写 (后台引擎队列段
+  /// 调用, 锁保护同 fullParse)。池为核验后全集
+  /// (含空池负缓存), 组装过滤/截取在调用方按
+  /// 当前 seen/tail 做, 与现查等价。封顶 256
+  /// 整清 (同 tolerance 缓存口径)。
+  func partialPrefixPool(
+    _ key: String
+  ) -> [(text: String, subtitle: String?,
+         engineIndex: Int)]? {
+    partialPrefixShadowCacheLock.lock()
+    defer { partialPrefixShadowCacheLock.unlock() }
+    return partialPrefixShadowCache[key]
+  }
+
+  func storePartialPrefixPool(
+    _ key: String,
+    _ pool: [(text: String, subtitle: String?,
+              engineIndex: Int)]
+  ) {
+    partialPrefixShadowCacheLock.lock()
+    if partialPrefixShadowCache.count >= 256 {
+      partialPrefixShadowCache.removeAll()
+    }
+    partialPrefixShadowCache[key] = pool
+    partialPrefixShadowCacheLock.unlock()
   }
 
   /// 影子首段读法 (音节 + 吃码长): 边栏前 3 替代
@@ -1967,6 +2049,13 @@ extension RimeContext {
           Logger.statistics.error("fullparse shadow: failed to restore input \"\(fullKeys)\" after composition query.")
           return nil
         }
+        // 279 检查点加密: 组合尾字抓取+恢复期间已
+        // 有新键/点选时停在加工前 (学习日志扫描+
+        // 排序), 标 truncated 不入正/负缓存, 已抓
+        // exact 段照常返回由发布守卫裁决。
+        if enginePipeline.shouldPreemptShadow {
+          truncated = true
+        } else {
         // 尾字按学习记忆计数选 (与显示层学习加权同
         // 口径: lan 原始菜单蓝居首, 种子/学习里栏
         // count2 显示居首, 组合须拼符号栏不是符号蓝);
@@ -2013,6 +2102,7 @@ extension RimeContext {
               engineIndex: -1, tailKeys: "")
             result.append(suggestion)
           }
+        }
         }
       }
     }
@@ -2202,6 +2292,12 @@ extension RimeContext {
       }
       guard restored else {
         Logger.statistics.error("locked composition: failed to restore input \"\(fullKeys)\" after tail query.")
+        return nil
+      }
+      // 279 检查点加密: 尾字抓取+恢复期间已有新
+      // 键/点选时停在学习日志扫描前, 整批作废不
+      // 入缓存 (同让行口径, 停顿/展开重试)。
+      guard !enginePipeline.shouldPreemptShadow else {
         return nil
       }
       let tailCodes = Set([tailDigits, tailReading].map {
@@ -5663,56 +5759,12 @@ extension RimeContext {
     // 最先被放弃, 不让整批影子堵下一键。
     for syllableCount in (segments.count == 2 ? [1] : [3, 2, 1, 4])
     where segments.count > syllableCount {
-      // 263 点选优先: 影子查询逐音节让行 (此时输入已
-      // 恢复完整串, 中途放弃安全), 点选不等影子查完。
-      if enginePipeline.hasUrgentSelection
-        || enginePipeline.hasUrgentClear {
-        break
-      }
-      // 270 卡顿+确定性: 按键积压时逐音节让行。
-      // 主条返回已抓部分 (下一版快照补); 展开/
-      // 预取整批作废返回 nil 不入缓存、不定格
-      // 半成品影子 (旧只跳 4 字组, 其余音节组
-      // 随积压时机缺席, 尾部组别每开不同)。
-      if enginePipeline.hasNewerKeyWork
-        || enginePipeline.hasUrgentClear {
-        if forMainBar {
-          break
-        }
-        relockSegmentSpans(lockedSpans, fullKeys: fullKeys)
-        return nil
-      }
       guard let prefixLength = Self.partialWordPrefixLength(
         segments: segments, remainingKeys: remainingKeys,
         syllableCount: syllableCount) else { continue }
       let prefixKeys = String(remainingKeys.prefix(prefixLength))
       let tailKeys = String(remainingKeys.dropFirst(prefixLength))
       let prefixFullInput = committedKeys + prefixKeys
-      guard Rime.shared.replaceInputKeys(
-        prefixFullInput, startPos: 0, count: fullKeys.count)
-      else { continue }
-      // 主候选条影子查询要快 (候选滞后零容忍): 抓取
-      // 量/截止都收紧, 只取够填一排的短词; 展开时
-      // 放宽补满。影子在后台队列, 有按键积压时调用
-      // 方已跳过, 不拖下一键。
-      // 270: minCount == count, 展开短词池深恒定
-      // (旧 16ms/min4 时单字组在 4..60 浮动, 封顶
-      // 后幸存单字随负载变, 即尾部单字行差异)。
-      let shadowFetchCount =
-        forMainBar ? 8 : (syllableCount == 1 ? 60 : 30)
-      let raw = candidateListLimit(
-        index: 0, highlightIndex: -1,
-        count: shadowFetchCount,
-        deadlineMs: 0,
-        minCount: shadowFetchCount, trackFetchEnd: false)
-      let current = Rime.shared.getInputKeys()
-      if current != fullKeys,
-         !Rime.shared.replaceInputKeys(
-           fullKeys, startPos: 0, count: current.count) {
-        Logger.statistics.error("expanded short words: failed to restore input \"\(fullKeys)\"")
-        relockSegmentSpans(lockedSpans, fullKeys: fullKeys)
-        return nil
-      }
       // 抓取上限即分组上限 (最大值不填组): 4字展开
       // <=4/主条<=2, 3/2字展开<=12/主条<=6, 单字
       // 展开<=12/主条<=6; 不查 5 音节影子 (5字少用
@@ -5720,22 +5772,113 @@ extension RimeContext {
       let takeLimit = forMainBar
         ? (syllableCount == 4 ? 2 : syllableCount == 3 ? 6 : syllableCount == 2 ? 6 : 6)
         : (syllableCount == 4 ? 4 : syllableCount == 3 ? 12 : syllableCount == 2 ? 12 : 12)
+      // 279A 增量段缓存: 本组前缀段不变即命中池,
+      // 零引擎调用组装 (按当前 seen 过滤+takeLimit
+      // 截取+当前 tailKeys 登记, 与现查等价); 有
+      // 按键/点选积压时只走缓存组, 未缓存组才让行
+      // (旧整批在积压下缺组, 现快打表与慢打同组)。
+      // 键含抓取档 (主条 8/展开 30-60 池深不同)。
+      let poolKey = "e|" + (forMainBar ? "1" : "0")
+        + "|" + String(syllableCount) + "|"
+        + prefixFullInput + "|"
+        + segments.prefix(syllableCount)
+          .joined(separator: "'")
+      var pool = partialPrefixPool(poolKey)
+      if pool == nil {
+        // 263 点选优先: 影子查询逐音节让行 (此时输入已
+        // 恢复完整串, 中途放弃安全), 点选不等影子查完。
+        if enginePipeline.hasUrgentSelection
+          || enginePipeline.hasUrgentClear {
+          break
+        }
+        // 270 卡顿+确定性: 按键积压时逐音节让行。
+        // 主条返回已抓部分 (下一版快照补); 展开/
+        // 预取整批作废返回 nil 不入缓存、不定格
+        // 半成品影子 (旧只跳 4 字组, 其余音节组
+        // 随积压时机缺席, 尾部组别每开不同)。
+        if enginePipeline.hasNewerKeyWork
+          || enginePipeline.hasUrgentClear {
+          if forMainBar {
+            break
+          }
+          relockSegmentSpans(lockedSpans, fullKeys: fullKeys)
+          return nil
+        }
+        guard Rime.shared.replaceInputKeys(
+          prefixFullInput, startPos: 0, count: fullKeys.count)
+        else { continue }
+        // 主候选条影子查询要快 (候选滞后零容忍): 抓取
+        // 量/截止都收紧, 只取够填一排的短词; 展开时
+        // 放宽补满。影子在后台队列, 有按键积压时调用
+        // 方已跳过, 不拖下一键。
+        // 270: minCount == count, 展开短词池深恒定
+        // (旧 16ms/min4 时单字组在 4..60 浮动, 封顶
+        // 后幸存单字随负载变, 即尾部单字行差异)。
+        let shadowFetchCount =
+          forMainBar ? 8 : (syllableCount == 1 ? 60 : 30)
+        let raw = candidateListLimit(
+          index: 0, highlightIndex: -1,
+          count: shadowFetchCount,
+          deadlineMs: 0,
+          minCount: shadowFetchCount, trackFetchEnd: false)
+        let current = Rime.shared.getInputKeys()
+        if current != fullKeys,
+           !Rime.shared.replaceInputKeys(
+             fullKeys, startPos: 0, count: current.count) {
+          Logger.statistics.error("expanded short words: failed to restore input \"\(fullKeys)\"")
+          relockSegmentSpans(lockedSpans, fullKeys: fullKeys)
+          return nil
+        }
+        // 279A: 核验全集入池 (不按当时 seen/takeLimit
+        // 截断, 同一 raw 多收零引擎成本), 后续命中
+        // 按当时 seen 过滤仍可回填至 takeLimit。
+        var freshPool: [(text: String, subtitle: String?,
+                         engineIndex: Int)] = []
+        var poolSeen = Set<String>()
+        for candidate in raw {
+          // 来源+字数核验, 注释归一解析; 无注释按来源
+          // 接受, 注释异读仍拒 (见 isShadowPrefixWord)。
+          guard Self.isShadowPrefixWord(
+                  candidate, segments: segments,
+                  syllableCount: syllableCount),
+                !poolSeen.contains(candidate.text)
+          else { continue }
+          poolSeen.insert(candidate.text)
+          freshPool.append((
+            text: candidate.text,
+            subtitle: candidate.subtitle,
+            engineIndex: candidate.index))
+        }
+        storePartialPrefixPool(poolKey, freshPool)
+        pool = freshPool
+        // 279 检查点加密 (queue, 组装合并移植进缓存
+        // 未命中路径): 本组抓取+恢复期间已有新键/
+        // 点选时不再组装本组、也不查下一音节组
+        // (旧检查点只在组首, 一组深抓 60 + 恢复重译
+        // 整段堵 tap)。语义同组首: 新键时展开整批
+        // 作废、主条交已抓部分; 点选时交已抓部分由
+        // 发布守卫裁决。与 queue 原版差异: 确定性
+        // 核验池已入前缀缓存 (非展开冻结表), 下一
+        // 键/重开同前缀零引擎命中, 不定格半成品表。
+        if enginePipeline.hasNewerKeyWork, !forMainBar {
+          relockSegmentSpans(lockedSpans, fullKeys: fullKeys)
+          return nil
+        }
+        if enginePipeline.shouldPreemptShadow {
+          break
+        }
+      }
       var collected: [CandidateSuggestion] = []
-      for candidate in raw where collected.count < takeLimit {
-        // 来源+字数核验, 注释归一解析; 无注释按来源
-        // 接受, 注释异读仍拒 (见 isShadowPrefixWord)。
-        guard Self.isShadowPrefixWord(
-                candidate, segments: segments,
-                syllableCount: syllableCount),
-              !seenTexts.contains(candidate.text) else { continue }
-        seenTexts.insert(candidate.text)
+      for item in pool ?? [] where collected.count < takeLimit {
+        guard !seenTexts.contains(item.text) else { continue }
+        seenTexts.insert(item.text)
         let suggestion = CandidateSuggestion(
-          index: -4, label: "", text: candidate.text,
-          title: candidate.text, isAutocomplete: false,
-          subtitle: candidate.subtitle)
+          index: -4, label: "", text: item.text,
+          title: item.text, isAutocomplete: false,
+          subtitle: item.subtitle)
         selections[suggestion.id] = PartialWordSelection(
           prefixFullInput: prefixFullInput,
-          engineIndex: candidate.index, tailKeys: tailKeys)
+          engineIndex: item.engineIndex, tailKeys: tailKeys)
         collected.append(suggestion)
       }
       byLength[syllableCount] = collected
@@ -5833,6 +5976,12 @@ extension RimeContext {
       guard Rime.shared.getInputKeys() == fullKeys else {
         Logger.statistics.error(
           "tail completion shadow: failed to restore input \"\(fullKeys)\"")
+        return nil
+      }
+      // 279 检查点加密: 本读法深抓 72 + 恢复期间
+      // 已有新键/点选时整批作废 (同读法首让行口
+      // 径), 不加工本读法也不查下一读法。
+      guard !enginePipeline.shouldPreemptShadow else {
         return nil
       }
       var taken = 0

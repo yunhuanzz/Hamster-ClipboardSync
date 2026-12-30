@@ -161,7 +161,7 @@ final class InputStatisticsStoreTest: XCTestCase {
     // 第二节 flaggedCandidates 表头恒在 (无标记时只有表头)。
     XCTAssertTrue(lines.contains("flaggedCandidates"))
     XCTAssertTrue(lines.contains(
-      "id,timestamp,day,code,layout,previousWord,candidates,chosenWord,chosenRank,outcome,resolvedAt,category"))
+      "id,timestamp,day,code,layout,previousWord,candidates,chosenWord,chosenRank,outcome,resolvedAt,category,buildVersion"))
   }
 
   private func flagged(
@@ -278,7 +278,7 @@ final class InputStatisticsStoreTest: XCTestCase {
       ]))
     let object = try XCTUnwrap(
       JSONSerialization.jsonObject(with: data) as? [String: Any])
-    XCTAssertEqual(object["schemaVersion"] as? Int, 5)
+    XCTAssertEqual(object["schemaVersion"] as? Int, 6)
     XCTAssertEqual(object["eventCount"] as? Int, 1)
     let events = try XCTUnwrap(object["events"] as? [[String: Any]])
     XCTAssertEqual(events.first?["word"] as? String, "你好")
@@ -311,7 +311,7 @@ final class InputStatisticsStoreTest: XCTestCase {
       typingDiagnostics: nil, clipboardDismissedCount: 20))
     let object = try XCTUnwrap(
       JSONSerialization.jsonObject(with: data) as? [String: Any])
-    XCTAssertEqual(object["schemaVersion"] as? Int, 5)
+    XCTAssertEqual(object["schemaVersion"] as? Int, 6)
     XCTAssertEqual(object["clipboardDismissedCount"] as? Int, 20)
     XCTAssertTrue(
       (object["shownCandidatesBasis"] as? String ?? "")
@@ -363,5 +363,62 @@ final class InputStatisticsStoreTest: XCTestCase {
       JSONSerialization.jsonObject(with: data) as? [String: Any])
     let events = try XCTUnwrap(object["events"] as? [[String: Any]])
     XCTAssertTrue(events.first?["shownCandidates"] is NSNull)
+    // 279: 旧事件 buildVersion 为 null, 分段落 nil 段。
+    XCTAssertTrue(events.first?["buildVersion"] is NSNull)
+    XCTAssertNil(parsed.first?.buildVersion)
+    let segments = try XCTUnwrap(object["buildSegments"] as? [[String: Any]])
+    XCTAssertEqual(segments.count, 1)
+    XCTAssertTrue(segments.first?["buildVersion"] is NSNull)
+    XCTAssertEqual(segments.first?["eventCount"] as? Int, 1)
+  }
+
+  // 279: 事件/标记 buildVersion 导出 + 顶层分段计数,
+  // nil 旧段在前, exportedBy 与记录版分开。
+  func testExportBuildVersionSegments279() throws {
+    func taggedEvent(_ build: String?, _ offset: TimeInterval) -> InputStatisticsEvent {
+      InputStatisticsEvent(
+        timestamp: Date(timeIntervalSince1970: 1_700_000_000 + offset),
+        code: "64426", word: "你好", rank: 1,
+        layout: "9", source: "candidate", buildVersion: build)
+    }
+    let old = taggedEvent(nil, 0)
+    let a1 = taggedEvent("1.0.278(1)", 100)
+    let a2 = taggedEvent("1.0.278(1)", 200)
+    let b1 = taggedEvent("1.0.279(1)", 300)
+    let flag = FlaggedCandidate(
+      timestamp: Date(timeIntervalSince1970: 1_700_000_400),
+      code: "64426", candidates: ["你好"], layout: "9",
+      buildVersion: "1.0.279(1)")
+    let data = try XCTUnwrap(InputStatisticsStore.exportJSON(
+      events: [old, a1, a2, b1], suppressedWords: [],
+      flaggedCandidates: [flag], typingDiagnostics: nil,
+      clipboardDismissedCount: 0,
+      exportedByBuildVersion: "1.0.279(1)"))
+    let object = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: data) as? [String: Any])
+    XCTAssertEqual(object["schemaVersion"] as? Int, 6)
+    XCTAssertEqual(object["exportedByBuildVersion"] as? String, "1.0.279(1)")
+    let events = try XCTUnwrap(object["events"] as? [[String: Any]])
+    XCTAssertTrue(events[0]["buildVersion"] is NSNull)
+    XCTAssertEqual(events[1]["buildVersion"] as? String, "1.0.278(1)")
+    XCTAssertEqual(events[3]["buildVersion"] as? String, "1.0.279(1)")
+    let flaggedList = try XCTUnwrap(object["flaggedCandidates"] as? [[String: Any]])
+    XCTAssertEqual(flaggedList.first?["buildVersion"] as? String, "1.0.279(1)")
+    let segments = try XCTUnwrap(object["buildSegments"] as? [[String: Any]])
+    XCTAssertEqual(segments.count, 3)
+    XCTAssertTrue(segments[0]["buildVersion"] is NSNull)
+    XCTAssertEqual(segments[0]["eventCount"] as? Int, 1)
+    XCTAssertEqual(segments[1]["buildVersion"] as? String, "1.0.278(1)")
+    XCTAssertEqual(segments[1]["eventCount"] as? Int, 2)
+    XCTAssertEqual(segments[1]["flaggedCount"] as? Int, 0)
+    XCTAssertNotNil(segments[1]["firstEventAt"])
+    XCTAssertNotNil(segments[1]["lastEventAt"])
+    XCTAssertEqual(segments[2]["buildVersion"] as? String, "1.0.279(1)")
+    XCTAssertEqual(segments[2]["eventCount"] as? Int, 1)
+    XCTAssertEqual(segments[2]["flaggedCount"] as? Int, 1)
+
+    let csv = InputStatisticsStore.exportCSV(events: [b1], flaggedCandidates: [flag])
+    XCTAssertTrue(csv.contains("lockedSyllables,buildVersion"))
+    XCTAssertTrue(csv.contains(",1.0.279(1)"))
   }
 }

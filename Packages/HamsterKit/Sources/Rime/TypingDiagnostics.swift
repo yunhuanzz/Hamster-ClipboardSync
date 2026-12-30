@@ -41,6 +41,18 @@
 //  且不启帧监控); 清空统计时代次 (clearEpoch) 变化,
 //  键盘侧下一次按下时重置聚合, 不把旧数据写回。
 //
+//  build 分段 (279): 聚合带 buildVersion (记录版,
+//  AppInfo.appVersion 同串)。键盘侧装载时发现版变了
+//  (含旧文件无版号 = 279 前多版混合), 把旧聚合摘要
+//  归档进 previousBuilds (最近 5 段, 去掉 notes/hourly/
+//  sessions/worstSpikes/recentKeys 这些只看当版的),
+//  当前段从零起算 since=切换时刻——累计直方图不再
+//  跨版混合, 增量直接读当前段, 对比读 previousBuilds。
+//  主 App 导出只读不写: 键盘还没在新版记过时, 导出
+//  的 typingDiagnostics.buildVersion 是旧版 (与顶层
+//  exportedByBuildVersion 不同即未切换, 归属仍明确)。
+//  清空统计连 previousBuilds 一并清 (clearEpoch 重置)。
+//
 
 import Foundation
 import UIKit
@@ -202,6 +214,13 @@ public struct TypingDiagnosticsSummary: Codable, Equatable {
   public var candidateWaves: TypingLatencySummary?
   public var candidateTapDropped: Int?
   public var candidateTapDirectCommit: Int?
+  /// 本段聚合的 build 版 (279); nil = 279 前旧聚合
+  /// (多版混合) 或无版本信息。旧导出无此字段。
+  public var buildVersion: String? = nil
+  /// 之前各版的归档段 (279, 最近 5 段, 旧->新);
+  /// 每段 buildVersion 标明归属, notes/hourly/sessions/
+  /// worstSpikes/recentKeys 已剥掉 (只看当版)。
+  public var previousBuilds: [TypingDiagnosticsSummary]? = nil
 }
 
 /// 一小时的延迟分桶。
@@ -345,6 +364,45 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
   var candidateWaves = TypingLatencyHistogram()
   var candidateTapDropped: Int = 0
   var candidateTapDirectCommit: Int = 0
+  // 279 build 分段:
+  var buildVersion: String? = nil
+  var previousBuilds: [TypingDiagnosticsSummary] = []
+
+  /// 是否记过任何数据 (空聚合换版不归档, 只换标)。
+  var hasRecordedData: Bool {
+    touchDowns > 0 || candidateUpdates > 0 || frameCount > 0
+  }
+
+  /// 换版分段 (279): current 为 nil (无版本信息) 或与
+  /// 本段同版时原样返回; 版变了把本段摘要归档进
+  /// previousBuilds (封顶 5 段丢最旧), 返回新版空聚合
+  /// (since=now)。旧聚合 buildVersion=nil 同样归档为
+  /// nil 段 (279 前混合数据, 不冒充任何一版)。
+  func segmentedForBuild(
+    _ current: String?, clearEpoch: Int, now: Date = Date()
+  ) -> TypingDiagnosticsAggregate {
+    guard let current, current != buildVersion else { return self }
+    var archived = previousBuilds
+    if hasRecordedData {
+      var segment = summary
+      segment.notes = []
+      segment.hourly = nil
+      segment.sessions = nil
+      segment.worstSpikes = nil
+      segment.recentKeys = nil
+      segment.previousBuilds = nil
+      archived.append(segment)
+      if archived.count > 5 {
+        archived.removeFirst(archived.count - 5)
+      }
+    }
+    var fresh = TypingDiagnosticsAggregate(clearEpoch: clearEpoch)
+    fresh.since = now
+    fresh.updatedAt = now
+    fresh.buildVersion = current
+    fresh.previousBuilds = archived
+    return fresh
+  }
 
   var summary: TypingDiagnosticsSummary {
     let iso = ISO8601DateFormatter()
@@ -402,6 +460,7 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
         "commitMs=syncContext segment where commitText landed; commitFlushMs=userdb F24 persist, commitLearnMs=memory/stats/association learning, commitAssocMs=reset+association show; candidateRenderMs=candidate update to next display frame",
         "worstSpikes kinds: release/sync/commit(+Flush/Learn/Assoc)/engine/queue/frame(>=100ms frame gap, catches between-key stalls); >=50ms except frame",
         "263: mainBlockMs=sync key path on main thread (engine+syncContext), mainPhaseMs=pipeline main-actor apply segment, candidateTapMs=tap to selection done, candidateTapQueueMs=tap queued behind engine ops, press/releaseToFrameMs=touch to next display frame (animation lag), candidateSettleMs=first to last candidate wave for same input, candidateWaves=waves per input; tapDropped=tap identity lost after drain, tapDirectCommit=displayed text direct-committed instead of dropped",
+        "279: buildVersion is the build this segment was recorded on (null = pre-279 mixed builds); previousBuilds holds archived per-build segments (last 5, notes/hourly/sessions/worstSpikes/recentKeys stripped); compare builds segment to segment, never cumulative across builds",
       ],
       commitMs: commit.summary,
       commitFlushMs: commitFlush.summary,
@@ -441,7 +500,9 @@ struct TypingDiagnosticsAggregate: Codable, Equatable {
       candidateSettleMs: candidateSettle.summary,
       candidateWaves: candidateWaves.summary,
       candidateTapDropped: candidateTapDropped,
-      candidateTapDirectCommit: candidateTapDirectCommit)
+      candidateTapDirectCommit: candidateTapDirectCommit,
+      buildVersion: buildVersion,
+      previousBuilds: previousBuilds.isEmpty ? nil : previousBuilds)
   }
 }
 
@@ -507,6 +568,8 @@ extension TypingDiagnosticsAggregate {
     case candidateWaves
     case candidateTapDropped
     case candidateTapDirectCommit
+    case buildVersion
+    case previousBuilds
   }
 
   init(from decoder: Decoder) throws {
@@ -568,6 +631,8 @@ commitAssoc = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey:
     candidateWaves = try container.decodeIfPresent(TypingLatencyHistogram.self, forKey: .candidateWaves) ?? TypingLatencyHistogram()
     candidateTapDropped = try container.decodeIfPresent(Int.self, forKey: .candidateTapDropped) ?? 0
     candidateTapDirectCommit = try container.decodeIfPresent(Int.self, forKey: .candidateTapDirectCommit) ?? 0
+    buildVersion = try container.decodeIfPresent(String.self, forKey: .buildVersion)
+    previousBuilds = try container.decodeIfPresent([TypingDiagnosticsSummary].self, forKey: .previousBuilds) ?? []
   }
 }
 
@@ -598,15 +663,26 @@ public enum TypingDiagnostics {
 
   // MARK: - 状态装载 / 落盘
 
-  /// 首次记录时装载已有聚合; 清空代次变了就重置。
-  /// 调用方须持 lock。
+  /// 首次记录时装载已有聚合; 清空代次变了就重置;
+  /// build 版变了就归档旧段、新段从零起 (279)。
+  /// 调用方须持 lock。每键只多一次字符串比较
+  /// (currentBuildVersion 是 static let 缓存)。
   private static func loadIfNeededLocked() {
     let epoch = UserDefaults.hamster.inputStatisticsClearEpoch
+    let currentBuild = InputStatisticsStore.currentBuildVersion
     if var loaded = aggregate {
       if loaded.clearEpoch != epoch {
         loaded = TypingDiagnosticsAggregate(clearEpoch: epoch)
+        loaded.buildVersion = currentBuild
         aggregate = loaded
         dirty = true
+      } else {
+        let segmented = loaded.segmentedForBuild(
+          currentBuild, clearEpoch: epoch)
+        if segmented != loaded {
+          aggregate = segmented
+          dirty = true
+        }
       }
       return
     }
@@ -615,9 +691,14 @@ public enum TypingDiagnostics {
        let decoded = try? JSONDecoder().decode(
          TypingDiagnosticsAggregate.self, from: data),
        decoded.clearEpoch == epoch {
-      aggregate = decoded
+      let segmented = decoded.segmentedForBuild(
+        currentBuild, clearEpoch: epoch)
+      aggregate = segmented
+      if segmented != decoded { dirty = true }
     } else {
-      aggregate = TypingDiagnosticsAggregate(clearEpoch: epoch)
+      var fresh = TypingDiagnosticsAggregate(clearEpoch: epoch)
+      fresh.buildVersion = currentBuild
+      aggregate = fresh
     }
   }
 
@@ -678,7 +759,10 @@ public enum TypingDiagnostics {
   }
 
   /// 导出用摘要: 本进程记过就用内存聚合, 否则读文件
-  /// (主 App 导出走这条); 无数据返回 nil。
+  /// (主 App 导出走这条); 无数据返回 nil。只读不做
+  /// 换版归档 (归档在键盘侧装载时): 新版还没记过时
+  /// 摘要 buildVersion 仍是旧版, 与导出顶层
+  /// exportedByBuildVersion 对照即可判归属。
   public static func loadSummary() -> TypingDiagnosticsSummary? {
     lock.lock()
     let inMemory = aggregate

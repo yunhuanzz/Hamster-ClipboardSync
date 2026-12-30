@@ -357,6 +357,26 @@ extension RimeContext {
   /// 输入全等)——长码 (>=9) 一律触发 (纠错组排精确
   /// 组后, 真精确首选不被越), 中码 (>=6) 全覆盖候选
   /// 全非 A 档 (拼凑句) 触发。短码精确强零成本。
+  /// 279A 强 exact 头: 前 headCount 内有 >=3 字
+  /// A 档全覆盖真词 (分级表真加载才认, fail-open
+  /// 全 A 时恒 false 不封顶)。长码封顶触发共用:
+  /// 纠错组/整音节影子都排 exact 组后或只补替代
+  /// 读法, 首选已是真词全覆盖时每键重查不改前排。
+  static func hasStrongExactHead(
+    exact: [CandidateSuggestion], remaining: String,
+    isNineKey: Bool, headCount: Int
+  ) -> Bool {
+    guard DictTierStore.shared.isTierTableLoaded
+    else { return false }
+    return exact.prefix(headCount).contains(where: {
+      $0.text.count >= 3
+        && coversRemaining(
+          subtitle: $0.subtitle, remaining: remaining,
+          isNineKey: isNineKey)
+        && DictTierStore.shared.tier(of: $0.text) == .a
+    })
+  }
+
   static func smartCorrectionTriggered(
     exact: [CandidateSuggestion], remaining: String, isNineKey: Bool
   ) -> Bool {
@@ -383,7 +403,18 @@ extension RimeContext {
        }) {
       return false
     }
-    if remaining.count >= 9 { return true }
+    // 279A 长码封顶: 旧 >=9 一律触发, 长句逐键每键
+    // 全变体影子查询 (至多 24 变体 x 换入/抓取/恢复),
+    // exact 首选已是真词时纠错组只在 exact 后追加
+    // 尾部, 不改前排。前 5 有 >=3 字 A 档全覆盖即
+    // 不触发 (旧的问题类 intended 已在 exact 前排
+    // 不受影响); 天气怎么样类 exact 全覆盖皆拼凑
+    // 非 A, 照常触发救援; 错码假全覆盖拼凑句同理。
+    if remaining.count >= 9 {
+      return !hasStrongExactHead(
+        exact: exact, remaining: remaining,
+        isNineKey: isNineKey, headCount: 5)
+    }
     if remaining.count >= 6,
        covers.allSatisfy({
          DictTierStore.shared.tier(of: $0.text) != .a
@@ -422,11 +453,17 @@ extension RimeContext {
     else { return }
     toleranceSelections = [:]
     let cache = toleranceCandidateCache
-    enqueueEngineOperation(droppable: true, background: { [weak self] in
+    // 279: epoch 认调度时代数, 让行续排继承同一
+    // epoch, 新意图后真取消不冒充新输入纠错。
+    let epoch = enginePipeline.currentInputGeneration
+    enqueueEngineOperation(
+      droppable: true, epoch: epoch,
+      background: { [weak self] in
       guard let self else { return }
       self.runSmartCorrectionRounds(
         exact: exact, fullKeys: fullKeys, remaining: remaining,
-        generation: generation, variantOffset: 0, cache: cache)
+        generation: generation, variantOffset: 0, cache: cache,
+        epoch: epoch)
     }, main: {})
   }
 
@@ -445,7 +482,8 @@ extension RimeContext {
     cache: [String: [(text: String, subtitle: String?, engineIndex: Int)]],
     carriedFresh: [CandidateSuggestion] = [],
     carriedSelections: [UUID: ToleranceSelection] = [:],
-    carriedUpdates: [String: [(text: String, subtitle: String?, engineIndex: Int)]] = [:]
+    carriedUpdates: [String: [(text: String, subtitle: String?, engineIndex: Int)]] = [:],
+    epoch: Int? = nil
   ) {
     var cache = cache
     var variantOffset = variantOffset
@@ -474,7 +512,9 @@ extension RimeContext {
         let freshSnapshot = pendingFresh
         let selectionsSnapshot = pendingSelections
         let updatesSnapshot = pendingUpdates
-        enqueueEngineOperation(droppable: true, background: { [weak self] in
+        enqueueEngineOperation(
+          droppable: true, epoch: epoch,
+          background: { [weak self] in
           guard let self else { return }
           self.runSmartCorrectionRounds(
             exact: exact, fullKeys: fullKeys, remaining: remaining,
@@ -482,7 +522,8 @@ extension RimeContext {
             cache: cacheSnapshot,
             carriedFresh: freshSnapshot,
             carriedSelections: selectionsSnapshot,
-            carriedUpdates: updatesSnapshot)
+            carriedUpdates: updatesSnapshot,
+            epoch: epoch)
         }, main: {})
         return
       }
@@ -678,13 +719,43 @@ extension RimeContext {
   /// 容错候选计算 (后台引擎队列段, 不碰 MainActor
   /// 状态): 触发判定 + 变体影子查询 (8ms 预算 + 缓存
   /// 快照传入, 新增缓存与回放登记随结果回主线程合并)。
+  /// 279A 变体表生成抽出: 整波/整轮只生成一次,
+  /// 轮间携带 (旧 compute 每轮重枚举全位置编辑+
+  /// DP 评分)。>16 长码分隔符救援变体同旧口径。
+  static func smartCorrectionVariants(
+    remaining: String, isNineKey: Bool
+  ) -> [String] {
+    let touches = TouchBiasStore.recent(remaining.count)
+    if isNineKey, remaining.count > 16 {
+      var variants = nineKeyToleranceVariants(
+        remaining: remaining, touches: touches,
+        exactWeak: true)
+      var rescue = Array(remaining)
+      rescue.insert("'", at: rescue.count - 3)
+      let rescueText = String(rescue)
+      if !variants.contains(rescueText) {
+        variants.insert(
+          rescueText, at: min(4, variants.count))
+      }
+      return variants
+    }
+    return isNineKey
+      ? nineKeyToleranceVariants(
+          remaining: remaining, touches: touches,
+          exactWeak: true)
+      : letterToleranceVariants(
+          remaining: remaining, touches: touches,
+          exactWeak: true)
+  }
+
   func computeToleranceCandidates(
     exact: [CandidateSuggestion],
     fullKeys: String,
     remaining: String,
     variantOffset: Int = 0,
     variantLimit: Int = Int.max,
-    cache: [String: [(text: String, subtitle: String?, engineIndex: Int)]]
+    cache: [String: [(text: String, subtitle: String?, engineIndex: Int)]],
+    precomputedVariants: [String]? = nil
   ) -> (candidates: [CandidateSuggestion], totalVariants: Int,
         selections: [UUID: ToleranceSelection],
         cacheUpdates: [String: [(text: String, subtitle: String?, engineIndex: Int)]]) {
@@ -700,33 +771,15 @@ extension RimeContext {
     let exactWeak = Self.smartCorrectionTriggered(
       exact: exact, remaining: remaining, isNineKey: isNineKey)
     guard exactWeak else { return ([], 0, [:], [:]) }
-    let touches = TouchBiasStore.recent(remaining.count)
     // 长码 (>16) 同走全位置一位编辑 + DP 排序 (旧版
     // 只查分隔符救援/删除/首邻键共 12 个, 中间位错码
     // 常救不回); 末三码前插分隔符的切分救援保留为
     // 额外变体 (末音节被拆 ba'n 类), 排在 DP 头部之后。
-    if isNineKey, remaining.count > 16 {
-      var variants = Self.nineKeyToleranceVariants(
-        remaining: remaining, touches: touches, exactWeak: exactWeak)
-      var rescue = Array(remaining)
-      rescue.insert("'", at: rescue.count - 3)
-      let rescueText = String(rescue)
-      if !variants.contains(rescueText) {
-        variants.insert(rescueText, at: min(4, variants.count))
-      }
-      let slice = Array(variants.dropFirst(variantOffset).prefix(variantLimit))
-      let shadow = toleranceShadowCandidates(
-        variants: slice, exact: exact,
-        fullKeys: fullKeys, remaining: remaining, isNineKey: isNineKey,
-        maxShadowQueries: 2, cache: cache)
-      return (shadow.candidates, variants.count,
-              shadow.selections, shadow.cacheUpdates)
-    }
-    let variants = isNineKey
-      ? Self.nineKeyToleranceVariants(
-          remaining: remaining, touches: touches, exactWeak: exactWeak)
-      : Self.letterToleranceVariants(
-          remaining: remaining, touches: touches, exactWeak: exactWeak)
+    // 279A: 变体表由调用方整波生成一次携带, 无携带
+    // 时在此生成 (旧调度路兼容), 内容/序不变。
+    let variants = precomputedVariants
+      ?? Self.smartCorrectionVariants(
+        remaining: remaining, isNineKey: isNineKey)
     guard !variants.isEmpty else { return ([], 0, [:], [:]) }
     let slice = Array(variants.dropFirst(variantOffset).prefix(variantLimit))
     let shadow = toleranceShadowCandidates(
@@ -805,6 +858,13 @@ extension RimeContext {
         guard Rime.shared.replaceInputKeys(
           variantFull, startPos: 0, count: fullKeys.count) else { break }
         queriedEngine = true
+        // 279 检查点加密: 变体换入期间已有新键/点
+        // 选时不再抓取本变体 (queriedEngine 已置,
+        // 函数尾恢复完整输入后返回, 半轮结果由轮
+        // 间守卫整单丢弃不发布、不入缓存)。
+        if enginePipeline.shouldPreemptShadow {
+          break
+        }
         shadowQueries += 1
         let raw = candidateListLimit(index: 0, highlightIndex: -1, count: 6, deadlineMs: 0, minCount: 6, trackFetchEnd: false)
         shadow = raw.prefix(3).map {
