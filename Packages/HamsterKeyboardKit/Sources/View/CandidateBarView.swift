@@ -594,6 +594,12 @@ public class CandidateBarView: NibLessView {
       && keyboardContext.keyboardType.isChineseNineGrid
       && railHasSyllables
     segmentedView.isHidden = !expanded
+    if expanded, !deferring {
+      // 277: 展开 chrome 落定时把分段模式同步给
+      // 网格 (单一真相源在分段控件), 防两份
+      // expandedMode 脱同步显示错页。
+      candidatesArea.setExpandedMode(expandedMode)
+    }
     pinyinRailView.isHidden = !showRail
     expandedDeleteButton.isHidden = !expanded
     let collapseLeading = max(layoutConfig.buttonInsets.left, 10)
@@ -642,7 +648,10 @@ public class CandidateBarView: NibLessView {
   }
 
   private func selectExpandedMode(_ mode: ExpandedCandidateMode) {
-    guard expandedMode != mode else { return }
+    // 277: 不以本视图的 expandedMode 副本 guard——
+    // 副本与候选网格模式脱同步时 (视图重建/漏同步),
+    // 点单字被吞、分段亮单字而网格仍是词频表。
+    // 每次点选都转发, 网格侧同模式重刷对齐。
     expandedMode = mode
     refreshSegmentedSelection()
     candidatesArea.setExpandedMode(mode)

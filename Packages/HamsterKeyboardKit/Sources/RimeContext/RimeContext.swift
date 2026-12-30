@@ -735,6 +735,124 @@ public class RimeContext {
   /// "已补满", 同输入重开展开不再重复续抓。
   @MainActor
   var expandedPrefetchWorkItem: DispatchWorkItem?
+
+  /// 277 选拼音/上屏卡: 点选/锁拼音的 syncContext 尾部
+  /// 原立刻入队短词影子+整音节影子+智能纠错+展开预取
+  /// 四波 droppable。串行队列 FIFO 不可抢占, 下一次
+  /// 锁/选 (连锁音节/逐段选词正是长句操作方式) 只能
+  /// 等正在跑的影子组跑到检查点 (一组 = 锁段重译+
+  /// 抓取+恢复重译, 长句 40-110ms), urgent 标志只让
+  /// 未开始的整单跳过。276 统计段: skippedStale +615
+  /// (async ops 的 69%), tap 段均值 30.9ms 其中排队
+  /// 23.7ms, commit 本身仅 1.23ms。现 urgent 操作后
+  /// 150ms 内影子波合并延迟: 只保留最新输入的一次
+  /// 调度, 停手后才入队; 首波 exact 发布不变, 锚点/
+  /// 短词晚约 150ms 合并 (展开打开走自己的立即调度,
+  /// 不受影响)。打字路径 (非 urgent 后) 不变。
+  @MainActor
+  var deferShadowWavesUntil: TimeInterval = 0
+  @MainActor
+  var deferredShadowWorkItem: DispatchWorkItem?
+
+  @MainActor
+  func beginUrgentSelectionDeferral() {
+    deferShadowWavesUntil =
+      ProcessInfo.processInfo.systemUptime + 0.15
+  }
+
+  /// syncContext 尾部影子调度统一入口: urgent 后窗口内
+  /// 且长组字 (>=9 码, 影子组重译成本随句长涨) 时合并
+  /// 延迟, 其余立即调度 (与 276 一致)。延迟到期时输入
+  /// 已变则丢弃 (新输入的 syncContext 已自调度/再延迟);
+  /// 仍有 urgent/按键积压则再等 120ms, 至多 8 次后
+  /// 丢弃 (最后一次 urgent 操作的 syncContext 会新建
+  /// 延迟项, 不靠旧项续命)。
+  @MainActor
+  func scheduleShadowWaves(
+    exact: [CandidateSuggestion],
+    fullParseExact: [CandidateSuggestion]? = nil,
+    fullKeys: String,
+    remainingKeys: String, preedit: String,
+    includePartial: Bool, includeFullParse: Bool,
+    toleranceExact: [CandidateSuggestion]
+  ) {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard fullKeys.count >= 9, now < deferShadowWavesUntil
+    else {
+      if includePartial {
+        schedulePartialWordCandidates(
+          exact: exact, fullKeys: fullKeys,
+          remainingKeys: remainingKeys, preedit: preedit)
+      }
+      if includeFullParse {
+        scheduleFullParseShadow(
+          exact: fullParseExact ?? exact, fullKeys: fullKeys,
+          remainingKeys: remainingKeys, preedit: preedit)
+      }
+      scheduleNineKeyTolerance(
+        exact: toleranceExact, fullKeys: fullKeys,
+        remaining: remainingKeys)
+      scheduleExpandedCandidatePrefetch(
+        fullKeys: fullKeys, preedit: preedit)
+      return
+    }
+    deferredShadowWorkItem?.cancel()
+    scheduleDeferredShadowWaves(
+      fullKeys: fullKeys, preedit: preedit, attemptsLeft: 8,
+      includePartial: includePartial,
+      includeFullParse: includeFullParse)
+  }
+
+  @MainActor
+  private func scheduleDeferredShadowWaves(
+    fullKeys: String, preedit: String, attemptsLeft: Int,
+    includePartial: Bool, includeFullParse: Bool
+  ) {
+    let workItem = DispatchWorkItem { [weak self] in
+      // 前缀路 (只纠错) 到期时仍在前缀态也要发;
+      // 主路到期时已进前缀态说明状态已换, 丢弃。
+      guard let self,
+            self.enginePipeline.appliedInputKeys == fullKeys,
+            self.externalSuggestionsKind == .none,
+            includePartial || includeFullParse
+              ? !self.isShowingPrefixCandidates : true
+      else { return }
+      if self.enginePipeline.hasUrgentSelection
+        || self.enginePipeline.hasUrgentClear
+        || self.enginePipeline.pendingKeyCount > 0 {
+        if attemptsLeft > 0 {
+          self.scheduleDeferredShadowWaves(
+            fullKeys: fullKeys, preedit: preedit,
+            attemptsLeft: attemptsLeft - 1,
+            includePartial: includePartial,
+            includeFullParse: includeFullParse)
+        }
+        return
+      }
+      let remainingKeys =
+        self.sidebarRemainder(fullKeys: fullKeys).remainingKeys
+      // exact 用当前显示表 (停顿预取补齐同口径);
+      // 各调度器自带代数/in-flight/缓存去重。
+      if includePartial {
+        self.schedulePartialWordCandidates(
+          exact: self.suggestions, fullKeys: fullKeys,
+          remainingKeys: remainingKeys, preedit: preedit)
+      }
+      if includeFullParse {
+        self.scheduleFullParseShadow(
+          exact: self.suggestions, fullKeys: fullKeys,
+          remainingKeys: remainingKeys, preedit: preedit)
+      }
+      self.scheduleNineKeyTolerance(
+        exact: self.suggestions, fullKeys: fullKeys,
+        remaining: remainingKeys)
+      self.scheduleExpandedCandidatePrefetch(
+        fullKeys: fullKeys, preedit: preedit)
+    }
+    deferredShadowWorkItem = workItem
+    DispatchQueue.main.asyncAfter(
+      deadline: .now() + 0.15, execute: workItem)
+  }
   @MainActor
   var expandedListCompleteInput: String = ""
   /// 同一 composition 已真打开展开补满过 (2026-12-26
@@ -923,8 +1041,30 @@ public class RimeContext {
     }
     expandedFrozenInput = expandedAttemptedInput
     expandedFrozenPreedit = preedit
-    expandedFrozenTable =
-      Self.normalizedHighlight(snapshot)
+    // 277 分区最后: 视图快照已按 suggestions 分区序
+    // 合并 (见 CandidateWordsCollectionView), 与
+    // suggestions 同序时原样定格——分区函数分区内
+    // 保输入序, 对已分区表再跑一遍会因质量门前 20
+    // 成员变化翻动尾部分区内序, 重开与首开不一致
+    // (gate repeat-expand)。只有快照序与
+    // suggestions 脱节 (旧追加序) 时才整表分区。
+    let snapshotTexts = snapshot.map { $0.text }
+    let suggestionOrder = suggestions
+      .filter { snapshotTexts.contains($0.text) }
+      .map { $0.text }
+    expandedFrozenTable = Self.normalizedHighlight(
+      snapshotTexts == suggestionOrder
+        ? snapshot
+        : Self.enforceFullCoverageBeforePrefix(
+            snapshot, preedit: preedit,
+            pinnedTexts: pinnedCandidateTexts(
+              matchingCodes: [expandedAttemptedInput]),
+            remainingKeys: sidebarRemainder(
+              fullKeys: expandedAttemptedInput).remainingKeys,
+            exemptTexts: learnedExemptWords(
+              matchingCodes: [expandedAttemptedInput]),
+            learnedStrongCounts: learnedStrongCounts(
+              matchingCodes: [expandedAttemptedInput])))
   }
   /// 展开补满是否还在飞 (续抓或短词影子): 展开视图
   /// 据此把追加合并成一波 insert, 不逐波在可见区
@@ -2279,6 +2419,8 @@ public extension RimeContext {
     tapInput: String
   ) {
     let tapStart = ProcessInfo.processInfo.systemUptime
+    // 277: 点选后影子波合并延迟 (见 scheduleShadowWaves)。
+    beginUrgentSelectionDeferral()
     if enginePipeline.hasPendingWork,
        !enginePipeline.isExecutingMainPhase {
       // 263 点选优先: 取消停顿预取, 影子/纠错见
@@ -2304,13 +2446,18 @@ public extension RimeContext {
           EnginePipelineState.shared.endUrgentSelection()
           return
         }
+        // 277: queueMs 口径修正——旧实现把点按到执行完
+        // 的全程记成 queueMs (与 ms 同值), 排队/执行
+        // 分不开, 上屏卡定位被误导。现 queueMs = 点按
+        // 到主段开始, ms = 点按到执行完。
+        let tapExecStart = ProcessInfo.processInfo.systemUptime
+        self.beginUrgentSelectionDeferral()
         defer {
           self.enginePipeline.endUrgentSelection()
           TypingDiagnostics.noteCandidateTap(
             ms: (ProcessInfo.processInfo.systemUptime
               - tapStart) * 1000,
-            queueMs: (ProcessInfo.processInfo.systemUptime
-              - tapStart) * 1000)
+            queueMs: (tapExecStart - tapStart) * 1000)
         }
         guard let tapped else {
           self.selectCandidateNow(index: index)
@@ -2476,7 +2623,8 @@ public extension RimeContext {
       }?.index ?? replay.engineIndex
       switch Self.resolveSelectGate(
         displayedText: suggestion.text, claimedIndex: claimed,
-        engineMenuTexts: currentEngineMenuTexts(),
+        engineMenuTexts: engineMenuTextsForGate(
+          displayedText: suggestion.text, claimedIndex: claimed),
         isFullCoverage: true) {
       case .selectEngineIndex(let engineIndex):
         let selected = Rime.shared.selectCandidate(index: engineIndex)
@@ -2537,7 +2685,8 @@ public extension RimeContext {
       }?.index ?? replay.engineIndex
       switch Self.resolveSelectGate(
         displayedText: suggestion.text, claimedIndex: claimed,
-        engineMenuTexts: currentEngineMenuTexts(),
+        engineMenuTexts: engineMenuTextsForGate(
+          displayedText: suggestion.text, claimedIndex: claimed),
         isFullCoverage: true) {
       case .selectEngineIndex(let engineIndex):
         let selected = Rime.shared.selectCandidate(index: engineIndex)
@@ -2658,7 +2807,8 @@ public extension RimeContext {
       if let segment {
         let gate = Self.resolveSelectGate(
           displayedText: segment.text, claimedIndex: engineIndex,
-          engineMenuTexts: currentEngineMenuTexts(),
+          engineMenuTexts: engineMenuTextsForGate(
+            displayedText: segment.text, claimedIndex: engineIndex),
           isFullCoverage: true)
         if case .selectEngineIndex = gate {
           // 落到下面正常选词 (下标已核对/修正)。
@@ -2699,6 +2849,75 @@ public extension RimeContext {
         tailKeys: tail, segment: selected ? segment : nil)
       return
     }
+    // 277 长句上屏: 普通引擎候选且全码 >=12 时, 验证
+    // 门抓取 + 引擎 select (剩余长句重译) + 快照抓取
+    // 移到 urgent op 后台段, 主线程只应用快照
+    // (syncContext 重排) 与记账。旧实现三段全在主线程
+    // 同步跑, commitMs 诊断只覆盖提交分支 1.23ms,
+    // 门抓取/select/抓取不在任何分段内, 长句越长越卡
+    // 且统计看不见。顺序不变: 本 op 在串行队列中排在
+    // 已积压按键之后、后续按键/点选之前; urgent 标志
+    // 挡 droppable 影子插队。短组字保持同步 (零延迟)。
+    if pendingCommitCode.count >= 12,
+       index >= 0, index < suggestions.count,
+       suggestions[index].index >= 0 {
+      let displayed = suggestions[index]
+      let fullCoverage = isFullCoverageDisplayed(displayed)
+      let rank = index + 1
+      final class SelectBox {
+        var gate: SelectGateAction?
+        var selected = false
+        var snapshot: EngineSnapshot?
+      }
+      let box = SelectBox()
+      enginePipeline.beginUrgentSelection()
+      enqueueEngineOperation(background: { [weak self] in
+        guard let self else { return }
+        let gate = Self.resolveSelectGate(
+          displayedText: displayed.text,
+          claimedIndex: engineIndex,
+          engineMenuTexts: self.engineMenuTextsForGate(
+            displayedText: displayed.text,
+            claimedIndex: engineIndex),
+          isFullCoverage: fullCoverage)
+        box.gate = gate
+        if case .selectEngineIndex(let found) = gate {
+          box.selected =
+            Rime.shared.selectCandidate(index: found)
+          box.snapshot = self.captureEngineSnapshot()
+        }
+      }, main: { [weak self] in
+        guard let self else {
+          EnginePipelineState.shared.endUrgentSelection()
+          return
+        }
+        defer { self.enginePipeline.endUrgentSelection() }
+        self.beginUrgentSelectionDeferral()
+        switch box.gate {
+        case .selectEngineIndex:
+          if let snapshot = box.snapshot {
+            self.syncContext(snapshot: snapshot)
+          } else {
+            self.syncContext()
+          }
+          self.commitFinishedCompositionIfNeeded()
+          self.flushSelectionPrefixIfCommitDroppedIt()
+          if box.selected, let segment {
+            self.recordSegmentSelection(segment)
+          }
+          self.pendingSegmentSelection = nil
+        case .directCommitDisplayed:
+          self.pendingSegmentSelection = nil
+          self.directCommitDisplayedCandidate(
+            displayed, rank: rank)
+        case .abortAndRefresh, nil:
+          self.pendingSegmentSelection = nil
+          Logger.statistics.info("select gate: displayed '\(displayed.text)' not in engine menu, abort tap and refresh")
+          self.syncContext()
+        }
+      })
+      return
+    }
     // 验证门 (普通引擎候选): 显示文字与当前菜单核对
     // 后才按下标选; 菜单已换分段时按文字找真实下标,
     // 找不到则全覆盖直上屏显示文字、部分候选中止刷新,
@@ -2709,7 +2928,8 @@ public extension RimeContext {
       let displayed = suggestions[index]
       switch Self.resolveSelectGate(
         displayedText: displayed.text, claimedIndex: engineIndex,
-        engineMenuTexts: currentEngineMenuTexts(),
+        engineMenuTexts: engineMenuTextsForGate(
+          displayedText: displayed.text, claimedIndex: engineIndex),
         isFullCoverage: isFullCoverageDisplayed(displayed)) {
       case .selectEngineIndex(let found):
         verifiedEngineIndex = found
@@ -3830,6 +4050,9 @@ public extension RimeContext {
         context: self)
     }
     defer { TestRecorder.shared.endOp() }
+    // 277: 锁拼音后影子波合并延迟 (连锁下一段不被
+    // 本次锁触发的影子组挡住, 见 scheduleShadowWaves)。
+    beginUrgentSelectionDeferral()
     // 边栏点选有积压时排到按键之后再算坐标, 返回
     // true 表示已接管; 执行时守卫不通过则无操作,
     // 左栏随下一次 sync 刷新自愈。
@@ -3859,6 +4082,7 @@ public extension RimeContext {
           return
         }
         defer { self.enginePipeline.endUrgentSelection() }
+        self.beginUrgentSelectionDeferral()
         _ = self.tryHandleReplaceRemainingInputTextsNow(text, startPos: startPos, count: count)
       })
       return true
@@ -3920,6 +4144,55 @@ public extension RimeContext {
     // 坐标: 剩余段在全量输入码中的偏移 + 段内 startPos。替换后
     // 剩余段坐标不变, selectCandidatePinyin 仍按剩余段相对坐标记。
     let spanPos = remainderOffset + startPos
+    // 277 长句选拼音: 全码 >=12 时锁段重译 + 快照抓取
+    // 移 urgent op 后台段, 主线程只应用快照。旧实现
+    // lockInputSpan (整句重译) + syncContext() 无快照
+    // 抓取 (主线程抓 24 候选) + ~15 层重排全在主线程
+    // 同步跑, 且锁拼音无任何诊断分段, 统计看不见。
+    // 坐标/守卫已在上面按当前状态算完; 本 op 排在已
+    // 积压工作之后、后续操作之前, 引擎状态与算坐标
+    // 时一致 (droppable 影子被 urgent 挡住不插队)。
+    // 锁/区间替换都失败时回主线程走旧路径 (与旧实现
+    // 同假设: 失败不改引擎状态)。短组字保持同步。
+    if remainderOffset + remaining.count >= 12 {
+      final class LockBox {
+        var locked = false
+        var snapshot: EngineSnapshot?
+      }
+      let box = LockBox()
+      enginePipeline.beginUrgentSelection()
+      enqueueEngineOperation(background: { [weak self] in
+        guard let self else { return }
+        box.locked = Rime.shared.lockInputSpan(
+          text, startPos: spanPos, count: count)
+          || Rime.shared.replaceInputSpan(
+            text, startPos: spanPos, count: count)
+        if box.locked {
+          box.snapshot = self.captureEngineSnapshot()
+        }
+      }, main: { [weak self] in
+        guard let self else {
+          EnginePipelineState.shared.endUrgentSelection()
+          return
+        }
+        defer { self.enginePipeline.endUrgentSelection() }
+        self.beginUrgentSelectionDeferral()
+        if box.locked {
+          self.statsLockedSyllables.append(text)
+          self.selectCandidatePinyin = (text, startPos, count)
+          if let snapshot = box.snapshot {
+            self.syncContext(snapshot: snapshot)
+          } else {
+            self.syncContext()
+          }
+        } else {
+          self.legacySidebarReplace(
+            text: text, startPos: startPos, count: count,
+            newRemaining: newRemaining)
+        }
+      })
+      return true
+    }
     // (Round 20 分段锁定) 边栏点选 = 锁定这个音节: 用带锁定的区间
     // 替换, 把换上的字母钉成一个确切音节。只换字母不锁定会被引擎
     // 按缩写重新切分 (锁 ba 后字母 "ba" 被切成 b+a, 也不高吧被
@@ -3940,7 +4213,21 @@ public extension RimeContext {
       self.syncContext()
       return true
     }
-    // 旧框架没有区间替换 API 或替换失败: 回退下面的旧路径。
+    // 旧框架没有区间替换 API 或替换失败: 回退旧路径。
+    legacySidebarReplace(
+      text: text, startPos: startPos, count: count,
+      newRemaining: newRemaining)
+    return true
+  }
+
+  /// 边栏点选旧路径 (无区间替换 API/替换失败): 落盘
+  /// 已选前缀 + reset + 整串替换剩余输入。277 抽出供
+  /// 同步路与长句后台锁失败回退共用, 行为不变。
+  @MainActor
+  private func legacySidebarReplace(
+    text: String, startPos: Int, count: Int,
+    newRemaining: String
+  ) {
     // (Bug A) 先把已选定的词落到文档里, 再 reset: 部分选词不产生引擎
     // commit, 选定的词只在 preedit 里, reset() 会把它和组字一起清掉,
     // 而重敲的只是剩余输入 —— 不先落盘, 点一次边栏就丢一段已选的词
@@ -3967,7 +4254,6 @@ public extension RimeContext {
     self.selectCandidatePinyin = (text, startPos, count)  // 剩余输入内的相对坐标, reset 之后再记
     statsLockedSyllables.append(text)
     self.syncContext()
-    return true
   }
 
   func getInputKeys() -> String {
@@ -4287,9 +4573,16 @@ public extension RimeContext {
           prefixKeys: prefixCandidateInput)
         // 精确候选为空正是打错一位的典型现场: 九键容错变体
         // 候选追加在前缀候选之后 (见 NineKeyTolerance)。
-        scheduleNineKeyTolerance(
+        // 277: 前缀路纠错同样认 urgent 后合并延迟
+        // (includePartial/FullParse=false, 只调度纠错;
+        // 预取在前缀态自 guard 跳过)。
+        scheduleShadowWaves(
           exact: pinnedPrefix, fullKeys: sidebarFullKeys,
-          remaining: sidebarRemainder(fullKeys: sidebarFullKeys).remainingKeys)
+          remainingKeys: sidebarRemainder(
+            fullKeys: sidebarFullKeys).remainingKeys,
+          preedit: userInputText,
+          includePartial: false, includeFullParse: false,
+          toleranceExact: pinnedPrefix)
         // 前缀候选也过终局分区 (按完整切分判类: 精确
         // 前缀在异读/准入尾前; 无 class0 时常用语可
         // 打头, 有 class0 时排其后)。
@@ -4436,9 +4729,8 @@ public extension RimeContext {
         partialShadow, into: shadowBoosted,
         fullKeys: sidebarFullKeys, preedit: userInputText)
     } else {
-      schedulePartialWordCandidates(
-        exact: shadowBoosted, fullKeys: sidebarFullKeys,
-        remainingKeys: remainingKeys, preedit: userInputText)
+      // 277: 短词影子调度移至 syncContext 尾部统一入口
+      // (urgent 后合并延迟, 见 scheduleShadowWaves)。
       // 长组字即使影子还没回来 (积压跳过/同步路径),
       // 先按微信式布局封顶长句, 短词随后异步混入,
       // 不闪一排整句再重排。
@@ -4483,22 +4775,17 @@ public extension RimeContext {
     // 工具栏/展开面板 sink 同步读 t9UserInputKey,
     // 必须与本帧候选同源 (324346462 数字段定格)。
     self.userInputKey = userInputText
-    // 276: 整音节影子未命中缓存时发布后异步补
-    // (首波不等影子; 原始抓取表作读法证据)。
-    if snapshot.fullParseShadow == nil {
-      scheduleFullParseShadow(
-        exact: candidates, fullKeys: sidebarFullKeys,
-        remainingKeys: remainingKeys, preedit: userInputText)
-    }
-    // 九键自研容错 (见 NineKeyTolerance): 影子查询进
-    // 后台引擎队列增量追加, 按键路径零影子成本。
-    scheduleNineKeyTolerance(
-      exact: pinned, fullKeys: sidebarFullKeys, remaining: remainingKeys)
-    // 展开列表预取防抖 (停顿 220ms 才后台补满, 见
-    // scheduleExpandedCandidatePrefetch): 打开展开即
-    // 完整表, 不在展开态里延迟刷新底部行。
-    scheduleExpandedCandidatePrefetch(
-      fullKeys: sidebarFullKeys, preedit: userInputText)
+    // 277: 影子/纠错/预取统一调度入口。短词影子原在
+    // 上面 withPartial 分支即时调度, 现一并收口到尾部
+    // (exact 口径不变: shadowBoosted; 发布序仍在首波
+    // 之后, 合并守卫认代数/urgent 不变)。
+    scheduleShadowWaves(
+      exact: shadowBoosted, fullParseExact: candidates,
+      fullKeys: sidebarFullKeys,
+      remainingKeys: remainingKeys, preedit: userInputText,
+      includePartial: snapshot.partialShadow == nil,
+      includeFullParse: snapshot.fullParseShadow == nil,
+      toleranceExact: pinned)
   }
 
   /// 记高亮候选的显示名次 (空格/回车上屏用)。高亮标志是
@@ -6411,7 +6698,9 @@ public extension RimeContext {
     let atClaimed = Rime.shared.candidateListWithIndex(
       index: first.index, andCount: 1).first?.text
     if atClaimed != first.text {
-      if let found = currentEngineMenuTexts().firstIndex(of: first.text) {
+      if let found = engineMenuTextsForGate(
+        displayedText: first.text, claimedIndex: first.index
+      ).firstIndex(of: first.text) {
         first.index = found
         suggestions[firstPos] = first
       } else {
@@ -6649,6 +6938,10 @@ public extension RimeContext {
         expandedPrefetchWorkItem = nil
         expandedFrozenRestoredInput = fullKeys
         expandedAttemptedInput = fullKeys
+        // 277: 冻结表定格时已是分区序 (发布路分区 +
+        // 快照按分区序合并), 恢复原样发布不再分区——
+        // 再跑一遍分区会翻动尾部分区内序, 重复展开
+        // 与首开不一致 (gate repeat-expand C04/C16)。
         if !Self.sameCandidateTable(
           expandedFrozenTable, suggestions) {
           suggestions =
@@ -7161,9 +7454,21 @@ public extension RimeContext {
               matchingCodes: matchCodes),
             learnedStrongCounts: self.learnedStrongCounts(
               matchingCodes: matchCodes)))
+        // 277 分区最后: 续抓前排冻结只保分区内序,
+        // 冻结后整表再过终局分区才发布, 旧前排异读/
+        // 单字不许压住续抓到的 exact/简拼, 续抓尾
+        // 成员按分区落位不按追加序。
         let frozenTable = Self.normalizedHighlight(
-          Self.freezeVisibleFront(
-            old: displayedBeforeRefill, new: mergedTable))
+          Self.enforceFullCoverageBeforePrefix(
+            Self.freezeVisibleFront(
+              old: displayedBeforeRefill, new: mergedTable),
+            preedit: self.rimeContext?.composition.preedit ?? "",
+            pinnedTexts: refillPinnedTexts,
+            remainingKeys: remainingKeys,
+            exemptTexts: self.learnedExemptWords(
+              matchingCodes: matchCodes),
+            learnedStrongCounts: self.learnedStrongCounts(
+              matchingCodes: matchCodes)))
         if !Self.sameCandidateTable(frozenTable, self.suggestions) {
           self.suggestions = frozenTable
         }
@@ -7401,6 +7706,36 @@ public extension RimeContext {
     ).map { $0.text }
   }
 
+  /// 277 验证门增量抓取: 旧实现每次点选在主线程抓满
+  /// 80 个菜单候选 (deadlineMs=0/minCount=80, 长句
+  /// 生成 80 个整句变体) 只为核对一个显示词, 且不在
+  /// 任何诊断分段内 (candidateFetch 只记快照抓取)——
+  /// 上屏卡的隐藏主线程成本。现分批 16/32/80 抓取,
+  /// 显示词在已抓前缀内 (含 claimed 下标命中) 即停;
+  /// 抓满/耗尽才与旧全量同结果。候选生成是前缀确定
+  /// 的 (同输入同序), 分批结果与一次抓 80 的前缀一致,
+  /// 验证门判定不变。
+  func engineMenuTextsForGate(
+    displayedText: String, claimedIndex: Int, limit: Int = 80
+  ) -> [String] {
+    var texts: [String] = []
+    for batchEnd in [16, 32, limit] where batchEnd > texts.count {
+      let want = min(batchEnd, limit) - texts.count
+      guard want > 0 else { break }
+      let batch = Rime.shared.candidateListWithIndex(
+        index: texts.count, andCount: want, deadlineMs: 0,
+        minCount: want)
+      texts.append(contentsOf: batch.map { $0.text })
+      if claimedIndex >= 0, claimedIndex < texts.count,
+         texts[claimedIndex] == displayedText {
+        return texts
+      }
+      if texts.contains(displayedText) { return texts }
+      if batch.count < want { break }
+    }
+    return texts
+  }
+
   /// 显示候选是否吃满剩余组字 (直上屏不丢尾巴的判据):
   /// 注释音节数 >= 剩余段数, 或字数 >= 剩余段数。
   @MainActor
@@ -7497,7 +7832,8 @@ public extension RimeContext {
     if highlightedText == first.text { return false }
     switch Self.resolveSelectGate(
       displayedText: first.text, claimedIndex: first.index,
-      engineMenuTexts: currentEngineMenuTexts(),
+      engineMenuTexts: engineMenuTextsForGate(
+        displayedText: first.text, claimedIndex: first.index),
       isFullCoverage: isFullCoverageDisplayed(first)) {
     case .selectEngineIndex(let found):
       _ = moveEngineHighlightTo(found)

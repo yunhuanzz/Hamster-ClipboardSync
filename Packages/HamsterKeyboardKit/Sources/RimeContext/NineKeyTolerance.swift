@@ -624,9 +624,22 @@ extension RimeContext {
             matchingCodes: [fullKeys])))
       // 276: enforce 截尾时保留已追加尾表 (同影子合并)。
       let correctionTexts = Set(correctionTable.map { $0.text })
-      self.suggestions = correctionTable + baseSuggestions.filter {
-        !correctionTexts.contains($0.text)
-      }
+      // 277 分区最后: 纠错尾表追加后整表再过终局
+      // 分区, 追加序不许成为显示序。
+      self.suggestions = Self.normalizedHighlight(
+        Self.enforceFullCoverageBeforePrefix(
+          correctionTable + baseSuggestions.filter {
+            !correctionTexts.contains($0.text)
+          },
+          preedit: self.rimeContext?.composition.preedit ?? "",
+          pinnedTexts: self.pinnedCandidateTexts(
+            matchingCodes: [fullKeys]),
+          remainingKeys: self.sidebarRemainder(
+            fullKeys: fullKeys).remainingKeys,
+          exemptTexts: self.learnedExemptWords(
+            matchingCodes: [fullKeys]),
+          learnedStrongCounts: self.learnedStrongCounts(
+            matchingCodes: [fullKeys])))
       self.alignEngineHighlightToDisplayFirst()
       TypingDiagnostics.noteToleranceShown(count: toAppend.count)
     }

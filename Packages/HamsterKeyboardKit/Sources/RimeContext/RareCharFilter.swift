@@ -317,6 +317,23 @@ extension RimeContext {
     /// 时 isHighFreq 恒 false, 行为退回旧版。生成:
     /// Tools/candidate-quality 同格式 delta-varint。
     let highHashes: [UInt32]
+    /// 极常用单字 hash 集 (277, 96/wo 例外): 8105
+    /// 单字权重 >=500000 的 109 字 (的/了/我/你/吧/
+    /// 大/地/发...), 生成见 fix277-96/gen_extreme_
+    /// singles.py。2 码输入 (96=wo 全拼 vs w'o 简拼)
+    /// 时极常用 exact 单字排简拼之前, 其余 exact
+    /// 单字排简拼之后。资源可缺失 (旧包): 缺失时
+    /// isExtremeSingle 恒 false 且短码分区整体不
+    /// 启用 (fail-closed 保旧序, 不让简拼在无例外
+    /// 表时越过我类首选, 269 缺表教训)。
+    let extremeSingleHashes: [UInt32]
+
+    func isExtremeSingle(_ word: String) -> Bool {
+      guard word.count == 1, !extremeSingleHashes.isEmpty
+      else { return false }
+      return Self.contains(
+        extremeSingleHashes, Self.fnv1a32(word))
+    }
 
     func isHighFreq(_ word: String) -> Bool {
       guard word.count >= 2, !highHashes.isEmpty else {
@@ -555,11 +572,14 @@ extension RimeContext {
       // 高频档可缺失 (旧包): 缺失时常用句保底信号
       // 关闭, 不让整表加载失败。
       let highHashes = resourceHashes("tier_high_hashes").hashes
+      let extremeSingleHashes = resourceHashes(
+        "tier_extreme_single_hashes").hashes
       return DictTierIndex(
         aHashes: aDecoded.hashes, aShift: aDecoded.shift,
         cHashes: cHashes, cShift: cDecoded.shift,
         dHashes: dHashes, exceptions: exceptions,
-        highHashes: highHashes)
+        highHashes: highHashes,
+        extremeSingleHashes: extremeSingleHashes)
     }
   }
 
@@ -646,6 +666,60 @@ extension RimeContext {
     /// (fail-open 旧行为), 按键路径零解码成本。
     func isHighFreq(_ word: String) -> Bool {
       loadedIndex()?.isHighFreq(word) ?? false
+    }
+
+    /// 极常用单字查询 (277): 小表 (109 hash) 首次
+    /// 查询同步读入, 不等 A/C/D 大表后台解码——
+    /// 键盘启动后第一串 96 就该生效, 不能因大表
+    /// 未就绪 fail-closed 保旧序 (sim 首例实测)。
+    /// 资源缺失缓存空集, 短码分区 fail-closed 不
+    /// 启用新分区 (269 缺表教训)。
+    private var extremeSingleCache: Set<UInt32>?
+
+    private func extremeSingles() -> Set<UInt32> {
+      lock.lock()
+      if let cached = extremeSingleCache {
+        lock.unlock()
+        return cached
+      }
+      lock.unlock()
+      var hashes = Set<UInt32>()
+      let urls = [
+        Bundle.module.url(
+          forResource: "tier_extreme_single_hashes",
+          withExtension: "txt"),
+        Bundle.module.url(
+          forResource: "tier_extreme_single_hashes",
+          withExtension: "txt", subdirectory: "Resources"),
+      ]
+      for url in urls {
+        guard let url,
+              let text = try? String(
+                contentsOf: url, encoding: .utf8)
+        else { continue }
+        let base64 = text.split(separator: "\n")
+          .filter { !$0.hasPrefix("#") }
+          .joined()
+        if let raw = Data(base64Encoded: base64) {
+          hashes = Set(
+            DictTierIndex.decodeVarintHashes(raw))
+        }
+        break
+      }
+      lock.lock()
+      extremeSingleCache = hashes
+      lock.unlock()
+      return hashes
+    }
+
+    func isExtremeSingle(_ word: String) -> Bool {
+      guard word.count == 1 else { return false }
+      return extremeSingles().contains(
+        DictTierIndex.fnv1a32(word))
+    }
+
+    var hasExtremeSingleTable: Bool {
+      !extremeSingles().isEmpty
     }
   }
 

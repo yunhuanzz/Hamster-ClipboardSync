@@ -205,7 +205,13 @@ public class CandidateWordsCollectionView: UICollectionView {
     for candidate in expandedSnapshot
     where candidate.text.count == 1
       && candidate.title.count == 1
-      && candidate.subtitle != "Emoji" {
+      && candidate.subtitle != "Emoji"
+      // 277: 单字页只出汉字单字, 字母/数字/符号单字
+      // 是准入尾不是单字候选, 不进单字页。
+      && candidate.text.unicodeScalars.allSatisfy({
+        (0x3400...0x9FFF).contains($0.value)
+          || $0.value >= 0x20000
+      }) {
       guard seen.insert(candidate.text).inserted else { continue }
       singles.append(candidate)
     }
@@ -237,7 +243,18 @@ public class CandidateWordsCollectionView: UICollectionView {
     case .frequency:
       return expandedSnapshot
     case .singleCharacter:
-      return singleCharacterCandidates
+      // 277 单字页硬过滤 (显示层最后一道): 缓存表
+      // 重算漏了哪条路径, 显示时再滤一次——text 与
+      // title 必须同时单字汉字, 两字词 (舒服/束缚)
+      // 在任何快照/追加/恢复路径下都进不了单字页。
+      return singleCharacterCandidates.filter {
+        $0.text.count == 1 && $0.title.count == 1
+          && $0.subtitle != "Emoji"
+          && $0.text.unicodeScalars.allSatisfy {
+            (0x3400...0x9FFF).contains($0.value)
+              || $0.value >= 0x20000
+          }
+      }
     }
   }
 
@@ -252,9 +269,19 @@ public class CandidateWordsCollectionView: UICollectionView {
   /// (切回词频仍是离开时的已载量)。展开态外调用只记
   /// 状态, 下次展开生效。
   func setExpandedMode(_ mode: ExpandedCandidateMode) {
-    guard expandedMode != mode else { return }
+    // 277: 同模式也重刷——分段控件与本视图各存一份
+    // expandedMode, 任一侧被重建/漏同步时, 点单字
+    // 若被 guard 吞掉, 屏上分段显示单字、网格却停
+    // 在词频表 (舒服/束缚进单字页的显示侧根因)。
+    // 同模式调用只 reload 对齐 cell, 不动已载量。
+    let modeChanged = expandedMode != mode
     expandedMode = mode
     guard !candidatesViewState.isCollapse() else { return }
+    if !modeChanged {
+      reloadData()
+      layoutIfNeeded()
+      return
+    }
     // 274 闪退修复 (273 切词频->单字 abort, 栈在
     // applyReload performBatchUpdates invalid number
     // of items): reloadData 只标记待重载, 内部 item
@@ -621,7 +648,34 @@ public class CandidateWordsCollectionView: UICollectionView {
       if rimeContext.expandedFillInFlight, contentOffset.y <= 1 {
         return
       }
-      expandedSnapshot += additions
+      // 277 分区最后 (展开显示路): 追加成员按
+      // suggestions 的分区序落位, 不再 append 到
+      // 快照尾——影子/续抓晚到的 exact/简拼/单字
+      // 被追加序埋到异读尾之后, 正是展开尾部混排
+      // 的显示侧根因。快照成员集不变 (冻结成员+
+      // 本次追加), 序与 suggestions 同源; 已显示
+      // 行序变化时下方 insert 计数守卫走整表
+      // reload, 不带旧计数 insert。
+      let mergedTexts = Set(
+        expandedSnapshot.map { $0.text })
+        .union(additions.map { $0.text })
+      let partitionedSnapshot = suggestions.filter {
+        mergedTexts.contains($0.text)
+      }
+      let snapshotOrderChanged =
+        partitionedSnapshot.map { $0.text }
+          != (expandedSnapshot + additions).map { $0.text }
+      expandedSnapshot = partitionedSnapshot.isEmpty
+        ? expandedSnapshot + additions
+        : partitionedSnapshot
+      if snapshotOrderChanged {
+        collectionViewLayout.invalidateLayout()
+        reloadData()
+        layoutIfNeeded()
+        rimeContext.noteExpandedDisplayedSnapshot(
+          expandedSnapshot, preedit: expandedSnapshotInput)
+        return
+      }
       // 显示懒载: 新增项先入冻结表, 只把已载上限内
       // 的部分 insert 上屏, 其余等滚动近底再放行;
       // 深页续抓 (nextPage) 回来时用户已在底部, 同步

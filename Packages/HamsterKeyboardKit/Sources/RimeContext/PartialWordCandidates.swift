@@ -241,6 +241,38 @@ extension RimeContext {
     guard segments.contains(where: isDigitSegment) else {
       return raw
     }
+    // 277 两码默认全拼 (22 默认 b'c 纠正): 剩余恰
+    // 2 位纯数字且有完整两字母音节 (22 ba/ca、
+    // 96 wo/yo、32 da/fa) 时默认切分是整音节,
+    // 简拼切分 (b'c/w'o) 只作边栏后备。旧口径靠
+    // 前 10 exact 证据定段表, 学习把不错类简拼词
+    // 顶满前排时 exact 单字证据出前 10, 高亮简拼
+    // 锚定 b'c。读音取全表首个 exact 单字证据
+    // (53 了 le 先于 ke、64 你 ni 先于 mi), 无证据
+    // 取音节表首项。无完整音节的两码 (59 k'y、
+    // 69/79/89/99) 是无歧义简拼, 不在此列, 保持
+    // 简拼默认。含字母段 = 边栏已锁, 不覆盖。
+    if segments.allSatisfy(isDigitSegment) {
+      let joinedDigits = segments.joined()
+      let complete = completeSyllables(
+        forDigitCode: joinedDigits)
+      if joinedDigits.count == 2, !complete.isEmpty {
+        let completeSet = Set(complete)
+        var reading = complete[0]
+        for candidate in candidates
+        where candidate.text.count == 1 {
+          let syllables = normalizedAnnotationSyllables(
+            candidate.subtitle)
+          if let match = syllables.first(where: {
+            completeSet.contains($0)
+          }) {
+            reading = match
+            break
+          }
+        }
+        return ([reading], raw.hasCommittedPrefix)
+      }
+    }
     // 候选尝试序: 高亮 (引擎首选, 顶部拼音同源) 在
     // 前, 其余按表序; 常用语/emoji 联想无注释不参与。
     let usable = candidates.filter {
@@ -916,13 +948,16 @@ extension RimeContext {
       && reading.hasPrefix(lastSegment)
   }
 
-  /// 3 位数字码对应的完整音节表 (946->[xin,yin],
-  /// 943->[xie,zhe]); 无完整音节返回空。89 个 3 位
-  /// 码有完整音节, 其余 3 位码只能是简拼切分。
+  /// 2-3 位数字码对应的完整音节表 (22->[ba,ca],
+  /// 96->[wo,yo], 946->[xin,yin], 943->[xie,zhe]);
+  /// 无完整音节返回空 (59 k'y 类无歧义简拼)。
+  /// 277: 由 3 位扩到 2 位, 两码默认全拼与
+  /// isDefaultFullSyllableCandidate (b'c 段表下
+  /// 吧 ba 仍判 class0) 共用。
   static func completeSyllables(
     forDigitCode code: String
   ) -> [String] {
-    guard code.count == 3,
+    guard (2...3).contains(code.count),
           code.allSatisfy({ $0 >= "2" && $0 <= "9" })
     else { return [] }
     return (t9ToPinyinMapping[code] ?? []).filter {
@@ -932,7 +967,8 @@ extension RimeContext {
 
   /// 默认整音节切分 (build-247 真机: 打 946 想打 xin,
   /// 引擎默认切 zh'm 这么第一、边栏 xin 垫底; 打 943
-  /// 想打 zhe, 默认切 z'ge 这个第一、边栏 xie 压 zhe)。
+  /// 想打 zhe, 默认切 z'ge 这个第一、边栏 xie 压 zhe;
+  /// 277 打 22 默认 b'c 同类, 两码整音节 ba 默认)。
   /// 根因: zhe->zh/me->m 等 derive 让简拼切分是正常
   /// 拼写路径, 学习/词频把这么/这个顶首位, 整音节
   /// 单字心/这在终局分区按简拼段判 class3 沉底。
@@ -2985,7 +3021,12 @@ extension RimeContext {
     },
     highFreqOf: (String) -> Bool = {
       DictTierStore.shared.isHighFreq($0)
-    }
+    },
+    extremeSingleOf: (String) -> Bool = {
+      DictTierStore.shared.isExtremeSingle($0)
+    },
+    extremeTableLoaded: Bool =
+      DictTierStore.shared.hasExtremeSingleTable
   ) -> [CandidateSuggestion] {
     let fullSyllableDefault = remainingKeys.map {
       !$0.contains(where: { $0.isLetter })
@@ -3059,7 +3100,9 @@ extension RimeContext {
           exemptTexts: exemptTexts,
           contextStrongTexts: contextStrongTexts,
           learnedStrongCounts: learnedStrongCounts, tierOf: tierOf,
-          highFreqOf: highFreqOf)
+          highFreqOf: highFreqOf,
+          extremeSingleOf: extremeSingleOf,
+          extremeTableLoaded: extremeTableLoaded)
       }
     }
     // 统一显示切分: 数字段先转字母段 (高亮/首个精确
@@ -3251,8 +3294,101 @@ extension RimeContext {
       return segmentLength <= candidate.text.count
         && segments.count <= candidate.text.count
     }
+    // 277 两码短码分区 (96/wo、22/ba、32/da、53/le、
+    // 64/ni、33/de): 剩余恰 2 位未锁数字且有完整
+    // 音节时, 输入在整音节与两字简拼间歧义, 序为
+    // 桶0 极常用 exact 单字 (8105 wt>=50万 109 字:
+    // 我/你/了/吧把/大发/的得地) + 引擎首个 exact
+    // 单字 (默认全拼首选, 32 打 wt44万未入极常用
+    // 仍保前排) + 强上下文/强学习; 桶1 准入简拼
+    // 少数 (2 字: 尾段补全 tier1 至多 2 个 我们/
+    // 我没, 纯声母简拼 tier2 至多 5 个, 按传入序
+    // 即学习/引擎序取, 不凑数; 准入不认 A 档/高
+    // 频表——两表懒加载, 启动后第一串 96 时未就
+    // 绪会整组不准入 (sim 首例实测), 且笑尿/自瞄
+    // 类口语简拼本就不在高频表); 桶2 其余
+    // exact 单字 (窝沃握卧/哟 yo 同码异读); 桶3
+    // 未准入补全/简拼/部分覆盖 (我能我妈/在哪一年
+    // 超额/笑尿非 A 档); 桶4 异读 (育 yu) 与其余。
+    // 旧口径桶序 exact 单字整排 > tier1 补全无限
+    // (我能我妈我吗我呢) > tier2 简拼, 简拼埋在
+    // 单字+补全之后。无完整音节两码 (59 k'y) 不
+    // 启用, 无歧义简拼保持原序; 极常用表缺失
+    // fail-closed 不启用 (269 缺表教训); >=3 码
+    // (946 xin 一年已在 exact 单字后) 不动。
+    let shortCodeMode = fullSyllableDefault
+      && extremeTableLoaded
+      && totalDigitCode.count == 2
+      && segments.count == 1
+      && segments.first.map(isLetterSegment) == true
+      && !completeSyllables(
+        forDigitCode: totalDigitCode).isEmpty
+    var shortFrontWordOffsets = Set<Int>()
+    var firstExactSingleOffset: Int? = nil
+    if shortCodeMode {
+      var tier1Admitted: [Int] = []
+      var tier2Admitted: [Int] = []
+      for offset in candidates.indices {
+        let candidate = candidates[offset]
+        guard candidate.index >= 0
+          || candidate.index == -4 else { continue }
+        let tier = digitCoverageTier(
+          candidate, totalDigits: totalDigitCode)
+        if firstExactSingleOffset == nil,
+           candidate.text.count == 1, tier == 0,
+           isSegmentAlignedExact(
+             candidate, segment: segments[0]) {
+          firstExactSingleOffset = offset
+        }
+        guard candidate.text.count == 2,
+              tier == 1 || tier == 2,
+              !isAbbreviation3Plus(offset)
+        else { continue }
+        if tier == 1 {
+          tier1Admitted.append(offset)
+        } else {
+          tier2Admitted.append(offset)
+        }
+      }
+      shortFrontWordOffsets.formUnion(tier1Admitted.prefix(2))
+      shortFrontWordOffsets.formUnion(tier2Admitted.prefix(5))
+    }
     func bucket(_ offset: Int) -> Int {
       guard let cls = effectiveClass(offset) else { return 0 }
+      if shortCodeMode {
+        // 三字压缩简拼仍桶5 删除口径 (下方质量门),
+        // 短码下 3 字候选不借新桶进前排。
+        if isAbbreviation3Plus(offset) { return 5 }
+        let candidate = candidates[offset]
+        let tier = digitCoverageTier(
+          candidate, totalDigits: totalDigitCode)
+        let strong = contextStrongTexts.contains(candidate.text)
+          || (learnedStrongCounts[candidate.text] ?? 0) >= 3
+        if strong, let tier, tier <= 2 { return 0 }
+        if candidate.text.count == 1,
+           extremeSingleOf(candidate.text) {
+          // 极常用例外: exact (我 wo) / 尾段补全
+          // (这 zhe 之于 94) / 同声母异读 (呢 ne
+          // 之于 64 ni, 旧序第二不沉底); 部分覆盖
+          // tier3 不例外 (啊 a 之于 22 不越 ba 组)。
+          if tier == 0 || tier == 1 { return 0 }
+          if tier == 4 {
+            let syllables = normalizedAnnotationSyllables(
+              candidate.subtitle)
+            if syllables.contains(where: {
+              $0.first == segments[0].first
+            }) { return 0 }
+          }
+        }
+        if offset == firstExactSingleOffset { return 0 }
+        if shortFrontWordOffsets.contains(offset) { return 1 }
+        switch tier {
+        case 0: return 2
+        case 1, 2, 3: return 3
+        case 4: return 4
+        default: return cls >= 4 ? 5 : 3
+        }
+      }
       // 三字压缩简拼不论 class 一律桶5 (269 实测:
       // 996 段表 z'wo, 谢谢你/因为你/我怎么/小仙女
       // 注释与段表不对齐判 class3, 旧简拼门只挂
@@ -3692,9 +3828,236 @@ extension RimeContext {
       return goodExact + exactJunk + goodRest + fillers
         + remainder + otherJunk
     }
+    // 277 分区序 (用户 2026-12-30 shu'fu/96 截图):
+    // exact 全覆盖对齐 (0) > 对齐简拼/尾段补全 (1) >
+    // 单字 (2) > 部分覆盖 (3) > 异读/无关/非汉字尾
+    // (4)。旧 bucket 把同码异读 A 档 (熟读/球服) 与
+    // 对齐 exact 同放桶0、非 A 对齐 exact (疏附) 沉
+    // 桶2, 尾部必然异读混在 exact 中间; 96 的桶序
+    // 本就单调 (我/喔桶0、我们桶1) 不触发重排, 单字
+    // 喔/哟永远插在简拼前。分区 rank 作终局排序主
+    // 键, 学习/上下文/分级只在分区内排: 强上下文/
+    // 强学习/学过的同码异读 exact 只进简拼分区头
+    // (不越对齐 exact), 显式置顶仍在 body 外先行。
+    // 无对齐 exact 时同码 exact 保底进 0 (符号栏类
+    // 段表恰为异读时 intended 不沉尾)。
+    func isAlignedExact(_ offset: Int) -> Bool {
+      let candidate = candidates[offset]
+      guard candidate.text.count >= 2,
+            exactCodeSyllables[offset] != nil
+      else { return false }
+      let syllables = normalizedAnnotationSyllables(
+        candidate.subtitle)
+      guard syllables.count == segments.count else {
+        return false
+      }
+      return zip(segments, syllables).allSatisfy {
+        segment, syllable in
+        segment == syllable
+          || (isDigitSegment(segment)
+            && t9DigitCode(syllable) == segment)
+      }
+    }
+    let alignedExactExists = candidates.indices.contains {
+      isAlignedExact($0)
+    }
+    func partitionRank(_ offset: Int) -> Int {
+      let candidate = candidates[offset]
+      if isAbbreviation3Plus(offset) { return 4 }
+      // 软垃圾 (质量门 otherJunk) 恒尾分区, 门后稳定
+      // 再分区不许把它拉回 exact/简拼组; exact 层
+      // 拼凑 (普通级) 留 exact 分区, 门内序在好
+      // exact 之后由稳定序保留。
+      if isSoftJunk(candidate) {
+        let exactLayer = exactCodeSyllables[offset] != nil
+          && exactCodeSyllables[offset] == minExactSyllables
+          && isAlignedExact(offset)
+        if !exactLayer { return 4 }
+      }
+      if isSentenceEconomyJunk(offset) { return 4 }
+      // 277 合并收口: 两码短码 (96/22) 的桶序即分区序
+      // (极常用单字0 > 准入简拼封顶1 > 其余单字2 >
+      // 超额补全/部分3 > 异读4), 分区 rank 必须认桶,
+      // 否则通用分区把超额简拼全拉回 rank1 越过单字,
+      // 96 封顶失效。软垃圾/句拼凑已在上先沉尾。
+      if shortCodeMode {
+        switch bucket(offset) {
+        case 0: return 0
+        case 1: return 1
+        case 2: return 2
+        case 3: return 3
+        default: return 4
+        }
+      }
+      // 单字分区: 极常用 exact 单字 (我/的/大: exact
+      // + 一级常用 + 入表前三, 或强学习 exact 单字)
+      // 进 exact 分区; 其余单字 (喔/哟/书/服) 一律
+      // 简拼之后、部分覆盖之前, 生僻在分区内沉底
+      // (排序子键), 不与异读词混尾。
+      if candidate.text.count == 1 {
+        guard hasHanCandidateText(candidate.text),
+              candidate.index >= -4
+        else { return 4 }
+        let syllables = normalizedAnnotationSyllables(
+          candidate.subtitle)
+        let exactSingle = syllables.contains {
+          t9DigitCode($0) == totalDigitCode
+            || (segments.count == 1 && $0 == segments[0])
+        }
+        let level1 = candidate.text.first.map {
+          gb2312Level($0) == 1
+        } ?? false
+        let strongLearned = (learnedStrongCounts[
+          candidate.text] ?? 0) >= 3
+        if exactSingle, strongLearned
+          || (level1 && offset < 3
+            && tierOf(candidate.text) != .c
+            && tierOf(candidate.text) != .d) {
+          return 0
+        }
+        return 2
+      }
+      guard hasHanCandidateText(candidate.text),
+            !isNonHanAdmissionTail(candidate.text)
+      else { return 4 }
+      if candidate.index == -3 {
+        return (correctionRank[offset] ?? 0) < 4 ? 1 : 4
+      }
+      if isAlignedExact(offset) { return 0 }
+      // 同码异读 exact: 有对齐 exact 时是异读尾,
+      // 强上下文/强学习/学过只升到简拼分区头;
+      // 无对齐 exact 时保底 exact 分区。
+      if exactCodeSyllables[offset] != nil {
+        if !alignedExactExists { return 0 }
+        if contextStrongTexts.contains(candidate.text)
+          || (learnedStrongCounts[candidate.text] ?? 0) >= 3
+          || exemptTexts.contains(candidate.text) {
+          return 1
+        }
+        return 4
+      }
+      let cls = effectiveClass(offset)
+      // 对齐简拼/尾段补全: class1, 或数字覆盖 B 档
+      // 且读音与段表对齐——逐段字母对齐 (我们/书堆
+      // 首段全等+尾段码前缀), 或每音节只取声母级
+      // 前缀的纯简拼 (这么 z'm 对 96)。球队 qiu'dui
+      // 对 shu'fu 首段整音节异读, 数字码再对齐也
+      // 是异读尾, 不借 B 档进简拼分区。
+      // class1 同样过字母对齐: candidateClass 的尾段
+      // 补全判据只验数字码前缀, 球队 qiu'dui 对
+      // shu'fu 也是 class1, 不许借此进简拼分区。
+      if cls == 1 || digitCoverageTier(
+           candidate, totalDigits: totalDigitCode) == 1
+        || digitCoverageTier(
+           candidate, totalDigits: totalDigitCode) == 2 {
+        let syllables = normalizedAnnotationSyllables(
+          candidate.subtitle)
+        if syllables.count == candidate.text.count {
+          let codes = syllables.map { t9DigitCode($0) }
+          if let lengths = digitPartitionLengths(
+               codes: codes, totalDigits: totalDigitCode),
+             zip(lengths, codes).allSatisfy({
+               $0 < $1.count
+             }) {
+            return 1
+          }
+          if syllables.count >= segments.count,
+             zip(segments, syllables).enumerated()
+               .allSatisfy({ index, pair in
+                 let (segment, syllable) = pair
+                 if segment == syllable
+                   || syllable.hasPrefix(segment) {
+                   return true
+                 }
+                 // 尾段补全: 前段全等, 末段只验码前缀
+                 // (书堆 dui 码 384 吃满尾段 fu 码 38)。
+                 return index == segments.count - 1
+                   && t9DigitCode(syllable)
+                     .hasPrefix(t9DigitCode(segment))
+                   && zip(segments.dropLast(),
+                          syllables.dropLast())
+                     .allSatisfy { $0 == $1 }
+               }) {
+            return 1
+          }
+          // 单段尾段补全 (我们 wo'men 对段表 wo):
+          // 首音节与段表全等即对齐。
+          if segments.count == 1,
+             syllables.first == segments.first {
+            return 1
+          }
+        }
+        return 4
+      }
+      // 长组字未核验全长句 (无注释组句) 不沉到单字
+      // 后: 微信布局整句组在短词/单字前, 分区不拆。
+      if segments.count >= 5, cls == 2,
+         candidate.text.count >= segments.count {
+        return 0
+      }
+      // 影子短词 (分段选词下一步, 长组字微信布局
+      // 2-3 字组) 是对齐前缀词, 进简拼分区排单字
+      // 前; 球队 qiu'dui 对 shu'fu 影子核验不过
+      // (首音节异读), 不在此列照沉尾。
+      if candidate.index == -4, candidate.text.count >= 2,
+         isShadowPrefixWord(
+           candidate, segments: segments,
+           syllableCount: candidate.text.count) {
+        return 1
+      }
+      // 部分覆盖: 精确/简拼前缀词、数字覆盖 C 档
+      // 多字词。异读/未对齐 (class3/4/5) 一律尾分区。
+      if cls == 2 { return 3 }
+      if let tier = digitCoverageTier(
+           candidate, totalDigits: totalDigitCode),
+         tier == 3 {
+        return 3
+      }
+      if candidate.index == -4,
+         isShadowPrefixWord(
+           candidate, segments: segments,
+           syllableCount: candidate.text.count) {
+        return 3
+      }
+      return 4
+    }
+    let partitionRanks = candidates.indices.map(partitionRank)
+    // 门后稳定再分区 (277): 质量门 fillers/remainder
+    // 重排与未触发直通都可能把分区打乱, 终局返回前
+    // 按 rank 稳定重排 body; 置顶/常用语/相关 emoji
+    // 特殊位原地不动 (气泡第一行非首位不被分区拆),
+    // body 项填其余位置, 分区内保门后相对序。
+    func partitionFinal(
+      _ table: [CandidateSuggestion]
+    ) -> [CandidateSuggestion] {
+      func isSpecial(_ candidate: CandidateSuggestion) -> Bool {
+        candidate.index == -1 || candidate.index == -2
+          || isEmojiOrSymbolCandidate(candidate.text)
+          || pinnedTexts.contains(candidate.text)
+      }
+      let body = table.enumerated().filter {
+        !isSpecial($0.element)
+      }
+      let sortedBody = body.sorted {
+        let rankA = offsetById[$0.element.id]
+          .map { partitionRanks[$0] } ?? 4
+        let rankB = offsetById[$1.element.id]
+          .map { partitionRanks[$0] } ?? 4
+        return rankA != rankB
+          ? rankA < rankB : $0.offset < $1.offset
+      }.map { $0.element }
+      var result = table
+      var bodyIndex = 0
+      for index in result.indices
+      where !isSpecial(result[index]) {
+        result[index] = sortedBody[bodyIndex]
+        bodyIndex += 1
+      }
+      return result
+    }
     // 触发判定: 类序/桶序倒置、尾助词类内倒置、常用
     // 语压 class0、emoji 压中文精确、置顶不在头。
-    var triggered = false
+    var triggered = shortCodeMode
     // 强上下文码全覆盖候选不在 body 首位也触发 (262):
     // 上下文重排在管线前段, 后段学习/近期层可能把
     // intended 又压回去 (早上->好 被种子学习序压住),
@@ -3719,6 +4082,17 @@ extension RimeContext {
            && isCodeFullCoverage(candidates[$0], segments: segments)
        }) {
       triggered = true
+    }
+    // 分区倒置必触发 (96 桶序单调但单字插简拼前)。
+    if !triggered {
+      var maxRank = -1
+      for offset in bodyOffsets {
+        if partitionRanks[offset] < maxRank {
+          triggered = true
+          break
+        }
+        maxRank = max(maxRank, partitionRanks[offset])
+      }
     }
     let bodyBuckets = bodyOffsets.map(bucket)
     for i in bodyBuckets.indices where !triggered {
@@ -3851,11 +4225,42 @@ extension RimeContext {
       }
     }
     guard triggered else {
-      return applyExpandedFrontQualityGate(candidates)
+      return partitionFinal(
+        applyExpandedFrontQualityGate(candidates))
     }
     let sortedBody = bodyOffsets.sorted {
+      // 分区 rank 主键 (277), bucket 只作分区内序。
+      let rankA = partitionRanks[$0], rankB = partitionRanks[$1]
+      if rankA != rankB { return rankA < rankB }
       let a = bucket($0), b = bucket($1)
       if a != b { return a < b }
+      // 单字分区内: 首段对齐单字 (书 shu) 在同码
+      // 异读单字 (求 qiu) 前, 再生僻沉底。
+      if rankA == 2 {
+        func singleAligned(_ offset: Int) -> Bool {
+          let syllables = normalizedAnnotationSyllables(
+            candidates[offset].subtitle)
+          return syllables.contains {
+            $0 == segments.first
+              || t9DigitCode($0) == totalDigitCode
+          }
+        }
+        let alignedA = singleAligned($0)
+        let alignedB = singleAligned($1)
+        if alignedA != alignedB { return alignedA }
+        func singleLevel(_ offset: Int) -> Int {
+          guard let character = candidates[offset].text.first
+          else { return 3 }
+          switch gb2312Level(character) {
+          case 1: return 0
+          case 2: return 1
+          case 0: return 2
+          default: return 3
+          }
+        }
+        let levelA = singleLevel($0), levelB = singleLevel($1)
+        if levelA != levelB { return levelA < levelB }
+      }
       // 强上下文码全覆盖候选同桶优先 (262, 见 bucket
       // 晋升注): 只在同桶内排, 覆盖不同时仍先比覆盖
       // 的口径由晋升判据保证 (晋升者必吃满段数)。
@@ -3953,6 +4358,13 @@ extension RimeContext {
         let subA = subrank($0), subB = subrank($1)
         if subA != subB { return subA < subB }
       }
+      if shortCodeMode, a == 0 {
+        let extremeA = candidates[$0].text.count == 1
+          && extremeSingleOf(candidates[$0].text)
+        let extremeB = candidates[$1].text.count == 1
+          && extremeSingleOf(candidates[$1].text)
+        if extremeA != extremeB { return extremeA }
+      }
       return $0 < $1
     }.map { candidates[$0] }
     var result: [CandidateSuggestion] = []
@@ -3994,7 +4406,8 @@ extension RimeContext {
     if !fullMode {
       result = ensureEmojiAfterChinese(result)
     }
-    return applyExpandedFrontQualityGate(result)
+    return partitionFinal(
+      applyExpandedFrontQualityGate(result))
   }
 
   /// 显示序评测入口 (2026-12-25 评测盲区: 质量页只读
@@ -5146,9 +5559,20 @@ extension RimeContext {
         // 已追加的尾表 (folded 24->8 实测); 合并保留
         // 尾部成员追加在后, 前 20 口径不变、总量不丢。
         let mergedTexts = Set(mergedTable.map { $0.text })
-        let tableWithTail = mergedTable + base.filter {
-          !mergedTexts.contains($0.text)
-        }
+        // 277 分区最后: 尾表成员追加后整表再过终局
+        // 分区, 不许 exact/单字成员被追加序埋到尾部、
+        // 异读尾成员借追加序留在前排。
+        let tableWithTail = Self.normalizedHighlight(
+          Self.enforceFullCoverageBeforePrefix(
+            mergedTable + base.filter {
+              !mergedTexts.contains($0.text)
+            },
+            preedit: preedit, pinnedTexts: pinned,
+            remainingKeys: sidebarRemainder(
+              fullKeys: fullKeys).remainingKeys,
+            exemptTexts: exempt,
+            learnedStrongCounts: learnedStrongCounts(
+              matchingCodes: [fullKeys])))
         if !Self.sameCandidateTable(tableWithTail, self.suggestions) {
           self.suggestions = tableWithTail
         }
@@ -5179,11 +5603,17 @@ extension RimeContext {
     // 短词影子只管 >=3 段, 两段展开此前无影子填充,
     // 补全词埋在引擎深页进不了展开表 (评测 T1 组
     // intended 展开缺席 93%, 锁首段后 53/57 可达)。
+    // 277: 尾段补全影子不再整单返回——shu'fu 尾段
+    // 补全 (书堆/球队) 命中后通用首音节单字影子
+    // 永不跑, 展开表一个单字都没有, 单字页只能空
+    // 表/深抓。尾段补全与单字同批合并, 终局分区
+    // 定序 (简拼分区 > 单字分区)。
+    var tailShadow: PartialWordShadow?
     if segments.count == 2 {
       if let tail = captureTailCompletionShadow(
         segments: segments, fullKeys: fullKeys,
         remainingKeys: remainingKeys, candidates: candidates) {
-        return tail
+        tailShadow = tail
       }
       // 274: 两段全拼 (ha'ha) 尾段补全影子被
       // remaining>=5/首段>=3 码挡住, 展开表无单字、
@@ -5202,8 +5632,10 @@ extension RimeContext {
       preedit: preedit, fullKeys: fullKeys,
       remainingKeys: remainingKeys, candidates: candidates)
     var byLength: [Int: [CandidateSuggestion]] = [:]
-    var selections: [UUID: PartialWordSelection] = [:]
-    var seenTexts = Set<String>()
+    var selections: [UUID: PartialWordSelection] =
+      tailShadow?.selections ?? [:]
+    var seenTexts = Set(
+      (tailShadow?.candidates ?? []).map { $0.text })
     // 主条长组字也含 1 音节起始段 (da'qing'dan'gei'wo
     // 的打与打清单/打清单给同批影子查, 起始段可达;
     // 内部段清单/给我不在此保证, 部分回放只有前缀+尾)。
@@ -5300,6 +5732,17 @@ extension RimeContext {
     result.append(contentsOf: byLength[3] ?? [])
     result.append(contentsOf: byLength[2] ?? [])
     result.append(contentsOf: byLength[1] ?? [])
+    if let tailShadow {
+      // 尾段补全 + 首音节单字同批: 单字回放登记
+      // (selections 已合并) 与尾段补全同走
+      // tailCompletion 合并路, 分区定序。
+      let merged = tailShadow.candidates + result
+      guard !merged.isEmpty else { return nil }
+      return PartialWordShadow(
+        candidates: merged, selections: selections,
+        prefixKeys: tailShadow.prefixKeys,
+        keepWholeFirst: false, tailCompletion: true)
+    }
     guard !result.isEmpty else { return nil }
     return PartialWordShadow(
       candidates: result, selections: selections,
@@ -5479,9 +5922,20 @@ extension RimeContext {
             matchingCodes: [fullKeys])))
       // 268: 异步波冻结前排; 预取缓存打开首帧同步
       // 合并 (freezeFront=false) 不冻, 那是首帧不是波。
+      // 277 分区最后: 前排冻结只保分区内序, 冻结后
+      // 再过终局分区, 旧前排的异读/单字不许压住
+      // 新到的 exact/简拼。
       let publishedTail = freezeFront
-        ? Self.normalizedHighlight(Self.freezeVisibleFront(
-            old: phraseHead + base, new: tailTable))
+        ? Self.normalizedHighlight(
+            Self.enforceFullCoverageBeforePrefix(
+              Self.freezeVisibleFront(
+                old: phraseHead + base, new: tailTable),
+              preedit: preedit, pinnedTexts: pinnedTail,
+              remainingKeys: sidebarRemainder(
+                fullKeys: fullKeys).remainingKeys,
+              exemptTexts: exemptTail,
+              learnedStrongCounts: learnedStrongCounts(
+                matchingCodes: [fullKeys])))
         : tailTable
       if !Self.sameCandidateTable(publishedTail, suggestions) {
         suggestions = publishedTail
@@ -5544,9 +5998,17 @@ extension RimeContext {
           exemptTexts: exempt))
     }
     if freezeFront {
+      // 277 分区最后: 同尾段补全支, 冻结后再分区。
       mergedTable = Self.normalizedHighlight(
-        Self.freezeVisibleFront(
-          old: phraseHead + base, new: mergedTable))
+        Self.enforceFullCoverageBeforePrefix(
+          Self.freezeVisibleFront(
+            old: phraseHead + base, new: mergedTable),
+          preedit: preedit, pinnedTexts: pinned,
+          remainingKeys: sidebarRemainder(
+            fullKeys: fullKeys).remainingKeys,
+          exemptTexts: exempt,
+          learnedStrongCounts: learnedStrongCounts(
+            matchingCodes: [fullKeys])))
     }
     if !Self.sameCandidateTable(mergedTable, suggestions) {
       suggestions = mergedTable
@@ -5729,9 +6191,17 @@ extension RimeContext {
           matchingCodes: [fullKeys, remainingKeys])))
     // 276: 同 partial 合并, enforce 截尾时保留尾表。
     let tableTexts = Set(table.map { $0.text })
-    let tableWithTail = table + base.filter {
-      !tableTexts.contains($0.text)
-    }
+    // 277 分区最后: 同上, 尾表追加后整表再分区。
+    let tableWithTail = Self.normalizedHighlight(
+      Self.enforceFullCoverageBeforePrefix(
+        table + base.filter {
+          !tableTexts.contains($0.text)
+        },
+        preedit: preedit, pinnedTexts: pinned,
+        remainingKeys: remainingKeys,
+        exemptTexts: exempt,
+        learnedStrongCounts: learnedStrongCounts(
+          matchingCodes: [fullKeys, remainingKeys])))
     if !Self.sameCandidateTable(tableWithTail, suggestions) {
       suggestions = tableWithTail
     }
