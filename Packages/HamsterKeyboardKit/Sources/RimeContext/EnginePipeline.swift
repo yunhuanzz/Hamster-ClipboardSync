@@ -71,6 +71,12 @@ final class EnginePipelineState {
   /// 276 整音节影子代数镜像: 影子移出按键快照后
   /// 独立 droppable op 跑, 检查点/合并靠它作废旧波。
   private var fullParseGeneration = 0
+  /// 278 P0 统一输入代数镜像: RimeContext.InputState
+  /// .generation 的后台可读副本。用户意图入口
+  /// (按键/退格/点选/锁拼音/reset) 在主线程先 bump
+  /// 再入队, 单波影子在段间检查点认它作废陈旧段,
+  /// 不再只靠三套影子代数各自作废。只进不退。
+  private var inputGeneration = 0
   /// 263 点选优先: 有点选排队时影子/纠错整单跳过或
   /// 中途放弃, 不让预取/影子堵在点选前面 (用户:
   /// 点候选词没反应)。
@@ -217,6 +223,11 @@ final class EnginePipelineState {
     return fullParseGeneration
   }
 
+  var currentInputGeneration: Int {
+    lock.lock(); defer { lock.unlock() }
+    return inputGeneration
+  }
+
   func setStickyAsync() {
     lock.lock(); stickyAsync = true; lock.unlock()
   }
@@ -260,6 +271,10 @@ final class EnginePipelineState {
 
   func setFullParseGeneration(_ value: Int) {
     lock.lock(); fullParseGeneration = value; lock.unlock()
+  }
+
+  func setInputGeneration(_ value: Int) {
+    lock.lock(); inputGeneration = value; lock.unlock()
   }
 
   var hasUrgentSelection: Bool {

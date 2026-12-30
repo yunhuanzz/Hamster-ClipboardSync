@@ -528,121 +528,151 @@ extension RimeContext {
   ) {
     guard !fresh.isEmpty || !updates.isEmpty else { return }
     dispatchMainAndWait { [weak self] in
-      guard let self else { return }
-      for (key, value) in updates {
-        if self.toleranceCandidateCache.count >= 256 {
-          self.toleranceCandidateCache.removeAll()
-        }
-        self.toleranceCandidateCache[key] = value
-      }
-      // 276: dispatchMainAndWait 合并绕过 droppable
-      // 发布守卫, 自认 urgent/新键/冻结恢复。
-      guard self.toleranceGeneration == generation,
-            self.enginePipeline.appliedInputKeys == fullKeys,
-            !self.enginePipeline.hasUrgentSelection,
-            !self.enginePipeline.hasUrgentClear,
-            self.enginePipeline.bufferedKeyCount == 0,
-            self.expandedFrozenRestoredInput != fullKeys,
-            !self.suggestions.isEmpty
-      else { return }
-      let existing = Set(self.suggestions.map { $0.text })
-      var seenFresh = Set<String>()
-      let toAppend = fresh.filter {
-        !existing.contains($0.text)
-          && seenFresh.insert($0.text).inserted
-      }
-      guard !toAppend.isEmpty else { return }
-      for candidate in toAppend {
-        if let selection = selections[candidate.id] {
-          self.toleranceSelections[candidate.id] = selection
-        }
-      }
-      // 269 同类扫: 拼接/filter/enumerated/sorted/map
-      // 长链拆显式类型循环, 序与 268 一致。
-      var correctionIndexed: [(offset: Int,
-                               element: CandidateSuggestion)] = []
-      var correctionOffset = 0
-      for candidate in self.suggestions + toAppend
-      where candidate.index == -3 {
-        correctionIndexed.append(
-          (offset: correctionOffset, element: candidate))
-        correctionOffset += 1
-      }
-      // 270 影子加权统一 (容错路): 组内序此前只按容错
-      // 分, journal 学习不进组——选过多次的纠正词重打
-      // 错码仍排容错组尾。强学习 (>=3) 领组、学过
-      // (>=1) 次之, 组内再按容错分; 组整体仍排 exact
-      // 组后 (终局分区 class3 桶1), 不越 exact。
-      let learnedCounts = correctionIndexed.map {
-        self.learnedJournalCountByWord($0.element.text)
-      }
-      func learnedTier(_ offset: Int) -> Int {
-        let count = learnedCounts[offset]
-        return count >= 3 ? 0 : (count >= 1 ? 1 : 2)
-      }
-      correctionIndexed.sort {
-        let tierA = learnedTier($0.offset)
-        let tierB = learnedTier($1.offset)
-        if tierA != tierB { return tierA < tierB }
-        if learnedCounts[$0.offset] != learnedCounts[$1.offset] {
-          return learnedCounts[$0.offset] > learnedCounts[$1.offset]
-        }
-        let scoreA: Double =
-          self.toleranceSelections[$0.element.id]?.score ?? 0
-        let scoreB: Double =
-          self.toleranceSelections[$1.element.id]?.score ?? 0
-        if scoreA != scoreB { return scoreA > scoreB }
-        if $0.element.text != $1.element.text {
-          return $0.element.text < $1.element.text
-        }
-        return $0.offset < $1.offset
-      }
-      var correctionGroup: [CandidateSuggestion] = []
-      for item in correctionIndexed {
-        correctionGroup.append(item.element)
-      }
-      let keptCorrection = Array(correctionGroup.prefix(10))
-      let keptIDs = Set(keptCorrection.map { $0.id })
-      for candidate in correctionGroup
-      where !keptIDs.contains(candidate.id) {
-        self.toleranceSelections[candidate.id] = nil
-      }
-      let baseSuggestions = self.suggestions.filter {
-        $0.index != -3
-      }
-      let correctionTable = Self.normalizedHighlight(
-        Self.enforceFullCoverageBeforePrefix(
-          baseSuggestions + keptCorrection,
-          preedit: self.rimeContext?.composition.preedit ?? "",
-          pinnedTexts: self.pinnedCandidateTexts(
-            matchingCodes: [fullKeys]),
-          remainingKeys: self.sidebarRemainder(
-            fullKeys: fullKeys).remainingKeys,
-          exemptTexts: self.learnedExemptWords(
-            matchingCodes: [fullKeys]),
-          learnedStrongCounts: self.learnedStrongCounts(
-            matchingCodes: [fullKeys])))
-      // 276: enforce 截尾时保留已追加尾表 (同影子合并)。
-      let correctionTexts = Set(correctionTable.map { $0.text })
-      // 277 分区最后: 纠错尾表追加后整表再过终局
-      // 分区, 追加序不许成为显示序。
-      self.suggestions = Self.normalizedHighlight(
-        Self.enforceFullCoverageBeforePrefix(
-          correctionTable + baseSuggestions.filter {
-            !correctionTexts.contains($0.text)
-          },
-          preedit: self.rimeContext?.composition.preedit ?? "",
-          pinnedTexts: self.pinnedCandidateTexts(
-            matchingCodes: [fullKeys]),
-          remainingKeys: self.sidebarRemainder(
-            fullKeys: fullKeys).remainingKeys,
-          exemptTexts: self.learnedExemptWords(
-            matchingCodes: [fullKeys]),
-          learnedStrongCounts: self.learnedStrongCounts(
-            matchingCodes: [fullKeys])))
-      self.alignEngineHighlightToDisplayFirst()
-      TypingDiagnostics.noteToleranceShown(count: toAppend.count)
+      self?.applySmartCorrectionAccumulatedMain(
+        fresh: fresh, selections: selections,
+        updates: updates, generation: generation,
+        fullKeys: fullKeys)
     }
+  }
+
+  /// 278 P0: 纠错缓存落点 (主线程)。单波发布在
+  /// 总守卫前先写缓存 (与旧 flush 先写缓存后认
+  /// 守卫同语义: 本波不发布, 变体结果仍进缓存,
+  /// 同串重打零查询), 再调 apply 时传
+  /// cacheAlreadyWritten 防重复写。
+  @MainActor
+  func writeToleranceCandidateCache(
+    _ updates: [String: [(text: String, subtitle: String?, engineIndex: Int)]]
+  ) {
+    for (key, value) in updates {
+      if toleranceCandidateCache.count >= 256 {
+        toleranceCandidateCache.removeAll()
+      }
+      toleranceCandidateCache[key] = value
+    }
+  }
+
+  /// 278 P0: 纠错合并主线程本体抽出, 旧 flush
+  /// (dispatchMainAndWait) 与单波发布 (已在主段)
+  /// 共用; 合并/组内序/分区逻辑不变。
+  @MainActor
+  func applySmartCorrectionAccumulatedMain(
+    fresh: [CandidateSuggestion],
+    selections: [UUID: ToleranceSelection],
+    updates: [String: [(text: String, subtitle: String?, engineIndex: Int)]],
+    generation: Int, fullKeys: String,
+    cacheAlreadyWritten: Bool = false
+  ) {
+    if !cacheAlreadyWritten {
+      writeToleranceCandidateCache(updates)
+    }
+    // 276: dispatchMainAndWait 合并绕过 droppable
+    // 发布守卫, 自认 urgent/新键/冻结恢复。
+    guard toleranceGeneration == generation,
+          enginePipeline.appliedInputKeys == fullKeys,
+          !enginePipeline.hasUrgentSelection,
+          !enginePipeline.hasUrgentClear,
+          enginePipeline.bufferedKeyCount == 0,
+          expandedFrozenRestoredInput != fullKeys,
+          !suggestions.isEmpty
+    else { return }
+    let existing = Set(suggestions.map { $0.text })
+    var seenFresh = Set<String>()
+    let toAppend = fresh.filter {
+      !existing.contains($0.text)
+        && seenFresh.insert($0.text).inserted
+    }
+    guard !toAppend.isEmpty else { return }
+    for candidate in toAppend {
+      if let selection = selections[candidate.id] {
+        toleranceSelections[candidate.id] = selection
+      }
+    }
+    // 269 同类扫: 拼接/filter/enumerated/sorted/map
+    // 长链拆显式类型循环, 序与 268 一致。
+    var correctionIndexed: [(offset: Int,
+                             element: CandidateSuggestion)] = []
+    var correctionOffset = 0
+    for candidate in suggestions + toAppend
+    where candidate.index == -3 {
+      correctionIndexed.append(
+        (offset: correctionOffset, element: candidate))
+      correctionOffset += 1
+    }
+    // 270 影子加权统一 (容错路): 组内序此前只按容错
+    // 分, journal 学习不进组——选过多次的纠正词重打
+    // 错码仍排容错组尾。强学习 (>=3) 领组、学过
+    // (>=1) 次之, 组内再按容错分; 组整体仍排 exact
+    // 组后 (终局分区 class3 桶1), 不越 exact。
+    let learnedCounts = correctionIndexed.map {
+      learnedJournalCountByWord($0.element.text)
+    }
+    func learnedTier(_ offset: Int) -> Int {
+      let count = learnedCounts[offset]
+      return count >= 3 ? 0 : (count >= 1 ? 1 : 2)
+    }
+    correctionIndexed.sort {
+      let tierA = learnedTier($0.offset)
+      let tierB = learnedTier($1.offset)
+      if tierA != tierB { return tierA < tierB }
+      if learnedCounts[$0.offset] != learnedCounts[$1.offset] {
+        return learnedCounts[$0.offset] > learnedCounts[$1.offset]
+      }
+      let scoreA: Double =
+        toleranceSelections[$0.element.id]?.score ?? 0
+      let scoreB: Double =
+        toleranceSelections[$1.element.id]?.score ?? 0
+      if scoreA != scoreB { return scoreA > scoreB }
+      if $0.element.text != $1.element.text {
+        return $0.element.text < $1.element.text
+      }
+      return $0.offset < $1.offset
+    }
+    var correctionGroup: [CandidateSuggestion] = []
+    for item in correctionIndexed {
+      correctionGroup.append(item.element)
+    }
+    let keptCorrection = Array(correctionGroup.prefix(10))
+    let keptIDs = Set(keptCorrection.map { $0.id })
+    for candidate in correctionGroup
+    where !keptIDs.contains(candidate.id) {
+      toleranceSelections[candidate.id] = nil
+    }
+    let baseSuggestions = suggestions.filter {
+      $0.index != -3
+    }
+    let correctionTable = Self.normalizedHighlight(
+      Self.enforceFullCoverageBeforePrefix(
+        baseSuggestions + keptCorrection,
+        preedit: rimeContext?.composition.preedit ?? "",
+        pinnedTexts: pinnedCandidateTexts(
+          matchingCodes: [fullKeys]),
+        remainingKeys: sidebarRemainder(
+          fullKeys: fullKeys).remainingKeys,
+        exemptTexts: learnedExemptWords(
+          matchingCodes: [fullKeys]),
+        learnedStrongCounts: learnedStrongCounts(
+          matchingCodes: [fullKeys])))
+    // 276: enforce 截尾时保留已追加尾表 (同影子合并)。
+    let correctionTexts = Set(correctionTable.map { $0.text })
+    // 277 分区最后: 纠错尾表追加后整表再过终局
+    // 分区, 追加序不许成为显示序。
+    suggestions = Self.normalizedHighlight(
+      Self.enforceFullCoverageBeforePrefix(
+        correctionTable + baseSuggestions.filter {
+          !correctionTexts.contains($0.text)
+        },
+        preedit: rimeContext?.composition.preedit ?? "",
+        pinnedTexts: pinnedCandidateTexts(
+          matchingCodes: [fullKeys]),
+        remainingKeys: sidebarRemainder(
+          fullKeys: fullKeys).remainingKeys,
+        exemptTexts: learnedExemptWords(
+          matchingCodes: [fullKeys]),
+        learnedStrongCounts: learnedStrongCounts(
+          matchingCodes: [fullKeys])))
+    alignEngineHighlightToDisplayFirst()
+    TypingDiagnostics.noteToleranceShown(count: toAppend.count)
   }
 
   /// 容错候选计算 (后台引擎队列段, 不碰 MainActor

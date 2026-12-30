@@ -137,7 +137,20 @@ public class CandidateBarView: NibLessView {
   /// 形态, 滚动到底靠 section 底内缩 52 躲开)。
   static let deleteKeySize = CGSize(width: 62, height: 40)
 
-  private var expandedMode: ExpandedCandidateMode = .frequency
+  /// 278 P0: 展开排法单一事实源在
+  /// rimeContext.expandedModeRaw (0=词频,
+  /// 1=单字), 本视图不再存副本 (双副本脱同步
+  /// 是单字页出词语的显示侧根因)。
+  private var expandedMode: ExpandedCandidateMode {
+    get {
+      rimeContext.expandedModeRaw == 1
+        ? .singleCharacter : .frequency
+    }
+    set {
+      rimeContext.expandedModeRaw =
+        newValue == .singleCharacter ? 1 : 0
+    }
+  }
   private var railSyllables: [String] = []
   /// 左栏当前是否有音节可显示 (275 空栏修复):
   /// 全段锁定/无 preedit 时 getPinyinCandidates
@@ -595,9 +608,9 @@ public class CandidateBarView: NibLessView {
       && railHasSyllables
     segmentedView.isHidden = !expanded
     if expanded, !deferring {
-      // 277: 展开 chrome 落定时把分段模式同步给
-      // 网格 (单一真相源在分段控件), 防两份
-      // expandedMode 脱同步显示错页。
+      // 278 P0: 模式单一事实源在 rimeContext,
+      // chrome 落定时仍转发一次让网格同模式
+      // 重刷对齐 cell (277 语义保留)。
       candidatesArea.setExpandedMode(expandedMode)
     }
     pinyinRailView.isHidden = !showRail
@@ -648,10 +661,9 @@ public class CandidateBarView: NibLessView {
   }
 
   private func selectExpandedMode(_ mode: ExpandedCandidateMode) {
-    // 277: 不以本视图的 expandedMode 副本 guard——
-    // 副本与候选网格模式脱同步时 (视图重建/漏同步),
-    // 点单字被吞、分段亮单字而网格仍是词频表。
-    // 每次点选都转发, 网格侧同模式重刷对齐。
+    // 278 P0: 写单一事实源后每次点选都转发,
+    // 网格侧同模式重刷对齐 (277 语义保留,
+    // 不以任何副本 guard 吞点选)。
     expandedMode = mode
     refreshSegmentedSelection()
     candidatesArea.setExpandedMode(mode)

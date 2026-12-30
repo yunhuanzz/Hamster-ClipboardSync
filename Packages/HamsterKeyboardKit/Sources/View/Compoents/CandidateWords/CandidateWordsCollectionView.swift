@@ -77,7 +77,13 @@ public class CandidateWordsCollectionView: UICollectionView {
   /// 快照只在 changeLayout 打开时定格、applyReload
   /// 输入变化时重置、续抓到达时 insertItems 纯追加。
   /// 当前展开排法 (分段控件驱动, 收起态不用)。
-  private(set) var expandedMode: ExpandedCandidateMode = .frequency
+  /// 278 P0: 展开排法单一事实源在
+  /// rimeContext.expandedModeRaw, 本视图只读
+  /// 派生, 不再存副本与分段控件脱同步。
+  var expandedMode: ExpandedCandidateMode {
+    rimeContext.expandedModeRaw == 1
+      ? .singleCharacter : .frequency
+  }
 
   /// 显示懒载: 首屏 36 个, 滚动近底每批 +18; 冻结
   /// 表本身照旧定格 (补满/短词/确定性不变)。274:
@@ -269,13 +275,14 @@ public class CandidateWordsCollectionView: UICollectionView {
   /// (切回词频仍是离开时的已载量)。展开态外调用只记
   /// 状态, 下次展开生效。
   func setExpandedMode(_ mode: ExpandedCandidateMode) {
-    // 277: 同模式也重刷——分段控件与本视图各存一份
-    // expandedMode, 任一侧被重建/漏同步时, 点单字
-    // 若被 guard 吞掉, 屏上分段显示单字、网格却停
-    // 在词频表 (舒服/束缚进单字页的显示侧根因)。
-    // 同模式调用只 reload 对齐 cell, 不动已载量。
+    // 278 P0: 写单一事实源 rimeContext
+    // .expandedModeRaw; 同模式也重刷 (277
+    // 语义保留: 调用方已先写事实源时此处
+    // modeChanged=false, 只 reload 对齐 cell,
+    // 不动已载量; 真切换才回顶+视口补满)。
     let modeChanged = expandedMode != mode
-    expandedMode = mode
+    rimeContext.expandedModeRaw =
+      mode == .singleCharacter ? 1 : 0
     guard !candidatesViewState.isCollapse() else { return }
     if !modeChanged {
       reloadData()

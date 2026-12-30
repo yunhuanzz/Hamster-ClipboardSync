@@ -75,6 +75,59 @@ public class RimeContext {
   /// 后台串行队列独占引擎翻译, 主线程只应用快照。
   let enginePipeline = EnginePipelineState.shared
 
+  /// 278 P0 统一输入状态 (单一事实源): 此前
+  /// userInputKey/appliedInputKeys/展开模式/三套
+  /// 影子代数分散各处, 异步波次靠各自代数+输入串
+  /// 对键作废, expandedMode 更在两个视图各存一份
+  /// 脱同步 (单字页出词语)。现输入意图统一在此:
+  /// - generation: 每次用户意图入口 (按键/退格/
+  ///   点选/锁拼音/reset) 在主线程、入队前 bump,
+  ///   镜像进 EnginePipelineState 供后台检查点读;
+  ///   单波影子段间认它, 陈旧段不再消费引擎队列。
+  /// - compositionID: 空组字 -> 非空时递增, 区分
+  ///   同串清掉重打的新旧 composition。
+  /// - fullKeys/preedit: syncContext 应用快照时
+  ///   与 appliedInputKeys/userInputKey 同步写入。
+  /// - expandedModeRaw: 展开排法唯一存储
+  ///   (0=词频, 1=单字), 视图只读写
+  ///   expandedModeRaw 发布属性, 不再各存副本。
+  struct InputState {
+    var generation = 0
+    var compositionID = 0
+    var fullKeys = ""
+    var preedit = ""
+    var expandedModeRaw = 0
+  }
+
+  @MainActor
+  var inputState = InputState()
+
+  /// 展开排法发布口 (0=词频, 1=单字): 存储在此
+  /// 一份, didSet 同步进 inputState; CandidateBar
+  /// 分段控件与 CandidateWords 网格都只经它读写。
+  @MainActor @Published
+  public var expandedModeRaw: Int = 0 {
+    didSet { inputState.expandedModeRaw = expandedModeRaw }
+  }
+
+  /// 278 P0 输入意图入口: 主线程、任何入队之前
+  /// 调用。bump 代数并镜像后台, 取消上一意图的
+  /// 延迟影子/展开预取定时器 (新意图的
+  /// syncContext 会按新输入重调度)。返回新代数。
+  /// 同一意图多入口重复 bump 无害 (只进不退,
+  /// 单波在 syncContext 调度时认当刻代数)。
+  @MainActor
+  @discardableResult
+  func beginInputIntent() -> Int {
+    inputState.generation += 1
+    enginePipeline.setInputGeneration(inputState.generation)
+    deferredShadowWorkItem?.cancel()
+    deferredShadowWorkItem = nil
+    expandedPrefetchWorkItem?.cancel()
+    expandedPrefetchWorkItem = nil
+    return inputState.generation
+  }
+
   /// 异步按键未被引擎处理时的回退直输回调 (VC 接):
   /// 在流水线主线程段按按键顺序调用, 与同步路径
   /// tryHandle 返回 false 后 insertTextPatch 等价。
@@ -779,19 +832,17 @@ public class RimeContext {
     let now = ProcessInfo.processInfo.systemUptime
     guard fullKeys.count >= 9, now < deferShadowWavesUntil
     else {
-      if includePartial {
-        schedulePartialWordCandidates(
-          exact: exact, fullKeys: fullKeys,
-          remainingKeys: remainingKeys, preedit: preedit)
-      }
-      if includeFullParse {
-        scheduleFullParseShadow(
-          exact: fullParseExact ?? exact, fullKeys: fullKeys,
-          remainingKeys: remainingKeys, preedit: preedit)
-      }
-      scheduleNineKeyTolerance(
-        exact: toleranceExact, fullKeys: fullKeys,
-        remaining: remainingKeys)
+      // 278 P0 单波: 短词/整音节/智能纠错不再三波
+      // 各自入队各自发布, 合成一个 droppable op:
+      // 后台顺序捕获 (段间检查点认 inputGeneration,
+      // 陈旧段停算), 主段一次合并发布。展开预取
+      // 仍是停顿定时器 (idle 阶段), 不进每键波。
+      scheduleSingleShadowWave(
+        exact: exact, fullParseExact: fullParseExact,
+        fullKeys: fullKeys, remainingKeys: remainingKeys,
+        preedit: preedit, includePartial: includePartial,
+        includeFullParse: includeFullParse,
+        toleranceExact: toleranceExact)
       scheduleExpandedCandidatePrefetch(
         fullKeys: fullKeys, preedit: preedit)
       return
@@ -801,6 +852,420 @@ public class RimeContext {
       fullKeys: fullKeys, preedit: preedit, attemptsLeft: 8,
       includePartial: includePartial,
       includeFullParse: includeFullParse)
+  }
+
+  /// 278 P0 单波影子 (见 scheduleShadowWaves):
+  /// 调度时在主线程预计算各段 wanted (复刻旧三
+  /// 调度器守卫) 与调度副作用 (旧代数 bump/
+  /// in-flight 登记/toleranceSelections 清空),
+  /// 捕获 distinct exact 快照 (partial exact /
+  /// fullParseExact / toleranceExact 口径不变);
+  /// 整音节缓存命中也进波合并, 不再同步抢先
+  /// 合并一波。后台一段一个检查点: 代数过期/
+  /// 新键/点选/重输/引擎输入已变即停, 后段不
+  /// 再消费串行队列 (旧三波各自排队跑到各自
+  /// 检查点, skippedStale 占 async 增量 69%)。
+  /// 主段一次发布: 缓存先写 (纠错耗尽时, 同旧
+  /// flush), 总守卫后按旧入队序 partial ->
+  /// fullParse -> tolerance 顺序合并, 收尾
+  /// noteExpandedFillSettled 一次。无段 wanted
+  /// 时不入队 (与旧三调度器守卫返回等价, 不
+  /// 多发一波空发布)。
+  @MainActor
+  private func scheduleSingleShadowWave(
+    exact: [CandidateSuggestion],
+    fullParseExact: [CandidateSuggestion]? = nil,
+    fullKeys: String,
+    remainingKeys: String, preedit: String,
+    includePartial: Bool, includeFullParse: Bool,
+    toleranceExact: [CandidateSuggestion]
+  ) {
+    let generation = inputState.generation
+    // 旧调度副作用复刻: partial 调度器先 bump
+    // 再认守卫; tolerance 调度器恒 bump + 取消
+    // 防抖项; fullParse 只在真入队捕获时 bump
+    // (缓存命中/负缓存/in-flight 不 bump, 不作废
+    // 预取/展开打开已在飞的整音节恢复 op)。
+    if includePartial {
+      partialWordGeneration += 1
+      enginePipeline.setPartialGeneration(partialWordGeneration)
+    }
+    toleranceWorkItem?.cancel()
+    toleranceWorkItem = nil
+    toleranceGeneration += 1
+    enginePipeline.setToleranceGeneration(toleranceGeneration)
+    let partialGeneration = partialWordGeneration
+    let toleranceGen = toleranceGeneration
+
+    let segments = Self.effectiveSegmentCount(
+      preedit: preedit, candidates: exact)
+    let isLong = Self.isLongComposition(
+      remainingSegments: segments)
+    let partialAlreadyMerged = exact.contains(where: {
+      $0.index == -4
+        && !(partialWordSelections[$0.id]?.tailKeys
+          .isEmpty ?? true)
+    })
+    let partialWanted = includePartial
+      && (isLong || Self.shouldShowPartialWords(
+        preedit: preedit, remainingKeys: remainingKeys,
+        candidates: exact))
+      && !partialAlreadyMerged
+
+    let fullParseExactList = fullParseExact ?? exact
+    var fullParseCached: PartialWordShadow?
+    var fullParseWanted = false
+    if includeFullParse, !fullParseExactList.isEmpty,
+       !fullKeys.isEmpty,
+       externalSuggestionsKind == .none,
+       expandedFrozenRestoredInput != fullKeys {
+      let hasLockedLetters = remainingKeys.contains {
+        $0 >= "a" && $0 <= "z"
+      }
+      if hasLockedLetters
+        || Self.fullParseShadowReadings(
+          preedit: preedit, remainingKeys: remainingKeys,
+          candidates: fullParseExactList) != nil {
+        fullParseShadowCacheLock.lock()
+        let cached = fullParseShadowCache[fullKeys]
+        let negative = fullParseShadowNegativeCache
+          .contains(fullKeys)
+        fullParseShadowCacheLock.unlock()
+        if let cached, cached.prefixKeys == remainingKeys {
+          fullParseCached = cached
+        } else if !negative,
+                  fullParseShadowInFlightInput != fullKeys {
+          fullParseWanted = true
+        }
+      }
+    }
+    if fullParseWanted {
+      fullParseGeneration += 1
+      enginePipeline.setFullParseGeneration(fullParseGeneration)
+    }
+    let fullParseGen = fullParseGeneration
+
+    let toleranceIsNineKey = remainingKeys.allSatisfy {
+      $0 >= "2" && $0 <= "9"
+    }
+    let toleranceWanted = remainingKeys.count >= 3
+      && remainingKeys.count <= 32
+      && remainingKeys.allSatisfy({
+        ($0 >= "2" && $0 <= "9") || ($0 >= "a" && $0 <= "z")
+      })
+      && Self.smartCorrectionTriggered(
+        exact: toleranceExact, remaining: remainingKeys,
+        isNineKey: toleranceIsNineKey)
+
+    if partialWanted {
+      partialShadowInFlightInput = fullKeys
+    }
+    if fullParseWanted {
+      fullParseShadowInFlightInput = fullKeys
+    }
+    if toleranceWanted {
+      toleranceSelections = [:]
+    }
+    let toleranceCache = toleranceCandidateCache
+    let attempted = partialWanted || fullParseWanted
+      || fullParseCached != nil
+    guard attempted || toleranceWanted else { return }
+
+    final class WaveBox {
+      var partialShadow: PartialWordShadow?
+      var fullParseShadow: PartialWordShadow?
+      var toleranceFresh: [CandidateSuggestion] = []
+      var toleranceSelections: [UUID: ToleranceSelection] = [:]
+      var toleranceUpdates:
+        [String: [(text: String, subtitle: String?,
+                   engineIndex: Int)]] = [:]
+      var toleranceExhausted = false
+      // 278 long15 修复: 段级未完成标记, 不再整波
+      // 连坐。旧三波各自发布, 一段让行不丢已发布
+      // 段; 单波全有全无时 tolerance 轮间一中止,
+      // 已捕获 partial/fullParse 全丢 (long15 首选
+      // 天气/天气真的 -> 天/田)。现已捕获段照常
+      // 一次发布 (主段陈旧守卫仍认代数/输入/urgent/
+      // 缓冲), 未完成段只记 incomplete 供展开重试。
+      var incompleteSegments = false
+      // tolerance 让行续排携带状态 (见下): 已攒 fresh/
+      // selections/updates 直接累积进 tolerance* 字段,
+      // 耗尽才置 toleranceExhausted; waveFinished 前
+      // 中间 op 的主段不发布, 全程恒一次发布。
+      var toleranceCacheState:
+        [String: [(text: String, subtitle: String?,
+                   engineIndex: Int)]]? = nil
+      var toleranceVariantOffset = 0
+      var toleranceYieldCount = 0
+      var waveFinished = false
+      var partialDone = false
+      var fullParseDone = false
+      var tolerancePhaseStarted = false
+      var publishedPartial = false
+      var publishedFullParse = false
+      var publishArm = 0
+      var publishedArm = -1
+    }
+    let box = WaveBox()
+    box.fullParseShadow = fullParseCached
+
+    // 278 long15 修复二: tolerance 恢复旧 pending>2
+    // 让行续排, 但携带已捕获段/已攒纠错, 终局才
+    // 一次发布。删让行后单波 tolerance 全变体整段
+    // 霸占串行队列, 后续键排水与新波 partial 合并
+    // 被堵, 快打表塌到 exact 单字 (天/田); 旧三波
+    // 靠让行让 partial 先合并。续排上限 3 次防
+    // 自填队列 (P0), 超限放弃纠错段先发布。
+    func enqueueWave() {
+    let arm = box.publishArm
+    enqueueEngineOperation(
+      droppable: true,
+      onSkipped: { [weak self] in
+        guard let self else { return }
+        if partialWanted,
+           self.partialShadowInFlightInput == fullKeys {
+          self.partialShadowInFlightInput = ""
+        }
+        if fullParseWanted,
+           self.fullParseShadowInFlightInput == fullKeys {
+          self.fullParseShadowInFlightInput = ""
+        }
+        if attempted,
+           self.expandedAttemptedInput == fullKeys {
+          self.expandedFillIncompleteInput = fullKeys
+        }
+        self.noteExpandedFillSettled()
+      },
+      background: { [weak self] in
+        guard let self else { return }
+        // 陈旧判定只认代数/新键/urgent。引擎输入漂移
+        // (前段影子恢复失败/锁段残留) 不是陈旧: 旧
+        // partial/fullParse 各自守卫 getInputKeys, 一段
+        // 漂移只丢自己; 单波把漂移扩到 tolerance 轮间
+        // 且连坐整波是 long15 丢段路径之一。现段前先
+        // 恢复引擎输入到 fullKeys, 恢复失败只跳本段。
+        func checkpoint() -> Bool {
+          self.enginePipeline.currentInputGeneration
+              == generation
+            && !self.enginePipeline.hasNewerKeyWork
+            && !self.enginePipeline.hasUrgentSelection
+            && !self.enginePipeline.hasUrgentClear
+        }
+        func restoreEngineInput() -> Bool {
+          let current = Rime.shared.getInputKeys()
+          if current == fullKeys { return true }
+          return Rime.shared.replaceInputKeys(
+            fullKeys, startPos: 0, count: current.count)
+            && Rime.shared.getInputKeys() == fullKeys
+        }
+        if partialWanted, !box.partialDone {
+          box.partialDone = true
+          guard checkpoint() else {
+            box.incompleteSegments = true
+            box.waveFinished = true
+            return
+          }
+          if restoreEngineInput() {
+          box.partialShadow = isLong
+            ? self.captureExpandedShortWordShadow(
+                preedit: preedit, fullKeys: fullKeys,
+                remainingKeys: remainingKeys,
+                forMainBar: true, candidates: exact)
+            : self.capturePartialWordShadow(
+                preedit: preedit, fullKeys: fullKeys,
+                remainingKeys: remainingKeys,
+                candidates: exact)
+          } else {
+            box.incompleteSegments = true
+          }
+        }
+        if fullParseWanted, !box.fullParseDone {
+          box.fullParseDone = true
+          guard checkpoint() else {
+            box.incompleteSegments = true
+            box.waveFinished = true
+            return
+          }
+          if restoreEngineInput() {
+            box.fullParseShadow = self.captureFullParseShadow(
+              preedit: preedit, fullKeys: fullKeys,
+              remainingKeys: remainingKeys,
+              candidates: fullParseExactList,
+              generation: fullParseGen)
+          } else {
+            box.incompleteSegments = true
+          }
+        }
+        if toleranceWanted, !box.tolerancePhaseStarted {
+          // 两阶段单波: partial/fullParse 先发布, 纠错
+          // 续排后到才第二发布 (仅纠错真追加时表变)。
+          // 纠错全变体时长拖住 partial 合并是 long15
+          // step13 表塌单字根因; 旧三波 partial 本就
+          // 先合并。调度仍单波一计划、代数守卫不变。
+          box.tolerancePhaseStarted = true
+          box.publishArm += 1
+          enqueueWave()
+          box.waveFinished = true
+          return
+        }
+        if toleranceWanted {
+          box.waveFinished = false
+          var cache = box.toleranceCacheState ?? toleranceCache
+          var variantOffset = box.toleranceVariantOffset
+          var fresh = box.toleranceFresh
+          var selections = box.toleranceSelections
+          var updates = box.toleranceUpdates
+          while true {
+            // 轮间检查点: 陈旧中止整段丢弃已攒 fresh
+            // (旧语义); 队列有用户 op (pending>2:
+            // 本 op+预取=2 为常态) 时让行续排携带
+            // 已攒部分, 不发半波。
+            guard checkpoint() else {
+              // 纠错段整单放弃已攒 fresh (旧语义), 但
+              // 已捕获 partial/fullParse 不连坐, 主段
+              // 仍一次发布。
+              box.incompleteSegments = true
+              box.waveFinished = true
+              return
+            }
+            guard restoreEngineInput() else {
+              box.incompleteSegments = true
+              box.waveFinished = true
+              return
+            }
+            if self.enginePipeline.pendingOperationCount > 2 {
+              // 让行上限 3: 超限放弃纠错段先发布已捕获
+              // partial/fullParse。发布被 tolerance 拖住
+              // 时快打表塌到 exact 单字 (long15 step13
+              // 天/田), 前排完整度优先于本串纠错补齐;
+              // 下一键/停顿重调度纠错。
+              guard box.toleranceYieldCount < 3 else {
+                box.incompleteSegments = true
+                box.waveFinished = true
+                return
+              }
+              box.toleranceCacheState = cache
+              box.toleranceVariantOffset = variantOffset
+              box.toleranceFresh = fresh
+              box.toleranceSelections = selections
+              box.toleranceUpdates = updates
+              box.toleranceYieldCount += 1
+              box.publishArm += 1
+              enqueueWave()
+              return
+            }
+            let result = self.computeToleranceCandidates(
+              exact: toleranceExact, fullKeys: fullKeys,
+              remaining: remainingKeys,
+              variantOffset: variantOffset, variantLimit: 2,
+              cache: cache)
+            cache.merge(result.cacheUpdates) { _, new in new }
+            fresh.append(contentsOf: result.candidates)
+            for (key, value) in result.selections {
+              selections[key] = value
+            }
+            for (key, value) in result.cacheUpdates {
+              updates[key] = value
+            }
+            variantOffset += 2
+            if variantOffset >= result.totalVariants {
+              box.toleranceFresh = fresh
+              box.toleranceSelections = selections
+              box.toleranceUpdates = updates
+              box.toleranceExhausted = true
+              break
+            }
+          }
+        }
+        box.waveFinished = true
+      },
+      main: { [weak self] in
+        // tolerance 让行续排的中间 op 主段不发布:
+        // 已捕获段与已攒纠错随续排携带, 终局 op
+        // 才一次发布 (单波发布口径不变)。
+        guard box.waveFinished, arm > box.publishedArm
+        else { return }
+        box.publishedArm = arm
+        guard let self else { return }
+        // 纠错缓存先于发布守卫写 (旧 flush 语义):
+        // 本波因 urgent/冻结/外部态不发布时, 已
+        // 耗尽变体的结果仍进缓存。
+        if box.toleranceExhausted {
+          self.writeToleranceCandidateCache(
+            box.toleranceUpdates)
+        }
+        if partialWanted,
+           self.partialShadowInFlightInput == fullKeys {
+          self.partialShadowInFlightInput = ""
+        }
+        if fullParseWanted,
+           self.fullParseShadowInFlightInput == fullKeys {
+          self.fullParseShadowInFlightInput = ""
+        }
+        guard self.inputState.generation == generation,
+              self.enginePipeline.appliedInputKeys == fullKeys,
+              !self.enginePipeline.hasUrgentSelection,
+              !self.enginePipeline.hasUrgentClear,
+              self.enginePipeline.bufferedKeyCount == 0,
+              self.expandedFrozenRestoredInput != fullKeys,
+              self.externalSuggestionsKind == .none,
+              !self.suggestions.isEmpty
+        else {
+          if attempted,
+             self.expandedAttemptedInput == fullKeys,
+             self.enginePipeline.appliedInputKeys == fullKeys {
+            self.expandedFillIncompleteInput = fullKeys
+          }
+          self.noteExpandedFillSettled()
+          return
+        }
+        var incomplete = box.incompleteSegments
+        if partialWanted, !box.publishedPartial,
+           let shadow = box.partialShadow {
+          box.publishedPartial = true
+          if self.partialWordGeneration == partialGeneration {
+            self.mergePartialShadowIntoSuggestions(
+              shadow, fullKeys: fullKeys, preedit: preedit,
+              isLong: isLong)
+          } else {
+            incomplete = true
+          }
+        }
+        if !box.publishedFullParse,
+           let shadow = box.fullParseShadow {
+          box.publishedFullParse = true
+          // 缓存命中段同 fullKeys 且合并自带去重 no-op:
+          // 预取同输入重调度 bump 代数不该把它丢掉
+          // (旧路径缓存命中在调度时同步合并, 无此丢失)。
+          if fullParseCached != nil
+            || self.fullParseGeneration == fullParseGen {
+            self.mergeFullParseShadow(
+              shadow, fullKeys: fullKeys,
+              remainingKeys: remainingKeys, preedit: preedit)
+          } else {
+            incomplete = true
+          }
+        } else if fullParseWanted {
+          // 整音节捕获落空记 incomplete (旧合并
+          // 守卫口径), 展开重开重试不定格半成品。
+          incomplete = true
+        }
+        if toleranceWanted, box.toleranceExhausted {
+          self.applySmartCorrectionAccumulatedMain(
+            fresh: box.toleranceFresh,
+            selections: box.toleranceSelections,
+            updates: box.toleranceUpdates,
+            generation: toleranceGen, fullKeys: fullKeys,
+            cacheAlreadyWritten: true)
+        }
+        if incomplete,
+           self.expandedAttemptedInput == fullKeys {
+          self.expandedFillIncompleteInput = fullKeys
+        }
+        self.noteExpandedFillSettled()
+      })
+    }
+    enqueueWave()
   }
 
   @MainActor
@@ -831,21 +1296,17 @@ public class RimeContext {
       }
       let remainingKeys =
         self.sidebarRemainder(fullKeys: fullKeys).remainingKeys
-      // exact 用当前显示表 (停顿预取补齐同口径);
-      // 各调度器自带代数/in-flight/缓存去重。
-      if includePartial {
-        self.schedulePartialWordCandidates(
-          exact: self.suggestions, fullKeys: fullKeys,
-          remainingKeys: remainingKeys, preedit: preedit)
-      }
-      if includeFullParse {
-        self.scheduleFullParseShadow(
-          exact: self.suggestions, fullKeys: fullKeys,
-          remainingKeys: remainingKeys, preedit: preedit)
-      }
-      self.scheduleNineKeyTolerance(
-        exact: self.suggestions, fullKeys: fullKeys,
-        remaining: remainingKeys)
+      // 278 P0: 延迟到期才建单波计划, exact 用
+      // 当前显示表 (停顿预取补齐同口径), 代数认
+      // 当刻 inputState (延迟期间无新意图, 否则
+      // 本项已被 beginInputIntent 取消)。
+      self.scheduleSingleShadowWave(
+        exact: self.suggestions,
+        fullParseExact: self.suggestions,
+        fullKeys: fullKeys, remainingKeys: remainingKeys,
+        preedit: preedit, includePartial: includePartial,
+        includeFullParse: includeFullParse,
+        toleranceExact: self.suggestions)
       self.scheduleExpandedCandidatePrefetch(
         fullKeys: fullKeys, preedit: preedit)
     }
@@ -1123,6 +1584,9 @@ public extension RimeContext {
   /// 的内部 reset 走内联。
   @MainActor
   func reset() {
+    // 278 P0: reset 是输入意图, 先 bump 代数作废
+    // 在飞单波/延迟影子/预取, 再走原有序清组字。
+    beginInputIntent()
     // 274 重输无反应 (273 视频长组字连点重输约
     // 1.5 秒才清): 有积压时旧实现只是把 reset
     // 排到全部影子/纠错/预取/续抓之后逐个跑完。
@@ -1210,6 +1674,8 @@ public extension RimeContext {
       resolvePendingFlaggedCandidate(chosenWord: nil, chosenRank: nil, cancelled: true)
     }
     enginePipeline.setAppliedInputKeys("")
+    inputState.fullKeys = ""
+    inputState.preedit = ""
     enginePipeline.clearStickyAsync()
     enginePipeline.setAllCandidatesSuppressed(false)
     Rime.shared.cleanComposition()
@@ -2419,6 +2885,10 @@ public extension RimeContext {
     tapInput: String
   ) {
     let tapStart = ProcessInfo.processInfo.systemUptime
+    // 278 P0: 点选意图单点 bump (selectCandidate/
+    // selectDisplayedCandidate 都经此), 入队前
+    // 作废上一输入的单波段。
+    beginInputIntent()
     // 277: 点选后影子波合并延迟 (见 scheduleShadowWaves)。
     beginUrgentSelectionDeferral()
     if enginePipeline.hasPendingWork,
@@ -3666,6 +4136,9 @@ public extension RimeContext {
       call: "tryHandleInputText", args: ["text": text],
       context: self)
     defer { TestRecorder.shared.endOp() }
+    // 278 P0: 按键意图 bump (含空格/回车上屏),
+    // 入队/同步翻译前作废上一输入的单波段。
+    beginInputIntent()
     // 输入统计 (263): 新组字首键清残留; 组字退格后敲
     // 新码 = 重打。空格/回车是上屏不是重打, 不标。
     if text != " ", text != "\n", text != "\r" {
@@ -3740,6 +4213,8 @@ public extension RimeContext {
 
   @MainActor
   func tryHandleReplaceInputTexts(_ text: String, startPos: Int, count: Int) -> Bool {
+    // 278 P0: 退格解锁同属输入意图, 入队前 bump。
+    beginInputIntent()
     // 输入统计 (263): 唯一调用方是九键锁拼音后退格解锁
     // (KIVC deleteBackward), 同样计一次组字退格——不计
     // 的话锁过拼音的组字退格恒少一次。
@@ -4050,6 +4525,9 @@ public extension RimeContext {
         context: self)
     }
     defer { TestRecorder.shared.endOp() }
+    // 278 P0: 锁拼音意图 bump, 入队前作废上一
+    // 输入的单波段 (连锁锁下一段不被旧波挡)。
+    beginInputIntent()
     // 277: 锁拼音后影子波合并延迟 (连锁下一段不被
     // 本次锁触发的影子组挡住, 见 scheduleShadowWaves)。
     beginUrgentSelectionDeferral()
@@ -4273,6 +4751,9 @@ public extension RimeContext {
     _ code: Int32, modifier: Int32 = 0,
     fallbackToSpecificCode: Bool = true
   ) -> Bool {
+    // 278 P0: 编码键意图 bump (26 键/空格/退格码
+    // 入口), 入队/同步前作废上一输入的单波段。
+    beginInputIntent()
     // 输入统计 (263): 同 tryHandleInputText 口径; 退格码
     // 走这里时同样计组字退格 (deleteBackward 是主路,
     // 两路只会走一条, 不重复计)。
@@ -4372,6 +4853,16 @@ public extension RimeContext {
     // 已应用输入码镜像: 有积压时显示层读它, 不碰引擎。
     enginePipeline.setAppliedInputKeys(
       snapshot.isComposing ? snapshot.inputKeys : "")
+    // 278 P0: InputState 与已应用快照同刻同步
+    // (fullKeys/preedit 单一事实源); 空 -> 非空
+    // 是新 composition (同串重打不认旧冻结/缓存
+    // 对键之外的状态)。
+    if inputState.fullKeys.isEmpty,
+       !enginePipeline.appliedInputKeys.isEmpty {
+      inputState.compositionID += 1
+    }
+    inputState.fullKeys = enginePipeline.appliedInputKeys
+    inputState.preedit = userInputText
     // 270: 输入已变 (打字/退格/选段续组字) =
     // 新 composition, 旧冻结表失效; 同输入同步
     // (pin/forget 刷新已在入口清冻结) 不动。
@@ -6867,6 +7358,12 @@ public extension RimeContext {
       // 276 停顿补齐: 打字中被新键让行的整音节/
       // 短词影子在此重调度 (in-flight/缓存去重),
       // 锚点不因快打永久缺席; 合并仍认 urgent。
+      // 278 P0: 这是 idle 阶段同代数恢复路径
+      // (220ms 防抖停顿后才跑), 不是每键波;
+      // 单波整音节段被检查点中止时靠它补齐,
+      // 故保留 scheduleFullParseShadow 不并入
+      // 每键单波 (展开捕获/续抓同时机与 CPU
+      // 风险, 不折进单波)。
       let remainingKeys =
         self.sidebarRemainder(fullKeys: fullKeys).remainingKeys
       self.scheduleFullParseShadow(
@@ -7568,6 +8065,9 @@ public extension RimeContext {
 
   @MainActor
   func deleteBackward() {
+    // 278 P0: 退格意图 bump, 入队/同步前作废
+    // 上一输入的单波段。
+    beginInputIntent()
     // 输入统计 (263): 组字中退格删拼音计数 (VC 只在
     // 组字时走这里, 无组字删文档走 noteBackspaceBeforeDelete)。
     statsCompositionBackspaces += 1

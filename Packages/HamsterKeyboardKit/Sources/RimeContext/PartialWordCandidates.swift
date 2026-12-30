@@ -5398,6 +5398,78 @@ extension RimeContext {
     } ?? merged
   }
 
+  /// 278 P0: 短词影子合并抽出 (主线程纯数组), 旧
+  /// schedulePartialWordCandidates 与单波发布共用
+  /// 同一份合并/分区/尾表保留逻辑, 合并序不变。
+  /// 调用方负责代数/输入/urgent/冻结守卫与
+  /// noteExpandedFillSettled 收尾。
+  @MainActor
+  func mergePartialShadowIntoSuggestions(
+    _ shadow: PartialWordShadow, fullKeys: String,
+    preedit: String, isLong: Bool
+  ) {
+    // 常用语补全项 (-1) 不再无条件打头: 留在表里
+    // 由终局分区安置 (有 class0 时排其组后)。
+    var base = suggestions
+    var phraseHead: [CandidateSuggestion] = []
+    if let first = base.first, first.index == -1 {
+      phraseHead = [first]
+      base = Array(base.dropFirst())
+    }
+    let merged = applyPartialWordShadow(
+      shadow, into: base, fullKeys: fullKeys, preedit: preedit)
+    // 同输入冻结只保类内序: 已显示项类内位置不动,
+    // 迟到精确插回精确组 (终局分区)。
+    let pinned = pinnedCandidateTexts(
+      matchingCodes: [fullKeys])
+    let exempt = learnedExemptWords(
+      matchingCodes: [fullKeys])
+    // 276: 短词影子恒异步后冻结前排会把短词 intended
+    // 埋在首波前排之后 (天气真的 rank1->7 实测),
+    // settled 质量优先: 单波合并认 stabilized/
+    // grouped+终局分区定序 (与整音节合并同权衡,
+    // 打字中/点选排队时合并守卫不发布)。
+    let mergedTable = Self.normalizedHighlight(
+      Self.enforceFullCoverageBeforePrefix(
+          phraseHead + (isLong
+            ? Self.groupedInsertMerge(
+                old: base, new: Self.sinkEmojiCandidates(merged),
+                preedit: preedit, pinnedTexts: pinned,
+                exemptTexts: exempt)
+            : Self.stabilizedMerge(
+                old: base, new: Self.sinkEmojiCandidates(merged),
+                preedit: preedit, pinnedTexts: pinned,
+                exemptTexts: exempt)),
+          preedit: preedit, pinnedTexts: pinned,
+          remainingKeys: sidebarRemainder(
+            fullKeys: fullKeys).remainingKeys,
+          exemptTexts: exempt,
+          learnedStrongCounts: learnedStrongCounts(
+            matchingCodes: [fullKeys])))
+    // 276: enforce 质量门只定前 20, 会截掉预取
+    // 已追加的尾表 (folded 24->8 实测); 合并保留
+    // 尾部成员追加在后, 前 20 口径不变、总量不丢。
+    let mergedTexts = Set(mergedTable.map { $0.text })
+    // 277 分区最后: 尾表成员追加后整表再过终局
+    // 分区, 不许 exact/单字成员被追加序埋到尾部、
+    // 异读尾成员借追加序留在前排。
+    let tableWithTail = Self.normalizedHighlight(
+      Self.enforceFullCoverageBeforePrefix(
+        mergedTable + base.filter {
+          !mergedTexts.contains($0.text)
+        },
+        preedit: preedit, pinnedTexts: pinned,
+        remainingKeys: sidebarRemainder(
+          fullKeys: fullKeys).remainingKeys,
+        exemptTexts: exempt,
+        learnedStrongCounts: learnedStrongCounts(
+          matchingCodes: [fullKeys])))
+    if !Self.sameCandidateTable(tableWithTail, suggestions) {
+      suggestions = tableWithTail
+    }
+    alignEngineHighlightToDisplayFirst()
+  }
+
   /// 同步路径 (选词后 syncContext 在主线程) 的短词
   /// 调度: 影子查询进后台队列, 结果回来再混排到
   /// 当前候选表前面; 代数过期/有积压直接跳过。
@@ -5517,66 +5589,9 @@ extension RimeContext {
           self.noteExpandedFillSettled()
           return
         }
-        // 常用语补全项 (-1) 不再无条件打头: 留在表里
-        // 由终局分区安置 (有 class0 时排其组后)。
-        var base = self.suggestions
-        var phraseHead: [CandidateSuggestion] = []
-        if let first = base.first, first.index == -1 {
-          phraseHead = [first]
-          base = Array(base.dropFirst())
-        }
-        let merged = self.applyPartialWordShadow(
-          shadow, into: base, fullKeys: fullKeys, preedit: preedit)
-        // 同输入冻结只保类内序: 已显示项类内位置不动,
-        // 迟到精确插回精确组 (终局分区)。
-        let pinned = self.pinnedCandidateTexts(
-          matchingCodes: [fullKeys])
-        let exempt = self.learnedExemptWords(
-          matchingCodes: [fullKeys])
-        // 276: 短词影子恒异步后冻结前排会把短词 intended
-        // 埋在首波前排之后 (天气真的 rank1->7 实测),
-        // settled 质量优先: 单波合并认 stabilized/
-        // grouped+终局分区定序 (与整音节合并同权衡,
-        // 打字中/点选排队时合并守卫不发布)。
-        let mergedTable = Self.normalizedHighlight(
-          Self.enforceFullCoverageBeforePrefix(
-              phraseHead + (isLong
-                ? Self.groupedInsertMerge(
-                    old: base, new: Self.sinkEmojiCandidates(merged),
-                    preedit: preedit, pinnedTexts: pinned,
-                    exemptTexts: exempt)
-                : Self.stabilizedMerge(
-                    old: base, new: Self.sinkEmojiCandidates(merged),
-                    preedit: preedit, pinnedTexts: pinned,
-                    exemptTexts: exempt)),
-              preedit: preedit, pinnedTexts: pinned,
-              remainingKeys: sidebarRemainder(
-                fullKeys: fullKeys).remainingKeys,
-              exemptTexts: exempt,
-              learnedStrongCounts: learnedStrongCounts(
-                matchingCodes: [fullKeys])))
-        // 276: enforce 质量门只定前 20, 会截掉预取
-        // 已追加的尾表 (folded 24->8 实测); 合并保留
-        // 尾部成员追加在后, 前 20 口径不变、总量不丢。
-        let mergedTexts = Set(mergedTable.map { $0.text })
-        // 277 分区最后: 尾表成员追加后整表再过终局
-        // 分区, 不许 exact/单字成员被追加序埋到尾部、
-        // 异读尾成员借追加序留在前排。
-        let tableWithTail = Self.normalizedHighlight(
-          Self.enforceFullCoverageBeforePrefix(
-            mergedTable + base.filter {
-              !mergedTexts.contains($0.text)
-            },
-            preedit: preedit, pinnedTexts: pinned,
-            remainingKeys: sidebarRemainder(
-              fullKeys: fullKeys).remainingKeys,
-            exemptTexts: exempt,
-            learnedStrongCounts: learnedStrongCounts(
-              matchingCodes: [fullKeys])))
-        if !Self.sameCandidateTable(tableWithTail, self.suggestions) {
-          self.suggestions = tableWithTail
-        }
-        self.alignEngineHighlightToDisplayFirst()
+        self.mergePartialShadowIntoSuggestions(
+          shadow, fullKeys: fullKeys, preedit: preedit,
+          isLong: isLong)
         self.noteExpandedFillSettled()
       }
     }, main: {})
