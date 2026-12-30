@@ -571,6 +571,19 @@ struct EngineSnapshot {
   /// 默认整音节影子整句 (首段简拼而首 3 位有完整音
   /// 节、表内无整音节证据时锁首音节查全覆盖候选)。
   let fullParseShadow: RimeContext.PartialWordShadow?
+  /// 282 首波稀疏同步补位: 本快照是否触发补位
+  /// (前 2 读法+组合, 随首波发布)、新增子查询
+  /// 数、补位是否只查了部分读法 (true 时 idle
+  /// 单波仍须补全剩余读法, 不因首波已有影子
+  /// 候选就跳过整音节段)。
+  var firstWaveFillTriggered: Bool = false
+  var firstWaveFillSubqueries: Int = 0
+  var firstWaveFillPartial: Bool = false
+  /// 282 诊断计数 (不改行为): 本快照补位应触发
+  /// (plan 非空且缓存未命中) / 因积压或主线程
+  /// 跳过。测积压跳过率用。
+  var firstWaveFillEligible: Bool = false
+  var firstWaveFillSkippedBacklog: Bool = false
 }
 
 extension RimeContext {
@@ -851,15 +864,51 @@ extension RimeContext {
     // 读法/音节组检查点认新键/点选/重输让行, 点选
     // 至多等一个检查点块, 不等整批影子。
     var fullParseShadow: PartialWordShadow?
+    var firstWaveFillTriggered = false
+    var firstWaveFillSubqueries = 0
+    var firstWaveFillPartial = false
+    var firstWaveFillEligible = false
+    var firstWaveFillSkippedBacklog = false
     if status.isComposing, prefixShadow == nil,
        !candidates.isEmpty {
       let remainingKeys = remainingKeysForSnapshot(
         preedit: preedit, fullKeys: inputKeys)
       fullParseShadowCacheLock.lock()
       let cached = fullParseShadowCache[inputKeys]
+      let negative = fullParseShadowNegativeCache
+        .contains(inputKeys)
       fullParseShadowCacheLock.unlock()
       if let cached, cached.prefixKeys == remainingKeys {
         fullParseShadow = cached
+      } else if cached == nil, !negative,
+                let plan = Self.firstWaveFillPlan(
+                  preedit: preedit,
+                  remainingKeys: remainingKeys,
+                  candidates: candidates) {
+        firstWaveFillEligible = true
+        if Thread.isMainThread
+          || enginePipeline.hasNewerKeyWork
+          || enginePipeline.hasUrgentSelection
+          || enginePipeline.hasUrgentClear {
+          firstWaveFillSkippedBacklog = true
+        } else {
+        // 282 首波稀疏同步补位 (见 firstWaveFill
+        // Plan): 只在后台快照段跑, 主线程同步
+        // 路径 (点选/锁拼音短组字) 不补, 仍走
+        // idle; 有新键/urgent 积压时本快照已
+        // 陈旧, 不为它付子查询。补位结果随首波
+        // 发布 (waves 恒 1), 部分读法不入缓存,
+        // idle 单波补全剩余读法靠合并去重。
+        firstWaveFillTriggered = true
+        firstWaveFillPartial = plan.isPartial
+        fullParseShadow = captureFullParseShadow(
+          preedit: preedit, fullKeys: inputKeys,
+          remainingKeys: remainingKeys,
+          candidates: candidates,
+          readingLimit: plan.readingLimit)
+        firstWaveFillSubqueries =
+          lastFullParseShadowQueryCount
+        }
       }
     }
     let partialShadow: PartialWordShadow? = nil
@@ -871,7 +920,13 @@ extension RimeContext {
       candidates: candidates,
       prefixShadow: prefixShadow,
       partialShadow: partialShadow,
-      fullParseShadow: fullParseShadow)
+      fullParseShadow: fullParseShadow,
+      firstWaveFillTriggered: firstWaveFillTriggered,
+      firstWaveFillSubqueries: firstWaveFillSubqueries,
+      firstWaveFillPartial: firstWaveFillPartial,
+      firstWaveFillEligible: firstWaveFillEligible,
+      firstWaveFillSkippedBacklog:
+        firstWaveFillSkippedBacklog)
   }
 
   /// 前缀影子查询的纯引擎部分 (状态落点在 syncContext

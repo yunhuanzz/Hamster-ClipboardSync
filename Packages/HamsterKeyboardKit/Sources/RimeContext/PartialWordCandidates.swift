@@ -1676,18 +1676,97 @@ extension RimeContext {
   /// 点选复用 -4 回放: 换成锁定输入串按文字核对
   /// 选引擎下标, 尾巴为空。查完恢复原输入, 恢复
   /// 失败整批作废不合并 (宁可维持原表)。
+  /// 282 首波稀疏同步补位计划 (纯判定, 可单测):
+  /// 281 idle 影子使连打 waves=1, 但首波 exact
+  /// 池 (32) 经准入/分区后只剩 1/3/7/1/4 个,
+  /// intended (符号栏/先不做/旧的问题) 全在
+  /// -4 替代切分影子里, 停手 150/280ms 后才
+  /// 可见。加深 exact 抓取救不回: 池内多为同码
+  /// 异读/前缀, intended 不在引擎默认切分菜单
+  /// 前列。本计划只在首波无高质量全覆盖候选时
+  /// 触发 (高质量判据复用冻结例外同层:
+  /// commonSentenceQualityKey 非 junk + 注释码
+  /// 与剩余全等 + 2-3 字须 A 档整词 (同码异读
+  /// 非 A 不算高质量, 与 candidateClassBucket
+  /// class3 分档同口径; 快照段表是数字段,
+  /// bucket 对数字段恒判异读尾不能用) + 只认
+  /// 池前 10 (深位 exact 不算首波已可见);
+  /// 长句首选已是真词全覆盖时恒不触发, 正常
+  /// 打字零新增成本), 且整音节读法存在 (剩余
+  /// 纯数字 >=6 码, 锁段/短组字不触发)。补位
+  /// 只查证据序前 2 读法 + 至多 1 次尾段组合
+  /// (符号栏 fu 读法居第二, 只查首读法 dui 救
+  /// 不回组合素材; 先不做 xian/旧的问题 jiu
+  /// 居首), 子查询封顶 3/键, 随首波快照发布
+  /// 不建第二波; 剩余读法仍由 idle 单波补全。
+  /// 智能纠错 (-3) 不进首波补位: 天气怎么样
+  /// 正确变体在 DP 变体表第 7 位 (idx6/24),
+  /// 同步查到它需 >=7 次变体子查询, 超出首波
+  /// 有界预算, 该类保留 idle 到达 (rank2)。
+  struct FirstWaveFillPlan {
+    let readingLimit: Int
+    let totalReadings: Int
+    var isPartial: Bool { totalReadings > readingLimit }
+  }
+
+  static func firstWaveFillPlan(
+    preedit: String, remainingKeys: String,
+    candidates: [CandidateSuggestion],
+    tierOf: (String) -> DictTier = {
+      DictTierStore.shared.tier(of: $0)
+    },
+    highFreqOf: (String) -> Bool = {
+      DictTierStore.shared.isHighFreq($0)
+    }
+  ) -> FirstWaveFillPlan? {
+    // 剩余 6 码多为组字中途 (三音节全拼通常
+    // >=7 码), 不为中途状态付子查询; 锚点
+    // 完整码 8-10 码不受影响。
+    guard remainingKeys.count >= 7,
+          let readings = fullParseShadowReadings(
+      preedit: preedit, remainingKeys: remainingKeys,
+      candidates: candidates)
+    else { return nil }
+    var highMemo: [String: Bool] = [:]
+    var tierMemo: [String: DictTier] = [:]
+    let hasHighQualityFullCoverage = candidates.prefix(10)
+      .contains { candidate in
+      guard candidate.index >= 0,
+            candidate.text.count >= 2,
+            hasHanCandidateText(candidate.text),
+            !isEmojiOrSymbolCandidate(candidate.text),
+            candidate.text.count >= 4
+              || tierOf(candidate.text) == .a
+      else { return false }
+      let annotation = normalizedAnnotationSyllables(
+        candidate.subtitle)
+      guard annotation.count == candidate.text.count,
+            annotation.map({ t9DigitCode($0) }).joined()
+              == remainingKeys
+      else { return false }
+      return commonSentenceQualityKey(
+        candidate, tierOf: tierOf, highFreqOf: highFreqOf,
+        highMemo: &highMemo, tierMemo: &tierMemo) == [0]
+    }
+    guard !hasHighQualityFullCoverage else { return nil }
+    return FirstWaveFillPlan(
+      readingLimit: 2, totalReadings: readings.count)
+  }
+
   func captureFullParseShadow(
     preedit: String, fullKeys: String, remainingKeys: String,
     candidates: [CandidateSuggestion],
-    generation: Int? = nil
+    generation: Int? = nil,
+    readingLimit: Int = Int.max
   ) -> PartialWordShadow? {
+    lastFullParseShadowQueryCount = 0
     fullParseShadowCacheLock.lock()
     let cached = fullParseShadowCache[fullKeys]
     let negative = fullParseShadowNegativeCache.contains(fullKeys)
     fullParseShadowCacheLock.unlock()
     if let cached { return cached }
     if negative { return nil }
-    guard let readings = Self.fullParseShadowReadings(
+    guard let allReadings = Self.fullParseShadowReadings(
       preedit: preedit, remainingKeys: remainingKeys,
       candidates: candidates)
     else {
@@ -1701,6 +1780,15 @@ extension RimeContext {
         preedit: preedit, fullKeys: fullKeys,
         remainingKeys: remainingKeys, candidates: candidates)
     }
+    // 282 首波补位 readingLimit=2: 只查证据序前
+    // 2 读法, 尾段组合素材在已查读法内成立照查
+    // (符号栏 fu 居第二); 部分结果不入正/负
+    // 缓存冒充完整影子, idle 单波按全读法补全
+    // 并靠合并去重不重复候选。truncated 只认
+    // 抢占/预算 (组合随之停), readingLimited
+    // 只挡缓存。
+    let readings = Array(allReadings.prefix(readingLimit))
+    let readingLimited = allReadings.count > readings.count
     let start = ProcessInfo.processInfo.systemUptime
     func elapsedMs() -> Double {
       (ProcessInfo.processInfo.systemUptime - start) * 1000
@@ -1737,6 +1825,7 @@ extension RimeContext {
         count: codeLength)
       guard locked || replaceWholeInput(shadowFullInput)
       else { return [] }
+      lastFullParseShadowQueryCount += 1
       replaceMs += (ProcessInfo.processInfo.systemUptime
         - replaceStart) * 1000
       let fetchStart = ProcessInfo.processInfo.systemUptime
@@ -2001,7 +2090,14 @@ extension RimeContext {
       for hits in perReading.dropFirst() {
         if let first = hits.first { result.append(first) }
       }
-      if result.count < 5 {
+      // 282 首波补位不补满配额: 全读法组装是
+      // 主读法3+其余各1, 补位只查2读法时补满
+      // 到5会把全量配额本会排除的次位命中
+      // (符号看) 提前进首波并压组合词, idle
+      // 冻结再定格临时序 (符号栏 rank3 vs
+      // 281 rank1)。补位保持主3+次1, 剩余
+      // 名额留 idle 全读法补齐。
+      if result.count < 5, !readingLimited {
         for hits in perReading.dropFirst() {
           for hit in hits.dropFirst()
           where result.count < 5
@@ -2035,6 +2131,7 @@ extension RimeContext {
       if spanReplaced
            || replaceWholeInput(
              committedKeys + composition.tailReading) {
+        lastFullParseShadowQueryCount += 1
         replaceMs += (ProcessInfo.processInfo.systemUptime
           - replaceStart) * 1000
         let fetchStart = ProcessInfo.processInfo.systemUptime
@@ -2123,7 +2220,7 @@ extension RimeContext {
       fullParseShadowCache.removeAll()
       fullParseShadowNegativeCache.removeAll()
     }
-    if result.isEmpty, !truncated {
+    if result.isEmpty, !truncated, !readingLimited {
       fullParseShadowNegativeCache.insert(fullKeys)
     }
     fullParseShadowCacheLock.unlock()
@@ -2132,7 +2229,7 @@ extension RimeContext {
     let shadow = PartialWordShadow(
       candidates: result, selections: selections,
       prefixKeys: remainingKeys, keepWholeFirst: false)
-    if !truncated {
+    if !truncated, !readingLimited {
       fullParseShadowCacheLock.lock()
       fullParseShadowCache[fullKeys] = shadow
       fullParseShadowCacheLock.unlock()
@@ -4803,6 +4900,125 @@ extension RimeContext {
     } ?? merged
   }
 
+  /// 281 前排冻结 (1+4 之 4): 迟到影子/纠错/
+  /// 续抓合并不得改变已显示前 5 的相对序, 新增
+  /// 项只能进前排之后 (展开尾部可补充); 例外:
+  /// 真正高质量完整拼音整句可插入正确前排。
+  /// 现有 stabilizedMerge 只保类内序、终局分区
+  /// 跨类搬动前排, freezeVisibleFront(8) 后又过
+  /// 分区同样搬动——本函数是合并终局最后一道,
+  /// 只重排已过分区/准入的成员, 冻结后不再分区。
+  /// 高质量整句判据复用现有层, 不新造排序规则:
+  /// >=3 字汉字 + candidateClassBucket<=1 (class0
+  /// exact 全覆盖, 或 class3 >=4 字同码全长纠错
+  /// 句组, 与终局分区前排桶同口径) 或智能纠错
+  /// 整句 (index=-3 且 >=4 字且注释音节吃满字数:
+  /// 纠错候选捕获时已验全覆盖一位编辑变体码,
+  /// 天气怎么样类错码整句靠它进前排, bucket 对
+  /// 变体码恒判异读尾不能用), 且
+  /// commonSentenceQualityKey 非 junk。插入位置
+  /// 认新表序相对前排成员的落点 (新表排第几就
+  /// 插第几), 前排成员相对序恒旧序; 282 例外
+  /// 扩到已在前排的高质量句: 首波补位先把
+  /// 符号栏放进前排第 3, idle 全读法新表把它
+  /// 排第 1, 旧冻结只认新增句会把补位时的
+  /// 临时序定格、idle 反比 281 回退 (rank3
+  /// vs 1)。已显示高质量句可按新表序上升到
+  /// 正确落点, 非高质量前排相对序不变。例外
+  /// 至多 3 句 (整句组封顶同布局口径), 其余新增项
+  /// 按新表序排前排之后。旧前排成员被合并摘除
+  /// 时不复活 (准入/抑制结果不回滚)。
+  static func freezeFrontFive(
+    old: [CandidateSuggestion], new: [CandidateSuggestion],
+    preedit: String, remainingKeys: String? = nil,
+    exemptTexts: Set<String> = [],
+    tierOf: (String) -> DictTier = {
+      DictTierStore.shared.tier(of: $0)
+    },
+    highFreqOf: (String) -> Bool = {
+      DictTierStore.shared.isHighFreq($0)
+    }
+  ) -> [CandidateSuggestion] {
+    guard old.count > 1, !new.isEmpty else { return new }
+    let newByText = Dictionary(
+      new.map { ($0.text, $0) },
+      uniquingKeysWith: { first, _ in first })
+    var oldFront: [CandidateSuggestion] = []
+    var oldFrontTexts = Set<String>()
+    for candidate in old.prefix(5) {
+      if let fresh = newByText[candidate.text],
+         oldFrontTexts.insert(candidate.text).inserted {
+        oldFront.append(fresh)
+      }
+    }
+    guard !oldFront.isEmpty else { return new }
+    let segments = displaySegments(
+      preedit: preedit, candidates: new).segments
+    var highMemo: [String: Bool] = [:]
+    var tierMemo: [String: DictTier] = [:]
+    func isHighQualitySentence(
+      _ candidate: CandidateSuggestion
+    ) -> Bool {
+      guard candidate.text.count >= 3,
+            candidate.index != -1, candidate.index != -2,
+            hasHanCandidateText(candidate.text),
+            !isEmojiOrSymbolCandidate(candidate.text)
+      else { return false }
+      let bucket = candidateClassBucket(
+        candidate, segments: segments,
+        exemptWords: exemptTexts, tierOf: tierOf)
+      let correctionSentence = candidate.index == -3
+        && candidate.text.count >= 4
+        && normalizedAnnotationSyllables(
+          candidate.subtitle).count == candidate.text.count
+      guard bucket <= 1 || correctionSentence else {
+        return false
+      }
+      return commonSentenceQualityKey(
+        candidate, tierOf: tierOf, highFreqOf: highFreqOf,
+        highMemo: &highMemo, tierMemo: &tierMemo) == [0]
+    }
+    var front: [CandidateSuggestion] = []
+    var frontTexts = Set<String>()
+    var oldFrontQueue = oldFront
+    var insertedSentences = 0
+    for candidate in new {
+      if oldFrontTexts.contains(candidate.text) {
+        // 282: 已在前排的高质量句在新表里上升
+        // (不是队首) 时按新表落点先行, 不被
+        // 首波补位的临时序定格; 其余前排成员
+        // 按旧序逐个落位 (新表只定落点槽位,
+        // 不定成员相对序)。
+        if insertedSentences < 3,
+           oldFrontQueue.first?.text != candidate.text,
+           !frontTexts.contains(candidate.text),
+           isHighQualitySentence(candidate),
+           frontTexts.insert(candidate.text).inserted {
+          oldFrontQueue.removeAll {
+            $0.text == candidate.text
+          }
+          front.append(candidate)
+          insertedSentences += 1
+        } else if !oldFrontQueue.isEmpty {
+          let member = oldFrontQueue.removeFirst()
+          if frontTexts.insert(member.text).inserted {
+            front.append(member)
+          }
+        }
+      } else if insertedSentences < 3,
+                isHighQualitySentence(candidate),
+                frontTexts.insert(candidate.text).inserted {
+        front.append(candidate)
+        insertedSentences += 1
+      }
+    }
+    // 旧前排成员在新表全缺席时 front 只剩例外
+    // 句: 仍按上法拼 (成员摘除不复活)。
+    return front + new.filter {
+      !frontTexts.contains($0.text)
+    }
+  }
+
   /// 分组插入合并 (主条, 2026-12-24 微信规格): 已显示
   /// 项相对序冻结, 异步影子词按组 (5/4/3/2 字) 插入
   /// 单字/emoji 组之前, 不许整句→单字→我希望的/我希望
@@ -5515,6 +5731,8 @@ extension RimeContext {
     _ shadow: PartialWordShadow, fullKeys: String,
     preedit: String, isLong: Bool
   ) {
+    // 281 前排冻结: 合并前已显示表为冻结基准。
+    let displayedBeforeMerge = suggestions
     // 常用语补全项 (-1) 不再无条件打头: 留在表里
     // 由终局分区安置 (有 class0 时排其组后)。
     var base = suggestions
@@ -5571,8 +5789,17 @@ extension RimeContext {
         exemptTexts: exempt,
         learnedStrongCounts: learnedStrongCounts(
           matchingCodes: [fullKeys])))
-    if !Self.sameCandidateTable(tableWithTail, suggestions) {
-      suggestions = tableWithTail
+    // 281: 终局前排冻结 (高质量整句例外见
+    // freezeFrontFive), 冻结后不再分区。
+    let frozenTable = Self.normalizedHighlight(
+      Self.freezeFrontFive(
+        old: displayedBeforeMerge, new: tableWithTail,
+        preedit: preedit,
+        remainingKeys: sidebarRemainder(
+          fullKeys: fullKeys).remainingKeys,
+        exemptTexts: exempt))
+    if !Self.sameCandidateTable(frozenTable, suggestions) {
+      suggestions = frozenTable
     }
     alignEngineHighlightToDisplayFirst()
   }
@@ -6124,22 +6351,18 @@ extension RimeContext {
           exemptTexts: exemptTail,
           learnedStrongCounts: learnedStrongCounts(
             matchingCodes: [fullKeys])))
-      // 268: 异步波冻结前排; 预取缓存打开首帧同步
-      // 合并 (freezeFront=false) 不冻, 那是首帧不是波。
-      // 277 分区最后: 前排冻结只保分区内序, 冻结后
-      // 再过终局分区, 旧前排的异读/单字不许压住
-      // 新到的 exact/简拼。
+      // 281: 异步波前排冻结前 5 (高质量整句例
+      // 外), 冻结为终局不再分区; 预取缓存打开
+      // 首帧同步合并 (freezeFront=false) 不冻,
+      // 那是展开首帧不是迟到波。
       let publishedTail = freezeFront
         ? Self.normalizedHighlight(
-            Self.enforceFullCoverageBeforePrefix(
-              Self.freezeVisibleFront(
-                old: phraseHead + base, new: tailTable),
-              preedit: preedit, pinnedTexts: pinnedTail,
+            Self.freezeFrontFive(
+              old: phraseHead + base, new: tailTable,
+              preedit: preedit,
               remainingKeys: sidebarRemainder(
                 fullKeys: fullKeys).remainingKeys,
-              exemptTexts: exemptTail,
-              learnedStrongCounts: learnedStrongCounts(
-                matchingCodes: [fullKeys])))
+              exemptTexts: exemptTail))
         : tailTable
       if !Self.sameCandidateTable(publishedTail, suggestions) {
         suggestions = publishedTail
@@ -6202,17 +6425,14 @@ extension RimeContext {
           exemptTexts: exempt))
     }
     if freezeFront {
-      // 277 分区最后: 同尾段补全支, 冻结后再分区。
+      // 281: 同尾段补全支, 前排冻结前 5 为终局。
       mergedTable = Self.normalizedHighlight(
-        Self.enforceFullCoverageBeforePrefix(
-          Self.freezeVisibleFront(
-            old: phraseHead + base, new: mergedTable),
-          preedit: preedit, pinnedTexts: pinned,
+        Self.freezeFrontFive(
+          old: phraseHead + base, new: mergedTable,
+          preedit: preedit,
           remainingKeys: sidebarRemainder(
             fullKeys: fullKeys).remainingKeys,
-          exemptTexts: exempt,
-          learnedStrongCounts: learnedStrongCounts(
-            matchingCodes: [fullKeys])))
+          exemptTexts: exempt))
     }
     if !Self.sameCandidateTable(mergedTable, suggestions) {
       suggestions = mergedTable
@@ -6366,6 +6586,8 @@ extension RimeContext {
     if shadow.candidates.allSatisfy({
       presentTexts.contains($0.text)
     }) { return }
+    // 281 前排冻结基准 (同 partial 合并)。
+    let displayedBeforeMerge = suggestions
     var base = suggestions
     var phraseHead: [CandidateSuggestion] = []
     if let first = base.first, first.index == -1 {
@@ -6406,8 +6628,14 @@ extension RimeContext {
         exemptTexts: exempt,
         learnedStrongCounts: learnedStrongCounts(
           matchingCodes: [fullKeys, remainingKeys])))
-    if !Self.sameCandidateTable(tableWithTail, suggestions) {
-      suggestions = tableWithTail
+    // 281: 终局前排冻结, 同 partial 合并。
+    let frozenTable = Self.normalizedHighlight(
+      Self.freezeFrontFive(
+        old: displayedBeforeMerge, new: tableWithTail,
+        preedit: preedit, remainingKeys: remainingKeys,
+        exemptTexts: exempt))
+    if !Self.sameCandidateTable(frozenTable, suggestions) {
+      suggestions = frozenTable
     }
     alignEngineHighlightToDisplayFirst()
   }

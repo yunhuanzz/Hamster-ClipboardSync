@@ -121,6 +121,15 @@ public class RimeContext {
   func beginInputIntent() -> Int {
     inputState.generation += 1
     enginePipeline.setInputGeneration(inputState.generation)
+    // 281 idle 影子: 新意图 (新键/锁拼音/点选/
+    // 回退/reset, 入口见各 beginInputIntent 调用
+    // 点) 取消待发影子并清待发参数, 计时由新
+    // 意图 syncContext 尾部 scheduleShadowWaves
+    // 重新起算。连打期间影子永不建波占串行队列。
+    if pendingShadowSchedule != nil {
+      idleShadowCancelledCount += 1
+    }
+    pendingShadowSchedule = nil
     deferredShadowWorkItem?.cancel()
     deferredShadowWorkItem = nil
     expandedPrefetchWorkItem?.cancel()
@@ -587,6 +596,11 @@ public class RimeContext {
   /// 锁保护。
   var fullParseShadowCache: [String: PartialWordShadow] = [:]
   var fullParseShadowNegativeCache: Set<String> = []
+  /// 282 诊断: 最近一次 captureFullParseShadow
+  /// 真实引擎子查询数 (读法锁段查询 + 尾段组合
+  /// 查询; 缓存命中/负缓存为 0)。后台串行队列
+  /// 写、快照段同队列读, 首波补位成本量化用。
+  var lastFullParseShadowQueryCount = 0
   let fullParseShadowCacheLock = NSLock()
   /// 279A 增量段缓存: 短词/展开影子按前缀段
   /// (prefixFullInput+段表前缀+音节组+抓取档) 缓存
@@ -873,23 +887,76 @@ public class RimeContext {
   @MainActor
   var expandedPrefetchWorkItem: DispatchWorkItem?
 
-  /// 277 选拼音/上屏卡: 点选/锁拼音的 syncContext 尾部
-  /// 原立刻入队短词影子+整音节影子+智能纠错+展开预取
-  /// 四波 droppable。串行队列 FIFO 不可抢占, 下一次
-  /// 锁/选 (连锁音节/逐段选词正是长句操作方式) 只能
-  /// 等正在跑的影子组跑到检查点 (一组 = 锁段重译+
-  /// 抓取+恢复重译, 长句 40-110ms), urgent 标志只让
-  /// 未开始的整单跳过。276 统计段: skippedStale +615
-  /// (async ops 的 69%), tap 段均值 30.9ms 其中排队
-  /// 23.7ms, commit 本身仅 1.23ms。现 urgent 操作后
-  /// 150ms 内影子波合并延迟: 只保留最新输入的一次
-  /// 调度, 停手后才入队; 首波 exact 发布不变, 锚点/
-  /// 短词晚约 150ms 合并 (展开打开走自己的立即调度,
-  /// 不受影响)。打字路径 (非 urgent 后) 不变。
-  @MainActor
-  var deferShadowWavesUntil: TimeInterval = 0
+  /// 281 idle 影子 (1+4 之 1): 280 真机 waves
+  /// 2.43/queueWait avg54/tapQueue avg106, 选拼音
+  /// 要点两三下、回退卡、打完候选还在变。根因每
+  /// 键调度影子波占串行队列 (277 只延迟 urgent 后
+  /// >=9 码 150ms, 打字路径每键直发单波)。现全部
+  /// 码长统一 idle: 打字期间只发布首波 exact,
+  /// 无新意图停顿后才建单波 (partial/fullParse/
+  /// tolerance 能力不删, 只改时机)。延迟分档:
+  /// >=9 码 280ms (长句影子重译贵, 停手确认再跑),
+  /// 1-8 码 150ms (短组字影子子查询少成本低, 且
+  /// 短词停手即选, 晚到跳变更伤; 连打间隔通常
+  /// <150ms 仍不建波)。新键/锁拼音/点选/回退/
+  /// reset 经 beginInputIntent 取消待发并重置计时
+  /// (入口全覆盖核对: tryHandleInputText/
+  /// tryHandleInputCode/deleteBackward/
+  /// tryHandleReplaceInputTexts 解锁/
+  /// tryHandleReplaceRemainingInputTexts 锁拼音/
+  /// selectTappedCandidate 点选双入口/reset)。
+  /// 展开打开立即按需补影子 (firePendingShadow
+  /// WavesNow, 不等 idle); 展开预取同 idle 口径
+  /// (idle 到期建波后零延迟排预取, 不再每键排
+  /// 220ms 防抖)。缓存命中的整音节影子零引擎
+  /// 调用: 快照路径本就随首波合并 (captureEngine
+  /// Snapshot 只带缓存命中), 调度尾部再查一次
+  /// 缓存同步合并 (快照后刚被预取/展开填入的),
+  /// 不为它单独建波。
+  static let idleShadowDelayLong: TimeInterval = 0.28
+  static let idleShadowDelayShort: TimeInterval = 0.15
   @MainActor
   var deferredShadowWorkItem: DispatchWorkItem?
+  /// 281 待发影子参数: idle 到期/展开立即补齐
+  /// 共用; beginInputIntent 清除。exact 三表按
+  /// 280 直发口径原样保存 (partial wanted 判定/
+  /// 整音节读法证据/纠错触发证据不因延迟漂移
+  /// 成显示表口径), 只改建波时机不改判定证据。
+  struct PendingShadowSchedule {
+    var exact: [CandidateSuggestion]
+    var fullParseExact: [CandidateSuggestion]?
+    var toleranceExact: [CandidateSuggestion]
+    var fullKeys: String
+    var preedit: String
+    var includePartial: Bool
+    var includeFullParse: Bool
+    var scheduleKey: String
+  }
+  @MainActor
+  var pendingShadowSchedule: PendingShadowSchedule?
+  /// 281 调度计数 (harness/诊断读): 待发登记/
+  /// 到期或展开建波/被新意图取消/单波真入队。
+  /// 连打期 fired/built 应为 0, 停手后各 +1。
+  @MainActor
+  var idleShadowScheduledCount = 0
+  @MainActor
+  var idleShadowFiredCount = 0
+  @MainActor
+  var idleShadowCancelledCount = 0
+  @MainActor
+  var singleShadowWaveBuiltCount = 0
+  /// 282 首波稀疏同步补位计数 (harness/诊断
+  /// 读): 触发快照数/新增引擎子查询总数。连打
+  /// 期补位随首波发布, 不建波; 子查询封顶
+  /// 3/触发键 (2 读法 + 1 组合)。
+  @MainActor
+  var firstWaveFillCount = 0
+  @MainActor
+  var firstWaveFillSubqueryCount = 0
+  @MainActor
+  var firstWaveFillEligibleCount = 0
+  @MainActor
+  var firstWaveFillSkippedBacklogCount = 0
   /// 280 P0-1 影子调度去重键: 同一 compositionID+
   /// generation+输入+段开关只调度一次。syncContext
   /// 同一意图可被多入口重复调用 (点选多分支/合并
@@ -903,19 +970,12 @@ public class RimeContext {
   @MainActor
   var lastShadowScheduleKey: String = ""
 
-  @MainActor
-  func beginUrgentSelectionDeferral() {
-    deferShadowWavesUntil =
-      ProcessInfo.processInfo.systemUptime + 0.15
-  }
-
-  /// syncContext 尾部影子调度统一入口: urgent 后窗口内
-  /// 且长组字 (>=9 码, 影子组重译成本随句长涨) 时合并
-  /// 延迟, 其余立即调度 (与 276 一致)。延迟到期时输入
-  /// 已变则丢弃 (新输入的 syncContext 已自调度/再延迟);
-  /// 仍有 urgent/按键积压则再等 120ms, 至多 8 次后
-  /// 丢弃 (最后一次 urgent 操作的 syncContext 会新建
-  /// 延迟项, 不靠旧项续命)。
+  /// syncContext 尾部影子调度统一入口 (281):
+  /// 全部码长只登记待发 + idle 定时, 不再每键
+  /// 建波。延迟到期时输入已变则丢弃 (新输入的
+  /// syncContext 已自调度); 仍有 urgent/按键积压
+  /// 则再等 120ms, 至多 8 次后保留待发参数供
+  /// 展开立即补齐 + 排预取补齐, 不靠旧项续命。
   @MainActor
   func scheduleShadowWaves(
     exact: [CandidateSuggestion],
@@ -937,30 +997,76 @@ public class RimeContext {
       return
     }
     lastShadowScheduleKey = scheduleKey
-    let now = ProcessInfo.processInfo.systemUptime
-    guard fullKeys.count >= 9, now < deferShadowWavesUntil
-    else {
-      // 278 P0 单波: 短词/整音节/智能纠错不再三波
-      // 各自入队各自发布, 合成一个 droppable op:
-      // 后台顺序捕获 (段间检查点认 inputGeneration,
-      // 陈旧段停算), 主段一次合并发布。展开预取
-      // 仍是停顿定时器 (idle 阶段), 不进每键波。
-      scheduleSingleShadowWave(
-        exact: exact, fullParseExact: fullParseExact,
-        fullKeys: fullKeys, remainingKeys: remainingKeys,
-        preedit: preedit, includePartial: includePartial,
-        includeFullParse: includeFullParse,
-        toleranceExact: toleranceExact)
-      scheduleExpandedCandidatePrefetch(
-        fullKeys: fullKeys, preedit: preedit)
-      return
+    var includeFullParse = includeFullParse
+    // 281 缓存命中整音节影子同步合并 (零引擎
+    // 调用, 同首波一帧): 快照未命中但调度当刻
+    // 缓存已填 (预取/展开刚捕获) 时不再等 idle
+    // 单独一波。合并自带去重 no-op 与前排冻结。
+    if includeFullParse,
+       externalSuggestionsKind == .none,
+       expandedFrozenRestoredInput != fullKeys,
+       enginePipeline.appliedInputKeys == fullKeys {
+      fullParseShadowCacheLock.lock()
+      let cached = fullParseShadowCache[fullKeys]
+      fullParseShadowCacheLock.unlock()
+      if let cached, cached.prefixKeys == remainingKeys {
+        mergeFullParseShadow(
+          cached, fullKeys: fullKeys,
+          remainingKeys: remainingKeys, preedit: preedit)
+        includeFullParse = false
+      }
     }
+    pendingShadowSchedule = PendingShadowSchedule(
+      exact: exact, fullParseExact: fullParseExact,
+      toleranceExact: toleranceExact,
+      fullKeys: fullKeys, preedit: preedit,
+      includePartial: includePartial,
+      includeFullParse: includeFullParse,
+      scheduleKey: scheduleKey)
+    idleShadowScheduledCount += 1
     deferredShadowWorkItem?.cancel()
     scheduleDeferredShadowWaves(
       fullKeys: fullKeys, preedit: preedit, attemptsLeft: 8,
       includePartial: includePartial,
       includeFullParse: includeFullParse,
-      scheduleKey: scheduleKey)
+      scheduleKey: scheduleKey,
+      delay: fullKeys.count >= 9
+        ? Self.idleShadowDelayLong
+        : Self.idleShadowDelayShort)
+  }
+
+  /// 281 展开立即补影子: 打开展开不等 idle,
+  /// 待发影子当刻建单波 (partial/fullParse/
+  /// tolerance 全段, 与 idle 到期同计划); 无待发
+  /// 或待发属旧输入则无操作 (展开自有整音节/
+  /// 短词/续抓调度照常)。建波后清待发, idle
+  /// 定时器取消, 不重复建波。
+  @MainActor
+  func firePendingShadowWavesNow() {
+    guard let pending = pendingShadowSchedule,
+          pending.fullKeys
+            == enginePipeline.appliedInputKeys,
+          lastShadowScheduleKey == pending.scheduleKey,
+          externalSuggestionsKind == .none,
+          pending.includePartial || pending.includeFullParse
+            ? !isShowingPrefixCandidates : true
+    else { return }
+    deferredShadowWorkItem?.cancel()
+    deferredShadowWorkItem = nil
+    pendingShadowSchedule = nil
+    idleShadowFiredCount += 1
+    let remainingKeys =
+      sidebarRemainder(fullKeys: pending.fullKeys)
+        .remainingKeys
+    scheduleSingleShadowWave(
+      exact: pending.exact,
+      fullParseExact: pending.fullParseExact,
+      fullKeys: pending.fullKeys,
+      remainingKeys: remainingKeys,
+      preedit: pending.preedit,
+      includePartial: pending.includePartial,
+      includeFullParse: pending.includeFullParse,
+      toleranceExact: pending.toleranceExact)
   }
 
   /// 278 P0 单波影子 (见 scheduleShadowWaves):
@@ -1452,6 +1558,8 @@ public class RimeContext {
         self.noteExpandedFillSettled()
       })
     }
+    // 281 计数: 单波真入队 (wanted 守卫已过)。
+    singleShadowWaveBuiltCount += 1
     enqueueWave()
   }
 
@@ -1459,22 +1567,31 @@ public class RimeContext {
   private func scheduleDeferredShadowWaves(
     fullKeys: String, preedit: String, attemptsLeft: Int,
     includePartial: Bool, includeFullParse: Bool,
-    scheduleKey: String
+    scheduleKey: String, delay: TimeInterval
   ) {
     let workItem = DispatchWorkItem { [weak self] in
       // 280 补修同键去重: 调度键已被更新的
-      // scheduleShadowWaves 覆盖 (直发波或新
-      // 延迟项) 时本项整单放弃, 不重复建波。
-      // 旧实现延迟到期直建单波绕过去重键,
-      // 延迟窗过期后同意图直发+延迟到期可
-      // 各建一波。重试链携带同键不自挡。
+      // scheduleShadowWaves 覆盖 (新待发项) 时
+      // 本项整单放弃, 不重复建波。重试链携带
+      // 同键不自挡。
       guard let self,
-            self.lastShadowScheduleKey == scheduleKey,
-            self.enginePipeline.appliedInputKeys == fullKeys,
+            self.lastShadowScheduleKey == scheduleKey
+      else { return }
+      guard self.enginePipeline.appliedInputKeys == fullKeys,
             self.externalSuggestionsKind == .none,
             includePartial || includeFullParse
               ? !self.isShowingPrefixCandidates : true
-      else { return }
+      else {
+        // 输入已变/外部态/前缀态: 待发作废 (新
+        // 输入 syncContext 已自登记; 前缀态纠错
+        // 段 includePartial/FullParse=false 不进
+        // 此支)。清待发防展开误补旧输入影子。
+        if self.pendingShadowSchedule?.scheduleKey
+          == scheduleKey {
+          self.pendingShadowSchedule = nil
+        }
+        return
+      }
       if self.enginePipeline.hasUrgentSelection
         || self.enginePipeline.hasUrgentClear
         || self.enginePipeline.pendingKeyCount > 0 {
@@ -1484,29 +1601,44 @@ public class RimeContext {
             attemptsLeft: attemptsLeft - 1,
             includePartial: includePartial,
             includeFullParse: includeFullParse,
-            scheduleKey: scheduleKey)
+            scheduleKey: scheduleKey, delay: 0.12)
+        } else {
+          // 281: 积压持续约 1s 仍未排空 (无新意
+          // 图却队列忙): 保留待发参数供展开立即
+          // 补齐, 另排展开预取补整音节/续抓, 不
+          // 让锚点永久缺席; 主条影子等展开或下
+          // 一次停顿 sync 重登记。
+          self.scheduleExpandedCandidatePrefetch(
+            fullKeys: fullKeys, preedit: preedit)
         }
         return
       }
+      // 281 idle 到期建单波: exact 三表认待发
+      // 保存的 280 直发口径, 代数认当刻
+      // inputState (延迟期间无新意图, 否则本项
+      // 已被 beginInputIntent 取消)。展开预取同
+      // idle 口径零延迟排程 (预取自身 guard 认
+      // 积压重试), 不再叠 220ms 防抖。
+      let pending = self.pendingShadowSchedule
+      self.pendingShadowSchedule = nil
+      self.idleShadowFiredCount += 1
       let remainingKeys =
         self.sidebarRemainder(fullKeys: fullKeys).remainingKeys
-      // 278 P0: 延迟到期才建单波计划, exact 用
-      // 当前显示表 (停顿预取补齐同口径), 代数认
-      // 当刻 inputState (延迟期间无新意图, 否则
-      // 本项已被 beginInputIntent 取消)。
       self.scheduleSingleShadowWave(
-        exact: self.suggestions,
-        fullParseExact: self.suggestions,
+        exact: pending?.exact ?? self.suggestions,
+        fullParseExact: pending?.fullParseExact
+          ?? self.suggestions,
         fullKeys: fullKeys, remainingKeys: remainingKeys,
         preedit: preedit, includePartial: includePartial,
         includeFullParse: includeFullParse,
-        toleranceExact: self.suggestions)
+        toleranceExact: pending?.toleranceExact
+          ?? self.suggestions)
       self.scheduleExpandedCandidatePrefetch(
-        fullKeys: fullKeys, preedit: preedit)
+        fullKeys: fullKeys, preedit: preedit, delay: 0)
     }
     deferredShadowWorkItem = workItem
     DispatchQueue.main.asyncAfter(
-      deadline: .now() + 0.15, execute: workItem)
+      deadline: .now() + delay, execute: workItem)
   }
   @MainActor
   var expandedListCompleteInput: String = ""
@@ -3131,8 +3263,8 @@ public extension RimeContext {
     // selectDisplayedCandidate 都经此), 入队前
     // 作废上一输入的单波段。
     beginInputIntent()
-    // 277: 点选后影子波合并延迟 (见 scheduleShadowWaves)。
-    beginUrgentSelectionDeferral()
+    // 281: 点选后影子走统一 idle 延迟 (见
+    // scheduleShadowWaves), 连锁点选不被影子挡。
     if enginePipeline.hasPendingWork,
        !enginePipeline.isExecutingMainPhase {
       // 263 点选优先: 取消停顿预取, 影子/纠错见
@@ -3163,7 +3295,6 @@ public extension RimeContext {
         // 分不开, 上屏卡定位被误导。现 queueMs = 点按
         // 到主段开始, ms = 点按到执行完。
         let tapExecStart = ProcessInfo.processInfo.systemUptime
-        self.beginUrgentSelectionDeferral()
         defer {
           self.enginePipeline.endUrgentSelection()
           TypingDiagnostics.noteCandidateTap(
@@ -3616,7 +3747,6 @@ public extension RimeContext {
           return
         }
         defer { self.enginePipeline.endUrgentSelection() }
-        self.beginUrgentSelectionDeferral()
         switch box.gate {
         case .selectEngineIndex:
           if let snapshot = box.snapshot {
@@ -4790,9 +4920,8 @@ public extension RimeContext {
     // 278 P0: 锁拼音意图 bump, 入队前作废上一
     // 输入的单波段 (连锁锁下一段不被旧波挡)。
     beginInputIntent()
-    // 277: 锁拼音后影子波合并延迟 (连锁下一段不被
-    // 本次锁触发的影子组挡住, 见 scheduleShadowWaves)。
-    beginUrgentSelectionDeferral()
+    // 281: 锁拼音后影子走统一 idle 延迟, 连锁锁
+    // 下一段不被本次锁触发的影子组挡住。
     // 边栏点选有积压时排到按键之后再算坐标, 返回
     // true 表示已接管; 执行时守卫不通过则无操作,
     // 左栏随下一次 sync 刷新自愈。
@@ -4822,7 +4951,6 @@ public extension RimeContext {
           return
         }
         defer { self.enginePipeline.endUrgentSelection() }
-        self.beginUrgentSelectionDeferral()
         // 280 P0-2 排队重定位: 输入未变走原坐标
         // (快路径语义不变); 已变则按最新剩余段
         // 重跑对齐校验定位被点音节, 对不齐/段已
@@ -4948,7 +5076,6 @@ public extension RimeContext {
           return
         }
         defer { self.enginePipeline.endUrgentSelection() }
-        self.beginUrgentSelectionDeferral()
         if box.locked {
           self.statsLockedSyllables.append(text)
           self.selectCandidatePinyin = (text, startPos, count)
@@ -5131,6 +5258,17 @@ public extension RimeContext {
     self.candidateFetchInFlightToken = nil
     self.candidateFetchExhausted = false
     let snapshot = providedSnapshot ?? captureEngineSnapshot()
+    if snapshot.firstWaveFillTriggered {
+      firstWaveFillCount += 1
+      firstWaveFillSubqueryCount +=
+        snapshot.firstWaveFillSubqueries
+    }
+    if snapshot.firstWaveFillEligible {
+      firstWaveFillEligibleCount += 1
+    }
+    if snapshot.firstWaveFillSkippedBacklog {
+      firstWaveFillSkippedBacklogCount += 1
+    }
     let diagnosticsInputLength = snapshot.inputKeys.count
     defer {
       TypingDiagnostics.noteSyncContext(
@@ -5358,7 +5496,7 @@ public extension RimeContext {
           prefixKeys: prefixCandidateInput)
         // 精确候选为空正是打错一位的典型现场: 九键容错变体
         // 候选追加在前缀候选之后 (见 NineKeyTolerance)。
-        // 277: 前缀路纠错同样认 urgent 后合并延迟
+        // 281: 前缀路纠错同样走统一 idle 延迟
         // (includePartial/FullParse=false, 只调度纠错;
         // 预取在前缀态自 guard 跳过)。
         scheduleShadowWaves(
@@ -5560,16 +5698,19 @@ public extension RimeContext {
     // 工具栏/展开面板 sink 同步读 t9UserInputKey,
     // 必须与本帧候选同源 (324346462 数字段定格)。
     self.userInputKey = userInputText
-    // 277: 影子/纠错/预取统一调度入口。短词影子原在
-    // 上面 withPartial 分支即时调度, 现一并收口到尾部
-    // (exact 口径不变: shadowBoosted; 发布序仍在首波
-    // 之后, 合并守卫认代数/urgent 不变)。
+    // 281: 影子/纠错统一 idle 调度入口 (预取随
+    // idle 到期)。首波 exact 已发布, 影子停顿后
+    // 才建单波; 合并守卫认代数/urgent 不变。
     scheduleShadowWaves(
       exact: shadowBoosted, fullParseExact: candidates,
       fullKeys: sidebarFullKeys,
       remainingKeys: remainingKeys, preedit: userInputText,
       includePartial: snapshot.partialShadow == nil,
-      includeFullParse: snapshot.fullParseShadow == nil,
+      // 282: 首波补位只查了前 2 读法时 idle 单波
+      // 仍补全剩余读法 (部分结果未入缓存, 合并
+      // 去重不重复候选); 补位查全/缓存命中才跳过。
+      includeFullParse: snapshot.fullParseShadow == nil
+        || snapshot.firstWaveFillPartial,
       toleranceExact: pinned)
   }
 
@@ -7604,9 +7745,9 @@ public extension RimeContext {
     loadMoreCandidates(targetAdditional: 24, autoRoundsLeft: 2, maxTotal: Int.max / 2)
   }
 
-  /// 组字停顿预取展开列表 (2026-12-24): syncContext
-  /// 每键调用, 只取消+重排一个 220ms 防抖任务, 打字
-  /// 中永不触发; 停顿后后台续抓补满 + 捕获短词影子
+  /// 组字停顿预取展开列表 (2026-12-24): 281 起
+  /// 只在 idle 影子到期后零延迟排程 (同 idle 口
+  /// 径, 打字中不排), 停顿后后台续抓补满 + 捕获短词影子
   /// 进缓存 (不合并, 见 expandedShadowCache), 用户点
   /// 展开时首帧即完整分组表。2026-12-26 修三处预取
   /// 失效: (a) 触发时按键流水线还没排空旧实现直接
@@ -7619,7 +7760,8 @@ public extension RimeContext {
   /// 会重排)。
   @MainActor
   func scheduleExpandedCandidatePrefetch(
-    fullKeys: String, preedit: String, attemptsLeft: Int = 3
+    fullKeys: String, preedit: String, attemptsLeft: Int = 3,
+    delay: TimeInterval = 0.22
   ) {
     expandedPrefetchWorkItem?.cancel()
     guard !fullKeys.isEmpty,
@@ -7645,7 +7787,7 @@ public extension RimeContext {
         if attemptsLeft > 0 {
           self.scheduleExpandedCandidatePrefetch(
             fullKeys: fullKeys, preedit: preedit,
-            attemptsLeft: attemptsLeft - 1)
+            attemptsLeft: attemptsLeft - 1, delay: 0.15)
         }
         return
       }
@@ -7669,9 +7811,12 @@ public extension RimeContext {
       self.loadMoreCandidatesForExpandedView(prefetchOnly: true)
     }
     expandedPrefetchWorkItem = workItem
+    // 281: 预取同 idle 口径——idle 影子到期时
+    // delay=0 立即排 (停顿已确认), 其余调用方
+    // (积压耗尽补齐) 保留 220ms 防抖; 积压重试
+    // 150ms。打字中预取不再每键排程。
     DispatchQueue.main.asyncAfter(
-      deadline: .now() + (attemptsLeft < 3 ? 0.15 : 0.22),
-      execute: workItem)
+      deadline: .now() + delay, execute: workItem)
   }
 
   /// 展开候选网格时主动补满: 后台续抓到约 48 个可见
@@ -7740,6 +7885,16 @@ public extension RimeContext {
         }
       }
       return
+    }
+    // 281 展开立即补影子: 待发 idle 影子当刻
+    // 建单波 (partial/tolerance 段展开自有调度
+    // 不覆盖), 不等停顿; 无待发无操作。预取
+    // 定时器一并取消 (展开自有续抓/短词调度,
+    // 预取 guard 认 attempted 也会自退)。
+    if !prefetchOnly {
+      expandedPrefetchWorkItem?.cancel()
+      expandedPrefetchWorkItem = nil
+      firePendingShadowWavesNow()
     }
     // 276 展开补齐: 整音节影子被打字/点选让行后
     // 打开展开在此重调度 (缓存命中同步合并进首帧,
@@ -8249,21 +8404,36 @@ public extension RimeContext {
               matchingCodes: matchCodes),
             learnedStrongCounts: self.learnedStrongCounts(
               matchingCodes: matchCodes)))
-        // 277 分区最后: 续抓前排冻结只保分区内序,
-        // 冻结后整表再过终局分区才发布, 旧前排异读/
-        // 单字不许压住续抓到的 exact/简拼, 续抓尾
-        // 成员按分区落位不按追加序。
-        let frozenTable = Self.normalizedHighlight(
-          Self.enforceFullCoverageBeforePrefix(
-            Self.freezeVisibleFront(
-              old: displayedBeforeRefill, new: mergedTable),
-            preedit: self.rimeContext?.composition.preedit ?? "",
-            pinnedTexts: refillPinnedTexts,
-            remainingKeys: remainingKeys,
-            exemptTexts: self.learnedExemptWords(
-              matchingCodes: matchCodes),
-            learnedStrongCounts: self.learnedStrongCounts(
-              matchingCodes: matchCodes)))
+        // 281 前排冻结: 长组字/其它续抓 (含停顿
+        // 预取) 迟到合并冻结已显示前 5 相对序为
+        // 终局, 高质量整句例外插入, 尾部照常补充。
+        // 短组字保留 277 口径 (冻结 8 后再分区):
+        // 续抓才到的精确单字 (少/了) 须能进前 3,
+        // 那是首抓池浅的补位不是影子跳变。
+        let frozenTable = isShortComposition
+          ? Self.normalizedHighlight(
+              Self.enforceFullCoverageBeforePrefix(
+                Self.freezeVisibleFront(
+                  old: displayedBeforeRefill,
+                  new: mergedTable),
+                preedit: self.rimeContext?.composition
+                  .preedit ?? "",
+                pinnedTexts: refillPinnedTexts,
+                remainingKeys: remainingKeys,
+                exemptTexts: self.learnedExemptWords(
+                  matchingCodes: matchCodes),
+                learnedStrongCounts:
+                  self.learnedStrongCounts(
+                    matchingCodes: matchCodes)))
+          : Self.normalizedHighlight(
+              Self.freezeFrontFive(
+                old: displayedBeforeRefill,
+                new: mergedTable,
+                preedit: self.rimeContext?.composition
+                  .preedit ?? "",
+                remainingKeys: remainingKeys,
+                exemptTexts: self.learnedExemptWords(
+                  matchingCodes: matchCodes)))
         if !Self.sameCandidateTable(frozenTable, self.suggestions) {
           self.suggestions = frozenTable
         }
@@ -8294,8 +8464,19 @@ public extension RimeContext {
               matchingCodes: matchCodes),
             learnedStrongCounts: self.learnedStrongCounts(
               matchingCodes: matchCodes)))
-        if !Self.sameCandidateTable(gatedTable, self.suggestions) {
-          self.suggestions = gatedTable
+        // 281: 无新候选的封顶/门收口同样冻结前 5,
+        // 不许迟到续抓波只靠重分区搬动前排。
+        let frozenGatedTable = Self.normalizedHighlight(
+          Self.freezeFrontFive(
+            old: self.suggestions, new: gatedTable,
+            preedit: self.rimeContext?.composition
+              .preedit ?? "",
+            remainingKeys: remainingKeys,
+            exemptTexts: self.learnedExemptWords(
+              matchingCodes: matchCodes)))
+        if !Self.sameCandidateTable(
+          frozenGatedTable, self.suggestions) {
+          self.suggestions = frozenGatedTable
         }
       }
       // 过滤后没补够且引擎还有: 自动续抓, 不等用户滚到底

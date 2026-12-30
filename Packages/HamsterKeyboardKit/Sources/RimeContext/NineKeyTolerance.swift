@@ -617,6 +617,10 @@ extension RimeContext {
           expandedFrozenRestoredInput != fullKeys,
           !suggestions.isEmpty
     else { return }
+    // 281 前排冻结基准: 纠错迟到合并同样不许
+    // 搬动已显示前 5 相对序 (高质量纠错整句
+    // 例外插入, 见 freezeFrontFive)。
+    let displayedBeforeMerge = suggestions
     let existing = Set(suggestions.map { $0.text })
     var seenFresh = Set<String>()
     let toAppend = fresh.filter {
@@ -698,7 +702,7 @@ extension RimeContext {
     let correctionTexts = Set(correctionTable.map { $0.text })
     // 277 分区最后: 纠错尾表追加后整表再过终局
     // 分区, 追加序不许成为显示序。
-    suggestions = Self.normalizedHighlight(
+    let mergedTable = Self.normalizedHighlight(
       Self.enforceFullCoverageBeforePrefix(
         correctionTable + baseSuggestions.filter {
           !correctionTexts.contains($0.text)
@@ -712,6 +716,19 @@ extension RimeContext {
           matchingCodes: [fullKeys]),
         learnedStrongCounts: learnedStrongCounts(
           matchingCodes: [fullKeys])))
+    // 281: 前排冻结为终局; 同表不发 (旧无条件
+    // 赋值多一轮 reload)。
+    let frozenTable = Self.normalizedHighlight(
+      Self.freezeFrontFive(
+        old: displayedBeforeMerge, new: mergedTable,
+        preedit: rimeContext?.composition.preedit ?? "",
+        remainingKeys: sidebarRemainder(
+          fullKeys: fullKeys).remainingKeys,
+        exemptTexts: learnedExemptWords(
+          matchingCodes: [fullKeys])))
+    if !Self.sameCandidateTable(frozenTable, suggestions) {
+      suggestions = frozenTable
+    }
     alignEngineHighlightToDisplayFirst()
     TypingDiagnostics.noteToleranceShown(count: toAppend.count)
   }
