@@ -62,6 +62,12 @@ public class CandidateWordsCollectionView: UICollectionView {
     didSet { recomputeSingleCharacterCandidates() }
   }
   private var expandedSnapshotInput: String = ""
+  /// 280 补修 P0-3: 快照定格当刻的候选发布
+  /// 版本, 点选时传给 selectDisplayedCandidate
+  /// 与当前发布版本比对 (同串重打时 preedit
+  /// 字符串区分不了新旧意图, 版本可以)。
+  private var expandedSnapshotPublication:
+    RimeContext.CandidatePublicationVersion?
 
   /// 单字页显示表 (275): 快照每次定格/追加时重算
   /// 一次, 数据源回调只读。旧实现每次
@@ -421,12 +427,17 @@ public class CandidateWordsCollectionView: UICollectionView {
     let displayed = displayedCandidates()
     guard item < displayed.count else { return nil }
     let candidate = displayed[item]
+    // 280 P0-3 身份恢复不许只靠 text: 同文异读/
+    // 异源 (影子 -4 与引擎同文) 只靠文字会恢复到
+    // 错误候选。id 优先, 次选 text+index+subtitle
+    // (读音) 三者全等; 都不中返回 nil, didSelect
+    // 走 selectDisplayedCandidate 带 displayedInput
+    // 校验的直上屏/丢弃路径。
     return rimeContext.suggestions.firstIndex {
       $0.id == candidate.id
     } ?? rimeContext.suggestions.firstIndex {
       $0.text == candidate.text && $0.index == candidate.index
-    } ?? rimeContext.suggestions.firstIndex {
-      $0.text == candidate.text
+        && $0.subtitle == candidate.subtitle
     }
   }
 
@@ -705,6 +716,8 @@ public class CandidateWordsCollectionView: UICollectionView {
     }
     if !candidatesViewState.isCollapse(), inputChanged {
       expandedSnapshotInput = rimeContext.userInputKey
+      expandedSnapshotPublication =
+        rimeContext.candidatePublicationVersion
       expandedSnapshot = suggestions
     }
     reloadData()
@@ -839,6 +852,8 @@ public class CandidateWordsCollectionView: UICollectionView {
       // 词; 异步续抓仍在后台, 回来只尾部 insertItems。
       rimeContext.loadMoreCandidatesForExpandedView()
       expandedSnapshotInput = rimeContext.userInputKey
+      expandedSnapshotPublication =
+        rimeContext.candidatePublicationVersion
       expandedSnapshot = rimeContext.suggestions
       // 同串重开保留已载量 (冻结恢复原样); 新串回 36。
       if expandedLimitInput != rimeContext.userInputKey {
@@ -967,7 +982,10 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
         rimeContext.selectDisplayedCandidate(
           displayed[indexPath.item],
           displayedInput: candidatesViewState.isCollapse()
-            ? rimeContext.userInputKey : expandedSnapshotInput)
+            ? rimeContext.userInputKey : expandedSnapshotInput,
+          displayedPublication:
+            candidatesViewState.isCollapse()
+              ? nil : expandedSnapshotPublication)
       } else {
         TypingDiagnostics.noteCandidateTapDropped()
       }

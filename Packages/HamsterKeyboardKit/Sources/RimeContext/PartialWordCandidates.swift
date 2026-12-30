@@ -47,6 +47,12 @@ extension RimeContext {
     /// class0 精确组之后、既有 class1 之前, 不走
     /// 短词混排/冻结追加 (追加到展开尾等于没补)。
     var tailCompletion: Bool = false
+    /// 280 补修: 捕获未查完 (单波预算耗尽 break,
+    /// 与 fullParse truncated/tolerance incomplete
+    /// 同口径)。合并照常交已抓部分, 但展开填充
+    /// 不得把半成品定格/记完成/进预取缓存, 重开
+    /// 展开须能补查剩余音节组。
+    var incomplete: Bool = false
   }
 
   /// preedit 剩余段的音节切分: 取尾部连续输入码段
@@ -1772,7 +1778,7 @@ extension RimeContext {
       reading: String,
       prefixRank: Int, representedCount: Int)? = nil
     var truncated = false
-    for reading in readings {
+    for (readingIndex, reading) in readings.enumerated() {
       // 270 卡顿+审计B+gate: 每读法查前让行积压
       // 按键 (truncated 不入缓存, 下一版快照重试);
       // 100ms 读法截止已删 (读法至多 3 个固定量全
@@ -1784,6 +1790,11 @@ extension RimeContext {
       if enginePipeline.hasNewerKeyWork
         || enginePipeline.hasUrgentSelection
         || enginePipeline.hasUrgentClear
+        // 280 P0-1 单波预算: 首读法保底查完 (锚点
+        // 整句生成路), 后续读法吃扩展额度, 耗尽
+        // 停算标 truncated 不入缓存, 展开/预取补。
+        || (readingIndex > 0
+          && !enginePipeline.consumeShadowUnit())
         || (generation != nil
           && enginePipeline.currentFullParseGeneration
             != generation) {
@@ -5685,9 +5696,16 @@ extension RimeContext {
           self.noteExpandedFillSettled()
           return
         }
-        self.mergePartialShadowIntoSuggestions(
-          shadow, fullKeys: fullKeys, preedit: preedit,
-          isLong: isLong)
+        if !shadow.candidates.isEmpty {
+          self.mergePartialShadowIntoSuggestions(
+            shadow, fullKeys: fullKeys, preedit: preedit,
+            isLong: isLong)
+        }
+        // 280 补修: 预算截断半成品不定格。
+        if shadow.incomplete,
+           self.expandedAttemptedInput == fullKeys {
+          self.expandedFillIncompleteInput = fullKeys
+        }
         self.noteExpandedFillSettled()
       }
     }, main: {})
@@ -5757,6 +5775,11 @@ extension RimeContext {
     // 不是分区/门成本是影子深度); 有按键积压时
     // 中途放弃剩余音节查询先交已抓到的, 4 字组
     // 最先被放弃, 不让整批影子堵下一键。
+    // 280 P0-1 预算: 首个真实子查询保底, 后续
+    // 音节组缓存未命中吃扩展额度 (命中零引擎
+    // 调用不吃), 耗尽交已抓组, 展开打开补齐。
+    var shadowQueriesDone = 0
+    var budgetTruncated = false
     for syllableCount in (segments.count == 2 ? [1] : [3, 2, 1, 4])
     where segments.count > syllableCount {
       guard let prefixLength = Self.partialWordPrefixLength(
@@ -5785,6 +5808,16 @@ extension RimeContext {
           .joined(separator: "'")
       var pool = partialPrefixPool(poolKey)
       if pool == nil {
+        if shadowQueriesDone > 0,
+           !enginePipeline.consumeShadowUnit() {
+          // 280 补修: 预算耗尽交已抓组但记
+          // incomplete, 调用方据此不定格半成品
+          // (旧 break 无标记, 展开填充把缺组表
+          // 当完整定格, 重开不再补)。
+          budgetTruncated = true
+          break
+        }
+        shadowQueriesDone += 1
         // 263 点选优先: 影子查询逐音节让行 (此时输入已
         // 恢复完整串, 中途放弃安全), 点选不等影子查完。
         if enginePipeline.hasUrgentSelection
@@ -5899,15 +5932,22 @@ extension RimeContext {
       return PartialWordShadow(
         candidates: merged, selections: selections,
         prefixKeys: tailShadow.prefixKeys,
-        keepWholeFirst: false, tailCompletion: true)
+        keepWholeFirst: false, tailCompletion: true,
+        incomplete: budgetTruncated)
     }
-    guard !result.isEmpty else { return nil }
+    // 预算截断且一组未抓到时也返回空影子带
+    // incomplete: 返回 nil 调用方无从区分
+    // 「查完无词」与「没查完」, 前者可定格,
+    // 后者重开须补查。
+    guard !result.isEmpty || budgetTruncated else {
+      return nil
+    }
     return PartialWordShadow(
       candidates: result, selections: selections,
       prefixKeys: String(remainingKeys.prefix(
         Self.partialWordPrefixLength(
           segments: segments, remainingKeys: remainingKeys) ?? 0)),
-      keepWholeFirst: false)
+      keepWholeFirst: false, incomplete: budgetTruncated)
   }
 
   /// 尾段补全影子 (2026-12-27): 两段组字、尾段只打
@@ -6442,6 +6482,30 @@ extension RimeContext {
           self.noteExpandedFillSettled()
           return
         }
+        // 280 补修: 预算截断半成品不进预取缓存
+        // (打开首帧同步合并会把它当完整定格),
+        // 也不清 incomplete 标记; 已打开则照常
+        // 合并已抓部分并记 incomplete 待重开补。
+        if shadow.incomplete {
+          if self.expandedAttemptedInput == fullKeys {
+            self.expandedFillIncompleteInput = fullKeys
+            if self.expandedFrozenRestoredInput != fullKeys,
+               !self.enginePipeline.hasUrgentSelection,
+               !self.enginePipeline.hasUrgentClear,
+               !shadow.candidates.isEmpty {
+              self.applyExpandedShortWordShadow(
+                shadow, fullKeys: fullKeys, preedit: preedit,
+                freezeFront: true)
+              // apply 内记的完成标记对半成品不成立,
+              // 清掉使重开重新调度补查。
+              if self.expandedShortWordsInput == fullKeys {
+                self.expandedShortWordsInput = ""
+              }
+            }
+          }
+          self.noteExpandedFillSettled()
+          return
+        }
         if self.expandedFillIncompleteInput == fullKeys {
           self.expandedFillIncompleteInput = ""
         }
@@ -6535,9 +6599,21 @@ extension RimeContext {
           self.noteExpandedFillSettled()
           return
         }
-        self.applyExpandedShortWordShadow(
-          shadow, fullKeys: fullKeys, preedit: preedit,
-          freezeFront: true)
+        if !shadow.candidates.isEmpty {
+          self.applyExpandedShortWordShadow(
+            shadow, fullKeys: fullKeys, preedit: preedit,
+            freezeFront: true)
+        }
+        // 280 补修: 预算截断半成品不定格——apply
+        // 记的完成标记清掉, 记 incomplete, 重开
+        // 展开重新调度补查剩余音节组。
+        if shadow.incomplete {
+          if self.expandedShortWordsInput == fullKeys {
+            self.expandedShortWordsInput = ""
+          }
+          self.expandedFillIncompleteInput = fullKeys
+          self.noteExpandedFillSettled()
+        }
       }
     }, main: {})
   }

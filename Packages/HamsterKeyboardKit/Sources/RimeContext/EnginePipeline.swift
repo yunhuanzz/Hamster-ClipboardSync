@@ -180,6 +180,48 @@ final class EnginePipelineState {
       || pendingKeyOperations > (keyDrainExecuting ? 1 : 0)
   }
 
+  /// 280 P0-1 单波影子计算预算 (子查询计数, 非墙
+  /// 钟): 单波后台段开始时由 scheduleSingleShadow
+  /// Wave 设置扩展子查询额度 (整波共用, tolerance
+  /// 续排携带剩余不重置)。首段/首读法/首组/首轮
+  /// 与尾段组合词不吃额度 (完整度保底, 符号栏
+  /// 锚点生成路), 后续读法/音节组/纠错轮次每
+  /// 次真实引擎子查询吃 1 额度, 耗尽停算剩余扩
+  /// 展, 已捕获段照常发布, 未完成记 incomplete
+  /// 由展开打开/停顿预取按需补齐。计数预算而非
+  /// 墙钟: 单段重译真机 40-110ms、sim 慢一个量
+  /// 级, 墙钟预算在 sim 直接截断锚点 (fuhaolan
+  /// rank9->缺席实测), 且同输入结果随负载变违
+  /// 确定性; 计数封顶的是 30+ 次重译的尾部放
+  /// 大, iOS/Linux 同口径。展开打开的按需捕获
+  /// 不设预算 (nil=不限), 只认新键/urgent 抢占。
+  /// worker 串行, 同一时刻至多一波在跑。
+  private var shadowUnitsRemaining: Int?
+
+  func beginShadowBudget(units: Int) {
+    lock.lock(); shadowUnitsRemaining = units; lock.unlock()
+  }
+
+  var shadowBudgetRemaining: Int? {
+    lock.lock(); defer { lock.unlock() }
+    return shadowUnitsRemaining
+  }
+
+  /// 吃 1 扩展额度: 不限预算恒 true, 耗尽 false。
+  func consumeShadowUnit() -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    guard let remaining = shadowUnitsRemaining else {
+      return true
+    }
+    guard remaining > 0 else { return false }
+    shadowUnitsRemaining = remaining - 1
+    return true
+  }
+
+  func endShadowBudget() {
+    lock.lock(); shadowUnitsRemaining = nil; lock.unlock()
+  }
+
   /// 279 入队 + 真取消 (锁内改队列, 锁外销账):
   /// - 非 droppable 入队 (按键排水/点选/锁拼音/
   ///   reset/有序操作): 未执行的 droppable 全部

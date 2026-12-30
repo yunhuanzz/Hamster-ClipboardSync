@@ -358,6 +358,51 @@ public class RimeContext {
   /// onLoadingSchema 里的 applyAsciiPunctOption)。
   public var asciiPunct: Bool = false
 
+  /// 280 P0-3 候选发布版本: 每次 suggestions 表
+  /// 签名变化的发布都携带 (compositionID,
+  /// generation, wave, snapshotVersion)。wave =
+  /// 同一 generation 内第几波表签名变化 (首波=1,
+  /// 影子合并/纠错第二发布递增), snapshotVersion
+  /// 进程内单调。点选/展开快照捕获本版本, 执行
+  /// 时与当前版本比对: generation 已变说明显示表
+  /// 已属旧意图, 身份恢复必须走 displayedInput
+  /// 校验, 不许只靠 text 在新表里找回。
+  public struct CandidatePublicationVersion: Equatable {
+    var compositionID = 0
+    var generation = 0
+    var wave = 0
+    var snapshotVersion = 0
+  }
+
+  @MainActor
+  var candidatePublicationVersion =
+    CandidatePublicationVersion()
+
+  /// 280 补修 P0-3 读者: 点选捕获的发布版本与
+  /// 执行时当前发布版本比对, 决定能否在当前表
+  /// 里按 text+index+subtitle 找回身份。composition
+  /// 已换 = 新组字表, 禁止找回 (走 displayedInput/
+  /// tapInput 直上屏校验)。generation 单独变化
+  /// 不否决排队点选: 点选自身 bump 后同输入的
+  /// 下一波发布本就携带新 generation, 输入未变
+  /// 时找回仍是同一意图的候选; generation 的
+  /// 否决作用在展开快照路径 (displayedInput 是
+  /// preedit 字符串, 同串重打时只有 generation
+  /// 能区分, 见 selectDisplayedCandidate)。
+  /// tapInput 为空保持旧放行口径 (displayedInput
+  /// 为空不误丢)。
+  static func publicationAllowsTextRecovery(
+    tap: CandidatePublicationVersion,
+    current: CandidatePublicationVersion,
+    tapInput: String, appliedInput: String
+  ) -> Bool {
+    guard tap.compositionID == current.compositionID
+    else { return false }
+    return tapInput.isEmpty || appliedInput == tapInput
+  }
+  @MainActor
+  private var lastPublishedSignature = 0
+
   /// 候选字
   @MainActor @Published
   public var suggestions: [CandidateSuggestion] = [] {
@@ -367,16 +412,40 @@ public class RimeContext {
       // 263 候选稳定检测: 同输入多波发布 (首表/影子/
       // 纠错/预取续抓) 的波次与首末间隔, 只传哈希。
       var hasher = Hasher()
-      for candidate in suggestions.prefix(12) {
+      // 280: 全表哈希 (旧只 prefix(12), 展开续抓
+      // 尾部变化不算新波、发布版本不递增); 表长
+      // ≤96, 每波 O(n) 可接受。subtitle 入哈希,
+      // 同文异读换位也算新波。
+      for candidate in suggestions {
         hasher.combine(candidate.text)
         hasher.combine(candidate.index)
+        hasher.combine(candidate.subtitle)
         hasher.combine(candidate.isAutocomplete)
       }
       hasher.combine(suggestions.count)
+      // 280 P0-3 发布版本落账 (签名变化才算新波,
+      // 原样重发不递增): generation 变化重置 wave。
+      let signature = hasher.finalize()
+      if signature != lastPublishedSignature {
+        lastPublishedSignature = signature
+        if candidatePublicationVersion.generation
+          != inputState.generation
+          || candidatePublicationVersion.compositionID
+            != inputState.compositionID {
+          candidatePublicationVersion.wave = 1
+        } else {
+          candidatePublicationVersion.wave += 1
+        }
+        candidatePublicationVersion.compositionID =
+          inputState.compositionID
+        candidatePublicationVersion.generation =
+          inputState.generation
+        candidatePublicationVersion.snapshotVersion += 1
+      }
       TypingDiagnostics.noteCandidateWave(
         inputHash: suggestions.isEmpty
           ? 0 : enginePipeline.appliedInputKeys.hashValue,
-        signature: hasher.finalize())
+        signature: signature)
       // gate270 S1/S2 适配 stage270 冻结表: 展开期
       // 波次 (影子单字/纠错) 在定格后落地时, 新成员
       // 按 append-only 追加冻结表尾 (保定格/显示序),
@@ -821,6 +890,18 @@ public class RimeContext {
   var deferShadowWavesUntil: TimeInterval = 0
   @MainActor
   var deferredShadowWorkItem: DispatchWorkItem?
+  /// 280 P0-1 影子调度去重键: 同一 compositionID+
+  /// generation+输入+段开关只调度一次。syncContext
+  /// 同一意图可被多入口重复调用 (点选多分支/合并
+  /// 波收尾), 旧实现每波尾部无条件再调度单波+
+  /// 预取, 新波 bump 三套影子代数作废在飞旧波,
+  /// 389/425 异步 op 过期大半是生产端自造。意图
+  /// 变化 generation 必变, 去重不挡新输入影子;
+  /// 延迟路径携带同键, 到期时键已被更新的
+  /// 调度覆盖则整单放弃 (见 scheduleDeferred
+  /// ShadowWaves), 不与直发波重复建波。
+  @MainActor
+  var lastShadowScheduleKey: String = ""
 
   @MainActor
   func beginUrgentSelectionDeferral() {
@@ -844,6 +925,18 @@ public class RimeContext {
     includePartial: Bool, includeFullParse: Bool,
     toleranceExact: [CandidateSuggestion]
   ) {
+    // 280 P0-1 生产端收敛: 同版本同输入重复调度
+    // 直接返回 (见 lastShadowScheduleKey)。影子
+    // 合并波不走 syncContext 尾部, 本键主要挡
+    // 同意图多次 syncContext 的链式重调度。
+    let scheduleKey = "\(inputState.compositionID)|"
+      + "\(inputState.generation)|\(fullKeys)|"
+      + "\(remainingKeys)|\(includePartial)|"
+      + "\(includeFullParse)"
+    guard scheduleKey != lastShadowScheduleKey else {
+      return
+    }
+    lastShadowScheduleKey = scheduleKey
     let now = ProcessInfo.processInfo.systemUptime
     guard fullKeys.count >= 9, now < deferShadowWavesUntil
     else {
@@ -866,7 +959,8 @@ public class RimeContext {
     scheduleDeferredShadowWaves(
       fullKeys: fullKeys, preedit: preedit, attemptsLeft: 8,
       includePartial: includePartial,
-      includeFullParse: includeFullParse)
+      includeFullParse: includeFullParse,
+      scheduleKey: scheduleKey)
   }
 
   /// 278 P0 单波影子 (见 scheduleShadowWaves):
@@ -1038,6 +1132,12 @@ public class RimeContext {
       var publishedFullParse = false
       var publishArm = 0
       var publishedArm = -1
+      // 280 P0-1 整波扩展子查询预算 (计数, 见
+      // EnginePipelineState.consumeShadowUnit):
+      // 8 额度封顶长句单波尾部放大 (读法/音节组/
+      // 纠错轮次), 首段保底不吃额度; tolerance
+      // 让行续排携带剩余不重置。
+      var budgetUnits = 8
     }
     let box = WaveBox()
     box.fullParseShadow = fullParseCached
@@ -1077,6 +1177,14 @@ public class RimeContext {
       },
       background: { [weak self] in
         guard let self else { return }
+        self.enginePipeline.beginShadowBudget(
+          units: box.budgetUnits)
+        defer {
+          box.budgetUnits =
+            self.enginePipeline.shadowBudgetRemaining
+            ?? box.budgetUnits
+          self.enginePipeline.endShadowBudget()
+        }
         // 陈旧判定只认代数/新键/urgent。引擎输入漂移
         // (前段影子恢复失败/锁段残留) 不是陈旧: 旧
         // partial/fullParse 各自守卫 getInputKeys, 一段
@@ -1114,6 +1222,13 @@ public class RimeContext {
                 preedit: preedit, fullKeys: fullKeys,
                 remainingKeys: remainingKeys,
                 candidates: exact)
+          // 280 补修: 展开短词预算截断记段级
+          // incomplete (同 fullParse truncated/
+          // tolerance), 主段据此记 expandedFill
+          // Incomplete, 展开不定格半成品。
+          if box.partialShadow?.incomplete == true {
+            box.incompleteSegments = true
+          }
           } else {
             box.incompleteSegments = true
           }
@@ -1203,6 +1318,18 @@ public class RimeContext {
               enqueueWave()
               return
             }
+            // 280 P0-1 预算: 纠错首轮保底, 后续轮次
+            // 吃扩展额度; 耗尽用已攒 fresh 发布
+            // (exhausted 口径), 不整单丢弃纠错段。
+            if variantOffset > 0,
+               !self.enginePipeline.consumeShadowUnit() {
+              box.toleranceFresh = fresh
+              box.toleranceSelections = selections
+              box.toleranceUpdates = updates
+              box.toleranceExhausted = true
+              box.incompleteSegments = true
+              break
+            }
             if box.toleranceVariants == nil {
               box.toleranceVariants =
                 Self.smartCorrectionVariants(
@@ -1280,9 +1407,13 @@ public class RimeContext {
            let shadow = box.partialShadow {
           box.publishedPartial = true
           if self.partialWordGeneration == partialGeneration {
-            self.mergePartialShadowIntoSuggestions(
-              shadow, fullKeys: fullKeys, preedit: preedit,
-              isLong: isLong)
+            // 空影子 (预算截断一组未抓到) 只记
+            // incomplete, 不空合并重跑分区造波。
+            if !shadow.candidates.isEmpty {
+              self.mergePartialShadowIntoSuggestions(
+                shadow, fullKeys: fullKeys, preedit: preedit,
+                isLong: isLong)
+            }
           } else {
             incomplete = true
           }
@@ -1327,12 +1458,18 @@ public class RimeContext {
   @MainActor
   private func scheduleDeferredShadowWaves(
     fullKeys: String, preedit: String, attemptsLeft: Int,
-    includePartial: Bool, includeFullParse: Bool
+    includePartial: Bool, includeFullParse: Bool,
+    scheduleKey: String
   ) {
     let workItem = DispatchWorkItem { [weak self] in
-      // 前缀路 (只纠错) 到期时仍在前缀态也要发;
-      // 主路到期时已进前缀态说明状态已换, 丢弃。
+      // 280 补修同键去重: 调度键已被更新的
+      // scheduleShadowWaves 覆盖 (直发波或新
+      // 延迟项) 时本项整单放弃, 不重复建波。
+      // 旧实现延迟到期直建单波绕过去重键,
+      // 延迟窗过期后同意图直发+延迟到期可
+      // 各建一波。重试链携带同键不自挡。
       guard let self,
+            self.lastShadowScheduleKey == scheduleKey,
             self.enginePipeline.appliedInputKeys == fullKeys,
             self.externalSuggestionsKind == .none,
             includePartial || includeFullParse
@@ -1346,7 +1483,8 @@ public class RimeContext {
             fullKeys: fullKeys, preedit: preedit,
             attemptsLeft: attemptsLeft - 1,
             includePartial: includePartial,
-            includeFullParse: includeFullParse)
+            includeFullParse: includeFullParse,
+            scheduleKey: scheduleKey)
         }
         return
       }
@@ -1606,7 +1744,15 @@ public class RimeContext {
   func noteExpandedFillSettled() {
     guard !expandedFillInFlight else { return }
     captureExpandedFrozenTableIfSettled()
-    suggestions = suggestions
+    // 280 P0-4: 原样重发只为放行展开视图扣住的
+    // 追加; 非展开态 (expandedAttemptedInput 与
+    // 当前输入不符) 重发只多一轮 UI sink/reload,
+    // 每波都付。展开态口径不变。
+    if !expandedAttemptedInput.isEmpty,
+       expandedAttemptedInput
+         == enginePipeline.appliedInputKeys {
+      suggestions = suggestions
+    }
   }
 
   /// switcher hotkeys
@@ -2918,21 +3064,56 @@ public extension RimeContext {
   /// 未变时直上屏显示文字 (显示什么上屏什么)。
   @MainActor
   func selectDisplayedCandidate(
-    _ candidate: CandidateSuggestion, displayedInput: String
+    _ candidate: CandidateSuggestion, displayedInput: String,
+    displayedPublication: CandidatePublicationVersion? = nil
   ) {
     // 输入统计 (263): 展开快照点按当刻抓 shown 前 10
     // (展开表与主条同源, 主条前 10 即展示口径)。
     captureStatsShownCandidates()
+    // 280 P0-3: displayedInput 与当前已应用输入
+    // 不符时不许在新表里按 text+index 找回 (那是
+    // 新 composition 的候选); id 找回恒安全 (同
+    // 一发布对象)。不符走 selectTappedCandidate
+    // 的 tapInput 校验直上屏/丢弃。
+    // displayedInput 是 preedit 口径 (userInputKey/
+    // expandedSnapshotInput), 与 appliedInputKeys
+    // (fullKeys) 不同口径, 两边都认才不误判已变。
+    // 280 补修 P0-3 读者: 展开快照捕获的发布
+    // 版本与当前发布版本比对。composition 或
+    // generation 已变说明快照属旧意图 (同串删后
+    // 重打时 displayedInput 字符串可与新 preedit
+    // 恰好相等, 只有版本能区分), 不许按 text
+    // 找回, 走下方 displayedInput 校验路径。
+    // displayedInput 为空保持旧放行口径。
+    let publicationStale = displayedPublication.map {
+      $0.compositionID
+        != candidatePublicationVersion.compositionID
+        || $0.generation
+          != candidatePublicationVersion.generation
+    } ?? false
+    let inputUnchanged = displayedInput.isEmpty
+      || (!publicationStale
+        && (displayedInput == userInputKey
+          || displayedInput
+            == enginePipeline.appliedInputKeys))
     if let current = suggestions.firstIndex(
       where: { $0.id == candidate.id })
-      ?? suggestions.firstIndex(
-        where: { $0.text == candidate.text
-          && $0.index == candidate.index }) {
+      ?? (inputUnchanged
+        ? suggestions.firstIndex(
+          where: { $0.text == candidate.text
+            && $0.index == candidate.index
+            && $0.subtitle == candidate.subtitle })
+        : nil) {
       selectCandidate(index: current)
       return
     }
-    selectTappedCandidate(candidate, displayIndex: -1,
-                          tapInput: displayedInput)
+    // tapInput 须与直上屏守卫同口径 (fullKeys):
+    // 输入未变时传 appliedInputKeys, 旧实现传
+    // preedit 使守卫恒假、展开点选找回失败即丢弃。
+    selectTappedCandidate(
+      candidate, displayIndex: -1,
+      tapInput: inputUnchanged
+        ? enginePipeline.appliedInputKeys : displayedInput)
   }
 
   @MainActor
@@ -2941,6 +3122,11 @@ public extension RimeContext {
     tapInput: String
   ) {
     let tapStart = ProcessInfo.processInfo.systemUptime
+    // 280 补修 P0-3: 点按当刻捕获发布版本 (bump
+    // 前), 排队执行时与当前发布版本比对决定
+    // text 找回是否合法 (见 publicationAllows
+    // TextRecovery)。
+    let tapPublication = candidatePublicationVersion
     // 278 P0: 点选意图单点 bump (selectCandidate/
     // selectDisplayedCandidate 都经此), 入队前
     // 作废上一输入的单波段。
@@ -2992,8 +3178,20 @@ public extension RimeContext {
         if let current = self.suggestions.firstIndex(
           where: { $0.id == tapped.id }) {
           self.selectCandidateNow(index: current)
-        } else if let current = self.suggestions.firstIndex(
-          where: { $0.text == tapped.text && $0.index == tapped.index }) {
+        } else if Self.publicationAllowsTextRecovery(
+                    tap: tapPublication,
+                    current: self.candidatePublicationVersion,
+                    tapInput: tapInput,
+                    appliedInput:
+                      self.enginePipeline.appliedInputKeys),
+                  let current = self.suggestions.firstIndex(
+                    where: { $0.text == tapped.text
+                      && $0.index == tapped.index
+                      && $0.subtitle == tapped.subtitle }) {
+          // 280 P0-3: 排队找回须 text+index+subtitle
+          // 三者全等, 同文异读不误认; 发布版本已
+          // 属新 composition 或输入已变时不找回,
+          // 落到下方 tapInput 直上屏校验/丢弃。
           self.selectCandidateNow(index: current)
         } else if tapped.index >= 0,
                   self.externalSuggestionsKind == .none,
@@ -4581,6 +4779,14 @@ public extension RimeContext {
         context: self)
     }
     defer { TestRecorder.shared.endOp() }
+    // 280 P0-2 点击快照: 捕获点选时刻的
+    // compositionID/generation/已应用输入。排队
+    // 执行时输入已变 (前面按键排水/选词提交改变
+    // 剩余串) 不许再用 tap 时刻坐标硬锁, 必须按
+    // 最新剩余段重跑 sidebarTapTarget 对齐重定位,
+    // 对不齐明确取消 (见排队 main 段)。
+    let tapCompositionID = inputState.compositionID
+    let tapSnapshotKeys = enginePipeline.appliedInputKeys
     // 278 P0: 锁拼音意图 bump, 入队前作废上一
     // 输入的单波段 (连锁锁下一段不被旧波挡)。
     beginInputIntent()
@@ -4617,7 +4823,39 @@ public extension RimeContext {
         }
         defer { self.enginePipeline.endUrgentSelection() }
         self.beginUrgentSelectionDeferral()
-        _ = self.tryHandleReplaceRemainingInputTextsNow(text, startPos: startPos, count: count)
+        // 280 P0-2 排队重定位: 输入未变走原坐标
+        // (快路径语义不变); 已变则按最新剩余段
+        // 重跑对齐校验定位被点音节, 对不齐/段已
+        // 消失明确取消, 不锁错段、不假装成功。
+        // compositionID 已换且新输入与快照无前缀
+        // 关系 = 点选属旧 composition, 同样取消。
+        let currentKeys = self.enginePipeline.appliedInputKeys
+        if currentKeys == tapSnapshotKeys {
+          _ = self.tryHandleReplaceRemainingInputTextsNow(
+            text, startPos: startPos, count: count)
+          return
+        }
+        let sameComposition =
+          self.inputState.compositionID == tapCompositionID
+          || currentKeys.hasPrefix(tapSnapshotKeys)
+          || tapSnapshotKeys.hasPrefix(currentKeys)
+        // 280 补修: 原 generation>=tapGeneration
+        // 恒真 (generation 只进不退, tap 值又是
+        // 本次 bump 后捕获) 已删; 真校验是上面
+        // sameComposition + 下面 sidebarTapTarget
+        // 按最新剩余段对齐, 对不齐取消。
+        guard sameComposition else { return }
+        let remainder = self.sidebarRemainder()
+        let segments = Self.displaySegments(
+          preedit: self.rimeContext?.composition.preedit ?? "",
+          candidates: self.suggestions).segments
+        guard let target = Self.sidebarTapTarget(
+          symbol: text,
+          remainingKeys: remainder.remainingKeys,
+          segments: segments)
+        else { return }
+        _ = self.tryHandleReplaceRemainingInputTextsNow(
+          text, startPos: target.startPos, count: target.count)
       })
       return true
     }
