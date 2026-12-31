@@ -13,8 +13,7 @@
 //    + 任意位删除 + 任意位全数字插入, 约 200-400 个,
 //    按音节 unigram 频率 DP (SmartCorrectionData 码桶
 //    log 概率) 排序, 只影子查头部 24 个; 强触点方向
-//    变体加分。简拼 (声母码) 走常用句表保底注入
-//    (SmartCorrectionData.phraseTable), 不靠编辑变体。
+//    变体加分。
 //  - 预算: 总耗时 8ms 截止, 变体之间查表停; 单次影子查询
 //    与正常按键翻译同量级 (无 corrector 展开)。结果缓存
 //    (变体全码 -> 候选), 同串重复组字零查询。
@@ -38,8 +37,7 @@ extension RimeContext {
     let variantFullInput: String
     let engineIndex: Int
     let variantRemaining: String
-    /// 纠错组内排序分: 变体 DP 分 - 影子名次罚;
-    /// 简拼表候选固定高分 (声母码命中即强信号)。
+    /// 纠错组内排序分: 变体 DP 分 - 影子名次罚。
     var score: Double = 0
   }
 
@@ -187,61 +185,6 @@ extension RimeContext {
     case .c: return -2
     case .d: return -4
     }
-  }
-
-  /// 简拼常用句表索引: 声母码 -> [(词, 音节串, 全码)],
-  /// 表内权重降序即桶内序。懒解析一次 (6091 条)。
-  private static let jianpinPhraseIndex:
-    [String: [(text: String, subtitle: String, fullCode: String)]] = {
-    let digitOf: [Character: Character] = [
-      "a": "2", "b": "2", "c": "2", "d": "3", "e": "3", "f": "3",
-      "g": "4", "h": "4", "i": "4", "j": "5", "k": "5", "l": "5",
-      "m": "6", "n": "6", "o": "6", "p": "7", "q": "7", "r": "7", "s": "7",
-      "t": "8", "u": "8", "v": "8", "w": "9", "x": "9", "y": "9", "z": "9",
-    ]
-    var index: [String: [(text: String, subtitle: String, fullCode: String)]] = [:]
-    for line in SmartCorrectionData.phraseTableText.split(separator: "\n") {
-      let parts = line.split(separator: "\t")
-      guard parts.count == 2 else { continue }
-      let syllables = parts[1].split(separator: " ").map(String.init)
-      guard syllables.count >= 3,
-            syllables.allSatisfy({ !$0.isEmpty }) else { continue }
-      var initialCode = ""
-      var fullCode = ""
-      var valid = true
-      for syllable in syllables {
-        guard let first = syllable.first, let digit = digitOf[first]
-        else { valid = false; break }
-        initialCode.append(digit)
-        for ch in syllable {
-          guard let d = digitOf[ch] else { valid = false; break }
-          fullCode.append(d)
-        }
-        if !valid { break }
-      }
-      guard valid else { continue }
-      index[initialCode, default: []].append(
-        (text: String(parts[0]),
-         subtitle: syllables.joined(separator: "'"),
-         fullCode: fullCode))
-    }
-    return index
-  }()
-
-  /// 简拼保底候选: 剩余码恰为某常用句声母码时注入
-  /// 头部至多 4 条 (index=-3 同款, 不越精确)。点选
-  /// 回放全码, 验证门按文字核对菜单, 找不到直上屏
-  /// 显示文字 (不乱选)。声母码与全码编辑距离大,
-  /// 一位编辑变体救不了, 必须走表。
-  static func jianpinPhraseCandidates(
-    remaining: String
-  ) -> [(text: String, subtitle: String, fullCode: String)] {
-    // 三字及以上纯声母简拼不注入 (用户 2026-12-28:
-    // 九键没人这样写, 短表也删); 两字无歧义简拼
-    // 不走本表 (remaining>=3 必为三字以上短语)。
-    guard remaining.count >= 3, remaining.count <= 8 else { return [] }
-    return Array((jianpinPhraseIndex[remaining] ?? [])
-      .filter { $0.text.count < 3 }.prefix(4))
   }
 
   /// QWERTY 坐标 (行, 列), 26 键邻键判定用。
@@ -443,7 +386,10 @@ extension RimeContext {
     // 智能纠错常开 (2026-12-27 去容错开关), 触发只由
     // 下面的精确可疑判定把关, 正常打字零成本。
     guard remaining.count >= 3, remaining.count <= 32,
-          remaining.allSatisfy({ ($0 >= "2" && $0 <= "9") || ($0 >= "a" && $0 <= "z") })
+          remaining.allSatisfy({ ($0 >= "2" && $0 <= "9") || ($0 >= "a" && $0 <= "z") }),
+          !shouldSkipBackgroundShadowReplay(
+            preedit: rimeContext?.composition.preedit ?? "",
+            fullKeys: fullKeys, remainingKeys: remaining)
     else { return }
     // 精确不弱不入队: 容错 op 的 pending 本身会把
     // 下一键拖进异步队列, 强精确时零成本零干扰。
@@ -781,7 +727,11 @@ extension RimeContext {
     // 下面的精确可疑判定把关, 正常打字零成本。
     guard remaining.count >= 3, remaining.count <= 32,
           isNineKey || remaining.allSatisfy({ $0 >= "a" && $0 <= "z" }),
-          fullKeys.hasSuffix(remaining)
+          fullKeys.hasSuffix(remaining),
+          !Self.shouldSkipBackgroundShadowReplay(
+            preedit: "", fullKeys: fullKeys,
+            remainingKeys: remaining,
+            isNineKeySchema: isNineKey)
     else { return ([], 0, [:], [:]) }
     // 精确弱: 候选太少, 或前 10 无全覆盖 (注释拼音数字串
     // 恰好吃满剩余码)——打错一位时精确候选多是假完整/部分。
@@ -803,31 +753,8 @@ extension RimeContext {
       variants: slice, exact: exact, fullKeys: fullKeys,
       remaining: remaining, isNineKey: isNineKey,
       maxShadowQueries: 2, cache: cache)
-    var candidates = shadow.candidates
-    var selections = shadow.selections
-    // 简拼保底只在首轮注入 (声母码命中常用句表),
-    // 与编辑变体候选同为 index=-3, 同词去重。
-    if isNineKey, variantOffset == 0 {
-      let committedPrefix = String(fullKeys.dropLast(remaining.count))
-      let existing = Set(exact.map { $0.text })
-        .union(candidates.map { $0.text })
-      for (phraseRank, phrase) in Self.jianpinPhraseCandidates(
-        remaining: remaining).enumerated()
-      where !existing.contains(phrase.text) {
-        let suggestion = CandidateSuggestion(
-          index: -3, label: "", text: phrase.text,
-          title: phrase.text, isAutocomplete: false,
-          subtitle: phrase.subtitle)
-        selections[suggestion.id] = ToleranceSelection(
-          variantFullInput: committedPrefix + phrase.fullCode,
-          engineIndex: 0,
-          variantRemaining: phrase.fullCode,
-          score: 50 - Double(phraseRank))
-        candidates.append(suggestion)
-      }
-    }
-    return (candidates, variants.count,
-            selections, shadow.cacheUpdates)
+    return (shadow.candidates, variants.count,
+            shadow.selections, shadow.cacheUpdates)
   }
 
   private func toleranceShadowCandidates(

@@ -292,8 +292,9 @@ extension RimeContext {
   }
 
   /// A/C/D hash 索引: FNV-1a 32(UTF-8 词) 排序集 +
-  /// 碰撞例外表 (例外先查, 精确)。查序例外 -> D -> C
-  /// -> A -> low。格式见
+  /// 碰撞例外表 (例外先查, 精确)。查序例外 -> D -> A
+  /// -> C -> low (先 A 后 C 避免正式包 tier_c_hashes.rice
+  /// shift=4 截断误杀约 0.38% Tier A 常用词)。格式见
   /// Tools/candidate-quality/tier_format.md。
   struct DictTierIndex {
     let aHashes: [UInt32]
@@ -303,8 +304,9 @@ extension RimeContext {
     let aShift: Int
     let cHashes: [UInt32]
     /// C 表 hash 右移截断位数 (打包 Rice 版为 4, 即
-    /// 28 位比对, 非 C 词约 0.38% 误判沉底, 学过豁免;
-    /// 文本版为 0 全精度)。D 表始终全精度。
+    /// 28 位比对; 先查 A 后查 C 后不再误沉 A 词, 仅
+    /// 极少数 low 词可能误判 C, 学过豁免; 文本版为 0
+    /// 全精度)。D 表始终全精度。
     let cShift: Int
     let dHashes: [UInt32]
     let exceptions: [String: DictTier]
@@ -342,6 +344,24 @@ extension RimeContext {
       return Self.contains(highHashes, Self.fnv1a32(word))
     }
 
+    func tier(forHash hash: UInt32) -> DictTier {
+      if aHashes.isEmpty {
+        if Self.contains(dHashes, hash) { return .d }
+        if Self.contains(cHashes, hash >> UInt32(cShift)) {
+          return .c
+        }
+        return .a
+      }
+      if Self.contains(dHashes, hash) { return .d }
+      if Self.contains(aHashes, hash >> UInt32(aShift)) {
+        return .a
+      }
+      if Self.contains(cHashes, hash >> UInt32(cShift)) {
+        return .c
+      }
+      return .low
+    }
+
     func tier(of word: String) -> DictTier {
       // A 表缺失 (旧包兼容): low 档不存在, 非 C/D 全
       // 按 A (含例外表里的 A/B 词), 与旧行为一致。
@@ -350,23 +370,10 @@ extension RimeContext {
            tier == .c || tier == .d {
           return tier
         }
-        let hash = Self.fnv1a32(word)
-        if Self.contains(dHashes, hash) { return .d }
-        if Self.contains(cHashes, hash >> UInt32(cShift)) {
-          return .c
-        }
-        return .a
+        return tier(forHash: Self.fnv1a32(word))
       }
       if let tier = exceptions[word] { return tier }
-      let hash = Self.fnv1a32(word)
-      if Self.contains(dHashes, hash) { return .d }
-      if Self.contains(cHashes, hash >> UInt32(cShift)) {
-        return .c
-      }
-      if Self.contains(aHashes, hash >> UInt32(aShift)) {
-        return .a
-      }
-      return .low
+      return tier(forHash: Self.fnv1a32(word))
     }
 
     static func fnv1a32(_ word: String) -> UInt32 {

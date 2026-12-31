@@ -650,6 +650,10 @@ extension RimeContext {
     preedit: String, fullKeys: String, remainingKeys: String,
     candidates: [CandidateSuggestion]
   ) -> PartialWordShadow? {
+    guard !Self.shouldSkipBackgroundShadowReplay(
+      preedit: preedit, fullKeys: fullKeys,
+      remainingKeys: remainingKeys)
+    else { return nil }
     guard Self.shouldShowPartialWords(
       preedit: preedit, remainingKeys: remainingKeys,
       candidates: candidates)
@@ -1760,6 +1764,10 @@ extension RimeContext {
     readingLimit: Int = Int.max
   ) -> PartialWordShadow? {
     lastFullParseShadowQueryCount = 0
+    guard !Self.shouldSkipBackgroundShadowReplay(
+      preedit: preedit, fullKeys: fullKeys,
+      remainingKeys: remainingKeys)
+    else { return nil }
     fullParseShadowCacheLock.lock()
     let cached = fullParseShadowCache[fullKeys]
     let negative = fullParseShadowNegativeCache.contains(fullKeys)
@@ -5812,6 +5820,10 @@ extension RimeContext {
     exact: [CandidateSuggestion], fullKeys: String,
     remainingKeys: String, preedit: String
   ) {
+    guard !shouldSkipBackgroundShadowReplay(
+      preedit: preedit, fullKeys: fullKeys,
+      remainingKeys: remainingKeys)
+    else { return }
     partialWordGeneration += 1
     enginePipeline.setPartialGeneration(partialWordGeneration)
     let generation = partialWordGeneration
@@ -5949,6 +5961,10 @@ extension RimeContext {
     forMainBar: Bool = false,
     candidates: [CandidateSuggestion] = []
   ) -> PartialWordShadow? {
+    guard !Self.shouldSkipBackgroundShadowReplay(
+      preedit: preedit, fullKeys: fullKeys,
+      remainingKeys: remainingKeys)
+    else { return nil }
     // 影子切分段: 数字段转字母段/空格数字段直接用,
     // 无空格数字串用注释码对齐前缀音节表; 旧口径
     // 拿数字段比注释音节, 影子短词真机被整批滤掉,
@@ -6467,7 +6483,10 @@ extension RimeContext {
   ) {
     guard !exact.isEmpty, !fullKeys.isEmpty,
           externalSuggestionsKind == .none,
-          expandedFrozenRestoredInput != fullKeys
+          expandedFrozenRestoredInput != fullKeys,
+          !shouldSkipBackgroundShadowReplay(
+            preedit: preedit, fullKeys: fullKeys,
+            remainingKeys: remainingKeys)
     else { return }
     // 触发预检与 capture 内同口径: 纯数字剩余须有
     // 整音节读法; 含字母 = 已锁段, 只补尾段组合。
@@ -6655,7 +6674,10 @@ extension RimeContext {
   ) {
     guard expandedShortWordsInput != fullKeys,
           expandedShortWordsInFlightInput != fullKeys,
-          expandedShadowCacheInput != fullKeys
+          expandedShadowCacheInput != fullKeys,
+          !shouldSkipBackgroundShadowReplay(
+            preedit: preedit, fullKeys: fullKeys,
+            remainingKeys: remainingKeys)
     else { return }
     expandedShortWordsInFlightInput = fullKeys
     let snapshotCandidates = suggestions
@@ -6767,7 +6789,10 @@ extension RimeContext {
     // 展开可重试 (旧实现调度即标记, 影子失败/过期后
     // 同输入永远只有垃圾整句, da'qing'dan'gei'wo)。
     guard expandedShortWordsInput != fullKeys,
-          expandedShortWordsInFlightInput != fullKeys
+          expandedShortWordsInFlightInput != fullKeys,
+          !shouldSkipBackgroundShadowReplay(
+            preedit: preedit, fullKeys: fullKeys,
+            remainingKeys: remainingKeys)
     else { return }
     expandedShortWordsInFlightInput = fullKeys
     if expandedFillIncompleteInput == fullKeys {

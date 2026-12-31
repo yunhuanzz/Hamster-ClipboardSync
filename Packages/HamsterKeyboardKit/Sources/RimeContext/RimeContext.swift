@@ -970,6 +970,47 @@ public class RimeContext {
   @MainActor
   var lastShadowScheduleKey: String = ""
 
+  /// P0-1 最小安全护栏: 检测当前是否存在原生已选前段
+  /// 或已锁音节。后台影子/容错任务内部会调用
+  /// `replaceInputKeys` (底层 `RimeClearComposition` +
+  /// 重放整串), 若此时存在原生已选前段或已锁音节,
+  /// 重放会直接冲毁已选前段与锁段, 必须直接跳过。
+  static func shouldSkipBackgroundShadowReplay(
+    preedit: String,
+    fullKeys: String,
+    remainingKeys: String,
+    selStart: Int = 0,
+    isNineKeySchema: Bool = false
+  ) -> Bool {
+    if selStart > 0 { return true }
+    if remainingPreeditSegments(preedit).hasCommittedPrefix { return true }
+    if !fullKeys.isEmpty, remainingKeys.count < fullKeys.count { return true }
+    let hasLetters = remainingKeys.contains { $0 >= "a" && $0 <= "z" }
+    if hasLetters {
+      if isNineKeySchema { return true }
+      if remainingKeys.contains(where: { $0 >= "2" && $0 <= "9" }) {
+        return true
+      }
+    }
+    return false
+  }
+
+  @MainActor
+  func shouldSkipBackgroundShadowReplay(
+    preedit: String,
+    fullKeys: String,
+    remainingKeys: String
+  ) -> Bool {
+    let livePreedit = rimeContext?.composition.preedit ?? ""
+    let effectivePreedit = livePreedit.isEmpty ? preedit : livePreedit
+    return Self.shouldSkipBackgroundShadowReplay(
+      preedit: effectivePreedit,
+      fullKeys: fullKeys,
+      remainingKeys: remainingKeys,
+      selStart: Int(rimeContext?.composition.selStart ?? 0),
+      isNineKeySchema: currentSchema?.schemaId == "t9")
+  }
+
   /// syncContext 尾部影子调度统一入口 (281):
   /// 全部码长只登记待发 + idle 定时, 不再每键
   /// 建波。延迟到期时输入已变则丢弃 (新输入的
@@ -985,6 +1026,16 @@ public class RimeContext {
     includePartial: Bool, includeFullParse: Bool,
     toleranceExact: [CandidateSuggestion]
   ) {
+    // P0-1 最小安全护栏: 存在原生已选前段或已锁音节时,
+    // 跳过所有会调用 replaceInputKeys 的后台影子/容错任务。
+    if shouldSkipBackgroundShadowReplay(
+      preedit: preedit, fullKeys: fullKeys,
+      remainingKeys: remainingKeys) {
+      deferredShadowWorkItem?.cancel()
+      deferredShadowWorkItem = nil
+      pendingShadowSchedule = nil
+      return
+    }
     // 280 P0-1 生产端收敛: 同版本同输入重复调度
     // 直接返回 (见 lastShadowScheduleKey)。影子
     // 合并波不走 syncContext 尾部, 本键主要挡
@@ -1054,10 +1105,14 @@ public class RimeContext {
     deferredShadowWorkItem?.cancel()
     deferredShadowWorkItem = nil
     pendingShadowSchedule = nil
-    idleShadowFiredCount += 1
     let remainingKeys =
       sidebarRemainder(fullKeys: pending.fullKeys)
         .remainingKeys
+    guard !shouldSkipBackgroundShadowReplay(
+      preedit: pending.preedit, fullKeys: pending.fullKeys,
+      remainingKeys: remainingKeys)
+    else { return }
+    idleShadowFiredCount += 1
     scheduleSingleShadowWave(
       exact: pending.exact,
       fullParseExact: pending.fullParseExact,
@@ -1095,6 +1150,10 @@ public class RimeContext {
     includePartial: Bool, includeFullParse: Bool,
     toleranceExact: [CandidateSuggestion]
   ) {
+    guard !shouldSkipBackgroundShadowReplay(
+      preedit: preedit, fullKeys: fullKeys,
+      remainingKeys: remainingKeys)
+    else { return }
     let generation = inputState.generation
     // 旧调度副作用复刻: partial 调度器先 bump
     // 再认守卫; tolerance 调度器恒 bump + 取消
@@ -1621,9 +1680,13 @@ public class RimeContext {
       // 积压重试), 不再叠 220ms 防抖。
       let pending = self.pendingShadowSchedule
       self.pendingShadowSchedule = nil
-      self.idleShadowFiredCount += 1
       let remainingKeys =
         self.sidebarRemainder(fullKeys: fullKeys).remainingKeys
+      guard !self.shouldSkipBackgroundShadowReplay(
+        preedit: preedit, fullKeys: fullKeys,
+        remainingKeys: remainingKeys)
+      else { return }
+      self.idleShadowFiredCount += 1
       self.scheduleSingleShadowWave(
         exact: pending?.exact ?? self.suggestions,
         fullParseExact: pending?.fullParseExact
@@ -7766,7 +7829,13 @@ public extension RimeContext {
     expandedPrefetchWorkItem?.cancel()
     guard !fullKeys.isEmpty,
           externalSuggestionsKind == .none,
-          !isShowingPrefixCandidates,
+          !isShowingPrefixCandidates
+    else { return }
+    let initialRemainingKeys = sidebarRemainder(
+      fullKeys: fullKeys).remainingKeys
+    guard !shouldSkipBackgroundShadowReplay(
+            preedit: preedit, fullKeys: fullKeys,
+            remainingKeys: initialRemainingKeys),
           expandedAttemptedInput != fullKeys,
           !(expandedFrozenInput == fullKeys
             && expandedFrozenPreedit == preedit
@@ -7802,6 +7871,10 @@ public extension RimeContext {
       // 风险, 不折进单波)。
       let remainingKeys =
         self.sidebarRemainder(fullKeys: fullKeys).remainingKeys
+      guard !self.shouldSkipBackgroundShadowReplay(
+        preedit: preedit, fullKeys: fullKeys,
+        remainingKeys: remainingKeys)
+      else { return }
       self.scheduleFullParseShadow(
         exact: self.suggestions, fullKeys: fullKeys,
         remainingKeys: remainingKeys, preedit: preedit)
@@ -9261,7 +9334,6 @@ public extension RimeContext {
   private func suppressedEntries(
     matchCodes: [String]
   ) -> [UserDefaults.SuppressedCandidate] {
-    UserDefaults.hamster.applyQiziSeedSuppressionsIfNeeded()
     let all = UserDefaults.hamster.suppressedCandidates
     guard !all.isEmpty else { return [] }
     // 匹配码归一化/规范形只算一次, 不随表长逐条重算 (不跟手)。

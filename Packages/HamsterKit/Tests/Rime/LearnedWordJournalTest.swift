@@ -84,4 +84,9 @@ final class LearnedWordJournalTest: XCTestCase {
     XCTAssertFalse(QiziLayoutSchema.isNineGrid(useKeyboardType: nil))
     XCTAssertEqual(QiziLayoutSchema.bundled.map { $0.schemaId }, ["rime_ice", "t9"])
   }
+
+  func testQiziSeedMemoryEmpty() {
+    XCTAssertTrue(QiziSeedMemory.learned.isEmpty)
+    XCTAssertTrue(QiziSeedMemory.suppressed.isEmpty)
+  }
 }

@@ -222,4 +222,208 @@ final class Phase1bIdleShadow281Test: XCTestCase {
     let result = freeze(old: old, new: new, preedit: "tian'yi")
     XCTAssertEqual(result, ["天气", "天下", "天才"])
   }
+
+  // MARK: - Wave 0 / PR-2 P0-1 最小安全护栏
+
+  /// 存在原生已选前段 (preedit 中文前导 / remaining 短于 fullKeys /
+  /// selStart > 0) 或已锁音节 (九键含字母 / 字母数字混排) 时,
+  /// 护栏返回 true; 正常未锁 9 键与 26 键组字返回 false。
+  func testShouldSkipBackgroundShadowReplayGuardrail() {
+    // 原生已选前段: preedit 含中文前导 + remaining 短于 fullKeys。
+    XCTAssertTrue(
+      RimeContext.shouldSkipBackgroundShadowReplay(
+        preedit: "今天8426 74", fullKeys: "5468426842674",
+        remainingKeys: "842674", selStart: 6,
+        isNineKeySchema: true))
+    // 仅 preedit 含中文前导。
+    XCTAssertTrue(
+      RimeContext.shouldSkipBackgroundShadowReplay(
+        preedit: "今天8426 74", fullKeys: "842674",
+        remainingKeys: "842674", selStart: 0,
+        isNineKeySchema: true))
+    // 仅 remaining 短于 fullKeys (例如 preedit 为空时兜底)。
+    XCTAssertTrue(
+      RimeContext.shouldSkipBackgroundShadowReplay(
+        preedit: "", fullKeys: "5468426842674",
+        remainingKeys: "842674", selStart: 0,
+        isNineKeySchema: true))
+    // 仅 RIME selStart > 0。
+    XCTAssertTrue(
+      RimeContext.shouldSkipBackgroundShadowReplay(
+        preedit: "8426 74", fullKeys: "842674",
+        remainingKeys: "842674", selStart: 6,
+        isNineKeySchema: true))
+    // 九键部分锁音节 (字母+数字混排, 即使 schema 未指定亦命中)。
+    XCTAssertTrue(
+      RimeContext.shouldSkipBackgroundShadowReplay(
+        preedit: "tian 74 936 63", fullKeys: "tian7493663",
+        remainingKeys: "tian7493663", selStart: 0,
+        isNineKeySchema: false))
+    // 九键全锁音节 (全字母但处于九键方案)。
+    XCTAssertTrue(
+      RimeContext.shouldSkipBackgroundShadowReplay(
+        preedit: "fu hao lan", fullKeys: "fuhaolan",
+        remainingKeys: "fuhaolan", selStart: 0,
+        isNineKeySchema: true))
+    // 正常未锁九键输入: 不跳过。
+    XCTAssertFalse(
+      RimeContext.shouldSkipBackgroundShadowReplay(
+        preedit: "8426 74 936 63", fullKeys: "84267493663",
+        remainingKeys: "84267493663", selStart: 0,
+        isNineKeySchema: true))
+    // 正常未锁 26 键全拼输入: 不跳过。
+    XCTAssertFalse(
+      RimeContext.shouldSkipBackgroundShadowReplay(
+        preedit: "tian qi zen me", fullKeys: "tianqizenme",
+        remainingKeys: "tianqizenme", selStart: 0,
+        isNineKeySchema: false))
+  }
+
+  /// 存在原生已选前段或已锁音节时, 后台 idle 影子、展开短词/整音节
+  /// 影子与容错重放均被直接跳过, 不入队、不登记 in-flight、不触发
+  /// `replaceInputKeys`。
+  @MainActor
+  func testBackgroundShadowSkipsReplaceInputKeysWhenSelectedPrefixExists() {
+    let context = RimeContext()
+    let weakExact = [candidate("添", index: 0, subtitle: "tian")]
+    let prefixPreedit = "今天8426 74 936 63"
+    let prefixFullKeys = "546842684267493663"
+    let prefixRemainingKeys = "84267493663"
+
+    context.scheduleShadowWaves(
+      exact: weakExact, fullParseExact: weakExact,
+      fullKeys: prefixFullKeys,
+      remainingKeys: prefixRemainingKeys,
+      preedit: prefixPreedit,
+      includePartial: true, includeFullParse: true,
+      toleranceExact: weakExact)
+    XCTAssertEqual(context.idleShadowScheduledCount, 0)
+    XCTAssertNil(context.pendingShadowSchedule)
+    XCTAssertEqual(context.singleShadowWaveBuiltCount, 0)
+
+    context.scheduleNineKeyTolerance(
+      exact: weakExact, fullKeys: prefixFullKeys,
+      remaining: prefixRemainingKeys)
+    context.schedulePartialWordCandidates(
+      exact: weakExact, fullKeys: prefixFullKeys,
+      remainingKeys: prefixRemainingKeys,
+      preedit: prefixPreedit)
+    context.scheduleFullParseShadow(
+      exact: weakExact, fullKeys: prefixFullKeys,
+      remainingKeys: prefixRemainingKeys,
+      preedit: prefixPreedit)
+    context.scheduleExpandedShortWords(
+      fullKeys: prefixFullKeys,
+      remainingKeys: prefixRemainingKeys,
+      preedit: prefixPreedit)
+    context.scheduleExpandedShortWordsCaptureOnly(
+      fullKeys: prefixFullKeys,
+      remainingKeys: prefixRemainingKeys,
+      preedit: prefixPreedit)
+
+    XCTAssertEqual(context.partialShadowInFlightInput, "")
+    XCTAssertEqual(context.fullParseShadowInFlightInput, "")
+    XCTAssertEqual(context.expandedShortWordsInFlightInput, "")
+
+    // 直接调用各后台捕获入口也应在触碰 Rime.shared.replaceInputKeys 前返回 nil/空。
+    XCTAssertNil(
+      context.capturePartialWordShadow(
+        preedit: prefixPreedit, fullKeys: prefixFullKeys,
+        remainingKeys: prefixRemainingKeys,
+        candidates: weakExact))
+    XCTAssertNil(
+      context.captureFullParseShadow(
+        preedit: prefixPreedit, fullKeys: prefixFullKeys,
+        remainingKeys: prefixRemainingKeys,
+        candidates: weakExact))
+    XCTAssertNil(
+      context.captureExpandedShortWordShadow(
+        preedit: prefixPreedit, fullKeys: prefixFullKeys,
+        remainingKeys: prefixRemainingKeys,
+        candidates: weakExact))
+    let tolerance = context.computeToleranceCandidates(
+      exact: weakExact, fullKeys: prefixFullKeys,
+      remaining: prefixRemainingKeys, cache: [:])
+    XCTAssertTrue(tolerance.candidates.isEmpty)
+    XCTAssertEqual(tolerance.totalVariants, 0)
+
+    // 已锁音节 (字母+数字混排) 同样完全跳过。
+    let lockedPreedit = "tian 74 936 63"
+    let lockedKeys = "tian7493663"
+    context.scheduleShadowWaves(
+      exact: weakExact, fullParseExact: weakExact,
+      fullKeys: lockedKeys, remainingKeys: lockedKeys,
+      preedit: lockedPreedit,
+      includePartial: true, includeFullParse: true,
+      toleranceExact: weakExact)
+    XCTAssertEqual(context.idleShadowScheduledCount, 0)
+    XCTAssertNil(context.pendingShadowSchedule)
+    XCTAssertNil(
+      context.capturePartialWordShadow(
+        preedit: lockedPreedit, fullKeys: lockedKeys,
+        remainingKeys: lockedKeys, candidates: weakExact))
+    XCTAssertNil(
+      context.captureFullParseShadow(
+        preedit: lockedPreedit, fullKeys: lockedKeys,
+        remainingKeys: lockedKeys, candidates: weakExact))
+    XCTAssertNil(
+      context.captureExpandedShortWordShadow(
+        preedit: lockedPreedit, fullKeys: lockedKeys,
+        remainingKeys: lockedKeys, candidates: weakExact))
+  }
+
+  /// Wave 0 / PR-2: 即使先登记了未选前段的 idle 影子定时器,
+  /// 在 500ms 停顿到期前用户选出前段 (remainingKeys 短于 fullKeys),
+  /// 到期回调也必须直接跳过, 不触发单波建波与 `replaceInputKeys`。
+  @MainActor
+  func testSelectedPrefixIdle500msNeverFiresShadowWave() {
+    let context = RimeContext()
+    let fullKeys = "5468426842674"
+    let weakExact = [candidate("添", index: 0, subtitle: "tian")]
+    let previousApplied = context.enginePipeline.appliedInputKeys
+    context.enginePipeline.setAppliedInputKeys(fullKeys)
+    defer {
+      context.deferredShadowWorkItem?.cancel()
+      context.deferredShadowWorkItem = nil
+      context.pendingShadowSchedule = nil
+      context.enginePipeline.setAppliedInputKeys(previousApplied)
+    }
+
+    context.scheduleShadowWaves(
+      exact: weakExact, fullParseExact: weakExact,
+      fullKeys: fullKeys, remainingKeys: fullKeys,
+      preedit: "546 8426 8426 74",
+      includePartial: true, includeFullParse: true,
+      toleranceExact: weakExact)
+    XCTAssertEqual(context.idleShadowScheduledCount, 1)
+    XCTAssertNotNil(context.pendingShadowSchedule)
+
+    // 模拟在 280ms idle 到期前用户选中前段 "今天", 剩余仅 "842674"。
+    context.lastSidebarRemainder = (
+      offset: 7, remainingKeys: "842674")
+
+    let settled = expectation(description: "wait 500ms past idle shadow delay")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+      settled.fulfill()
+    }
+    wait(for: [settled], timeout: 1.5)
+
+    XCTAssertEqual(context.idleShadowFiredCount, 0)
+    XCTAssertEqual(context.singleShadowWaveBuiltCount, 0)
+    XCTAssertNil(context.pendingShadowSchedule)
+  }
+
+  /// Wave 0 / PR-2: ContextFreqStore 不再包含开发者键盘调试硬编码搭配,
+  /// 日常语法规则 (数词->量词) 保持有效。
+  func testContextFreqStoreRemovedDevCollocations() {
+    XCTAssertEqual(
+      ContextFreqStore.builtInCollocationScore(
+        candidate: "候选词", prefix: "帮我优化一下"), 0)
+    XCTAssertEqual(
+      ContextFreqStore.builtInCollocationScore(
+        candidate: "排序逻辑", prefix: "优化候选"), 0)
+    XCTAssertGreaterThan(
+      ContextFreqStore.builtInCollocationScore(
+        candidate: "瓶", prefix: "买了三"), 0)
+  }
 }
