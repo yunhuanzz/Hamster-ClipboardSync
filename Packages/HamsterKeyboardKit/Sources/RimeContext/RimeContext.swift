@@ -945,6 +945,8 @@ public class RimeContext {
   /// 已从引擎抓到的候选末尾下标 (不含): 抓取带截止时间/
   /// 按组字长度封顶后, 首屏可能只抓到 6~12 个, 翻页必须从
   /// 这里续抓, 不能按页码*20 跳过中间候选。
+  /// 严格归属 @MainActor（P0-4），后台续抓只读入口值拷贝，回主线程后提交。
+  @MainActor
   var fetchedCandidateEndIndex: Int = 0
 
   /// 展开候选后台续抓状态: 长组字首屏只抓 5~6 个保帧,
@@ -2099,6 +2101,7 @@ public extension RimeContext {
     self.candidateFetchToken += 1
     self.candidateFetchInFlightToken = nil
     self.candidateFetchExhausted = false
+    self.fetchedCandidateEndIndex = 0
     // 270: composition 结束, 展开冻结表失效。
     clearExpandedFrozenTable()
     clearExpandedFillState()
@@ -5395,6 +5398,8 @@ public extension RimeContext {
     self.candidateFetchInFlightToken = nil
     self.candidateFetchExhausted = false
     let snapshot = providedSnapshot ?? captureEngineSnapshot()
+    // 严格在 @MainActor 更新分页游标（P0-4），避免后台抓快照与主线程并发读写。
+    self.fetchedCandidateEndIndex = snapshot.isComposing ? snapshot.candidates.count : 0
     if snapshot.firstWaveFillTriggered {
       firstWaveFillCount += 1
       firstWaveFillSubqueryCount +=
@@ -6719,17 +6724,31 @@ public extension RimeContext {
     return ranked.isEmpty ? candidates : ranked
   }
 
-  /// 内存警告时清进程内瞬态缓存 (影子/容错/豁免绑定/
-  /// 常用语匹配键): 键盘扩展内存上限紧, 缓存填满后
-  /// 内存压力本身就是不跟手来源。只清可重算缓存,
-  /// 不动任何学习数据。调用方: 键盘 VC
-  /// didReceiveMemoryWarning 转发 (UI 层接线)。
+  /// 内存警告时清进程内瞬态缓存 (影子/容错/展开影子/豁免绑定/
+  /// 常用语匹配键 + C++ librime 词典查询缓存): 键盘扩展内存上限紧,
+  /// 缓存填满后内存压力本身就是不跟手与 Jetsam 来源。只清可重算缓存,
+  /// 不动任何学习数据。调用方: 键盘 VC didReceiveMemoryWarning 转发。
   @MainActor
   func clearTransientCachesForMemoryWarning() {
+    clearTransientCachesForMemoryWarning(clearEngineCache: {
+      _ = Rime.shared.clearQueryStateCache()
+    })
+  }
+
+  @MainActor
+  internal func clearTransientCachesForMemoryWarning(
+    clearEngineCache: () -> Void
+  ) {
     invalidateFullParseShadowCache()
     toleranceCandidateCache.removeAll()
+    expandedShadowCache = nil
+    expandedShadowCacheInput = ""
+    expandedShadowCachePreedit = ""
     learnedExemptBoundCache.removeAll()
+    learnedExemptCache = nil
+    learnedExemptStale = true
     PhraseAutocomplete.clearKeysCache()
+    clearEngineCache()
   }
 
   /// 学过词豁免名单 (记忆词日志词面 + 个人词库覆盖层,
@@ -8177,6 +8196,60 @@ public extension RimeContext {
     return true
   }
 
+  /// 展开分页续抓后台批次结果（Wave 0 / P0-4）：纯值类型，后台队列只推进本地游标，
+  /// 回到 `@MainActor` 后再提交 `fetchedCandidateEndIndex`。
+  internal struct LoadMoreBatchResult {
+    var raw: [CandidateSuggestion]
+    var endIndex: Int
+    var exhausted: Bool
+    var aborted: Bool
+  }
+
+  /// 纯值隔离的分页抓取循环（Wave 0 / P0-4）：只接收主线程拍下的 `currentCount` 与
+  /// `startFetchEndIndex` 值拷贝，不直接读写 `@MainActor` `suggestions` 或
+  /// `fetchedCandidateEndIndex`，从类型与作用域上根除跨线程数据竞争。
+  internal static func fetchMoreCandidateBatches(
+    currentCount: Int,
+    startFetchEndIndex: Int,
+    targetAdditional: Int,
+    maxTotal: Int,
+    shouldPreempt: () -> Bool,
+    fetchBatch: (_ startIndex: Int, _ requested: Int) -> [CandidateSuggestion]
+  ) -> LoadMoreBatchResult {
+    let room = max(0, maxTotal - currentCount)
+    let want = min(targetAdditional, room) + 10
+    var raw: [CandidateSuggestion] = []
+    var cursor = startFetchEndIndex
+    var exhausted = false
+    var aborted = false
+    var batches = 0
+    while raw.count < want, batches < 4 {
+      if shouldPreempt() {
+        aborted = true
+        break
+      }
+      batches += 1
+      let requested = min(30, want - raw.count)
+      let batch = fetchBatch(cursor, requested)
+      if batch.isEmpty {
+        exhausted = true
+        break
+      }
+      cursor += batch.count
+      raw.append(contentsOf: batch)
+      if batch.count < requested {
+        exhausted = true
+        break
+      }
+    }
+    return LoadMoreBatchResult(
+      raw: raw,
+      endIndex: cursor,
+      exhausted: exhausted,
+      aborted: aborted
+    )
+  }
+
   @MainActor
   private func loadMoreCandidates(
     targetAdditional: Int, autoRoundsLeft: Int, maxTotal: Int = 96
@@ -8210,7 +8283,10 @@ public extension RimeContext {
     // 一批 30 全追加, 展开表 18->112、滚动分页 117->
     // 403 无限长, 深页全是垃圾)。展开补满封顶 48,
     // 滚动 loadMore 封顶 96; 已达上限直接标记完成。
-    guard suggestions.count < maxTotal else {
+    // Wave 0 / P0-4: 在主线程先拍值拷贝传入后台队列，
+    // 消除跨线程无锁读取 @MainActor suggestions 的 Data Race。
+    let currentCount = suggestions.count
+    guard currentCount < maxTotal else {
       if maxTotal <= 48 { expandedListCompleteInput = fullKeys }
       return
     }
@@ -8219,6 +8295,8 @@ public extension RimeContext {
     candidateFetchInFlightToken = token
     // 270: 中止回滚分页游标, 重试从同一深度抓
     // 同一池, 不跳过中止批次的候选。
+    // Wave 0 / P0-4: 主线程先拍游标值拷贝，后台只推进本地 cursor，
+    // 回到主线程后再写回 fetchedCandidateEndIndex。
     let startFetchEndIndex = fetchedCandidateEndIndex
     if expandedFillIncompleteInput == fullKeys {
       expandedFillIncompleteInput = ""
@@ -8229,11 +8307,13 @@ public extension RimeContext {
     }
     final class FetchBox {
       var raw: [CandidateSuggestion] = []
+      var endIndex = 0
       var exhausted = false
       var valid = false
       var aborted = false
     }
     let box = FetchBox()
+    box.endIndex = startFetchEndIndex
     // 268 点选/按键优先: 续抓是纯补满, 改 droppable——
     // 旧实现非 droppable, 预取续抓排在点选前面整段
     // 跑完 (至多 4 批 x 80ms + 主段合并) 点选才执行
@@ -8254,47 +8334,30 @@ public extension RimeContext {
       background: { [weak self] in
       guard let self, Rime.shared.getInputKeys() == fullKeys else { return }
       box.valid = true
-      // 每批至多 30 个、80ms 截止 (后台不堵帧); 抓到
-      // 目标量 + 过滤余量为止, 最多 4 批防引擎候选无
-      // 限生成; 补满总预算到点批间即停。
-      let room = max(0, maxTotal - self.suggestions.count)
-      let want = min(targetAdditional, room) + 10
-      var batches = 0
-      while box.raw.count < want, batches < 4 {
-        // 263 点选优先: 续抓批间让行, 点选不等补满。
-        // 268: 首批前也让行。中止不合并半成品池
-        // (旧实现合并已抓部分再整表重布局, 尾部
-        // 随中止时机变), 记 incomplete 重开重试;
-        // 点选落定后 composition 已变, 多数情况
-        // 重试自然作废。
-        // 279: 新键同让行 (旧只认 urgent, 打字时
-        // 续抓至多 4 批堵在按键排水前面整段跑完,
-        // 排水只能等; 现批间认 shouldPreemptShadow
-        // 中止, 主段回滚分页游标记 incomplete,
-        // 下一版快照/重开按原深度重试同池)。
-        if self.enginePipeline.shouldPreemptShadow {
-          box.aborted = true
-          break
-        }
-        batches += 1
-        let requested = min(30, want - box.raw.count)
-        // 270: minCount == 请求量, 批深恒定不随
-        // 80ms 截止浮动; 返回少于请求 = 引擎耗尽。
-        let batch = self.candidateListLimit(
-          index: self.fetchedCandidateEndIndex,
-          highlightIndex: highlightIndex,
-          count: requested,
-          deadlineMs: 0, minCount: requested)
-        if batch.isEmpty {
-          box.exhausted = true
-          break
-        }
-        box.raw.append(contentsOf: batch)
-        if batch.count < requested {
-          box.exhausted = true
-          break
-        }
-      }
+      // 每批至多 30 个 (后台不堵帧); 抓到目标量 + 过滤余量为止,
+      // 最多 4 批防引擎候选无限生成; 批间认 shouldPreemptShadow 让行。
+      // Wave 0 / P0-4: 只消费主线程值拷贝 currentCount / startFetchEndIndex，
+      // 严禁在后台线程读写 @MainActor suggestions 或 fetchedCandidateEndIndex。
+      let result = Self.fetchMoreCandidateBatches(
+        currentCount: currentCount,
+        startFetchEndIndex: startFetchEndIndex,
+        targetAdditional: targetAdditional,
+        maxTotal: maxTotal,
+        shouldPreempt: { self.enginePipeline.shouldPreemptShadow },
+        fetchBatch: { cursor, requested in
+          // 270: minCount == 请求量, 批深恒定不随
+          // 80ms 截止浮动; 返回少于请求 = 引擎耗尽。
+          self.candidateListLimit(
+            index: cursor,
+            highlightIndex: highlightIndex,
+            count: requested,
+            deadlineMs: 0, minCount: requested,
+            trackFetchEnd: false)
+        })
+      box.raw = result.raw
+      box.endIndex = result.endIndex
+      box.exhausted = result.exhausted
+      box.aborted = result.aborted
     }, main: { [weak self] in
       guard let self, self.candidateFetchInFlightToken == token else { return }
       self.candidateFetchInFlightToken = nil
@@ -8307,6 +8370,7 @@ public extension RimeContext {
         self.noteExpandedFillSettled()
         return
       }
+      self.fetchedCandidateEndIndex = box.endIndex
       if box.exhausted { self.candidateFetchExhausted = true }
       var matchCodes = [fullKeys]
       let remainingKeys = self.sidebarRemainder(fullKeys: fullKeys).remainingKeys
@@ -8666,13 +8730,11 @@ public extension RimeContext {
     })
   }
 
-  /// 获取候选列表
-  func candidateListLimit(index: Int, highlightIndex: Int, count: Int, deadlineMs: Double = 0, minCount: Int = 0, trackFetchEnd: Bool = true) -> [CandidateSuggestion] {
+  /// 获取候选列表（纯读取，不在后台线程修改 @MainActor `fetchedCandidateEndIndex`；
+  /// 分页游标统一由 `syncContext` / `loadMoreCandidates` 主线程段更新，消除 P0-4 Data Race）。
+  func candidateListLimit(index: Int, highlightIndex: Int, count: Int, deadlineMs: Double = 0, minCount: Int = 0, trackFetchEnd: Bool = false) -> [CandidateSuggestion] {
+    _ = trackFetchEnd
     let candidates = Rime.shared.candidateListWithIndex(index: index, andCount: count, deadlineMs: deadlineMs, minCount: minCount)
-    // 影子查询 (前缀/容错变体) 不动翻页续抓位置。
-    if trackFetchEnd, index >= fetchedCandidateEndIndex || index == 0 {
-      fetchedCandidateEndIndex = index + candidates.count
-    }
     var result: [CandidateSuggestion] = []
     for (offset, candidate) in candidates.enumerated() {
       let index = index + offset

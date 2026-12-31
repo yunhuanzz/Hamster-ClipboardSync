@@ -901,7 +901,8 @@ extension RimeContext {
       candidates = candidateListLimit(
         index: 0, highlightIndex: highlightIndex,
         count: fetchCount, deadlineMs: 0,
-        minCount: fetchMinCount)
+        minCount: fetchMinCount,
+        trackFetchEnd: false)
       TypingDiagnostics.noteCandidateFetch(
         ms: (ProcessInfo.processInfo.systemUptime - fetchStart) * 1000,
         inputLength: inputKeys.count)

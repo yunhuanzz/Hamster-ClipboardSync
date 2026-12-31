@@ -59,6 +59,7 @@ typedef uintptr_t RimeSessionId;
 - (BOOL)replaceInput:(NSString *)input andSession:(RimeSessionId)session;
 - (BOOL)replaceInputSpan:(NSString *)text withStartPos:(int)pos AndCount:(int)length AndSession:(RimeSessionId)session;
 - (BOOL)lockInputSpan:(NSString *)text withStartPos:(int)pos AndCount:(int)length AndSession:(RimeSessionId)session;
+- (BOOL)clearQueryStateCache;
 - (NSArray<IRimeCandidate *> *)getCandidateList:(RimeSessionId)session;
 - (NSArray<IRimeCandidate *> *)getCandidateWithIndex:(int)index
                                             andCount:(int)limit

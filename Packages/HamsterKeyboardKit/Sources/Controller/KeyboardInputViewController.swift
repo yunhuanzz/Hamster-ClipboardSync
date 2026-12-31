@@ -215,11 +215,12 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     viewWillSyncWithContext()
   }
 
-  /// 内存回收
-//  override open func didReceiveMemoryWarning() {
-//    shutdownRIME()
-//    setupRIME()
-//  }
+  /// 内存回收（Wave 0 / P0-3）：清理可重算的 Swift 影子/容错/豁免/常用语缓存，
+  /// 并通知 C++ librime 释放词典查询状态缓存；不重启 RIME，不丢失学习数据。
+  override open func didReceiveMemoryWarning() {
+    super.didReceiveMemoryWarning()
+    rimeContext.clearTransientCachesForMemoryWarning()
+  }
 
   // MARK: - Keyboard View Controller Lifecycle
 
@@ -1646,6 +1647,13 @@ private extension KeyboardInputViewController {
     /// rimeContext.start(hasFullAccess: hasFullAccess)
   }
 
+  /// 内嵌编码模式 `setMarkedText(_:selectedRange:)` 光标偏移（Wave 0 / P0-5）：
+  /// `UITextDocumentProxy.setMarkedText` 的 `NSRange` 按 UTF-16 码元计（与 `NSString.length` 一致）；
+  /// 原先用 `.utf8.count` 在含中文/Emoji 时会越界触发 `NSRangeException` 崩溃。
+  static func embeddedMarkedTextSelectedRange(for text: String) -> NSRange {
+    NSRange(location: text.utf16.count, length: 0)
+  }
+
   /// Combine 观测 RIME 引擎中的用户输入及上屏文字
   func setupCombineRIMEInput() {
     // 异步按键未被引擎处理: 在流水线主线程段按序
@@ -1686,10 +1694,16 @@ private extension KeyboardInputViewController {
         // 写入 userInputKey (同步, 与提交插入同序)
         if self.keyboardContext.keyboardType.isChineseNineGrid {
           let t9UserInputKey = self.rimeContext.t9UserInputKey
-          self.textDocumentProxy.setMarkedText(t9UserInputKey, selectedRange: NSMakeRange(t9UserInputKey.utf8.count, 0))
+          self.textDocumentProxy.setMarkedText(
+            t9UserInputKey,
+            selectedRange: Self.embeddedMarkedTextSelectedRange(for: t9UserInputKey)
+          )
           return
         }
-        self.textDocumentProxy.setMarkedText(inputText, selectedRange: NSMakeRange(inputText.utf8.count, 0))
+        self.textDocumentProxy.setMarkedText(
+          inputText,
+          selectedRange: Self.embeddedMarkedTextSelectedRange(for: inputText)
+        )
       }
       .store(in: &cancellables)
 

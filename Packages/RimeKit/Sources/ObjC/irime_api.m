@@ -494,6 +494,19 @@ static RimeLeversApi *get_levers() {
                               [text UTF8String]);
 }
 
+- (BOOL)clearQueryStateCache {
+  // (Wave 0 / P0-3) Release transient Table::query_state_cache_ across
+  // loaded dictionary tables on iOS memory warning. Guarded with
+  // RIME_API_AVAILABLE so older librime frameworks without this member
+  // safely return NO.
+  RimeApi *api = rime_get_api();
+  if (!RIME_API_AVAILABLE(api, clear_query_state_cache)) {
+    return NO;
+  }
+  api->clear_query_state_cache();
+  return YES;
+}
+
 - (NSArray<IRimeCandidate *> *)getCandidateList:(RimeSessionId)session {
   @autoreleasepool {
     RimeCandidateListIterator iterator = {0};

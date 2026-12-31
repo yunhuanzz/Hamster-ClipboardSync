@@ -266,6 +266,13 @@ public class Rime {
     rimeAPI.cleanComposition(session)
   }
 
+  /// 释放 C++ 词典表的瞬态查询状态缓存（Wave 0 / P0-3，供 didReceiveMemoryWarning 调用）。
+  /// 底层通过 RIME_API_AVAILABLE 守卫，旧版 librime framework 无此接口时安全返回 false。
+  @discardableResult
+  public func clearQueryStateCache() -> Bool {
+    return rimeAPI.clearQueryStateCache()
+  }
+
   /// librime 运行时版本真值, 取不到空串 (记录器导出头用)。
   public func version() -> String {
     rimeAPI.getVersion()
