@@ -590,59 +590,76 @@ extension RimeContext {
     }
   }
 
-  /// 后台懒加载单例: 首次查询触发后台解码, 完成前
-  /// 一律按 A (fail-open), 按键路径零解码成本。
+  /// 后台懒加载单例: 首次查询触发 .userInitiated 异步解码, 完成前
+  /// 一律按 A (fail-open), 按键路径零解码/零阻塞成本 (P1-8)。
   final class DictTierStore {
     static let shared = DictTierStore()
 
+    private let loadQueue = DispatchQueue(
+      label: "qizi.dict-tier-load", qos: .userInitiated)
+    private let loader: () -> DictTierIndex?
     private let lock = NSLock()
     private var index: DictTierIndex?
     private var loadStarted = false
     /// 加载失败也缓存 (build-236 真机评测卡死根因:
     /// 主 App 分级表被瘦身剥掉, loadFromBundle 返回
-    /// nil 后 index 仍 nil 且 loadStarted=true, 每例
-    /// preload 都走等待分支睡满 200x50ms=10 秒,
-    /// 1000 例要近 3 小时)。失败一次记死, 后续
-    /// preload/tier 立即 fail-open, 不再重复等/读盘。
+    /// nil 后 index 仍 nil 且 loadStarted=true)。
+    /// 失败一次记死, 后续 preload/tier 立即 fail-open,
+    /// 不再重复等/读盘。
     private var loadFailed = false
 
-    /// 评测用同步预载: 键盘路径懒加载 fail-open, 评测
-    /// 若不等加载完, 前几百例分级门等于没开、指标随
-    /// 时序漂移。返回表是否真的加载到 (主 App 包里
-    /// 资源被瘦身剥掉时 false, 评测诊断里明示)。
+    init(loader: @escaping () -> DictTierIndex? = { DictTierIndex.loadFromBundle() }) {
+      self.loader = loader
+    }
+
+    private func performLoadIfNeeded() {
+      lock.lock()
+      let alreadyDone = index != nil || loadFailed
+      if !alreadyDone {
+        loadStarted = true
+      }
+      lock.unlock()
+      if alreadyDone { return }
+      let decoded = loader()
+      lock.lock()
+      index = decoded
+      loadFailed = decoded == nil
+      lock.unlock()
+    }
+
+    /// 异步预加载 (.userInitiated): 绝不阻塞调用线程, 解码完成即立即生效。
+    func preloadAsynchronously() {
+      lock.lock()
+      let shouldStart = index == nil && !loadStarted && !loadFailed
+      if shouldStart { loadStarted = true }
+      lock.unlock()
+      if shouldStart {
+        loadQueue.async { [weak self] in
+          self?.performLoadIfNeeded()
+        }
+      }
+    }
+
+    /// 评测用预载: 彻底移除 Thread.sleep(0.05) 轮询等待 (P1-8)。
+    /// - 在 .userInteractive 后台引擎队列上绝不阻塞, 改为触发 .userInitiated
+    ///   异步预载并立即返回当前就绪状态, 完成即生效, 消除优先级反转卡顿;
+    /// - 在评测线程 / 单测线程上通过同条 .userInitiated 串行队列 sync 完成,
+    ///   无轮询、无休眠、且享受 GCD 优先级继承。
     @discardableResult
     func preloadSynchronouslyForEvaluation() -> Bool {
       lock.lock()
       if index != nil { lock.unlock(); return true }
       if loadFailed { lock.unlock(); return false }
-      if loadStarted {
-        // 后台加载中: 等它落位 (评测队列, 不堵按键);
-        // 失败落位同样立即返回, 不睡满上限。
-        lock.unlock()
-        for _ in 0..<200 {
-          Thread.sleep(forTimeInterval: 0.05)
-          lock.lock()
-          let ready = index != nil
-          let failed = loadFailed
-          lock.unlock()
-          if ready { return true }
-          if failed { return false }
-        }
-        lock.lock()
-        loadFailed = true
-        lock.unlock()
+      lock.unlock()
+      if !Thread.isMainThread, qos_class_self() == QOS_CLASS_USER_INTERACTIVE {
+        preloadAsynchronously()
         return false
       }
-      loadStarted = true
-      lock.unlock()
-      let decoded = DictTierIndex.loadFromBundle()
-      lock.lock()
-      index = decoded
-      loadFailed = decoded == nil
-      lock.unlock()
-      return decoded != nil
+      loadQueue.sync {
+        performLoadIfNeeded()
+      }
+      return isTierTableLoaded
     }
-
 
     private func loadedIndex() -> DictTierIndex? {
       lock.lock()
@@ -653,13 +670,8 @@ extension RimeContext {
       lock.unlock()
       if let loaded { return loaded }
       if shouldStart {
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-          let decoded = DictTierIndex.loadFromBundle()
-          guard let self else { return }
-          self.lock.lock()
-          self.index = decoded
-          self.loadFailed = decoded == nil
-          self.lock.unlock()
+        loadQueue.async { [weak self] in
+          self?.performLoadIfNeeded()
         }
       }
       return nil

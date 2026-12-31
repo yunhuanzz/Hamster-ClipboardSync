@@ -19,7 +19,21 @@ import OSLog
 import UIKit
 
 final class VoiceDictationController {
-  static let shared = VoiceDictationController()
+  private static var sharedCreated = false
+
+  static let shared: VoiceDictationController = {
+    sharedCreated = true
+    return VoiceDictationController()
+  }()
+
+  /// 非语音场景观测标志: 判断共享语音控制器是否已被触发初始化。
+  static var isSharedInitialized: Bool { sharedCreated }
+
+  /// 键盘收起时安全调用: 未初始化过语音控制器时直接返回, 不触发懒加载。
+  static func detachIfInitialized() {
+    guard sharedCreated else { return }
+    shared.detach()
+  }
 
   /// 单次听写上限: Apple 离线约 1 分钟, 提前 5 秒自动收尾上屏。
   private let maxDuration: TimeInterval = 55
@@ -40,7 +54,14 @@ final class VoiceDictationController {
 
   private var state: State = .idle
   private weak var viewController: KeyboardInputViewController?
-  private let capture = WebAudioCapture()
+  /// 测试与诊断可观测: 仅在用户实际触发语音听写后才懒创建 WebAudioCapture (WKWebView) (P1-4)。
+  private(set) var isCaptureInitialized = false
+  private lazy var capture: WebAudioCapture = {
+    isCaptureInitialized = true
+    let capture = WebAudioCapture()
+    capture.callbacks = makeCaptureCallbacks()
+    return capture
+  }()
   private var engine: VoiceTranscriptionEngine?
   private var overlay: VoiceListeningOverlayView?
   private var toastLabel: UILabel?
@@ -58,9 +79,17 @@ final class VoiceDictationController {
   private var captureLive = false
   private var pendingEngineName = ""
 
-  private init() {
-    capture.callbacks = WebAudioCaptureCallbacks(
-      onReady: {},
+  init() {}
+
+  private func makeCaptureCallbacks() -> WebAudioCaptureCallbacks {
+    WebAudioCaptureCallbacks(
+      onReady: { [weak self] in
+        guard let self, self.state == .listening, !self.capture.isCapturing else { return }
+        // 首次按需懒创建 WKWebView 冷启完成 (~150-300ms): 若仍在听写等待态则自动开麦。
+        if !self.capture.start() {
+          self.handleCaptureEnded(reason: "语音采集启动失败，请重试")
+        }
+      },
       onStarted: { [weak self] in
         guard let self else { return }
         self.captureLive = true
@@ -107,16 +136,22 @@ final class VoiceDictationController {
     return result
   }
 
-  // MARK: - 生命周期 (KeyboardInputViewController 调用)
+  private static func findViewController(from view: UIView) -> KeyboardInputViewController? {
+    var responder: UIResponder? = view.next
+    while let current = responder {
+      if let vc = current as? KeyboardInputViewController {
+        return vc
+      }
+      responder = current.next
+    }
+    return nil
+  }
+
+  // MARK: - 生命周期 (按需绑定)
 
   func attach(to viewController: KeyboardInputViewController) {
+    // P1-4: 仅记录宿主 VC, 不在弹出键盘时提前创建 WKWebView。
     self.viewController = viewController
-    // 采集页面常驻键盘层级 (1x1 不可见), 弹出时就预热,
-    // 长按触发时不用等页面加载。AudioContext 不在此创建,
-    // 不碰音频焦点。语音关掉或无完全访问时不预热,
-    // 免得 WKWebView 白占键盘扩展的内存上限。
-    guard VoiceSettings.isEnabled, viewController.hasFullAccess else { return }
-    capture.attach(to: viewController.view)
   }
 
   func detach() {
@@ -125,11 +160,15 @@ final class VoiceDictationController {
       // 键盘收起: 丢弃本次听写, 立刻停麦。
       engine?.cancel()
       engine = nil
-      capture.stop()
+      if isCaptureInitialized {
+        capture.stop()
+      }
       teardownSessionUI()
       state = .idle
     }
-    capture.suspend()
+    if isCaptureInitialized {
+      capture.suspend()
+    }
   }
 
   // MARK: - 手势层查询
@@ -170,8 +209,9 @@ final class VoiceDictationController {
   /// 空格按住满 120ms 且没移动 (手势层判定): 提前开麦预录。
   /// 普通点按 (<120ms) 不触发, 不闪麦克风指示、不抢音频焦点;
   /// 预录音频只在内存环形缓冲, 不进引擎/不落盘, 松开即丢。
+  /// 首次未触发过语音时跳过预录, 避免普通长按/移光标误触发 WKWebView 懒加载 (P1-4)。
   func beginPreRoll() {
-    guard state == .idle, shouldAttemptDictation, capture.isReady,
+    guard state == .idle, isCaptureInitialized, shouldAttemptDictation, capture.isReady,
           AVAudioSession.sharedInstance().recordPermission == .granted
     else { return }
     discardPreRoll()
@@ -185,7 +225,9 @@ final class VoiceDictationController {
   /// 预录中松开/移动成移光标/上滑: 整段丢弃, 静默无提示。
   func abandonPreRoll() {
     guard state == .preRoll else { return }
-    capture.stop()
+    if isCaptureInitialized {
+      capture.stop()
+    }
     discardPreRoll()
     state = .idle
   }
@@ -197,6 +239,10 @@ final class VoiceDictationController {
   /// 调用方回落移光标。
   @discardableResult
   func beginDictation(spaceButton: KeyboardButton) -> Bool {
+    // P1-4: viewWillAppear 不再无条件 attach; 首次触发听写时从响应链按需解析宿主 VC。
+    if let hostVC = Self.findViewController(from: spaceButton) {
+      self.viewController = hostVC
+    }
     guard state == .idle || state == .preRoll, shouldAttemptDictation else { return false }
 
     // 麦克风权限: 扩展弹不了授权框, 未授权时指路主 App 设置页。
@@ -241,11 +287,12 @@ final class VoiceDictationController {
         resource: VoiceSettings.doubaoResource)
     }
 
-    guard capture.isReady else {
+    guard let hostView = viewController?.view else {
       abandonPreRoll()
-      showToast("语音采集正在准备，请稍后再长按空格")
       return false
     }
+    // P1-4: 仅在通过权限与引擎校验后, 首次真实触发听写时才懒创建并挂载 WKWebView。
+    capture.attach(to: hostView)
 
     self.spaceButton = spaceButton
     self.engine = engine
@@ -265,15 +312,18 @@ final class VoiceDictationController {
     // 引擎可能在 start 里同步报错 (如语音识别未授权):
     // 那时状态已回 idle 且已提示原因, 不能再开麦/显示听写 UI。
     guard state == .listening else {
-      capture.stop()
+      if isCaptureInitialized {
+        capture.stop()
+      }
       discardPreRoll()
       state = .idle
       return false
     }
 
-    // 预录已在开麦时 capture.start() 返回 false (已在采集),
-    // 那是正常路径不是失败; 只有 idle 直达且启动失败才报错。
-    if !capture.isCapturing, !capture.start() {
+    // 首次懒创建 WKWebView 时 isReady 尚为 false (~150-300ms 内联页加载):
+    // 先展示「准备中」界面, 待 onReady 到达后自动调用 capture.start()。
+    // 页面已就绪时立刻启动采集; 预录已在开麦时 isCapturing 为 true 不重复启动。
+    if capture.isReady, !capture.isCapturing, !capture.start() {
       engine.cancel()
       self.engine = nil
       state = .idle
@@ -324,7 +374,9 @@ final class VoiceDictationController {
     state = .cancelled
     capTimer?.invalidate()
     capTimer = nil
-    capture.stop()
+    if isCaptureInitialized {
+      capture.stop()
+    }
     engine?.cancel()
     engine = nil
     overlay?.showCancelled()
@@ -338,7 +390,9 @@ final class VoiceDictationController {
     guard state == .listening else { return }
     capTimer?.invalidate()
     capTimer = nil
-    capture.stop()
+    if isCaptureInitialized {
+      capture.stop()
+    }
     engine?.cancel()
     engine = nil
     teardownSessionUI()
@@ -350,7 +404,9 @@ final class VoiceDictationController {
     guard state != .idle else { return }
     capTimer?.invalidate()
     capTimer = nil
-    capture.stop()
+    if isCaptureInitialized {
+      capture.stop()
+    }
     engine?.cancel()
     engine = nil
     teardownSessionUI()
@@ -364,7 +420,9 @@ final class VoiceDictationController {
     state = .finishing
     capTimer?.invalidate()
     capTimer = nil
-    capture.stop()
+    if isCaptureInitialized {
+      capture.stop()
+    }
     overlay?.showFinishing()
     removeSpaceButtonBadge()
     guard let engine else {
@@ -392,7 +450,9 @@ final class VoiceDictationController {
     guard state == .listening || state == .finishing else { return }
     capTimer?.invalidate()
     capTimer = nil
-    capture.stop()
+    if isCaptureInitialized {
+      capture.stop()
+    }
     engine?.cancel()
     engine = nil
     teardownSessionUI()

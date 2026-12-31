@@ -110,6 +110,27 @@ public class RimeContext {
     didSet { inputState.expandedModeRaw = expandedModeRaw }
   }
 
+  /// P2-1: 键盘 VC 重建或新 RimeContext 接入进程级 EnginePipelineState.shared 时,
+  /// 将实例级世代号对齐并单调推进至高于单例当前值, 清空旧会话残留的 appliedInputKeys
+  /// 并作废旧世代 droppable 影子, 防止新实例从 0 重计导致世代倒退与撕裂。
+  @MainActor
+  func alignGenerationsWithPipeline() {
+    let aligned = enginePipeline.alignForNewContext(
+      minInput: inputState.generation,
+      minPartial: partialWordGeneration,
+      minFullParse: fullParseGeneration,
+      minTolerance: toleranceGeneration)
+    inputState.generation = aligned.inputGeneration
+    partialWordGeneration = aligned.partialGeneration
+    fullParseGeneration = aligned.fullParseGeneration
+    toleranceGeneration = aligned.toleranceGeneration
+  }
+
+  /// P2-1: 重新绑定当前 RimeContext 为 Rime 通知弱代理 (VC 重建且引擎常驻时调用)。
+  func attachNotificationDelegate() {
+    Rime.shared.setNotificationDelegate(self)
+  }
+
   /// 278 P0 输入意图入口: 主线程、任何入队之前
   /// 调用。bump 代数并镜像后台, 取消上一意图的
   /// 延迟影子/展开预取定时器 (新意图的
@@ -119,8 +140,11 @@ public class RimeContext {
   @MainActor
   @discardableResult
   func beginInputIntent() -> Int {
-    inputState.generation += 1
-    enginePipeline.setInputGeneration(inputState.generation)
+    let nextGeneration = max(
+      inputState.generation,
+      enginePipeline.currentInputGeneration) + 1
+    inputState.generation = nextGeneration
+    enginePipeline.setInputGeneration(nextGeneration)
     // 281 idle 影子: 新意图 (新键/锁拼音/点选/
     // 回退/reset, 入口见各 beginInputIntent 调用
     // 点) 取消待发影子并清待发参数, 计时由新
@@ -236,6 +260,28 @@ public class RimeContext {
     return preview.replaceT9pinyin
   }
 
+  /// 九键拼音段锁定状态（按段序号对齐，消除展开左栏重复音节字面误亮，见 P2-3）。
+  public struct T9SegmentLockState: Equatable {
+    /// 每个已锁定段的 `(段序号 -> 锁定音节)`。
+    public let lockedBySegmentIndex: [Int: String]
+    /// 当前左栏对应的首个未锁定段序号（全锁或无有效段时为 nil）。
+    public let activeRailSegmentIndex: Int?
+
+    public init(
+      lockedBySegmentIndex: [Int: String],
+      activeRailSegmentIndex: Int?
+    ) {
+      self.lockedBySegmentIndex = lockedBySegmentIndex
+      self.activeRailSegmentIndex = activeRailSegmentIndex
+    }
+
+    /// 按段序号判断当前左栏待选音节是否已锁定（不拿前序已锁段的字面字符串匹配当前段）。
+    public func isRailSyllableLocked(_ syllable: String) -> Bool {
+      guard let activeRailSegmentIndex else { return false }
+      return lockedBySegmentIndex[activeRailSegmentIndex] == syllable
+    }
+  }
+
   /// 顶部拼音锁定段 (270, 274 修多段锁定变浅):
   /// 剩余码里字母即边栏锁定的音节, 但连续锁两段
   /// 后剩余码是字母连写 (houxuan+数字, 无分隔),
@@ -247,11 +293,15 @@ public class RimeContext {
   /// 是数字 = 未锁定段, 按段长消费数字 (显示段
   /// 长与已打码长同口径: 全拼段长=码长, 简拼/
   /// 前缀段长=已打位数)。对齐失败即停, 不猜。
-  @MainActor
-  public func t9LockedSyllables(in phonetic: String) -> [String] {
-    let remaining = Array(sidebarRemainder().remainingKeys)
-    var locked: [String] = []
+  public static func t9SegmentLockState(
+    in phonetic: String,
+    remainingKeys: String
+  ) -> T9SegmentLockState {
+    let remaining = Array(remainingKeys)
+    var lockedBySegmentIndex: [Int: String] = [:]
+    var activeRailSegmentIndex: Int?
     var pos = 0
+    var segmentIndex = 0
     for rawSegment in phonetic.split(separator: "'") {
       // 首段可能带已提交中文前缀, 只取尾部字母段对齐。
       let segment = String(rawSegment.filter {
@@ -259,6 +309,9 @@ public class RimeContext {
       })
       guard !segment.isEmpty, pos < remaining.count else { break }
       if remaining[pos].isNumber {
+        if activeRailSegmentIndex == nil {
+          activeRailSegmentIndex = segmentIndex
+        }
         // 未锁定段: 消费同长数字 (不足则消费到尾)。
         var consumed = 0
         while consumed < segment.count,
@@ -275,14 +328,35 @@ public class RimeContext {
               Array(remaining[pos..<(pos + letters.count)])
                 == letters
         else { break }
-        locked.append(segment)
+        lockedBySegmentIndex[segmentIndex] = segment
         pos += letters.count
       }
+      segmentIndex += 1
     }
-    return locked
+    return T9SegmentLockState(
+      lockedBySegmentIndex: lockedBySegmentIndex,
+      activeRailSegmentIndex: activeRailSegmentIndex)
   }
 
-  /// 展开页左栏锁定态用: 与顶部显示拼音同源对齐。
+  @MainActor
+  public func t9LockedSyllables(in phonetic: String) -> [String] {
+    let state = Self.t9SegmentLockState(
+      in: phonetic,
+      remainingKeys: sidebarRemainder().remainingKeys)
+    return state.lockedBySegmentIndex
+      .sorted { $0.key < $1.key }
+      .map { $0.value }
+  }
+
+  /// 展开页左栏锁定态（按段序号）: 与顶部显示拼音同源对齐，防止重复音节跨段误亮 (P2-3)。
+  @MainActor
+  public var t9SegmentLockState: T9SegmentLockState {
+    Self.t9SegmentLockState(
+      in: t9UserInputKey,
+      remainingKeys: sidebarRemainder().remainingKeys)
+  }
+
+  /// 顶部拼音栏锁定段列表: 与顶部显示拼音同源对齐。
   @MainActor
   public var t9LockedSyllables: [String] {
     t9LockedSyllables(in: t9UserInputKey)

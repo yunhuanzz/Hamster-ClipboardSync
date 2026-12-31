@@ -42,13 +42,14 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       style: nonStanderStyle,
       keyboardContext: keyboardContext,
       actionHandler: actionHandler,
-      dataBuilder: { [unowned self] in
+      dataBuilder: { [weak self] dataSource in
+        guard let self else { return }
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
-        snapshot.appendItems(keyboardContext.symbolsOfChineseNineGridKeyboard, toSection: 0)
-        $0.apply(snapshot, animatingDifferences: false)
+        snapshot.appendItems(self.keyboardContext.symbolsOfChineseNineGridKeyboard, toSection: 0)
+        dataSource.apply(snapshot, animatingDifferences: false)
       },
-      collectionDelegateBuilder: { [unowned self] in self }
+      collectionDelegateBuilder: { [weak self] in self }
     )
     view.translatesAutoresizingMaskIntoConstraints = false
     return view
@@ -166,9 +167,10 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     // 屏幕方向改变重新计算动态高度
     keyboardContext.$interfaceOrientation
       .receive(on: DispatchQueue.main)
-      .sink { [unowned self] in
-        guard interfaceOrientation != $0 else { return }
-        setNeedsUpdateConstraints()
+      .sink { [weak self] orientation in
+        guard let self else { return }
+        guard self.interfaceOrientation != orientation else { return }
+        self.setNeedsUpdateConstraints()
       }
       .store(in: &subscriptions)
 
@@ -179,15 +181,16 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     // suggestions 应用时再刷, 引擎追上即自愈。
     rimeContext.userInputKeyPublished
       .receive(on: DispatchQueue.main)
-      .sink { [unowned self] in
-        self.refreshSidebarSymbols(userInputKey: $0)
+      .sink { [weak self] userInputKey in
+        self?.refreshSidebarSymbols(userInputKey: userInputKey)
       }
       .store(in: &subscriptions)
     rimeContext.$suggestions
       .receive(on: DispatchQueue.main)
-      .sink { [unowned self] _ in
+      .sink { [weak self] _ in
+        guard let self else { return }
         self.refreshSidebarSymbols(
-          userInputKey: rimeContext.userInputKey)
+          userInputKey: self.rimeContext.userInputKey)
       }
       .store(in: &subscriptions)
   }

@@ -689,6 +689,28 @@ public class CandidateBarView: NibLessView {
     }
   }
 
+  /// 左栏每个音节的锁定态（按段序号判定，杜绝重复音节跨段误亮，P2-3）。
+  static func railItemLockStates(
+    syllables: [String],
+    lockState: RimeContext.T9SegmentLockState
+  ) -> [Bool] {
+    syllables.map { lockState.isRailSyllableLocked($0) }
+  }
+
+  /// 左栏刷新签名: 同时编码待选音节、当前段序号与按段序号对齐的锁定态。
+  static func railSignature(
+    syllables: [String],
+    lockState: RimeContext.T9SegmentLockState
+  ) -> [String] {
+    let activeSegmentTag = lockState.activeRailSegmentIndex.map(String.init) ?? "-"
+    let activeLocked = lockState.activeRailSegmentIndex
+      .flatMap { lockState.lockedBySegmentIndex[$0] } ?? ""
+    let lockedEntries = lockState.lockedBySegmentIndex
+      .sorted { $0.key < $1.key }
+      .map { "\($0.key):\($0.value)" }
+    return syllables + ["|", activeSegmentTag, activeLocked, "|"] + lockedEntries
+  }
+
   /// 左栏音节刷新: 与九键边栏同一数据源
   /// (getPinyinCandidates, 长度降序+字母序), 列表或
   /// 锁定态没变不重建按钮 (候选每波发布都触发本
@@ -703,8 +725,11 @@ public class CandidateBarView: NibLessView {
           !candidatesArea.isDeferringExpandedCollapse
     else { return }
     let syllables = rimeContext.getPinyinCandidates()
-    let locked = rimeContext.t9LockedSyllables
-    let signature = syllables + ["|"] + locked
+    let lockState = rimeContext.t9SegmentLockState
+    let lockedStates = Self.railItemLockStates(
+      syllables: syllables, lockState: lockState)
+    let signature = Self.railSignature(
+      syllables: syllables, lockState: lockState)
     railHasSyllables = !syllables.isEmpty
     if !force, signature == railSyllables {
       updateRailVisibility()
@@ -718,7 +743,7 @@ public class CandidateBarView: NibLessView {
     for (index, syllable) in syllables.enumerated() {
       let railButton = makeRailButton(
         syllable: syllable,
-        locked: locked.contains(syllable),
+        locked: lockedStates[index],
         showHairline: index < syllables.count - 1)
       railStackView.addArrangedSubview(railButton)
       // 276 展开闪退根因: 275 在 makeRailButton 里

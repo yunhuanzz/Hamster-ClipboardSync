@@ -3,7 +3,7 @@
 #import "../C/rime_levers_api.h"
 #import <mach/mach_time.h>
 
-static id<IRimeNotificationDelegate> notificationDelegate = nil;
+static __weak id<IRimeNotificationDelegate> notificationDelegate = nil;
 
 // 定义加载模块
 // static RIME_MODULE_LIST(hamster_modules, "default", "levers", "lua");
@@ -13,7 +13,8 @@ static void rimeNotificationHandler(void *contextObject,
                                     const char *messageType,
                                     const char *messageValue) {
 
-  if (notificationDelegate == NULL || messageValue == NULL) {
+  id<IRimeNotificationDelegate> delegate = notificationDelegate;
+  if (delegate == nil || messageType == NULL || messageValue == NULL) {
     return;
   }
 
@@ -21,17 +22,17 @@ static void rimeNotificationHandler(void *contextObject,
   if (!strcmp(messageType, "deploy")) {
 
     if (!strcmp(messageValue, "start")) {
-      [notificationDelegate onDeployStart];
+      [delegate onDeployStart];
       return;
     }
 
     if (!strcmp(messageValue, "success")) {
-      [notificationDelegate onDeploySuccess];
+      [delegate onDeploySuccess];
       return;
     }
 
     if (!strcmp(messageValue, "failure")) {
-      [notificationDelegate onDeployFailure];
+      [delegate onDeployFailure];
       return;
     }
 
@@ -46,14 +47,14 @@ static void rimeNotificationHandler(void *contextObject,
 
   // on loading schema
   if (!strcmp(messageType, "schema")) {
-    [notificationDelegate
+    [delegate
         onLoadingSchema:[NSString stringWithUTF8String:messageValue]];
     return;
   }
 
   // on changing mode:
   if (!strcmp(messageType, "option")) {
-    [notificationDelegate
+    [delegate
         onChangeMode:[NSString stringWithUTF8String:messageValue]];
     return;
   }

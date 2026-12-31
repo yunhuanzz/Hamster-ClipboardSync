@@ -121,9 +121,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 内部节流、异步、失败静默, 不阻塞打字。需开启"允许完全访问"才生效。
     ClipboardSyncService.shared.syncOnKeyboardAppear()
 
-    // 长按空格语音: 预热隐藏 WKWebView 采集页面 (1x1 不可见,
-    // 不创建 AudioContext, 不碰音频焦点), 长按触发时免等加载。
-    VoiceDictationController.shared.attach(to: self)
+    // 长按空格语音 (P1-4): 按需懒加载, viewWillAppear 不再无条件触发
+    // VoiceDictationController / WKWebView 初始化, 仅在用户实际触发语音时创建。
 
     // fix: 屏幕边缘按键触摸延迟
     // https://stackoverflow.com/questions/39813245/touchesbeganwithevent-is-delayed-at-left-edge-of-screen
@@ -144,8 +143,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     super.viewWillDisappear(animated)
     // 打字诊断: 停帧监控并刷盘聚合。
     TypingDiagnostics.stopFrameMonitor()
-    // 键盘收起: 正在听写则丢弃并立刻停麦, 不留后台录音。
-    VoiceDictationController.shared.detach()
+    // 键盘收起: 仅当语音控制器已初始化时才停麦/挂起, 避免非语音场景反向创建 WKWebView (P1-4)。
+    VoiceDictationController.detachIfInitialized()
     // 键盘收起: 清空确认气泡一并收掉, 不留到下次弹出。
     dismissClearAllConfirmation(animated: false)
     // 键盘收起: 导航栈清空, 下次弹出停在次级键盘时
@@ -157,6 +156,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       ["type": "keyboardDismiss"],
       call: "viewWillDisappear", context: rimeContext) {}
     TestRecorder.shared.flush()
+    // 键盘收起立即落盘用户词典 (P1-3): 防止选词后 2 秒内收起键盘
+    // 丢失待提交 LevelDB 事务或扩展挂起期间继续持有 userdb 锁。
+    rimeContext.flushUserDictionary()
   }
 
   /// 语音转写上屏 (VoiceDictationController 调用)。
@@ -600,7 +602,11 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /**
    RIME 引擎上下文
    */
-  public lazy var rimeContext = RimeContext()
+  public lazy var rimeContext: RimeContext = {
+    let context = RimeContext()
+    context.alignGenerationsWithPipeline()
+    return context
+  }()
 
   // MARK: - Text And Selection, Implementations UITextInputDelegate
 
@@ -1581,6 +1587,9 @@ private extension KeyboardInputViewController {
     // SIGSEGV。配置在主线程同步读完, 启动本身排队执行,
     // 启动期间按键自动排队, 不堵打开键盘的帧。
     if rimeContext.isRunning {
+      // P2-1: irime_api.m 的 notificationDelegate 已改为 __weak,
+      // VC 重建且引擎复用时须重新绑定当前 rimeContext 为通知弱代理。
+      rimeContext.attachNotificationDelegate()
       // 记录开关边沿对齐引擎 userDataDir: 收起再弹出
       // 不重启引擎, 关记录后学习仍写临时副本/开记录
       // 仍写真库 (2026-12-27)。不一致才重启, 一致

@@ -73,7 +73,7 @@ class SymbolsVerticalView: NibLessView {
     symbolsVerticalListView.diffalbeDataSource
   }
 
-  private var collectionDelegateBuilder: () -> UICollectionViewDelegate
+  private var collectionDelegateBuilder: () -> UICollectionViewDelegate?
 
   /// 符号列表视图
   private lazy var symbolsVerticalListView: SymbolsVerticalListView = {
@@ -90,7 +90,7 @@ class SymbolsVerticalView: NibLessView {
     keyboardContext: KeyboardContext,
     actionHandler: KeyboardActionHandler,
     dataBuilder: @escaping InitDataBuilder,
-    collectionDelegateBuilder: @escaping () -> UICollectionViewDelegate
+    collectionDelegateBuilder: @escaping () -> UICollectionViewDelegate?
   ) {
     self.style = style
     self.keyboardContext = keyboardContext

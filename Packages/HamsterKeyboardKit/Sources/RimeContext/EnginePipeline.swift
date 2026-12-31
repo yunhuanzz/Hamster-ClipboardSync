@@ -429,20 +429,86 @@ final class EnginePipelineState {
     lock.lock(); startupClaimed = false; lock.unlock()
   }
 
+  struct AlignedGenerations: Equatable {
+    let inputGeneration: Int
+    let partialGeneration: Int
+    let fullParseGeneration: Int
+    let toleranceGeneration: Int
+  }
+
+  /// P2-1: 键盘 VC 重建创建新 RimeContext 时对齐进程级单例世代号并单调推进 +1,
+  /// 防止新实例从 0 重计把单例世代写回退、让旧实例残留 droppable 影子绕过过期判定;
+  /// 同时清空跨会话残留的 appliedInputKeys/stickyAsync 并真取消旧世代 droppable 影子。
+  func alignForNewContext(
+    minInput: Int = 0,
+    minPartial: Int = 0,
+    minFullParse: Int = 0,
+    minTolerance: Int = 0
+  ) -> AlignedGenerations {
+    let cancelled: [QueuedOperation]
+    let aligned: AlignedGenerations
+    lock.lock()
+    inputGeneration = max(inputGeneration, minInput) + 1
+    partialGeneration = max(partialGeneration, minPartial) + 1
+    fullParseGeneration = max(fullParseGeneration, minFullParse) + 1
+    toleranceGeneration = max(toleranceGeneration, minTolerance) + 1
+    stickyAsync = false
+    lastAppliedInputKeys = ""
+    let currentEpoch = inputGeneration
+    var kept: [QueuedOperation] = []
+    var dropped: [QueuedOperation] = []
+    kept.reserveCapacity(operationQueue.count)
+    for op in operationQueue {
+      if op.droppable && op.epoch < currentEpoch {
+        dropped.append(op)
+      } else {
+        kept.append(op)
+      }
+    }
+    operationQueue = kept
+    cancelled = dropped
+    aligned = AlignedGenerations(
+      inputGeneration: inputGeneration,
+      partialGeneration: partialGeneration,
+      fullParseGeneration: fullParseGeneration,
+      toleranceGeneration: toleranceGeneration)
+    lock.unlock()
+    for op in cancelled {
+      op.cancel()
+    }
+    return aligned
+  }
+
   func setPartialGeneration(_ value: Int) {
-    lock.lock(); partialGeneration = value; lock.unlock()
+    lock.lock()
+    if value > partialGeneration {
+      partialGeneration = value
+    }
+    lock.unlock()
   }
 
   func setToleranceGeneration(_ value: Int) {
-    lock.lock(); toleranceGeneration = value; lock.unlock()
+    lock.lock()
+    if value > toleranceGeneration {
+      toleranceGeneration = value
+    }
+    lock.unlock()
   }
 
   func setFullParseGeneration(_ value: Int) {
-    lock.lock(); fullParseGeneration = value; lock.unlock()
+    lock.lock()
+    if value > fullParseGeneration {
+      fullParseGeneration = value
+    }
+    lock.unlock()
   }
 
   func setInputGeneration(_ value: Int) {
-    lock.lock(); inputGeneration = value; lock.unlock()
+    lock.lock()
+    if value > inputGeneration {
+      inputGeneration = value
+    }
+    lock.unlock()
   }
 
   var hasUrgentSelection: Bool {
@@ -1150,18 +1216,21 @@ extension RimeContext {
     })
   }
 
-  /// 纯组字键段合并应用 (后台段): 把整段键的净效果
-  /// (追加字符/退格删尾) 算到当前输入串上, 一次
-  /// replaceInput 只翻译一次。已有选定分段 (preedit
-  /// 含汉字) 或净效果越界/清空时回退逐键喂, 语义
-  /// 与旧逐键路径一致。返回最后键是否被处理。
-  func applyPlainKeyRun(_ run: [EngineKeyInput]) -> Bool {
-    let current = Rime.shared.getInputKeys()
+  /// 纯决策逻辑: 判断一组连续按键是否可安全合并为一次 replaceInput。
+  /// 与 applyPlainKeyRun 共用, 便于单测直接覆盖 P1-2 全锁态追加数字场景。
+  static func planPlainKeyRun(
+    current: String,
+    run: [EngineKeyInput]
+  ) -> (edited: String, coalescible: Bool) {
     var edited = current
     var coalescible = !run.isEmpty
+    var appendedDigit = false
     for key in run {
       switch key {
       case .text(let text):
+        if text.contains(where: { $0.isNumber }) {
+          appendedDigit = true
+        }
         edited += text
       case .backspace:
         if edited.isEmpty {
@@ -1173,37 +1242,70 @@ extension RimeContext {
         coalescible = false
       }
     }
-    // 当前输入含字母+数字 (边栏已锁段) 时整串
-    // replaceInput 会丢段锁 (已锁 an 被重切 a'n),
-    // 回退逐键喂保留锁。
+    // 当前输入含字母 (边栏已锁段, 含全字母全锁态如 "an") 且已有数字或本次追加数字时,
+    // 整串 replaceInput 会调 ctx->Clear() 清空 locked_spans_ (例如已锁 "an" 追加 "2"
+    // 被重切为 a'n), 必须回退逐键喂以保留段锁 (P1-2)。
+    // 纯 26 键 (字母+字母, 无数字) 与无锁纯九键 (纯数字) 仍可安全合并。
     if current.contains(where: { $0.isLowercase }),
-       current.contains(where: { $0.isNumber }) {
+       current.contains(where: { $0.isNumber })
+         || appendedDigit
+         || edited.contains(where: { $0.isNumber }) {
       coalescible = false
     }
+    return (edited, coalescible)
+  }
+
+  static func executePlainKeyRun(
+    _ run: [EngineKeyInput],
+    currentInput: () -> String,
+    preedit: () -> String,
+    replaceInput: (String) -> Bool,
+    inputText: (String) -> Bool,
+    inputKeyCode: (Int32, Int32) -> Bool
+  ) -> Bool {
+    let current = currentInput()
+    let (edited, coalescible) = planPlainKeyRun(current: current, run: run)
     if coalescible, edited == current {
       return true
     }
-    let preedit = Rime.shared.context().composition?.preedit ?? ""
-    let hasSelectedSegment = preedit.unicodeScalars.contains {
+    let currentPreedit = preedit()
+    let hasSelectedSegment = currentPreedit.unicodeScalars.contains {
       (0x4E00...0x9FFF).contains($0.value)
         || (0x3400...0x4DBF).contains($0.value)
     }
     if coalescible, !edited.isEmpty, !hasSelectedSegment,
-       Rime.shared.replaceInput(edited) {
+       replaceInput(edited) {
       return true
     }
     var handled = true
     for key in run {
       switch key {
       case .text(let text):
-        handled = Rime.shared.inputKey(text)
+        handled = inputText(text)
       case .backspace:
-        handled = Rime.shared.inputKeyCode(XK_BackSpace)
+        handled = inputKeyCode(XK_BackSpace, 0)
       case .code(let code, let modifier, _):
-        handled = Rime.shared.inputKeyCode(code, modifier: modifier)
+        handled = inputKeyCode(code, modifier)
       }
     }
     return handled
+  }
+
+  /// 纯组字键段合并应用 (后台段): 把整段键的净效果
+  /// (追加字符/退格删尾) 算到当前输入串上, 一次
+  /// replaceInput 只翻译一次。已有选定分段 (preedit
+  /// 含汉字) 或净效果越界/清空时回退逐键喂, 语义
+  /// 与旧逐键路径一致。返回最后键是否被处理。
+  func applyPlainKeyRun(_ run: [EngineKeyInput]) -> Bool {
+    Self.executePlainKeyRun(
+      run,
+      currentInput: { Rime.shared.getInputKeys() },
+      preedit: { Rime.shared.context().composition?.preedit ?? "" },
+      replaceInput: { Rime.shared.replaceInput($0) },
+      inputText: { Rime.shared.inputKey($0) },
+      inputKeyCode: { code, modifier in
+        Rime.shared.inputKeyCode(code, modifier: modifier)
+      })
   }
 
 }

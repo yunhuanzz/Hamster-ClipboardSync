@@ -840,7 +840,8 @@ public class CandidateWordsCollectionView: UICollectionView {
       collectionViewLayout.invalidateLayout()
       reloadData()
       layoutIfNeeded()
-      setCollectionViewLayout(self.horizontalLayout, animated: false) { [unowned self] _ in
+      setCollectionViewLayout(self.horizontalLayout, animated: false) { [weak self] _ in
+        guard let self else { return }
         self.alwaysBounceHorizontal = true
         self.alwaysBounceVertical = false
         self.contentOffset = .zero
@@ -867,7 +868,8 @@ public class CandidateWordsCollectionView: UICollectionView {
       // 切页计数类一并封)。
       layoutIfNeeded()
       scheduleExpandedViewportFill()
-      setCollectionViewLayout(self.verticalLayout, animated: false) { [unowned self] _ in
+      setCollectionViewLayout(self.verticalLayout, animated: false) { [weak self] _ in
+        guard let self else { return }
         self.alwaysBounceHorizontal = false
         self.alwaysBounceVertical = true
         self.contentOffset = .zero
