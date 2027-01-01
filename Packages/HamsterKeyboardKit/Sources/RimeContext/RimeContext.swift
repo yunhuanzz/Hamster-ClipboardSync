@@ -170,6 +170,8 @@ public class RimeContext {
   /// T9拼音，将用户T9拼音输入还原为正常的拼音
   @MainActor
   public var t9UserInputKey: String {
+    // 组字已清空（例如点击「重输」/ reset）时直接返回空串，避免读取尚未刷新的引擎快照残留 preedit。
+    guard !userInputKey.isEmpty else { return "" }
     // 默认切分单一事实源 (A 层): 顶部显示与候选
     // 分区/段表同源派生, 不再各选各的切分。
     // 1) 前排 exact 全覆盖证据 (符号 fu'hao/各自
@@ -2080,6 +2082,11 @@ public extension RimeContext {
     expandedPrefetchWorkItem?.cancel()
     expandedPrefetchWorkItem = nil
     toleranceWorkItem?.cancel()
+    self.rimeContext = nil
+    self.selectCandidatePinyin = nil
+    self.lastSidebarRemainder = nil
+    self.inputState.fullKeys = ""
+    self.inputState.preedit = ""
     suggestions = []
     userInputKey = ""
     enqueueEngineOperation(background: {}, main: { [weak self] in
@@ -2105,7 +2112,10 @@ public extension RimeContext {
     // 270: composition 结束, 展开冻结表失效。
     clearExpandedFrozenTable()
     clearExpandedFillState()
-    self.userInputKey = ""
+    // 必须在发布 userInputKey = "" 前清空 IRimeContext / suggestions / 剩余快照：
+    // 内嵌编码模式的 Combine sink 收到空串时若读到旧 IRimeContext.composition.preedit，
+    // 会把残留拼音重新 setMarkedText 写回宿主输入框。
+    self.rimeContext = nil
     self.selectCandidatePinyin = nil
     // 组字没了, 边栏快照也随之失效 (下次列表生成时重捕); 不清会留一
     // 个过期快照, 点选校验只看 get_input 后缀 (提交后仍返回完整原始
@@ -2153,6 +2163,8 @@ public extension RimeContext {
     enginePipeline.clearStickyAsync()
     enginePipeline.setAllCandidatesSuppressed(false)
     Rime.shared.cleanComposition()
+    // 全部内部组字状态与引擎 composition 清空后再发布空 userInputKey，确保订阅者看到一致的空态。
+    self.userInputKey = ""
   }
 
   func resetCommitText() {

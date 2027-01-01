@@ -1,0 +1,84 @@
+name: Qizi T9 Eval Regression Gate
+
+on:
+  pull_request:
+    branches: [main, 'qizi-*']
+  push:
+    branches: [main, 'qizi-*']
+  workflow_dispatch:
+  workflow_call:
+
+jobs:
+  qizi-eval:
+    name: T9 2,000-case Keystroke Regression Gate (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install librime Linux build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            cmake ninja-build g++ pkg-config \
+            libboost-filesystem-dev libboost-regex-dev libboost-system-dev \
+            libyaml-cpp-dev libleveldb-dev libmarisa-dev \
+            libopencc-dev libgoogle-glog-dev libgflags-dev
+
+      - name: Cache native librime + deployed t9 environment
+        uses: actions/cache@v4
+        with:
+          path: .tmp/qizi-eval-env
+          key: >-
+            qizi-eval-v1-${{ runner.os }}-${{
+              hashFiles(
+                'librimeFramework.sh',
+                'Tools/qizi-eval/build_librime_linux.sh',
+                'Tools/qizi-eval/cpp/qizi_rime_bridge.cc',
+                'Resources/SharedSupport/**',
+                'Packages/HamsterKit/Sources/Rime/*.swift'
+              )
+            }}
+          restore-keys: |
+            qizi-eval-v1-${{ runner.os }}-
+
+      - name: Build native librime (v0.5.6-octagram) and deploy t9 schema
+        run: bash Tools/qizi-eval/build_librime_linux.sh
+
+      - name: Run 2,000-case keystroke evaluation
+        run: |
+          python3 Tools/qizi-eval/qizi_eval.py run \
+            --corpus Tools/qizi-eval/corpus_v1.jsonl \
+            --engine librime \
+            --version v0.5.6-octagram \
+            --workers 4 \
+            --output /tmp/qizi-eval-current.json \
+            --report /tmp/qizi-eval-current.md
+
+      - name: Enforce regression gate against baseline_v0.json
+        id: gate
+        run: |
+          set +e
+          python3 Tools/qizi-eval/qizi_eval.py compare \
+            --baseline Tools/qizi-eval/baseline_v0.json \
+            --current /tmp/qizi-eval-current.json \
+            --diff-report /tmp/qizi-eval-report-diff.md \
+            --gate
+          status=$?
+          set -e
+          if [ -f /tmp/qizi-eval-report-diff.md ]; then
+            cat /tmp/qizi-eval-report-diff.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
+      - name: Upload eval diff & current report artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qizi-eval-reports
+          path: |
+            /tmp/qizi-eval-report-diff.md
+            /tmp/qizi-eval-current.md
+            /tmp/qizi-eval-current.json
+          if-no-files-found: warn

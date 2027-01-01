@@ -36,6 +36,9 @@ public extension KeyboardInputViewController {
         self.textDocumentProxy.insertText("\r")
       }
     case .clearSpellingArea:
+      if self.keyboardContext.enableEmbeddedInputMode {
+        Self.clearEmbeddedMarkedText(on: self.textDocumentProxy)
+      }
       TestRecorder.shared.recordOp(
         ["type": "clear", "source": "clearSpellingArea"],
         call: "clearSpellingArea", context: rimeContext) {

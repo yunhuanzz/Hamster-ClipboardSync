@@ -1341,6 +1341,11 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func resetInputEngine() {
+    // 内嵌编码模式下点「重输」须立即清空宿主 markedText（不误删宿主原有正文），
+    // 避免依赖异步 Combine 回调或残留 IRimeContext.preedit 写回旧拼音。
+    if keyboardContext.enableEmbeddedInputMode {
+      Self.clearEmbeddedMarkedText(on: textDocumentProxy)
+    }
     // 记录器钩子 11/12: 重输键 (cleanSpellingArea) 入口。
     // 真机 trace 第24-25步组字无声重置即缺此 op。
     TestRecorder.shared.recordOp(
@@ -1647,13 +1652,6 @@ private extension KeyboardInputViewController {
     /// rimeContext.start(hasFullAccess: hasFullAccess)
   }
 
-  /// 内嵌编码模式 `setMarkedText(_:selectedRange:)` 光标偏移（Wave 0 / P0-5）：
-  /// `UITextDocumentProxy.setMarkedText` 的 `NSRange` 按 UTF-16 码元计（与 `NSString.length` 一致）；
-  /// 原先用 `.utf8.count` 在含中文/Emoji 时会越界触发 `NSRangeException` 崩溃。
-  static func embeddedMarkedTextSelectedRange(for text: String) -> NSRange {
-    NSRange(location: text.utf16.count, length: 0)
-  }
-
   /// Combine 观测 RIME 引擎中的用户输入及上屏文字
   func setupCombineRIMEInput() {
     // 异步按键未被引擎处理: 在流水线主线程段按序
@@ -1691,18 +1689,12 @@ private extension KeyboardInputViewController {
         // 非嵌入模式在 CandidateWordsView.swift 中处理，直接输入 Label 中
         guard self.keyboardContext.enableEmbeddedInputMode else { return }
 
-        // 写入 userInputKey (同步, 与提交插入同序)
-        if self.keyboardContext.keyboardType.isChineseNineGrid {
-          let t9UserInputKey = self.rimeContext.t9UserInputKey
-          self.textDocumentProxy.setMarkedText(
-            t9UserInputKey,
-            selectedRange: Self.embeddedMarkedTextSelectedRange(for: t9UserInputKey)
-          )
-          return
-        }
-        self.textDocumentProxy.setMarkedText(
-          inputText,
-          selectedRange: Self.embeddedMarkedTextSelectedRange(for: inputText)
+        // 写入或清空 userInputKey (同步, 与提交插入同序)
+        Self.syncEmbeddedMarkedText(
+          inputText: inputText,
+          isChineseNineGrid: self.keyboardContext.keyboardType.isChineseNineGrid,
+          t9UserInputKey: self.rimeContext.t9UserInputKey,
+          on: self.textDocumentProxy
         )
       }
       .store(in: &cancellables)
@@ -2024,6 +2016,49 @@ private extension KeyboardInputViewController {
     // 中文选词提交后类型是 .chinese 且 asciiMode 关, 类型判定不命中,
     // 也不产生补全。
     updatePhraseCompletionForDirectInput()
+  }
+}
+
+extension KeyboardInputViewController {
+  /// 内嵌编码模式 `setMarkedText(_:selectedRange:)` 光标偏移（Wave 0 / P0-5）：
+  /// `UITextDocumentProxy.setMarkedText` 的 `NSRange` 按 UTF-16 码元计（与 `NSString.length` 一致）；
+  /// 原先用 `.utf8.count` 在含中文/Emoji 时会越界触发 `NSRangeException` 崩溃。
+  static func embeddedMarkedTextSelectedRange(for text: String) -> NSRange {
+    NSRange(location: text.utf16.count, length: 0)
+  }
+
+  /// 内嵌编码模式清空宿主输入框中的 `markedText`（Wave 1 / PR-4）：
+  /// 先用 `setMarkedText("", selectedRange: NSRange(location: 0, length: 0))` 替换掉正在组字的内嵌拼音，
+  /// 再调用 `unmarkText()` 干净退出 marked 态——不单独调用 `unmarkText()`（避免把拼音提交成正文），
+  /// 也不调用 `deleteBackward()`（避免误删宿主输入框原有正文）。
+  static func clearEmbeddedMarkedText(on proxy: UITextDocumentProxy) {
+    proxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+    proxy.unmarkText()
+  }
+
+  /// 内嵌编码模式同步宿主 `markedText`（`inputText` 为空时直接清 markedText，绝不回读旧 `t9UserInputKey`）。
+  static func syncEmbeddedMarkedText(
+    inputText: String,
+    isChineseNineGrid: Bool,
+    t9UserInputKey: @autoclosure () -> String,
+    on proxy: UITextDocumentProxy
+  ) {
+    let marked: String
+    if inputText.isEmpty {
+      marked = ""
+    } else if isChineseNineGrid {
+      marked = t9UserInputKey()
+    } else {
+      marked = inputText
+    }
+    if marked.isEmpty {
+      clearEmbeddedMarkedText(on: proxy)
+    } else {
+      proxy.setMarkedText(
+        marked,
+        selectedRange: embeddedMarkedTextSelectedRange(for: marked)
+      )
+    }
   }
 }
 

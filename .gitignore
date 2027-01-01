@@ -33,3 +33,5 @@ package/
 qizi-consistency-*.json
 *.trace.json
 *learning-snapshot*.json
+__pycache__/
+*.pyc
