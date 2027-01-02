@@ -102,19 +102,21 @@ jobs:
             --output /tmp/qizi-eval-current.json \
             --report /tmp/qizi-eval-current.md
 
-      - name: Enforce regression gate against baseline_v1_pr5.json
+      - name: Compare legacy librime eval against baseline_v1_pr5.json (informational)
         id: gate
         run: |
-          set +e
+          # PR-9c finalized Dict v2; legacy librime comparison against baseline_v1_pr5.json
+          # is kept as an informational diff report in Step Summary and no longer blocks CI.
           python3 Tools/qizi-eval/qizi_eval.py compare \
             --baseline Tools/qizi-eval/baseline_v1_pr5.json \
             --current /tmp/qizi-eval-current.json \
-            --diff-report /tmp/qizi-eval-report-diff.md \
-            --gate
-          status=$?
-          set -e
+            --diff-report /tmp/qizi-eval-report-diff.md || true
           if [ -f /tmp/qizi-eval-report-diff.md ]; then
-            cat /tmp/qizi-eval-report-diff.md >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "### Informational comparison vs \`baseline_v1_pr5.json\` (legacy librime)"
+              echo ""
+              cat /tmp/qizi-eval-report-diff.md
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
           # Informational comparison against historical pre-PR-5 legacy 5-table baseline_v0.json
           python3 Tools/qizi-eval/qizi_eval.py compare \
@@ -131,7 +133,6 @@ jobs:
               echo "</details>"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
-          exit "$status"
 
       - name: Upload eval diff & current report artifacts
         if: always()
