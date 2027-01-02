@@ -64,7 +64,9 @@ final class InputStatisticsStoreTest: XCTestCase {
   }
 
   func testInitialOnlyFirstSyllableDetection() {
-    let detect = InputStatisticsStore.isInitialOnlyFirstSyllable
+    func detect(code: String, pinyin: String?) -> Bool {
+      InputStatisticsStore.isInitialOnlyFirstSyllable(code: code, pinyin: pinyin)
+    }
     // 九键: 怎么了 zen me le 只消耗 9|63|53 (首音节只读 z)。
     XCTAssertTrue(detect(code: "96353", pinyin: "zen me le"))
     // 26 键: 你好 ni hao 只消耗 n|hao。
