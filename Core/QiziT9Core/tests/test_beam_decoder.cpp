@@ -469,6 +469,130 @@ void TestLeftContextViaBeamAndSessionResetIsolation() {
   }
 }
 
+void TestWordLatticeBackwardAStarExactNBestAndMemoryCap() {
+  using namespace qizi::t9;
+  const auto dir = MakeTempDir("qizi_test_lattice_astar");
+  const std::string core_path = (dir / "core.qdict").string();
+  const std::string arpa_path = (dir / "chat.arpa").string();
+  const std::string klm_path = (dir / "chat_q8.klm").string();
+
+  // Construct two distinct segmentations yielding the exact same UTF-8 surface string "今天吧":
+  // 1) 1-word Core compound "今天吧" (jin tian ba) with weak EOS (<unk> in LM)
+  // 2) 2-word composition "今天" + "吧" with strong P(</s> | 吧) = -0.10
+  // Backward A* must score EOS BEFORE surface deduplication and emit "今天吧" once with the
+  // higher-scoring 2-word segmentation! Also add multiple parallel homophones to verify N-best
+  // strictly descending score order and <= 2 MiB cache memory on a 60-key sentence.
+  std::vector<DictInputEntry> core_entries = {
+      {"今天吧", "jin tian ba", -2.50, kWordFlagCoreWord},
+      {"今天", "jin tian", -2.00, kWordFlagCoreWord},
+      {"金田", "jin tian", -2.60, kWordFlagCoreWord},
+      {"进店", "jin tian", -2.70, kWordFlagCoreWord},
+      {"天气", "tian qi", -2.10, kWordFlagCoreWord},
+      {"真好", "zhen hao", -2.15, kWordFlagCoreWord},
+      {"我们", "wo men", -2.05, kWordFlagCoreWord},
+      {"一起", "yi qi", -2.10, kWordFlagCoreWord},
+      {"吃饭", "chi fan", -2.15, kWordFlagCoreWord},
+      {"吧", "ba", -2.20, kWordFlagSingleL1},
+      {"把", "ba", -2.30, kWordFlagSingleL1},
+      {"爸", "ba", -2.80, kWordFlagSingleL1},
+      {"今", "jin", -2.40, kWordFlagSingleL1},
+      {"天", "tian", -2.20, kWordFlagSingleL1},
+  };
+  std::string err;
+  EXPECT_TRUE(CompileQDict(core_entries, QDictKind::kCore, core_path, nullptr, &err));
+
+  {
+    std::ofstream out(arpa_path, std::ios::binary);
+    out << "\\data\\\n"
+        << "ngram 1=12\n"
+        << "ngram 2=8\n"
+        << "ngram 3=2\n\n"
+        << "\\1-grams:\n"
+        << "-6.5000\t<unk>\t0.0000\n"
+        << "-99.0000\t<s>\t-0.2000\n"
+        << "-2.5000\t</s>\t0.0000\n"
+        << "-1.1000\t今天\t-0.2000\n"
+        << "-1.5000\t金田\t-0.2000\n"
+        << "-1.6000\t进店\t-0.2000\n"
+        << "-1.2000\t天气\t-0.2000\n"
+        << "-1.2000\t真好\t-0.2000\n"
+        << "-1.1000\t我们\t-0.2000\n"
+        << "-1.1000\t一起\t-0.2000\n"
+        << "-1.1000\t吃饭\t-0.2000\n"
+        << "-1.3000\t吧\t-0.2000\n\n"
+        << "\\2-grams:\n"
+        << "-0.3000\t<s> 今天\t-0.1000\n"
+        << "-0.3000\t今天 吧\t-0.1000\n"
+        << "-0.1000\t吧 </s>\n"
+        << "-0.2500\t今天 天气\t-0.1000\n"
+        << "-0.2500\t天气 真好\t-0.1000\n"
+        << "-0.2500\t真好 我们\t-0.1000\n"
+        << "-0.2500\t我们 一起\t-0.1000\n"
+        << "-0.2500\t一起 吃饭\t-0.1000\n\n"
+        << "\\3-grams:\n"
+        << "-0.1000\t今天 吧 </s>\n"
+        << "-0.1000\t今天 天气 真好\n\n"
+        << "\\end\\\n";
+  }
+  EXPECT_TRUE(KenLmModel::CompileArpaToQuantizedKlm(arpa_path, klm_path, 8, 8, &err));
+
+  QDictReader core_dict;
+  KenLmModel kenlm;
+  EXPECT_TRUE(core_dict.Open(core_path, &err));
+  EXPECT_TRUE(kenlm.Open(klm_path, &err));
+  SyllableMatcher matcher(core_dict.syllable_table(), core_dict.syllable_count());
+
+  EngineConfig cfg{};
+  cfg.typo.enable_1edit_adj_sub = false;
+  cfg.typo.enable_1edit_omission = false;
+  BeamLayerCache beam(&core_dict, nullptr, &matcher, &kenlm, cfg);
+
+  // 1) Post-EOS surface deduplication & exact descending N-best score order on "546842622" (今天吧).
+  EXPECT_TRUE(beam.RebuildFull("546842622"));
+  RawDecodeBundle bundle{};
+  beam.CollectRawCandidates(&bundle, 0);
+
+  int jintianba_count = 0;
+  float prev_score = 1e30f;
+  size_t exact_full_count = 0;
+  for (const auto& r : bundle.candidates) {
+    if (r.cand.is_full_cover && !r.cand.used_1edit && !r.cand.used_fuzzy && !r.cand.is_fallback) {
+      ++exact_full_count;
+      EXPECT_TRUE(r.cand.total_score <= prev_score + 1e-4f);
+      prev_score = r.cand.total_score;
+      if (r.cand.text == "今天吧") {
+        ++jintianba_count;
+        // Must have selected the 2-word strong-EOS path "今天"+"吧" over OOV 1-word "今天吧".
+        EXPECT_EQ(r.word_count, static_cast<uint16_t>(2));
+      }
+    }
+  }
+  EXPECT_EQ(jintianba_count, 1);
+  EXPECT_TRUE(exact_full_count >= 3u);
+
+  // 2) Long 60-key sentence cache memory cap <= 2 MiB (Spec Section I.2).
+  EngineConfig full_cfg{};
+  full_cfg.typo.enable_1edit_adj_sub = true;
+  full_cfg.typo.enable_1edit_omission = true;
+  BeamLayerCache long_beam(&core_dict, nullptr, &matcher, &kenlm, full_cfg);
+  // Repeat "54684268426749436426" (20 keys: 今天天气真好) 3 times -> 60 keys.
+  const std::string keys60 =
+      "546842684267494364265468426842674943642654684268426749436426";
+  EXPECT_EQ(keys60.size(), 60u);
+  for (char c : keys60) {
+    EXPECT_TRUE(long_beam.PushDigit(c));
+  }
+  const size_t mem_bytes = long_beam.EstimatedMemoryBytes();
+  EXPECT_TRUE(mem_bytes > 0u);
+  EXPECT_TRUE(mem_bytes <= 2u * 1024u * 1024u);
+
+  // Reset() must release cache memory cleanly.
+  long_beam.Reset();
+  EXPECT_TRUE(long_beam.EstimatedMemoryBytes() < mem_bytes);
+
+  std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
@@ -476,6 +600,7 @@ int main() {
   TestMinHomophonesFloorAndBeamWidthScaling();
   TestIncrementalVsFullConsistency();
   TestLeftContextViaBeamAndSessionResetIsolation();
+  TestWordLatticeBackwardAStarExactNBestAndMemoryCap();
   if (g_failures > 0) {
     std::cerr << "test_beam_decoder FAILED with " << g_failures << " failure(s).\n";
     return 1;

@@ -56,8 +56,8 @@ struct EngineConfig {
   bool enable_context_bias        = true;
   bool enable_user_learning       = true;
   uint16_t min_homophones_per_syl = 12;    // 单音节节点保留 >= 12 高频同音字
-  uint16_t beam_width_short       = 32;    // 短中码段活跃 Beam 宽度
-  uint16_t beam_width_long        = 64;    // 长码段 (>= 15 键) 活跃 Beam 宽度
+  uint16_t beam_width_short       = 48;    // 短中码段活跃 Lattice 状态宽度
+  uint16_t beam_width_long        = 64;    // 长码段 (>= 15 键) 活跃 Lattice 状态宽度
   uint16_t max_syllables_span     = 6;     // 单词最大音节跨度
   uint32_t soft_budget_us         = 15000; // 15 ms 软预算：超时关闭 1-edit 扩展并收窄次优 Beam
   uint32_t hard_cutoff_us         = 25000; // 25 ms 硬熔断：立即中止扩展并返回当前最优

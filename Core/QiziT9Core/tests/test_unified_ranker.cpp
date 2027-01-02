@@ -385,6 +385,63 @@ void TestFourStatesAndBucket0DualSlot() {
   }
 }
 
+void TestRanks11To20SecondaryPrefixQuotaAndFoldedOrder() {
+  using namespace qizi::t9;
+  EngineConfig cfg{};
+  RawDecodeBundle bundle{};
+  bundle.has_exact_0edit_full = true;
+  bundle.has_multi_syllable_path = true;
+
+  // Emit 25 full-cover sentences including a high-scoring Top-5-folded #3 variant ("今天天气真美")
+  // and distinct prefixes so prefix anchors #3..#5 ("需求", "外卖", "奶茶") would be pushed
+  // past rank 20 without the ranks 11-20 secondary Bucket 2 quota!
+  bundle.candidates.push_back(MakeRaw("无数评审测试", 16, true, -2.00f, -2.0f, 3, 6));
+  bundle.candidates.push_back(MakeRaw("无数评审测验", 16, true, -2.05f, -2.0f, 3, 6));
+  bundle.candidates.push_back(MakeRaw("无数评审测算", 16, true, -2.10f, -2.0f, 3, 6));  // folded #3!
+  bundle.candidates.push_back(MakeRaw("足球评审测试", 16, true, -2.20f, -2.0f, 3, 6));
+  bundle.candidates.push_back(MakeRaw("需求评审测试", 16, true, -2.30f, -2.0f, 3, 6));
+  bundle.candidates.push_back(MakeRaw("外卖订单测试", 16, true, -2.40f, -2.0f, 3, 6));
+  bundle.candidates.push_back(MakeRaw("奶茶好喝测试", 16, true, -2.50f, -2.0f, 3, 6));
+  for (int i = 0; i < 20; ++i) {
+    bundle.candidates.push_back(
+        MakeRaw("备用长句" + std::to_string(i), 16, true, -3.5f - 0.1f * static_cast<float>(i),
+                -2.0f, 3, 6));
+  }
+
+  // 5 aligned 2-syllable Core prefix anchors: Top-2 go to Top-10 Rule B (is_prefix_guaranteed=true),
+  // next 3 ("需求", "外卖", "奶茶") must land in ranks 11..20 (indices 10..19, is_prefix_guaranteed=false).
+  bundle.candidates.push_back(MakeRaw("无数", 5, false, -1.5f, -1.5f, 1, 2));
+  bundle.candidates.push_back(MakeRaw("足球", 5, false, -1.6f, -1.6f, 1, 2));
+  bundle.candidates.push_back(MakeRaw("需求", 5, false, -1.7f, -1.7f, 1, 2));
+  bundle.candidates.push_back(MakeRaw("外卖", 5, false, -1.8f, -1.8f, 1, 2));
+  bundle.candidates.push_back(MakeRaw("奶茶", 5, false, -1.9f, -1.9f, 1, 2));
+
+  RankContext ctx{};
+  ctx.tail_len = 16;
+  const RankResult res = UnifiedRanker::Rank(bundle, cfg, ctx);
+
+  // Verify folded #3 ("无数评审测算") is NOT in Top-5, yet appears inside Top-10 (NOT buried at #27!).
+  int folded_idx = -1;
+  int xuqiu_idx = -1;
+  int waimai_idx = -1;
+  int naicha_idx = -1;
+  int guaranteed_in_top10 = 0;
+  for (size_t i = 0; i < res.candidates.size(); ++i) {
+    const auto& c = res.candidates[i].cand;
+    if (i < 10 && c.is_prefix_guaranteed) ++guaranteed_in_top10;
+    if (c.text == "无数评审测算") folded_idx = static_cast<int>(i);
+    if (c.text == "需求") xuqiu_idx = static_cast<int>(i);
+    if (c.text == "外卖") waimai_idx = static_cast<int>(i);
+    if (c.text == "奶茶") naicha_idx = static_cast<int>(i);
+  }
+  EXPECT_EQ(guaranteed_in_top10, 2);
+  EXPECT_TRUE(folded_idx >= 5 && folded_idx < 10);
+  EXPECT_TRUE(xuqiu_idx >= 10 && xuqiu_idx < 20);
+  EXPECT_TRUE(waimai_idx >= 10 && waimai_idx < 20);
+  EXPECT_TRUE(naicha_idx >= 10 && naicha_idx < 20);
+  EXPECT_TRUE(!res.candidates[static_cast<size_t>(xuqiu_idx)].cand.is_prefix_guaranteed);
+}
+
 }  // namespace
 
 int main() {
@@ -392,6 +449,7 @@ int main() {
   TestRuleASameSkeletonFolding();
   TestRuleBPrefixGuaranteeAndBuckets();
   TestFourStatesAndBucket0DualSlot();
+  TestRanks11To20SecondaryPrefixQuotaAndFoldedOrder();
   if (g_failures > 0) {
     std::cerr << "test_unified_ranker FAILED with " << g_failures << " failure(s).\n";
     return 1;

@@ -199,26 +199,24 @@ void SyllableDagCache::Collect1EditEdges(size_t pos,
     }
 
     if (enable_omission && len < kMaxSyllableLen) {
-      // Single-key omission: always allow on len >= 2 spans (for multi-key syllables missing a
-      // key), and on len == 1 spans only when the 1-digit span has no exact syllable match
-      // (digits 4,5,7,8,9) so we avoid noisy 1-key omission fan-out on exact 'a'/'e'/'o'.
-      const bool allow_omit = (len >= 2) || !matcher_->HasExactMatch(span);
-      if (allow_omit) {
-        matches.clear();
-        matcher_->Match1EditOmit(span, &matches);
-        for (const auto& m : matches) {
-          if (already_in_base(static_cast<uint16_t>(start), m.syllable_id)) {
-            continue;
-          }
-          SyllableDagEdge edge{};
-          edge.start = static_cast<uint16_t>(start);
-          edge.end = static_cast<uint16_t>(pos);
-          edge.syllable_id = m.syllable_id;
-          edge.cost_flags = kDagEdge1EditOmit;
-          edge.fuzzy_flags = kFuzzyNone;
-          edge.edit_pos = static_cast<uint16_t>(start + m.edit_offset);
-          out_edges->push_back(edge);
+      // Single-key omission: allow on all spans len in [1, kMaxSyllableLen - 1], including
+      // len == 1 on digits 2/3/6 ('a'/'e'/'o'), so 2-key syllables missing 1 key (e.g.
+      // le(53)->3, ba(22)->2, mo(66)->6) can be recovered. Downstream Word Lattice enforces
+      // high-frequency Core filtering, edit frequency limits, non-consecutive edits, and budget.
+      matches.clear();
+      matcher_->Match1EditOmit(span, &matches);
+      for (const auto& m : matches) {
+        if (already_in_base(static_cast<uint16_t>(start), m.syllable_id)) {
+          continue;
         }
+        SyllableDagEdge edge{};
+        edge.start = static_cast<uint16_t>(start);
+        edge.end = static_cast<uint16_t>(pos);
+        edge.syllable_id = m.syllable_id;
+        edge.cost_flags = kDagEdge1EditOmit;
+        edge.fuzzy_flags = kFuzzyNone;
+        edge.edit_pos = static_cast<uint16_t>(start + m.edit_offset);
+        out_edges->push_back(edge);
       }
     }
 

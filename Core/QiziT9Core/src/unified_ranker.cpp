@@ -16,10 +16,14 @@ namespace qizi::t9 {
 namespace {
 
 inline constexpr size_t kTop5Limit = 5;
+inline constexpr size_t kTop20Limit = 20;
 inline constexpr size_t kMaxSameSkeletonInTop5 = 2;
 inline constexpr size_t kMinSkeletonCharLen = 4;
 inline constexpr size_t kMaxGuaranteedPrefixSlots = 2;
+inline constexpr size_t kMaxSecondaryPrefixSlots = 3;
 inline constexpr float kBucket0DualSlotMargin = 0.5f;
+inline constexpr float kTypoTop1MarginMultiWord = 1.0f;
+inline constexpr float kTypoTop1MarginExactCore = 2.0f;
 
 void SetError(std::string* error_out, const std::string& msg) {
   if (error_out != nullptr) {
@@ -703,11 +707,15 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
 
   // Recompute exact-0-edit stats after unified rescoring (respecting non-abbrev full-cover).
   bool has_exact_0edit_full = false;
+  bool has_exact_core_word = false;
   float best_exact_0edit_score = -std::numeric_limits<float>::infinity();
   uint16_t best_full_syllable_count = 0;
   for (const auto& item : exact_full) {
     if (item.abbrev_count == 0) {
       has_exact_0edit_full = true;
+      if (item.is_exact_core_word) {
+        has_exact_core_word = true;
+      }
       if (item.cand.total_score > best_exact_0edit_score) {
         best_exact_0edit_score = item.cand.total_score;
         best_full_syllable_count = item.syllable_count;
@@ -719,7 +727,7 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
   // 3. Bucket 0 admission (Spec Section V.3 Constraint 4 & Section VI.3):
   //    - 1-edit promotes to Bucket 0 ONLY when no 0-edit exact full-cover exists OR
   //      best_exact_0edit_score < syllable-normalized trigger_exact_score_floor, AND typo top-1
-  //      beats exact top-1.
+  //      beats exact top-1 by a strict net margin (>= 2.0 when exact Core word exists, else >= 1.0).
   //    - Otherwise Bucket 0 gets Top-1 exact full-cover, plus optional 2nd slot when exact core
   //      word and Top-1 multi-word sentence differ by < 0.5 points.
   const float effective_exact_floor =
@@ -736,7 +744,9 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
     const float exact_bar =
         has_any_exact_or_sc ? exact_full.front().cand.total_score
                             : -std::numeric_limits<float>::infinity();
-    if (!has_exact_0edit_full || typo_full.front().cand.total_score > exact_bar) {
+    const float req_margin =
+        has_exact_core_word ? kTypoTop1MarginExactCore : kTypoTop1MarginMultiWord;
+    if (!has_exact_0edit_full || typo_full.front().cand.total_score > exact_bar + req_margin) {
       typo_full.front().cand.bucket = CandidateBucket::kBucket0_PrimaryFull;
       bucket0.push_back(std::move(typo_full.front()));
       typo_full.erase(typo_full.begin());
@@ -790,25 +800,24 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
   }
   std::sort(bucket3.begin(), bucket3.end(), ScoreDesc);
 
-  // 4. Rule B (Spec Section VI.3): Top-10 guaranteed Core prefix anchor slots.
-  //    Trigger when active T9 tail covers >= 2 syllables (and isn't solely a 1-syllable exact
-  //    homophone query) and at least one valid Core prefix anchor exists.
+  // 4. Rule B (Spec Section VI.3): Top-10 guaranteed Core prefix anchor slots (2 slots),
+  //    plus ranks 11..20 secondary first-segment Core prefix anchor quota (up to 3 multi-syllable
+  //    slots aligned with Top-16 full-cover sentences) so Bucket 2 prefixes are never crowded out
+  //    of Top-20 by dozens of Bucket 1 full-sentence variants.
   const bool rule_b_active =
       bundle.has_multi_syllable_path && !prefix_anchors.empty() &&
       (!bundle.has_single_syllable_exact_full || best_full_syllable_count >= 2);
 
-  // Collect top full-cover texts so guaranteed prefix anchors prefer genuine prefixes of top
-  // full-cover words/sentences (covering both multi-word sentences and 4-char Core compounds)
-  // over dead-end short prefixes.
+  constexpr size_t kAlignTopFullLimit = 16;
   std::vector<std::string> top_full_texts;
-  top_full_texts.reserve(8);
+  top_full_texts.reserve(kAlignTopFullLimit);
   for (const auto& s : bucket0) {
-    if (top_full_texts.size() < 8) {
+    if (top_full_texts.size() < kAlignTopFullLimit) {
       top_full_texts.push_back(s.cand.text);
     }
   }
   for (const auto& s : bucket1) {
-    if (top_full_texts.size() < 8) {
+    if (top_full_texts.size() < kAlignTopFullLimit) {
       top_full_texts.push_back(s.cand.text);
     }
   }
@@ -828,6 +837,7 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
   };
 
   std::vector<ScoredItem> guaranteed_prefixes;
+  std::vector<ScoredItem> secondary_prefixes;
   std::vector<ScoredItem> rest_bucket2;
   if (rule_b_active) {
     std::sort(prefix_anchors.begin(), prefix_anchors.end(),
@@ -846,11 +856,17 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
       prefix_anchors[i].cand.is_prefix_guaranteed = true;
       guaranteed_prefixes.push_back(std::move(prefix_anchors[i]));
     }
+    secondary_prefixes.reserve(kMaxSecondaryPrefixSlots);
     rest_bucket2.reserve(prefix_anchors.size() - take);
     for (size_t i = take; i < prefix_anchors.size(); ++i) {
       prefix_anchors[i].cand.bucket = CandidateBucket::kBucket2_PrefixAnchor;
       prefix_anchors[i].cand.is_prefix_guaranteed = false;
-      rest_bucket2.push_back(std::move(prefix_anchors[i]));
+      if (secondary_prefixes.size() < kMaxSecondaryPrefixSlots &&
+          prefix_anchors[i].syllable_count >= 2) {
+        secondary_prefixes.push_back(std::move(prefix_anchors[i]));
+      } else {
+        rest_bucket2.push_back(std::move(prefix_anchors[i]));
+      }
     }
     std::sort(rest_bucket2.begin(), rest_bucket2.end(), PrefixSpanDesc);
   } else {
@@ -862,7 +878,8 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
   //    Rule B (1-2 guaranteed Core prefix anchors inside Top-10) simultaneously.
   std::vector<ScoredItem> assembled;
   assembled.reserve(bucket0.size() + bucket1.size() + guaranteed_prefixes.size() +
-                    rest_bucket2.size() + bucket3.size() + fallback_items.size());
+                    secondary_prefixes.size() + rest_bucket2.size() + bucket3.size() +
+                    fallback_items.size());
 
   SkeletonTracker top5_skel{};
   std::unordered_set<std::string> emitted_keys;
@@ -945,7 +962,8 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
     guaranteed_emitted = true;
 
     // If Top-5 is STILL < 5 and folded_bucket1 is non-empty, pull non-folded items from
-    // rest_bucket2 -> bucket3 -> fallback_items first so folded variants stay at index >= 5!
+    // secondary_prefixes -> rest_bucket2 -> bucket3 -> fallback_items first so folded variants
+    // stay at index >= 5!
     auto fill_top5_from = [&](std::vector<ScoredItem>& src) {
       std::vector<ScoredItem> leftover;
       for (auto& item : src) {
@@ -959,6 +977,7 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
     };
 
     if (!folded_bucket1.empty()) {
+      fill_top5_from(secondary_prefixes);
       fill_top5_from(rest_bucket2);
       fill_top5_from(bucket3);
       fill_top5_from(fallback_items);
@@ -967,17 +986,17 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
   (void)guaranteed_emitted;
 
   // Separate competitive 1-edit full-cover alternatives (already penalized by -w_1edit_pen yet
-  // still scoring above or close to exact Top-1) so they surface inside Top-20 (ranks 14..20)
-  // without ever displacing Bucket 0 Top-1 or Top-5 exact candidates.
+  // still scoring close to or above exact Top-1) so they surface inside ranks 15..20 without
+  // ever displacing Bucket 0 Top-1 or Top-5 exact candidates.
   std::vector<ScoredItem> competitive_1edit;
   if (!promoted_typo_top1 && !bucket3.empty() && has_exact_0edit_full) {
     std::vector<ScoredItem> remaining_b3;
     remaining_b3.reserve(bucket3.size());
-    constexpr size_t kMaxCompetitive1Edit = 5;
+    constexpr size_t kMaxCompetitive1Edit = 4;
     for (auto& item : bucket3) {
       if (item.cand.used_1edit && !item.cand.used_fuzzy &&
           competitive_1edit.size() < kMaxCompetitive1Edit &&
-          item.cand.total_score >= best_exact_0edit_score - 1.5f) {
+          item.cand.total_score >= best_exact_0edit_score - 2.2f) {
         competitive_1edit.push_back(std::move(item));
       } else {
         remaining_b3.push_back(std::move(item));
@@ -986,23 +1005,38 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
     bucket3.swap(remaining_b3);
   }
 
-  // Emit remaining Bucket 1 (first up to 15 total candidates so Top-20 reserves room for
-  // competitive 1-edit recovery when triggered, then remaining Bucket 1 + folded Bucket 1).
-  std::vector<ScoredItem> deferred_bucket1;
-  const size_t b1_before_typo_cap = competitive_1edit.empty() ? 1000000u : 14u;
+  // Merge remaining Bucket 1 and Top-5-folded Bucket 1 back in strict score-descending order
+  // (Rule A / Top-5 diversity only defers near-duplicates past index 4; once outside Top-5,
+  // high-scoring folded #2-#10 sentences MUST NOT be buried behind low-scoring #50-#96 paths!).
+  std::vector<ScoredItem> post_top5_bucket1;
+  post_top5_bucket1.reserve(rest_bucket1.size() + folded_bucket1.size());
   for (auto& item : rest_bucket1) {
-    if (assembled.size() < b1_before_typo_cap) {
+    post_top5_bucket1.push_back(std::move(item));
+  }
+  for (auto& item : folded_bucket1) {
+    post_top5_bucket1.push_back(std::move(item));
+  }
+  std::sort(post_top5_bucket1.begin(), post_top5_bucket1.end(), ScoreDesc);
+
+  // Emit remaining Bucket 1 up to Top-20 reserve cap so secondary Core prefix anchors (ranks
+  // 11..20) and triggered competitive 1-edit recoveries (ranks 15..20) are never pushed past 20.
+  const size_t reserved_tail_slots = secondary_prefixes.size() + competitive_1edit.size();
+  const size_t b1_top20_cap =
+      (reserved_tail_slots == 0)
+          ? 1000000u
+          : std::max<size_t>(11u, (kTop20Limit > reserved_tail_slots)
+                                      ? (kTop20Limit - reserved_tail_slots)
+                                      : 11u);
+  std::vector<ScoredItem> deferred_bucket1;
+  for (auto& item : post_top5_bucket1) {
+    if (assembled.size() < b1_top20_cap) {
       try_push(std::move(item));
     } else {
       deferred_bucket1.push_back(std::move(item));
     }
   }
-  for (auto& item : folded_bucket1) {
-    if (assembled.size() < b1_before_typo_cap) {
-      try_push(std::move(item));
-    } else {
-      deferred_bucket1.push_back(std::move(item));
-    }
+  for (auto& item : secondary_prefixes) {
+    try_push(std::move(item));
   }
   for (auto& item : competitive_1edit) {
     try_push(std::move(item));

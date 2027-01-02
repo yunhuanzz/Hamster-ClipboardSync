@@ -327,11 +327,110 @@ void Test1EditRecallAndAntiFalsePositiveGuards() {
   std::filesystem::remove_all(dir);
 }
 
+void TestLen1Omit1RecoveryAndMarginGuard() {
+  using namespace qizi::t9;
+  const auto dir = MakeTempDir("qizi_test_typo_len1_omit");
+  const std::string core_path = (dir / "core.qdict").string();
+  const std::string arpa_path = (dir / "chat.arpa").string();
+  const std::string klm_path = (dir / "chat_q8.klm").string();
+
+  std::vector<DictInputEntry> core_entries = {
+      {"到了", "dao le", -1.95, kWordFlagCoreWord},
+      {"好吧", "hao ba", -2.00, kWordFlagCoreWord},
+      {"到", "dao", -2.20, kWordFlagSingleL1},
+      {"好", "hao", -2.10, kWordFlagSingleL1},
+      {"了", "le", -1.50, kWordFlagSingleL1},
+      {"吧", "ba", -2.10, kWordFlagSingleL1},
+      {"啊", "a", -2.40, kWordFlagSingleL1},
+      {"饿", "e", -3.20, kWordFlagSingleL1},
+      // Rare 2-key syllable ("lo" = 56 -> omit '5' -> '6') with very low static logp (< -3.6)
+      // must be filtered out on 1-digit omit_1 to prevent fan-out explosion.
+      {"咯", "lo", -5.20, kWordFlagSingleL1},
+  };
+  std::string err;
+  EXPECT_TRUE(CompileQDict(core_entries, QDictKind::kCore, core_path, nullptr, &err));
+
+  {
+    std::ofstream out(arpa_path, std::ios::binary);
+    out << "\\data\\\n"
+        << "ngram 1=7\n"
+        << "ngram 2=4\n\n"
+        << "\\1-grams:\n"
+        << "-6.5000\t<unk>\t0.0000\n"
+        << "-99.0000\t<s>\t-0.2000\n"
+        << "-1.2000\t</s>\t0.0000\n"
+        << "-1.0000\t到了\t-0.2000\n"
+        << "-1.0000\t好吧\t-0.2000\n"
+        << "-1.5000\t到\t-0.2000\n"
+        << "-1.5000\t好\t-0.2000\n\n"
+        << "\\2-grams:\n"
+        << "-0.2000\t<s> 到了\n"
+        << "-0.2000\t到了 </s>\n"
+        << "-0.2000\t<s> 好吧\n"
+        << "-0.2000\t好吧 </s>\n\n"
+        << "\\end\\\n";
+  }
+  EXPECT_TRUE(KenLmModel::CompileArpaToQuantizedKlm(arpa_path, klm_path, 8, 8, &err));
+
+  QDictReader core_dict;
+  KenLmModel kenlm;
+  EXPECT_TRUE(core_dict.Open(core_path, &err));
+  EXPECT_TRUE(kenlm.Open(klm_path, &err));
+  SyllableMatcher matcher(core_dict.syllable_table(), core_dict.syllable_count());
+
+  // 1) SyllableDagCache::Collect1EditEdges must emit 1-digit omit_1 on '3' (e -> le) and '2' (a -> ba).
+  SyllableDagCache dag(&matcher, kFuzzyNone);
+  EXPECT_TRUE(dag.RebuildFull("3263", kFuzzyNone));
+  std::vector<SyllableDagEdge> e3;
+  dag.Collect1EditEdges(4, /*enable_adj_sub=*/false, /*enable_omission=*/true, &e3);
+  const uint16_t sid_le = FindCanonicalSyllableId("le");
+  bool saw_le_omit = false;
+  for (const auto& e : e3) {
+    if (e.start == 3 && e.end == 4 && e.syllable_id == sid_le && e.is_1edit_omit()) {
+      saw_le_omit = true;
+    }
+  }
+  EXPECT_TRUE(saw_le_omit);
+
+  // 2) Full Word Lattice recovery of "到了" from "3263" (dao=326 + le=53 omitted '5' -> '3')
+  //    and "好吧" from "4262" (hao=426 + ba=22 omitted '2' -> '2').
+  EngineConfig cfg{};
+  cfg.typo.enable_1edit_adj_sub = true;
+  cfg.typo.enable_1edit_omission = true;
+  BeamLayerCache beam(&core_dict, nullptr, &matcher, &kenlm, cfg);
+
+  std::vector<Candidate> cands;
+  EXPECT_TRUE(beam.RebuildFull("3263"));
+  beam.CollectCandidates(&cands);
+  const Candidate* daole = FindCand(cands, "到了");
+  EXPECT_TRUE(daole != nullptr);
+  if (daole != nullptr) {
+    EXPECT_TRUE(daole->used_1edit);
+  }
+
+  EXPECT_TRUE(beam.RebuildFull("4262"));
+  beam.CollectCandidates(&cands);
+  const Candidate* haoba = FindCand(cands, "好吧");
+  EXPECT_TRUE(haoba != nullptr);
+  if (haoba != nullptr) {
+    EXPECT_TRUE(haoba->used_1edit);
+  }
+
+  // 3) Rare 2-key syllable ("lo" = 56, logp=-5.20 < -3.6) must NOT explode into 1-digit omit_1
+  //    standalone single-char arcs on "6".
+  EXPECT_TRUE(beam.RebuildFull("6"));
+  beam.CollectCandidates(&cands);
+  EXPECT_TRUE(FindCand(cands, "咯") == nullptr);
+
+  std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
   Test3x3AdjacencyMatrixStrict();
   Test1EditRecallAndAntiFalsePositiveGuards();
+  TestLen1Omit1RecoveryAndMarginGuard();
   if (g_failures > 0) {
     std::cerr << "test_typo_1edit FAILED with " << g_failures << " failure(s).\n";
     return 1;

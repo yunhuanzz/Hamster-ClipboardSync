@@ -103,12 +103,97 @@ struct RawDecodeBundle {
   uint16_t best_full_syllable_count = 0;
 };
 
+inline constexpr uint16_t kSeparatorArcIdx = std::numeric_limits<uint16_t>::max();
+inline constexpr uint32_t kSeparatorPostingIdx = std::numeric_limits<uint32_t>::max();
+
+struct LatticeArcMeta {
+  uint32_t trie_node = 0;
+  uint16_t word_start = 0;
+  uint16_t word_end = 0;
+  uint16_t first_edit_pos = 0;
+  uint16_t last_edit_pos = 0;
+  uint8_t syllable_count = 0;
+  uint8_t fuzzy_count = 0;
+  uint8_t edit_count = 0;
+  uint8_t flags = 0;  // bit 0: single-digit omit_1 arc
+  uint16_t syllable_ids[8]{};
+
+  bool is_1digit_omit() const noexcept { return (flags & 1u) != 0u; }
+
+  bool operator==(const LatticeArcMeta& o) const noexcept {
+    if (trie_node != o.trie_node || word_start != o.word_start || word_end != o.word_end ||
+        first_edit_pos != o.first_edit_pos || last_edit_pos != o.last_edit_pos ||
+        syllable_count != o.syllable_count || fuzzy_count != o.fuzzy_count ||
+        edit_count != o.edit_count || flags != o.flags) {
+      return false;
+    }
+    for (uint8_t i = 0; i < syllable_count; ++i) {
+      if (syllable_ids[i] != o.syllable_ids[i]) return false;
+    }
+    return true;
+  }
+};
+
+// Compact 20-byte POD incoming edge in the Word Lattice (zero heap allocations).
+struct LatticeEdge {
+  uint16_t prev_node_and_lane = 0;  // bit 15: prev_is_typo, bits 0..14: prev_node_idx
+  uint16_t arc_idx = 0;             // index into layer.arcs, or kSeparatorArcIdx
+  uint32_t posting_index = 0;       // index into core_dict_->GetPosting(), or kSeparatorPostingIdx
+  float edge_score = 0.0f;          // exact incremental score delta of this transition
+  float step_lm = 0.0f;             // KenLM log10 P(word | prev_lm_state)
+  float step_user = 0.0f;           // UserDB boost for this word
+
+  static uint16_t PackPrev(uint16_t node_idx, bool is_typo) noexcept {
+    return static_cast<uint16_t>((node_idx & 0x7FFFu) | (is_typo ? 0x8000u : 0u));
+  }
+  uint16_t prev_node_idx() const noexcept { return static_cast<uint16_t>(prev_node_and_lane & 0x7FFFu); }
+  bool prev_is_typo() const noexcept { return (prev_node_and_lane & 0x8000u) != 0u; }
+  bool is_separator() const noexcept { return arc_idx == kSeparatorArcIdx; }
+
+  bool operator==(const LatticeEdge& o) const noexcept {
+    return prev_node_and_lane == o.prev_node_and_lane && arc_idx == o.arc_idx &&
+           posting_index == o.posting_index && edge_score == o.edge_score &&
+           step_lm == o.step_lm && step_user == o.step_user;
+  }
+};
+
+// Recombined Viterbi state node in the Word Lattice (zero heap allocations).
+struct LatticeNode {
+  KenLmState lm_state{};
+  uint64_t state_hash = 0;
+  float g_best = 0.0f;              // exact max forward score from ROOT to this state
+  uint32_t edge_begin = 0;          // start index in layer.{exact,typo}_edges
+  uint16_t edge_count = 0;          // number of stored incoming edges (sorted by prev.g_best + edge_score desc)
+  uint16_t best_syllable_count = 0; // syllable count of best path reaching this node
+  uint16_t best_last_edit_pos = 0;  // last_edit_pos along best path (for consecutive-edit guard)
+  uint8_t edit_count = 0;           // edits_used in recombination key
+  uint8_t flags = 0;                // bit 0: is_single_exact_word, bit 1: has_fuzzy, bit 2: last_edge_was_edit, bit 3: has_edit
+
+  bool is_single_exact_word() const noexcept { return (flags & (1u << 0)) != 0u; }
+  bool has_fuzzy() const noexcept { return (flags & (1u << 1)) != 0u; }
+  bool last_edge_was_edit() const noexcept { return (flags & (1u << 2)) != 0u; }
+  bool has_edit() const noexcept { return (flags & (1u << 3)) != 0u; }
+
+  bool operator==(const LatticeNode& o) const noexcept {
+    return state_hash == o.state_hash && lm_state == o.lm_state && g_best == o.g_best &&
+           edge_begin == o.edge_begin && edge_count == o.edge_count &&
+           best_syllable_count == o.best_syllable_count &&
+           best_last_edit_pos == o.best_last_edit_pos && edit_count == o.edit_count &&
+           flags == o.flags;
+  }
+};
+
 struct BeamLayer {
-  std::vector<BeamHypothesis> exact_beam;  // edit_count == 0 (exact + optional fuzzy)
-  std::vector<BeamHypothesis> typo_beam;   // edit_count >= 1 (1-edit adjacent-key / omission)
+  std::vector<LatticeNode> exact_beam;   // edit_count == 0 (exact + optional fuzzy)
+  std::vector<LatticeNode> typo_beam;    // edit_count >= 1 (1-edit adjacent-key / omission / extra)
+  std::vector<LatticeEdge> exact_edges;  // contiguous incoming edge pool for exact_beam
+  std::vector<LatticeEdge> typo_edges;   // contiguous incoming edge pool for typo_beam
+  std::vector<LatticeArcMeta> arcs;      // deduplicated Core word arcs ending at this pos
 
   bool operator==(const BeamLayer& other) const noexcept {
-    return exact_beam == other.exact_beam && typo_beam == other.typo_beam;
+    return exact_beam == other.exact_beam && typo_beam == other.typo_beam &&
+           exact_edges == other.exact_edges && typo_edges == other.typo_edges &&
+           arcs == other.arcs;
   }
 };
 
@@ -125,16 +210,17 @@ struct BeamDecoderStats {
   uint64_t backspaces = 0;
 };
 
-// Incremental Word Lattice + BeamLayerCache decoder (QIZI_T9_CORE_SPEC.md Sections V & VI).
+// Incremental Word Lattice + Terminal Backward A* N-Best decoder (QIZI_T9_CORE_SPEC.md V & VI).
 //
 // Core invariants enforced here:
-// 1. Core / Fallback physical hard isolation: ONLY core_dict enters Beam search and prefix anchors;
-//    fallback_dict NEVER participates in multi-word Beam competition.
+// 1. Core / Fallback physical hard isolation: ONLY core_dict enters Lattice & prefix anchors;
+//    fallback_dict NEVER participates in multi-word Lattice competition.
 // 2. Single-syllable homophone floor: min_homophones_per_syl >= 8 from descending Core PostingTable.
-// 3. Dynamic active Beam width: 16 for short/medium keys (< 15), 24 for long keys (>= 15).
-// 4. 3x3 T9 1-edit adjacent-key sub & omission with all 4 anti-false-positive hard constraints.
-// 5. Two-tier time budget: 15 ms soft budget (disable 1-edit, narrow beam to 8) &
-//    25 ms hard cutoff (abort immediately and return best available result).
+// 3. Dynamic active Lattice state width: short (< 15 keys) / long (>= 15 keys), soft -> <= 8.
+// 4. Forward Viterbi state recombination preserving incoming edges + Terminal Backward A* N-Best
+//    with exact EOS (</s>) scoring and post-EOS UTF-8 surface deduplication.
+// 5. Per-session cache memory hard cap <= 2 MiB (Spec Section I.2).
+// 6. Two-tier time budget: 15 ms soft budget & 25 ms hard cutoff.
 class BeamLayerCache {
  public:
   // Optional monotonic microsecond clock override for deterministic budget/cutoff tests.
@@ -195,10 +281,14 @@ class BeamLayerCache {
   size_t layer_count() const noexcept { return beam_layers_.size(); }
   const BeamLayer& Layer(size_t pos) const;
 
-  // Structural equality across keys, config-relevant layers, and all cached Beam layers.
+  // Estimated heap memory currently occupied by this session's DAG, Trie frontiers, and Lattice.
+  // Strictly bounded <= 2 MiB (Spec Section I.2).
+  size_t EstimatedMemoryBytes() const noexcept;
+
+  // Structural equality across keys, config-relevant layers, and all cached Lattice layers.
   bool Equals(const BeamLayerCache& other) const noexcept;
 
-  // Effective beam width rule (Spec V.2 & V.4): <15 -> short(16), >=15 -> long(24), soft -> <=8.
+  // Effective beam width rule (Spec V.2 & V.4): <15 -> short, >=15 -> long, soft -> <=8.
   uint16_t EffectiveBeamWidthForPos(size_t pos, bool soft_budget_hit) const noexcept;
 
  private:
@@ -208,21 +298,28 @@ class BeamLayerCache {
     uint8_t syllable_count = 0;
     uint8_t fuzzy_count = 0;
     uint8_t edit_count = 0;
+    uint8_t flags = 0;
     uint16_t first_edit_pos = 0;
     uint16_t last_edit_pos = 0;
     uint16_t syllable_ids[8]{};
   };
 
-  struct LatticeWordArc {
-    uint16_t word_start = 0;
-    uint16_t word_end = 0;
-    uint32_t trie_node = 0;
-    uint8_t syllable_count = 0;
+  struct ExtractedPath {
+    std::string text;
+    std::string display_pinyin;
+    float lm_score = 0.0f;     // includes </s>
+    float lex_score = 0.0f;
+    float user_score = 0.0f;
+    float seg_penalty = 0.0f;
+    float total_score = 0.0f;  // exact total score including </s> and exact_core_bonus
+    uint16_t char_count = 0;
+    uint16_t syllable_count = 0;
+    uint16_t word_count = 0;
     uint8_t fuzzy_count = 0;
     uint8_t edit_count = 0;
-    uint16_t first_edit_pos = 0;
-    uint16_t last_edit_pos = 0;
-    uint16_t syllable_ids[8]{};
+    bool is_exact_core_word = false;
+    std::vector<uint16_t> syllable_ids;
+    std::vector<BeamHypothesis::WordSpanMeta> word_spans;
   };
 
   uint64_t NowUs() const noexcept;
@@ -235,11 +332,15 @@ class BeamLayerCache {
                               bool is_1edit_pass,
                               std::vector<TriePrefixState>* out_exact_trie,
                               std::vector<TriePrefixState>* out_typo_trie,
-                              std::vector<LatticeWordArc>* out_arcs,
+                              std::vector<LatticeArcMeta>* out_arcs,
                               uint64_t start_us,
                               bool* hit_soft,
                               bool* hit_hard) const;
   void SynthesizeGreedyCutoffLayer(size_t target_pos);
+  void ExtractNBestFromLattice(size_t target_pos,
+                               bool typo_lane,
+                               size_t max_k,
+                               std::vector<ExtractedPath>* out_paths) const;
   std::string FormatSyllablePinyin(const uint16_t* sids, size_t count) const;
 
   const QDictReader* core_dict_ = nullptr;
