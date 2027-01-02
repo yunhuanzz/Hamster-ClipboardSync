@@ -548,7 +548,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
     )
 
     if not diff["gate_passed"]:
-        print(f"::error title=qizi-eval-gate::Regression gate FAILED: {'; '.join(diff['gate_reasons'])}")
+        if args.gate:
+            print(f"::error title=qizi-eval-gate::Regression gate FAILED: {'; '.join(diff['gate_reasons'])}")
         print("\nTop regressions:")
         for r in diff["top30_regressions"][:10]:
             print(
