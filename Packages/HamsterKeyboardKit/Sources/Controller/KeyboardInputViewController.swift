@@ -9,7 +9,47 @@
 import Combine
 import HamsterKit
 import OSLog
+import QiziT9Bridge
 import UIKit
+
+/// 常用语面板内编辑的输入路由 (2026-12-24): 编辑态开启时,
+/// 本键盘全部上屏汇合点 (候选提交 insertTextPatch / 英文直输 /
+/// 符号顶字 / 空格回车 / emoji / 语音 / 粘贴) 与无组字退格
+/// 改写进编辑框, 不写宿主文档; 关闭即恢复。owner 令牌防
+/// 面板已关、路由残留把正常打字写错地方: 只有持有令牌的
+/// 面板能关自己的路由, 面板 deinit/关闭/切段都必须关。
+enum QiziPhraseEditorRouter {
+  private(set) static var owner: UUID?
+  private static var insertSink: ((String) -> Void)?
+  private static var deleteSink: (() -> Void)?
+  private static var replaceWordSink: ((String) -> Void)?
+  static var isActive: Bool { insertSink != nil }
+  static func begin(owner: UUID, insert: @escaping (String) -> Void,
+                    delete: @escaping () -> Void,
+                    replaceWord: ((String) -> Void)? = nil) {
+    self.owner = owner; insertSink = insert; deleteSink = delete
+    replaceWordSink = replaceWord
+  }
+  static func end(owner: UUID) {
+    guard self.owner == owner else { return }
+    self.owner = nil; insertSink = nil; deleteSink = nil
+    replaceWordSink = nil
+  }
+  /// true = 已路由进编辑框, 调用方不要再写文档。
+  static func routeInsert(_ text: String) -> Bool {
+    guard let insertSink, !text.isEmpty else { return false }
+    insertSink(text); return true
+  }
+  /// 英文纠错点选: 替换编辑框尾部当前词 (已打前缀在编辑框里)。
+  static func routeReplaceWord(_ text: String) -> Bool {
+    guard let replaceWordSink else { return false }
+    replaceWordSink(text); return true
+  }
+  static func routeDelete() -> Bool {
+    guard let deleteSink else { return false }
+    deleteSink(); return true
+  }
+}
 
 /**
  This class extends `UIInputViewController` with KeyboardKit
@@ -43,32 +83,46 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   override open func viewDidLoad() {
     super.viewDidLoad()
-    // setupInitialWidth()
-    // setupLocaleObservation()
-    // setupNextKeyboardBehavior()
-    // KeyboardUrlOpener.shared.controller = self
     setupCombineRIMEInput()
+    NotificationCenter.default.addObserver(
+      forName: KeyboardToolbarView.didChangeToolSettingsNotification,
+      object: nil, queue: .main
+    ) { [weak self] _ in
+      guard let self else { return }
+      self.refreshKeyboardFeedbackSettings()
+      self.view.setNeedsLayout()
+      self.view.layoutIfNeeded()
+    }
+    // PR-10 防 0xdead10cc: 扩展退后台立即落盘并关闭 QiziT9Core UserDB 文件句柄。
+    NotificationCenter.default.addObserver(
+      forName: NSNotification.Name.NSExtensionHostDidEnterBackground,
+      object: nil, queue: .main
+    ) { [weak self] _ in
+      self?.rimeContext.flushUserDictionary()
+    }
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil, queue: .main
+    ) { [weak self] _ in
+      self?.rimeContext.flushUserDictionary()
+    }
   }
 
   override open func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    TypingDiagnostics.startFrameMonitor()
+    // PR-10: 弹出即对齐当前布局的引擎路由与模糊音/冻结设置，无需等 librime 异步启动完成。
+    rimeContext.setActiveInputEngine(
+      isNineGrid: keyboardContext.keyboardType.isChineseNineGrid)
+    rimeContext.refreshQiziT9Settings()
     setupRIME()
-    // 震动/声音设置刷新 (第 14 轮第 2 项): 若启动瞬间 plist 没读到,
-    // 设置会被缓存为 .noFeedback 且永不重试; 每次弹出时重算一次,
-    // 配置就位后震动随下次弹出恢复。无变化时零影响。
+    keyboardContext.reloadHamsterConfigurationIfChanged()
     refreshKeyboardFeedbackSettings()
     viewWillSetupKeyboard()
     viewWillSyncWithContext()
 
-    // 剪贴板同步 (键盘触发式): 键盘弹出时上传本机剪贴板、下载服务器最新内容。
-    // 内部节流、异步、失败静默, 不阻塞打字。需开启"允许完全访问"才生效。
     ClipboardSyncService.shared.syncOnKeyboardAppear()
 
-    // fix: 屏幕边缘按键触摸延迟
-    // https://stackoverflow.com/questions/39813245/touchesbeganwithevent-is-delayed-at-left-edge-of-screen
-    // 注意：添加代码日志中会有警告
-    // [Warning] Trying to set delaysTouchesBegan to NO on a system gate gesture recognizer - this is unsupported and will have undesired side effects
-    // 如果后续有更好的解决方案，可以替换此方案
     view.window?.gestureRecognizers?.forEach {
       $0.delaysTouchesBegan = false
     }
@@ -76,7 +130,73 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
 
   override open func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-//    viewWillHandleDictationResult()
+  }
+
+  override open func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    TypingDiagnostics.stopFrameMonitor()
+    VoiceDictationController.detachIfInitialized()
+    dismissClearAllConfirmation(animated: false)
+    keyboardContext.resetKeyboardNavigationStack()
+    TestRecorder.shared.recordOp(
+      ["type": "keyboardDismiss"],
+      call: "viewWillDisappear", context: rimeContext) {}
+    TestRecorder.shared.flush()
+    // 键盘收起立即落盘用户词典 (P1-3 & PR-10): 防止挂起期间持有文件锁触发 0xdead10cc。
+    rimeContext.flushUserDictionary()
+  }
+
+  open func commitVoiceText(_ text: String) {
+    guard !text.isEmpty else { return }
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.commitVoiceTextNow(text)
+    }
+  }
+
+  private func commitVoiceTextNow(_ text: String) {
+    invalidateUndoDeleteSnapshot()
+    if rimeContext.isQiziT9Active {
+      if !rimeContext.userInputKey.isEmpty {
+        if keyboardContext.enableEmbeddedInputMode {
+          Self.clearEmbeddedMarkedText(on: textDocumentProxy)
+        }
+        if let toppedText = rimeContext.handleQiziT9ForceCommit() {
+          rimeContext.resetCommitText()
+          if !QiziPhraseEditorRouter.routeInsert(toppedText) {
+            textDocumentProxy.insertText(toppedText)
+          }
+        }
+      }
+      rimeContext.clearQiziT9UndoHistory()
+      if QiziPhraseEditorRouter.routeInsert(text) { return }
+      textDocumentProxy.insertText(text)
+      performTextContextSync()
+      return
+    }
+    if !rimeContext.userInputKey.isEmpty {
+      if keyboardContext.enableEmbeddedInputMode {
+        textDocumentProxy.setMarkedText("", selectedRange: NSMakeRange(0, 0))
+      }
+      let toppedText = keyboardContext.swipePaging
+        ? rimeContext.firstEngineSuggestion?.text
+        : rimeContext.rimeContext?.commitTextPreview
+      if let toppedText {
+        rimeContext.recordDirectCommit(text: toppedText)
+        if !QiziPhraseEditorRouter.routeInsert(toppedText) {
+          textDocumentProxy.insertText(toppedText)
+        }
+        TestRecorder.shared.noteCommitted(toppedText)
+      }
+      TestRecorder.shared.recordOp(
+        ["type": "commit", "source": "voice", "text": text],
+        call: "commitVoiceTextNow", context: rimeContext) {
+        rimeContext.reset()
+      }
+    }
+    if QiziPhraseEditorRouter.routeInsert(text) { return }
+    TestRecorder.shared.noteCommitted(text)
+    textDocumentProxy.insertText(text)
+    performTextContextSync()
   }
 
   override open func viewDidLayoutSubviews() {
@@ -91,11 +211,12 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     viewWillSyncWithContext()
   }
 
-  /// 内存回收
-//  override open func didReceiveMemoryWarning() {
-//    shutdownRIME()
-//    setupRIME()
-//  }
+  /// 内存回收（Wave 0 / P0-3）：清理可重算的 Swift 影子/容错/豁免/常用语缓存，
+  /// 并通知 C++ librime 释放词典查询状态缓存；不重启 RIME，不丢失学习数据。
+  override open func didReceiveMemoryWarning() {
+    super.didReceiveMemoryWarning()
+    rimeContext.clearTransientCachesForMemoryWarning()
+  }
 
   // MARK: - Keyboard View Controller Lifecycle
 
@@ -112,6 +233,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
    */
 
   open func viewWillSetupKeyboard() {
+    // 底行按宿主字段排 (@/. 只在邮箱框): 建视图前先把
+    // context 的 proxy 指到当前宿主, 否则 layout provider
+    // 读到的是旧字段/预览 proxy 的 keyboardType。
+    keyboardContext.textDocumentProxy = textDocumentProxy
+    // 每次弹出都新建根视图, 旧根视图不摘会叠在下面继续
+    // 订阅字段变化并重建隐藏键盘, 还占内存: 只留最新一个。
+    view.subviews.compactMap { $0 as? KeyboardRootView }.forEach { $0.removeFromSuperview() }
     let keyboardRootView = KeyboardRootView(
       keyboardLayoutProvider: keyboardLayoutProvider,
       appearance: keyboardAppearance,
@@ -130,6 +258,12 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       keyboardRootView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       keyboardRootView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
     ])
+    // 新根视图已按当前字段排好底行: 记基线, 之后签名
+    // 再变才是真切换, 必须重排。
+    keyboardContext.noteHostFieldType(
+      keyboardType: textDocumentProxy.keyboardType,
+      returnKeyType: textDocumentProxy.returnKeyType,
+      isBaseline: true)
   }
 
   deinit {
@@ -278,8 +412,8 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   func buildKeyboardFeedbackSettings() -> KeyboardFeedbackSettings {
     let configMissing = keyboardContext.hamsterConfiguration == nil
     let enableAudio = keyboardContext.hamsterConfiguration?.keyboard?.enableKeySounds ?? false
-    let enableHaptic = keyboardContext.hamsterConfiguration?.keyboard?.enableHapticFeedback ?? false
-    let hapticFeedbackIntensity = keyboardContext.hamsterConfiguration?.keyboard?.hapticFeedbackIntensity ?? 2
+    let enableHaptic = keyboardContext.hamsterConfiguration?.keyboard?.enableHapticFeedback ?? true
+    let hapticFeedbackIntensity = keyboardContext.hamsterConfiguration?.keyboard?.hapticFeedbackIntensity ?? 1
     let hapticFeedback = HapticIntensity(rawValue: hapticFeedbackIntensity)?.hapticFeedback() ?? .mediumImpact
     Logger.statistics.info("keyboard feedback settings: configMissing \(configMissing), enableAudio \(enableAudio), enableHaptic \(enableHaptic), intensity \(hapticFeedbackIntensity)")
     return KeyboardFeedbackSettings(
@@ -312,6 +446,15 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       keyboardFeedbackSettings.hapticConfiguration = fresh.hapticConfiguration
       keyboardFeedbackSettings.audioConfiguration = fresh.audioConfiguration
     }
+    // 开关切换/键盘弹出立刻清触感档案失败退避 + 档案缓存
+    // (270): 切换当场生效, 不被上一次 CoreHaptics 失败的
+    // 5 秒退避或 2 秒档案缓存延迟; 本函数两个入口
+    // (viewWillAppear、工具栏 didChangeToolSettings 通知)
+    // 都覆盖, handler 持有同一 settings 对象原地刷新。
+    QiziHapticProfile.resetBackoff()
+    // 键盘出现时预热按键震动 generator, 第一键就不迟到
+    // (之后每键 trigger 都会再 prepare 下一键)。
+    keyboardFeedbackSettings.hapticConfiguration.tap.prepare()
   }
 
   /**
@@ -456,20 +599,52 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /**
    RIME 引擎上下文
    */
-  public lazy var rimeContext = RimeContext()
+  public lazy var rimeContext: RimeContext = {
+    let context = RimeContext()
+    context.alignGenerationsWithPipeline()
+    return context
+  }()
 
   // MARK: - Text And Selection, Implementations UITextInputDelegate
+
+  /// PR-10: 自身提交/撤销回声保护窗，防止刚上屏瞬间系统回声清空单步撤销历史。
+  private var qiziCommitEchoGraceUntil: TimeInterval = 0
+  private var lastQiziDocumentIdentifier: UUID?
+
+  private func clearQiziUndoHistoryIfExternalChange() {
+    guard let currentDocId = QiziT9SafeDocumentIdentifier(textDocumentProxy) else {
+      return
+    }
+    if let lastId = lastQiziDocumentIdentifier, lastId != currentDocId {
+      lastQiziDocumentIdentifier = currentDocId
+      qiziCommitEchoGraceUntil = 0
+      rimeContext.clearQiziT9UndoHistory()
+      return
+    }
+    lastQiziDocumentIdentifier = currentDocId
+    if ProcessInfo.processInfo.systemUptime > qiziCommitEchoGraceUntil {
+      rimeContext.clearQiziT9UndoHistory()
+    }
+  }
 
   /// 当文档中的选择即将发生变化时，通知输入委托。
   override open func selectionWillChange(_ textInput: UITextInput?) {
     super.selectionWillChange(textInput)
+    clearQiziUndoHistoryIfExternalChange()
     resetAutocomplete()
+    keyboardContext.noteHostFieldType(
+      keyboardType: textDocumentProxy.keyboardType,
+      returnKeyType: textDocumentProxy.returnKeyType)
   }
 
   /// 当文档中的选择发生变化时，通知输入委托。
   override open func selectionDidChange(_ textInput: UITextInput?) {
     super.selectionDidChange(textInput)
+    clearQiziUndoHistoryIfExternalChange()
     resetAutocomplete()
+    keyboardContext.noteHostFieldType(
+      keyboardType: textDocumentProxy.keyboardType,
+      returnKeyType: textDocumentProxy.returnKeyType)
   }
 
   /// 当 Document 中的 text 即将发生变化时，通知输入委托。
@@ -477,12 +652,16 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   ///   * textInput: 采用 UITextInput 协议的文档实例。
   override open func textWillChange(_ textInput: UITextInput?) {
     super.textWillChange(textInput)
+    clearQiziUndoHistoryIfExternalChange()
 
     // fix: 键盘跟随环境显示数字键盘
     if let keyboardType = textDocumentProxy.keyboardType, keyboardType.isNumberType {
       keyboardContext.setKeyboardType(.numericNineGrid)
     }
 
+    keyboardContext.noteHostFieldType(
+      keyboardType: textDocumentProxy.keyboardType,
+      returnKeyType: textDocumentProxy.returnKeyType)
     if keyboardContext.textDocumentProxy === textDocumentProxy { return }
     keyboardContext.textDocumentProxy = textDocumentProxy
   }
@@ -492,13 +671,27 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   ///   * textInput: 采用 UITextInput 协议的文档实例。
   override open func textDidChange(_ textInput: UITextInput?) {
     super.textDidChange(textInput)
+    keyboardContext.noteHostFieldType(
+      keyboardType: textDocumentProxy.keyboardType,
+      returnKeyType: textDocumentProxy.returnKeyType)
 //    performAutocomplete()
 //    performTextContextSync()
 //    tryChangeToPreferredKeyboardTypeAfterTextDidChange()
 
     // fix: 输出栏点击右侧x形按钮后, 输入法候选栏内容没有跟随输入栏一同清空
     if !self.textDocumentProxy.hasText {
-      self.rimeContext.reset()
+      // 记录器钩子 11/12: 文档被清空连带清组字, 记 clear
+      // (无组字时 recordOp 仍记步, 对比器按 op 序列对齐;
+      // 频繁空文档回调由 hasText 守卫天然限频)。
+      if !self.rimeContext.userInputKey.isEmpty {
+        TestRecorder.shared.recordOp(
+          ["type": "clear", "source": "documentEmpty"],
+          call: "textDidChange", context: rimeContext) {
+          self.rimeContext.reset()
+        }
+      } else {
+        self.rimeContext.reset()
+      }
     }
 
     // 常用语补全 (英文/数字键盘): 打字不走 RIME, userInputKey 为空,
@@ -562,7 +755,10 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     }
     // 有中文组字进行时候选栏归 syncContext 管, 这里不碰
     // (如 26 键组字中切到 123 页又敲数字, 拼音候选不能丢)。
-    guard rimeContext.userInputKey.isEmpty else { return }
+    // 有引擎积压时 userInputKey 是旧值, 同样不碰,
+    // 排空后的 syncContext 会重算补全。
+    guard rimeContext.userInputKey.isEmpty,
+          !rimeContext.hasPendingEngineWork else { return }
     let type = keyboardContext.keyboardType
     if type.isNumber {
       let typed = PhraseAutocomplete.trailingDigits(in: textDocumentProxy.documentContextBeforeInput ?? "")
@@ -576,25 +772,46 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   // MARK: - Implementations KeyboardController
 
   open func adjustTextPosition(byCharacterOffset offset: Int) {
+    rimeContext.clearQiziT9UndoHistory()
     textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
   }
 
   open func deleteBackward() {
-    // 再删任何内容, 撤回快照作废 (上滑整段删除的临时撤回图标随之消失)。
-    // 与 round 14 的 undoLastCommit 互不干扰: 那是 RIME 学习层,
-    // 这里只清文档层快照。
+    // 一致性测试记录器钩子 8/9: 退格 op 在 VC 入口记
+    // (删文档分支不经 RimeContext.deleteBackward)。
+    TestRecorder.shared.beginOp(
+      ["type": "backspace"],
+      call: "KeyboardInputViewController.deleteBackward",
+      args: [:], context: rimeContext)
+    defer { TestRecorder.shared.endOp() }
+    // 有引擎积压时整个退格决策排到按键之后: 删组字
+    // 还是删文档以排空后的真实状态判定 (如空格刚
+    // 提交完的退格应删文档字, 不是对空组字退格)。
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.deleteBackwardNow()
+    }
+  }
+
+  private func deleteBackwardNow() {
     invalidateUndoDeleteSnapshot()
+    // PR-10: 九键完全路由至 QiziT9Core 退格状态机（选短词退格回拼音、删键、上屏退格撤销）。
+    if rimeContext.isQiziT9Active {
+      if !rimeContext.userInputKey.isEmpty || rimeContext.canUndoLastQiziCommit() {
+        let effect = rimeContext.handleQiziT9Backspace()
+        if effect != .passThroughBackspace {
+          return
+        }
+      }
+      rimeContext.clearQiziT9UndoHistory()
+    }
     guard !rimeContext.userInputKey.isEmpty else {
-      // 获取光标前后上下文，用于删除需要光标居中的符号
+      if QiziPhraseEditorRouter.routeDelete() { return }
       let beforeInput = self.textDocumentProxy.documentContextBeforeInput ?? ""
+      rimeContext.noteBackspaceBeforeDelete(beforeInput: beforeInput)
       let afterInput = self.textDocumentProxy.documentContextAfterInput ?? ""
-      // (第 14 轮第 5 项 a) 刚提交的词又被退格删掉, 就撤销它那次学习:
-      // 先看光标前是不是正好是上次提交的文字, 删完文档后再撤销。
-      // 只看“刚提交、还没输别的”那一次 (lastCommit), 且必须整段匹配,
-      // 删一半不算 (undoLastCommit 找不到整词时只清记录)。
       let deletedLastCommit = rimeContext.lastCommit.map { beforeInput.hasSuffix($0.text) } ?? false
+      TestRecorder.shared.noteDocumentDeleteBackward()
       let text = String(beforeInput.suffix(1) + afterInput.prefix(1))
-      // 光标可以居中的符号，需要成对删除
       if keyboardContext.cursorBackOfSymbols(key: text) {
         self.textDocumentProxy.adjustTextPosition(byCharacterOffset: 1)
         self.textDocumentProxy.deleteBackward(times: 2)
@@ -604,25 +821,11 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
       if deletedLastCommit {
         _ = rimeContext.undoLastCommit()
       }
-      // 退格后直输补全也要同步重算 (与 textDidChange 互为备份,
-      // 否则只靠 textDidChange 时退格进前缀内补全不更新)。
       updatePhraseCompletionForDirectInput()
       return
     }
 
-    // 拼音九宫格处理
-    if keyboardContext.keyboardType.isChineseNineGrid {
-      if let selectCandidatePinyin = rimeContext.selectCandidatePinyin {
-        if let t9pinyin = pinyinToT9Mapping[selectCandidatePinyin.0] {
-          let handled = rimeContext.tryHandleReplaceInputTexts(t9pinyin, startPos: selectCandidatePinyin.1, count: selectCandidatePinyin.2)
-          Logger.statistics.info("change input text handled: \(handled)")
-        }
-        rimeContext.selectCandidatePinyin = nil
-        return
-      }
-    }
-
-    // 非九宫格处理
+    // 26 键 librime 退格处理
     rimeContext.deleteBackward()
   }
 
@@ -656,6 +859,15 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /// 内也为 true): textDidChange 兜底在此期间不失效快照,
   /// 避免删除批次自己的回声把快照清掉。
   private var isPerformingSwipeDelete = false
+
+  /// 「清空内容」气泡 (上滑/长按回退键, build-105 反馈):
+  /// 手指未抬起时展示, 不拦截触摸 (手指由按键触摸层跟踪),
+  /// 滑到气泡上高亮、松手确认, 滑出松手取消。无超时/点按逻辑。
+  private var clearAllBubbleView: UIView?
+  private var clearAllBubbleGlass: UIView?
+  private var clearAllBubbleIcon: UIImageView?
+  private var clearAllBubbleLabel: UILabel?
+  private var clearAllBubbleHighlighted = false
 
   /// 删除前取快照并发布 (有文本才换快照; 光标前已空时不碰旧快照,
   /// 新的删除什么都没删, 旧的撤回仍有效)。
@@ -710,9 +922,172 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   /// 每批最多 100 字, 用 main.async 串行, 避免一次删除过长阻塞键盘。
   /// 光标在文末时等同于清空全部; 光标在文首时不删除任何文字。
   open func deleteTextBeforeCursor() {
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.deleteTextBeforeCursorNow()
+    }
+  }
+
+  private func deleteTextBeforeCursorNow() {
     takeUndoDeleteSnapshot()
-    rimeContext.reset()
+    TestRecorder.shared.recordOp(
+      ["type": "clear", "source": "deleteTextBeforeCursor"],
+      call: "deleteTextBeforeCursorNow", context: rimeContext) {
+      rimeContext.reset()
+    }
     deleteTextBeforeCursorBatch(remainingAttempts: 100, generation: undoDeleteGeneration)
+  }
+
+
+  // MARK: - 上滑/长按回退「清空内容」气泡 (build-105 反馈)
+
+  /// 手指未抬起时弹气泡: 红色 trash + 「清空内容」真胶囊,
+  /// 真液态玻璃 (build-109 PART C: 旧版不透明键帽色垫在玻璃
+  /// 下, 玻璃采不到下层内容, 看着是平涂——用户明确指出;
+  /// 新版气泡透明, 玻璃直接采样按键, 无玻璃回落薄材质)。
+  /// 气泡不接收触摸——手指跟踪在按键层, 这里只管展示/高亮/收尾。
+  /// 光标前确知为空且无组字时不弹 (返回 nil, 按键层不认领手势)。
+  open func beginClearAllBubble() -> CGRect? {
+    if let before = textDocumentProxy.documentContextBeforeInput,
+       before.isEmpty, rimeContext.userInputKey.isEmpty,
+       !rimeContext.hasPendingEngineWork {
+      return nil
+    }
+    dismissClearAllConfirmation(animated: false)
+    let dark = keyboardContext.hasDarkColorScheme
+
+    let bubble = UIView()
+    bubble.isUserInteractionEnabled = false
+    bubble.accessibilityLabel = "清空内容"
+    bubble.backgroundColor = .clear
+    bubble.layer.cornerCurve = .continuous
+    bubble.layer.shadowColor = UIColor.black.cgColor
+    bubble.layer.shadowOpacity = dark ? 0.35 : 0.14
+    bubble.layer.shadowRadius = 10
+    bubble.layer.shadowOffset = CGSize(width: 0, height: 3)
+
+    let bubbleSize = CGSize(width: 132, height: 44)
+    bubble.layer.cornerRadius = bubbleSize.height / 2
+
+    // 玻璃卡背景 (真玻璃/材质回落/高光边, QiziGlass 统一)。
+    clearAllBubbleGlass = QiziGlass.installCardBackground(
+      in: bubble, cornerRadius: bubbleSize.height / 2)
+
+    let icon = UIImageView(image: QiziIcons.image(QiziIcons.trash, size: 18))
+    icon.tintColor = .systemRed
+    let label = UILabel()
+    label.text = "清空内容"
+    label.font = .systemFont(ofSize: 16)
+    label.textColor = .systemRed
+    let stack = UIStackView(arrangedSubviews: [icon, label])
+    stack.axis = .horizontal
+    stack.spacing = 6
+    stack.alignment = .center
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    bubble.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.centerXAnchor.constraint(equalTo: bubble.centerXAnchor),
+      stack.centerYAnchor.constraint(equalTo: bubble.centerYAnchor),
+    ])
+
+    // 定位: 回退键正上方 6pt, 右缘与回退键对齐并钳制在键盘内;
+    // 找不到回退键 (符号键盘底栏等) 时贴右上角工具栏下方。
+    var origin = CGPoint(x: view.bounds.width - bubbleSize.width - 12, y: 6)
+    if let backspace = findBackspaceButton(in: view) {
+      let keyFrame = backspace.convert(backspace.bounds, to: view)
+      origin.x = min(max(keyFrame.maxX - bubbleSize.width, 8),
+                     view.bounds.width - bubbleSize.width - 8)
+      origin.y = max(keyFrame.minY - bubbleSize.height - 6, 4)
+    }
+    bubble.frame = CGRect(origin: origin, size: bubbleSize)
+    view.addSubview(bubble)
+    clearAllBubbleView = bubble
+    clearAllBubbleIcon = icon
+    clearAllBubbleLabel = label
+    clearAllBubbleHighlighted = false
+
+    // 弹出动画: 弹簧 0.22s, 锚点在气泡下缘 (从回退键方向
+    // 长出来); 减弱动态效果时只淡入。
+    if UIAccessibility.isReduceMotionEnabled {
+      bubble.alpha = 0
+      UIView.animate(withDuration: 0.18) { bubble.alpha = 1 }
+    } else {
+      bubble.alpha = 0
+      bubble.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+        .translatedBy(x: 0, y: bubbleSize.height * 0.18)
+      UIView.animate(withDuration: 0.22, delay: 0,
+                     usingSpringWithDamping: 0.78, initialSpringVelocity: 0.6,
+                     options: [.allowUserInteraction]) {
+        bubble.alpha = 1
+        bubble.transform = .identity
+      }
+    }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    return view.convert(bubble.frame, to: nil)
+  }
+
+  /// 手指位置 (窗口坐标) 更新高亮: 在气泡上 (含 8pt 容差)
+  /// 气泡变红底白字并微放大, 滑出恢复。返回是否在气泡上。
+  open func updateClearAllBubble(fingerInWindow point: CGPoint) -> Bool {
+    guard let bubble = clearAllBubbleView else { return false }
+    let frameInWindow = view.convert(bubble.frame, to: nil)
+    let highlighted = frameInWindow.insetBy(dx: -8, dy: -8).contains(point)
+    guard highlighted != clearAllBubbleHighlighted else { return highlighted }
+    clearAllBubbleHighlighted = highlighted
+    UIView.animate(withDuration: 0.15) {
+      // 高亮: 玻璃淡出, 红底实心 (危险确认态要一眼分明);
+      // 滑出恢复玻璃 (底色回透明, 玻璃重新采样下层)。
+      self.clearAllBubbleGlass?.alpha = highlighted ? 0 : 1
+      bubble.backgroundColor = highlighted ? .systemRed : .clear
+      self.clearAllBubbleIcon?.tintColor = highlighted ? .white : .systemRed
+      self.clearAllBubbleLabel?.textColor = highlighted ? .white : .systemRed
+      bubble.transform = highlighted && !UIAccessibility.isReduceMotionEnabled
+        ? CGAffineTransform(scaleX: 1.05, y: 1.05)
+        : .identity
+    }
+    UISelectionFeedbackGenerator().selectionChanged()
+    return highlighted
+  }
+
+  /// 松手收尾: 在气泡上松手 (confirmed) 才整段删除,
+  /// 滑出气泡/键外松手只收气泡, 不删。
+  open func endClearAllBubble(confirmed: Bool) {
+    let wasShowing = clearAllBubbleView != nil
+    dismissClearAllConfirmation(animated: true)
+    if confirmed, wasShowing {
+      deleteTextBeforeCursor()
+    }
+  }
+
+  /// 在键盘视图树里找回退键 (item.action == .backspace 的
+  /// KeyboardButton; 九宫格/26 键/数字键盘都是它)。
+  private func findBackspaceButton(in root: UIView) -> KeyboardButton? {
+    if let button = root as? KeyboardButton, button.item.action == .backspace {
+      return button
+    }
+    for subview in root.subviews {
+      if let found = findBackspaceButton(in: subview) { return found }
+    }
+    return nil
+  }
+
+  /// 收掉气泡 (松手/键盘收起/再次触发时调用), 不删除。
+  private func dismissClearAllConfirmation(animated: Bool) {
+    guard let bubble = clearAllBubbleView else { return }
+    clearAllBubbleView = nil
+    clearAllBubbleGlass = nil
+    clearAllBubbleIcon = nil
+    clearAllBubbleLabel = nil
+    clearAllBubbleHighlighted = false
+    guard animated, !UIAccessibility.isReduceMotionEnabled else {
+      bubble.removeFromSuperview()
+      return
+    }
+    UIView.animate(withDuration: 0.16, animations: {
+      bubble.alpha = 0
+      bubble.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+    }) { _ in
+      bubble.removeFromSuperview()
+    }
   }
 
   private func deleteTextBeforeCursorBatch(remainingAttempts: Int, nilFallbackUsed: Bool = false, generation: Int) {
@@ -749,27 +1124,60 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func insertSymbol(_ symbol: Symbol) {
+    // 有引擎积压时排到按键之后再顶字, 顶的是排空后
+    // 的首选; 顶字+符号同步插入 (原 1ms asyncAfter
+    // 会让后续按键/提交越过符号插入, 顺序不可控)。
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.insertSymbolNow(symbol)
+    }
+  }
+
+  private func insertSymbolNow(_ symbol: Symbol) {
+    // PR-10: 标点/符号输入后不可再撤销上一次提交。
+    if rimeContext.isQiziT9Active {
+      if !rimeContext.userInputKey.isEmpty {
+        if keyboardContext.enableEmbeddedInputMode {
+          Self.clearEmbeddedMarkedText(on: textDocumentProxy)
+        }
+        if let toppedText = rimeContext.handleQiziT9ForceCommit() {
+          rimeContext.resetCommitText()
+          if !QiziPhraseEditorRouter.routeInsert(toppedText) {
+            self.textDocumentProxy.insertText(toppedText)
+          }
+        }
+        rimeContext.clearQiziT9UndoHistory()
+        self.insertTextPatch(symbol.char)
+        return
+      }
+      rimeContext.clearQiziT9UndoHistory()
+      self.insertTextPatch(symbol.char)
+      return
+    }
     // 检测是否需要顶字上屏
     if !rimeContext.userInputKey.isEmpty {
       // 内嵌模式需要先清空
       if keyboardContext.enableEmbeddedInputMode {
         self.textDocumentProxy.setMarkedText("", selectedRange: NSMakeRange(0, 0))
       }
-      // fix: 内嵌模式问题
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.001) { [weak self] in
-        guard let self = self else { return }
-        // 顶码上屏 (只顶引擎候选的首选; 常用语补全项只能点选, 不顶)。
-        if keyboardContext.swipePaging {
-          if let firstCandidate = self.rimeContext.firstEngineSuggestion {
-            self.textDocumentProxy.insertText(firstCandidate.text)
-          }
-        } else {
-          if let commit = self.rimeContext.rimeContext?.commitTextPreview {
-            self.textDocumentProxy.insertText(commit)
-          }
+      let toppedText = self.keyboardContext.swipePaging
+        ? self.rimeContext.firstEngineSuggestion?.text
+        : self.rimeContext.rimeContext?.commitTextPreview
+      if let toppedText {
+        self.rimeContext.recordDirectCommit(text: toppedText)
+        if !QiziPhraseEditorRouter.routeInsert(toppedText) {
+          self.textDocumentProxy.insertText(toppedText)
         }
-        self.rimeContext.reset()
-        self.insertTextPatch(symbol.char)
+        TestRecorder.shared.noteCommitted(toppedText)
+        TestRecorder.shared.recordOp(
+          ["type": "commit", "source": "symbolTop",
+           "text": toppedText],
+          call: "insertSymbolNow", context: rimeContext) {}
+      }
+      self.rimeContext.reset()
+      self.insertTextPatch(symbol.char)
+      if let toppedText {
+        self.rimeContext.showAssociationSuggestions(
+          afterCommit: LearnedWordJournal.cleanedWord(toppedText))
       }
       return
     }
@@ -782,56 +1190,46 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
     // 放在分支前: 英文/数字直输与中文 RIME 路都覆盖。
     invalidateUndoDeleteSnapshot()
     if keyboardContext.keyboardType.isAlphabetic {
+      rimeContext.clearQiziT9UndoHistory()
+      if QiziPhraseEditorRouter.routeInsert(text) { return }
+      // 中英文/中文数字自动空格 (栖字设置): 英文直输不走
+      // insertTextPatch, 这里单独补一次 (粘贴路径不走这里)。
+      maybeInsertAutoSpace(beforeInserting: text)
       textDocumentProxy.insertText(text)
-      // 英文键盘直输不走 RIME, 补全不能只靠 textDidChange:
-      // build #44 只修了类型判定, 但真机上 textDidChange 仍没把补全
-      // 带出来 (英文/123 始终不触发, 九宫格拼音走 RIME 路却正常)。
-      // 插入后同步触发一次 (与 textDidChange 互为备份, 幂等重算)。
       updatePhraseCompletionForDirectInput()
       return
     }
 
-    // 字母输入模式，不经过 rime 引擎
-    // if rimeContext.asciiMode {
-    //  textDocumentProxy.insertText(text)
-    //  return
-    // }
-
-    // rime 引擎处理
+    // rime / QiziT9 引擎处理
     let handled = rimeContext.tryHandleInputText(text)
     if !handled {
+      rimeContext.clearQiziT9UndoHistory()
       Logger.statistics.error("try handle input text: \(text), handle false")
       insertTextPatch(text)
       return
     }
   }
 
-  /// 面板粘贴上屏 (剪贴板条目 / 常用语 / 粘贴提示行 / 分段粘贴):
-  /// 整段文本直接写入文档, 不走 insertText 的单字符按键漏斗。
-  /// 根因 (Bug C): insertText 在中文键盘下把文本交给
-  /// rimeContext.tryHandleInputText → Rime.shared.inputKey →
-  /// irime_api.processKey, 而 processKey 只取字符串的首字节
-  /// ([keyCode UTF8String][0]) 当一次按键处理: 首字符是字母/数字/
-  /// 符号时被引擎当成拼音按键或选词键吃掉 (syncContext 再把引擎
-  /// 候选挂进候选栏, 于是出现一个奇怪的数字/符号候选词), 其余
-  /// 字符全部丢掉, 剪贴板文本根本没进文档; 只有首字符是非 ASCII
-  /// (如纯中文) 时 processKey 返回 false 才回退到 insertTextPatch
-  /// 全文上屏。所以含字母/数字/符号的剪贴板内容点按必现此 bug。
-  /// 修复与 pasteCommand / 常用语补全点选同一路: 先清未提交的组字
-  /// 状态 (内嵌模式下 marked 区的 preedit 一并清掉, 避免粘贴后
-  /// 残留组字态继续拼进下一键), 再 textDocumentProxy.insertText
-  /// 直接插原文——不走 insertTextPatch, 避免成对符号逻辑改写
-  /// 用户粘贴的文本。
   open func insertPastedText(_ text: String) {
     guard !text.isEmpty else { return }
-    // 粘贴 (剪贴板/常用语/分段面板) 是删除之后的新输入, 撤回快照作废。
-    // 恢复操作本身也走这里: 那时快照已在 restoreDeletedTextBeforeCursor
-    // 里清掉, 这里是空操作。
-    invalidateUndoDeleteSnapshot()
-    if !rimeContext.userInputKey.isEmpty {
-      textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
-      rimeContext.reset()
+    // 有引擎积压时排到按键之后, 粘贴不越过未上屏提交。
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.insertPastedTextNow(text)
     }
+  }
+
+  private func insertPastedTextNow(_ text: String) {
+    invalidateUndoDeleteSnapshot()
+    rimeContext.clearQiziT9UndoHistory()
+    if !rimeContext.userInputKey.isEmpty {
+      Self.clearEmbeddedMarkedText(on: textDocumentProxy)
+      TestRecorder.shared.recordOp(
+        ["type": "clear", "source": "paste"],
+        call: "insertPastedTextNow", context: rimeContext) {
+        rimeContext.reset()
+      }
+    }
+    if QiziPhraseEditorRouter.routeInsert(text) { return }
     textDocumentProxy.insertText(text)
   }
 
@@ -853,6 +1251,13 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func setKeyboardCase(_ casing: KeyboardCase) {
+    // 276: 九宫格没有大小写档。旧实现九键落到最后
+    // 的 alphabetic 分支, 任何误触发的 shift/自动
+    // 大写回落都会把九键踢成英文 26 键。九键直接
+    // 不动 (中英切换走中英键/空格上滑, 不走这里)。
+    if keyboardContext.keyboardType.isChineseNineGrid {
+      return
+    }
     if keyboardContext.keyboardType.isChinesePrimaryKeyboard {
       keyboardContext.setKeyboardType(.chinese(casing))
       return
@@ -922,18 +1327,31 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   }
 
   open func resetInputEngine() {
-    rimeContext.reset()
+    // 内嵌编码模式下点「重输」须立即清空宿主 markedText（不误删宿主原有正文），
+    // 避免依赖异步 Combine 回调或残留 IRimeContext.preedit 写回旧拼音。
+    if keyboardContext.enableEmbeddedInputMode {
+      Self.clearEmbeddedMarkedText(on: textDocumentProxy)
+    }
+    // 记录器钩子 11/12: 重输键 (cleanSpellingArea) 入口。
+    // 真机 trace 第24-25步组字无声重置即缺此 op。
+    TestRecorder.shared.recordOp(
+      ["type": "clear", "source": "resetInputEngine"],
+      call: "resetInputEngine", context: rimeContext) {
+      rimeContext.reset()
+    }
   }
 
   open func insertRimeKeyCode(_ keyCode: Int32) {
     guard rimeContext.tryHandleInputCode(keyCode) else {
+      rimeContext.clearQiziT9UndoHistory()
       tryHandleSpecificCode(keyCode)
       return
     }
   }
 
   open func returnLastKeyboard() {
-    keyboardContext.setKeyboardType(keyboardContext.returnKeyboardType())
+    // 返回键短按: 回导航栈上一键盘 (从哪来回哪去)。
+    keyboardContext.navigateBack()
   }
 
   // MARK: - Syncing
@@ -984,6 +1402,7 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
    然后在键盘操作 handler 中触发 .release 操作。
    */
   open func insertAutocompleteSuggestion(_ suggestion: AutocompleteSuggestion) {
+    if QiziPhraseEditorRouter.routeReplaceWord(suggestion.text + " ") { return }
     textDocumentProxy.insertAutocompleteSuggestion(suggestion)
     keyboardActionHandler.handle(.release, on: .character(""))
   }
@@ -1156,43 +1575,59 @@ private extension KeyboardInputViewController {
    RIME 引擎设置
    */
   func setupRIME() {
-    // 异步 RIME 引擎启动
-    Task.detached { [unowned self] in
-//      if await rimeContext.isRunning {
-//        Logger.statistics.debug("shutdown rime engine")
-//        // 这里关闭引擎是为了使 RIME 内存中的自造词落盘。
-//        await shutdownRIME()
-//      }
-
-      // 检测是否需要覆盖 RIME 目录
-      // let overrideRimeDirectory = UserDefaults.hamster.overrideRimeDirectory
-
-      // 检测对 appGroup 路径下是否有写入权限，如果没有写入权限，则需要将 appGroup 下文件复制到键盘的 Sandbox 路径下
-//      if await !self.hasFullAccess {
-//        do {
-//          try FileManager.syncAppGroupUserDataDirectoryToSandbox(override: overrideRimeDirectory)
-//
-//          // 注意：如果没有开启键盘完全访问权限，则无权对 UserDefaults.hamster 写入
-//          UserDefaults.hamster.overrideRimeDirectory = false
-//        } catch {
-//          Logger.statistics.error("FileManager.syncAppGroupUserDataDirectoryToSandbox(override: \(overrideRimeDirectory)) error: \(error.localizedDescription)")
-//        }
-//      }
-
-      guard await !rimeContext.isRunning else { return }
-
-      if let maximumNumberOfCandidateWords = await keyboardContext.hamsterConfiguration?.rime?.maximumNumberOfCandidateWords {
-        await rimeContext.setMaximumNumberOfCandidateWords(maximumNumberOfCandidateWords)
+    // 启动进引擎流水线串行 (2026-12-23 闪退修复): 旧路径
+    // Task.detached 与主线程翻译并发碰同一 session 致
+    // SIGSEGV。配置在主线程同步读完, 启动本身排队执行,
+    // 启动期间按键自动排队, 不堵打开键盘的帧。
+    if rimeContext.isRunning {
+      // P2-1: irime_api.m 的 notificationDelegate 已改为 __weak,
+      // VC 重建且引擎复用时须重新绑定当前 rimeContext 为通知弱代理。
+      rimeContext.attachNotificationDelegate()
+      // 记录开关边沿对齐引擎 userDataDir: 收起再弹出
+      // 不重启引擎, 关记录后学习仍写临时副本/开记录
+      // 仍写真库 (2026-12-27)。不一致才重启, 一致
+      // 零成本。参数口径与下方 startOrdered 一致。
+      let initialType = keyboardContext.keyboardType
+      let initialIsNineGrid: Bool? = (initialType.isChineseNineGrid || initialType.isChinesePrimaryKeyboard)
+        ? initialType.isChineseNineGrid : nil
+      rimeContext.reconcileRecorderUserDataDirectory(
+        hasFullAccess: true, isNineGrid: initialIsNineGrid,
+        simplifiedModeKey: keyboardContext.hamsterConfiguration?.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? "")
+      // 276: 引擎常驻跨收起/弹出, 上次会话或设置
+      // App 部署留下的方案失同步不会有 keyboardType
+      // 变化通知来修 (类型没变 sink 不发), 九键停在
+      // rime_ice 上就是纯数字直到再切一轮。每次弹出
+      // 按当前中文布局对账一次 (已对齐零成本, 不清
+      // ascii 英文态)。
+      if let initialIsNineGrid {
+        rimeContext.reconcileChineseLayoutEngineState(
+          isNineGrid: initialIsNineGrid, clearAsciiMode: false)
       }
-
-      if let swipePaging = await keyboardContext.hamsterConfiguration?.toolbar?.swipePaging {
-        await rimeContext.setUseContextPaging(swipePaging == false)
-      }
-
-      await rimeContext.start(hasFullAccess: true)
-
-      let simplifiedModeKey = await keyboardContext.hamsterConfiguration?.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? ""
-      await rimeContext.syncTraditionalSimplifiedChineseMode(simplifiedModeKey: simplifiedModeKey)
+      return
+    }
+    if let maximumNumberOfCandidateWords = keyboardContext.hamsterConfiguration?.rime?.maximumNumberOfCandidateWords {
+      rimeContext.setMaximumNumberOfCandidateWords(maximumNumberOfCandidateWords)
+    }
+    if let swipePaging = keyboardContext.hamsterConfiguration?.toolbar?.swipePaging {
+      rimeContext.setUseContextPaging(swipePaging == false)
+    }
+    // 英文标点必须在引擎启动前写入, 切初始方案后重打。
+    rimeContext.setAsciiPunct(keyboardContext.isEnglishPunctuationStyle)
+    let initialType = keyboardContext.keyboardType
+    let initialIsNineGrid: Bool? = (initialType.isChineseNineGrid || initialType.isChinesePrimaryKeyboard)
+      ? initialType.isChineseNineGrid : nil
+    let simplifiedModeKey = keyboardContext.hamsterConfiguration?.rime?.keyValueOfSwitchSimplifiedAndTraditional ?? ""
+    rimeContext.startOrdered(
+      hasFullAccess: true, isNineGrid: initialIsNineGrid,
+      simplifiedModeKey: simplifiedModeKey)
+    // 276: 启动是对有序操作排队执行的, initialIsNineGrid
+    // 是弹出瞬间捕获的; 启动期间用户切布局的 sink
+    // 对账排在后面以最新布局为准, 这里再排一次弹出
+    // 布局对账兜住"启动完成时引擎方案与当前布局
+    // 不一致且再无类型变化通知"的残留 (已对齐零成本)。
+    if let initialIsNineGrid {
+      rimeContext.reconcileChineseLayoutEngineState(
+        isNineGrid: initialIsNineGrid, clearAsciiMode: false)
     }
   }
 
@@ -1206,6 +1641,23 @@ private extension KeyboardInputViewController {
 
   /// Combine 观测 RIME 引擎中的用户输入及上屏文字
   func setupCombineRIMEInput() {
+    // 异步按键未被引擎处理: 在流水线主线程段按序
+    // 回退直输 (与同步路径 handled=false 等价)。
+    rimeContext.onUnhandledInputText = { [weak self] text in
+      self?.insertTextPatch(text)
+    }
+    rimeContext.onUnhandledInputCode = { [weak self] code in
+      self?.tryHandleSpecificCode(code)
+    }
+    rimeContext.leftContextProvider = { [weak self] in
+      self?.textDocumentProxy.documentContextBeforeInput ?? ""
+    }
+    rimeContext.onQiziUndoCommitted = { [weak self] utf16Len in
+      guard let self = self else { return }
+      self.qiziCommitEchoGraceUntil = ProcessInfo.processInfo.systemUptime + 0.25
+      self.lastQiziDocumentIdentifier = QiziT9SafeDocumentIdentifier(self.textDocumentProxy)
+      Self.deleteUTF16Backward(utf16Len, on: self.textDocumentProxy)
+    }
     rimeContext.userInputKeyPublished
       .receive(on: DispatchQueue.main)
       .sink { [weak self] inputText in
@@ -1215,32 +1667,42 @@ private extension KeyboardInputViewController {
         var commitText = self.rimeContext.commitText
         self.rimeContext.resetCommitText()
 
+        let isQiziT9 = self.rimeContext.isQiziT9Active
+
         // 写入上屏文字
         if !commitText.isEmpty {
-          // 九宫格编码转换
-          if keyboardContext.keyboardType.isChineseNineGrid {
+          // 九宫格编码转换：仅旧 librime 路径需要；QiziT9Core 直接输出最终 UTF-8 上屏文本。
+          if !isQiziT9, self.keyboardContext.keyboardType.isChineseNineGrid {
             commitText = commitText.replaceT9pinyin
           }
 
           self.textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
 
-          // 写入 userInputKey
-          DispatchQueue.main.asyncAfter(deadline: .now() + 0.001) {
-            self.insertTextPatch(commitText)
+          if isQiziT9 {
+            // 保护单步撤销历史不被自身上屏触发的 iOS selectionDidChange/textDidChange 回声清空。
+            self.qiziCommitEchoGraceUntil = ProcessInfo.processInfo.systemUptime + 0.25
+            self.lastQiziDocumentIdentifier = QiziT9SafeDocumentIdentifier(self.textDocumentProxy)
           }
+
+          self.insertTextPatch(commitText)
         }
 
         // 非嵌入模式在 CandidateWordsView.swift 中处理，直接输入 Label 中
         guard self.keyboardContext.enableEmbeddedInputMode else { return }
 
-        // 写入 userInputKey
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.001) {
-          if self.keyboardContext.keyboardType.isChineseNineGrid {
-            let t9UserInputKey = self.rimeContext.t9UserInputKey
-            self.textDocumentProxy.setMarkedText(t9UserInputKey, selectedRange: NSMakeRange(t9UserInputKey.utf8.count, 0))
-            return
-          }
-          self.textDocumentProxy.setMarkedText(inputText, selectedRange: NSMakeRange(inputText.utf8.count, 0))
+        if isQiziT9 {
+          Self.syncEmbeddedMarkedText(
+            qiziPreedit: self.rimeContext.qiziPreeditView,
+            on: self.textDocumentProxy
+          )
+        } else {
+          // 写入或清空 userInputKey (同步, 与提交插入同序)
+          Self.syncEmbeddedMarkedText(
+            inputText: inputText,
+            isChineseNineGrid: self.keyboardContext.keyboardType.isChineseNineGrid,
+            t9UserInputKey: self.rimeContext.t9UserInputKey,
+            on: self.textDocumentProxy
+          )
         }
       }
       .store(in: &cancellables)
@@ -1253,6 +1715,12 @@ private extension KeyboardInputViewController {
     // 否则放弃上屏 (只清补全, 不插错地方)。
     rimeContext.onApplyPhraseCompletion = { [weak self] phrase, deleteCount, typedInput in
       guard let self = self else { return }
+      // 编辑态补全点选整条进编辑框 (已打前缀也在编辑框里,
+      // 不能按文档 deleteCount 删宿主文字)。
+      if QiziPhraseEditorRouter.isActive {
+        _ = QiziPhraseEditorRouter.routeInsert(phrase)
+        return
+      }
       self.phraseCompletionSuppressNextTextChange = true
       if deleteCount > 0 {
         let before = self.textDocumentProxy.documentContextBeforeInput ?? ""
@@ -1279,7 +1747,9 @@ private extension KeyboardInputViewController {
     rimeContext.onFlushCommittedTextBeforeSidebarReplace = { [weak self] text in
       guard let self = self else { return }
       self.textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
-      self.textDocumentProxy.insertText(text)
+      if !QiziPhraseEditorRouter.routeInsert(text) {
+        self.textDocumentProxy.insertText(text)
+      }
     }
 
     // 切出直输键盘 (英文/数字, 含 asciiMode 英文与 123 页
@@ -1313,7 +1783,19 @@ private extension KeyboardInputViewController {
       .sink { [weak self] type in
         guard let self = self else { return }
         guard type.isChinesePrimaryKeyboard || type.isChineseNineGrid || type.isCustom else { return }
-        self.rimeContext.exitAsciiMode()
+        // 布局决定方案 (栖字): 切到九宫格绑中文九键、切到 26 键
+        // 绑雾凇拼音, 所有切布局路子一个点全覆盖 (工具栏切换/
+        // 长按中英气泡/123 返回/表情返回/大小写回落)。
+        // 276: 切方案+退 ascii 合并为单个有序对账操作
+        // (旧两步各自排队、各自读缓存判重, 缓存/引擎
+        // 失同步后切回九键不补切 t9, 纯数字)。自定义
+        // 布局不绑方案, 只退 ascii。
+        if type.isChineseNineGrid || type.isChinesePrimaryKeyboard {
+          self.rimeContext.reconcileChineseLayoutEngineState(
+            isNineGrid: type.isChineseNineGrid)
+        } else {
+          self.rimeContext.exitAsciiMode()
+        }
       }
       .store(in: &cancellables)
 
@@ -1430,10 +1912,59 @@ private extension KeyboardInputViewController {
     }
   }
 
+  /// 中英文/中文数字之间自动加空格 (栖字设置: 键盘页, 默认关)。
+  /// 规则: 看光标前最后一个字符与将插入文本的第一个字符——
+  /// 中文 <-> ASCII 字母 (autoSpaceBetweenChineseAndEnglish)、
+  /// 中文 <-> ASCII 数字 (autoSpaceBetweenChineseAndNumber)
+  /// 时先补一个空格。光标前无字、已是空白、或任一侧是符号/
+  /// 表情/标点时不补。只挂在 insertTextPatch 入口与英文直输
+  /// 路径上, 粘贴 (insertPastedText) 不触发。
+  func maybeInsertAutoSpace(beforeInserting text: String) {
+    let spaceWithEnglish = keyboardContext.autoSpaceBetweenChineseAndEnglish
+    let spaceWithNumber = keyboardContext.autoSpaceBetweenChineseAndNumber
+    guard spaceWithEnglish || spaceWithNumber else { return }
+    guard let first = text.first else { return }
+    guard let before = textDocumentProxy.documentContextBeforeInput,
+          let prev = before.last, !prev.isWhitespace else { return }
+
+    func isChinese(_ char: Character) -> Bool {
+      char.unicodeScalars.contains {
+        (0x4E00 ... 0x9FFF).contains($0.value) // CJK 统一汉字
+          || (0x3400 ... 0x4DBF).contains($0.value) // 扩展 A
+          || (0xF900 ... 0xFAFF).contains($0.value) // 兼容汉字
+      }
+    }
+    func isASCIILetter(_ char: Character) -> Bool {
+      char.unicodeScalars.count == 1
+        && char.unicodeScalars.first.map { (0x41 ... 0x5A).contains($0.value) || (0x61 ... 0x7A).contains($0.value) } == true
+    }
+    func isASCIIDigit(_ char: Character) -> Bool {
+      char.unicodeScalars.count == 1
+        && char.unicodeScalars.first.map { (0x30 ... 0x39).contains($0.value) } == true
+    }
+
+    let prevChinese = isChinese(prev)
+    let firstChinese = isChinese(first)
+    let needsSpace =
+      (spaceWithEnglish && ((prevChinese && isASCIILetter(first)) || (isASCIILetter(prev) && firstChinese)))
+      || (spaceWithNumber && ((prevChinese && isASCIIDigit(first)) || (isASCIIDigit(prev) && firstChinese)))
+    if needsSpace {
+      textDocumentProxy.insertText(" ")
+    }
+  }
+
   /// 上屏补丁：增加了成对符号/光标回退/返回主键盘的支持
   func insertTextPatch(_ insertText: String) {
+    // 常用语编辑态: 候选提交/符号/空格类上屏进编辑框, 不写文档。
+    if QiziPhraseEditorRouter.routeInsert(insertText) { return }
+    // 一致性测试记录器钩子 8/9: 全部上屏的唯一漏斗,
+    // commitSeq 在此分配, 多次候选发布不重复计数。
+    TestRecorder.shared.noteCommitted(insertText)
     // 输入任何字符 (成对符号、选词上屏都走这里), 撤回快照作废。
     invalidateUndoDeleteSnapshot()
+    // 中英文/中文数字自动空格 (栖字设置): 选词上屏、符号/数字
+    // 直输都走这里; 成对符号首字符是符号, 不会误触发。
+    maybeInsertAutoSpace(beforeInserting: insertText)
     // 成对符号 (第 17 轮反馈): 开括号/开引号按一下时,
     // 光标后面没字 → 打一对, 光标移到中间; 光标后面有字 → 只打一边。
     // 闭符号 + 后面正好是它 → 直接越过, 不重复打。
@@ -1479,10 +2010,10 @@ private extension KeyboardInputViewController {
       }
     }
 
-    // 检测是否需要返回主键盘
+    // 检测是否需要返回主键盘 (沿导航栈回最近的主键盘)
     let returnToPrimaryKeyboard = keyboardContext.returnToPrimaryKeyboardOfSymbols(key: insertText)
     if returnToPrimaryKeyboard {
-      keyboardContext.setKeyboardType(keyboardContext.returnKeyboardType())
+      keyboardContext.returnToPrimaryKeyboard()
     }
 
     // 直输补全同步触发 (build #44 回归): 数字键 (insertSymbol) 与
@@ -1493,6 +2024,86 @@ private extension KeyboardInputViewController {
     // 中文选词提交后类型是 .chinese 且 asciiMode 关, 类型判定不命中,
     // 也不产生补全。
     updatePhraseCompletionForDirectInput()
+  }
+}
+
+extension KeyboardInputViewController {
+  /// 内嵌编码模式 `setMarkedText(_:selectedRange:)` 光标偏移（Wave 0 / P0-5）：
+  /// `UITextDocumentProxy.setMarkedText` 的 `NSRange` 按 UTF-16 码元计（与 `NSString.length` 一致）；
+  /// 原先用 `.utf8.count` 在含中文/Emoji 时会越界触发 `NSRangeException` 崩溃。
+  static func embeddedMarkedTextSelectedRange(for text: String) -> NSRange {
+    NSRange(location: text.utf16.count, length: 0)
+  }
+
+  /// 内嵌编码模式清空宿主输入框中的 `markedText`（Wave 1 / PR-4）：
+  /// 先用 `setMarkedText("", selectedRange: NSRange(location: 0, length: 0))` 替换掉正在组字的内嵌拼音，
+  /// 再调用 `unmarkText()` 干净退出 marked 态——不单独调用 `unmarkText()`（避免把拼音提交成正文），
+  /// 也不调用 `deleteBackward()`（避免误删宿主输入框原有正文）。
+  static func clearEmbeddedMarkedText(on proxy: UITextDocumentProxy) {
+    proxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+    proxy.unmarkText()
+  }
+
+  /// 内嵌编码模式同步宿主 `markedText`（`inputText` 为空时直接清 markedText，绝不回读旧 `t9UserInputKey`）。
+  static func syncEmbeddedMarkedText(
+    inputText: String,
+    isChineseNineGrid: Bool,
+    t9UserInputKey: @autoclosure () -> String,
+    on proxy: UITextDocumentProxy
+  ) {
+    let marked: String
+    if inputText.isEmpty {
+      marked = ""
+    } else if isChineseNineGrid {
+      marked = t9UserInputKey()
+    } else {
+      marked = inputText
+    }
+    if marked.isEmpty {
+      clearEmbeddedMarkedText(on: proxy)
+    } else {
+      proxy.setMarkedText(
+        marked,
+        selectedRange: embeddedMarkedTextSelectedRange(for: marked)
+      )
+    }
+  }
+
+  /// PR-10: 内嵌编码模式直接消费 QiziT9Core C++ 预计算的 UTF-16 偏移与 clearMarkedText 标志。
+  static func syncEmbeddedMarkedText(
+    qiziPreedit: QiziT9PreeditViewData,
+    on proxy: UITextDocumentProxy
+  ) {
+    if qiziPreedit.clearMarkedText || qiziPreedit.fullText.isEmpty {
+      clearEmbeddedMarkedText(on: proxy)
+    } else {
+      let maxUtf16 = qiziPreedit.fullText.utf16.count
+      let caret = min(Int(qiziPreedit.caretUtf16Pos), maxUtf16)
+      proxy.setMarkedText(
+        qiziPreedit.fullText,
+        selectedRange: NSRange(location: caret, length: 0)
+      )
+    }
+  }
+
+  /// PR-10: 按 C++ 返回的 `undo_delete_utf16_len` 精确回删宿主已上屏字符（兼容代理对/CJK扩展字）。
+  static func deleteUTF16Backward(_ utf16Len: UInt32, on proxy: UITextDocumentProxy) {
+    let targetUnits = Int(utf16Len)
+    guard targetUnits > 0 else { return }
+    if let before = proxy.documentContextBeforeInput, !before.isEmpty {
+      var remaining = targetUnits
+      var charCount = 0
+      for ch in before.reversed() {
+        if remaining <= 0 { break }
+        charCount += 1
+        remaining -= ch.utf16.count
+      }
+      if charCount > 0 {
+        proxy.deleteBackward(times: charCount)
+        return
+      }
+    }
+    proxy.deleteBackward(times: targetUnits)
   }
 }
 

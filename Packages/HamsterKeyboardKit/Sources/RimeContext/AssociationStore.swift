@@ -13,9 +13,14 @@
 //  - 内置表: 手选名篇名句的链 (公有领域古诗文, 不用授权、不用下载)。
 //    锚点诗《念奴娇·赤壁怀古》按 gushiwen.cn 全文核对过;
 //    其余是课本级名篇。异文见注释 (樯橹/强虏, 尊/樽)。
-//  - 学到的对子: 用户自己连续提交的两段, 记在 App Group UserDefaults
-//    (见 UserDefaults.hamster.learnedAssociations), 展示时只取出现过
-//    >= 2 次的。
+//  - 学到的对子: 用户自己连续提交/选中的两段, 记在 App Group
+//    UserDefaults (见 UserDefaults.hamster.learnedAssociations)。
+//    build-109 反馈「下文联想很少出现」: 对子以前只在整段提交
+//    时记 (分段选词/整句提交都记不到), 又要求出现 >=2 次才
+//    展示, 两头叠加几乎永远不触发。现在分段选词也记对子
+//    (RimeContext.recordSegmentSelection), 出现 1 次就展示,
+//    且学到的排在内置表前面 (自己的习惯优先); 不想看的点
+//    候选栏右侧 ✕ 关掉本次联想。
 //  扩充内置表的正规路: 从开源古诗文集 (如 GitHub chinese-poetry,
 //  公有领域) 按“句 -> 下一句”自动抽表替换 seed, 不用改机制。
 //
@@ -38,10 +43,17 @@ public enum ExternalSuggestionKind: Equatable {
 /// 联想词数据源 (纯逻辑, 不碰 UIKit、不碰 RIME)。
 public enum AssociationStore {
   /// 一次最多展示几条联想。
-  public static let maxSuggestions = 5
+  public static let maxSuggestions = 3
 
-  /// 学到的对子要出现几次才展示 (一次可能是两句不相干的话恰好连着打)。
+  /// 学到的对子要出现几次才展示。2026-12-24 统计两版
+  /// 联想 86 次展示 1 次命中: 1 次就展示太吵, 改回
+  /// >=2 次 (自己反复接的才算高置信); 内置表只认整段
+  /// 精确命中, 尾字后缀不再触发。
   public static let minLearnedCount = 2
+
+  /// 对子单段长度上限: 整句提交不进联想表 (预测出整句
+  /// 既占栏又多半不对), 词/短语量级才记。
+  public static let maxSegmentLength = 10
 
   /// 内置联想链: 每条链按顺序读, 相邻两句就是一对联想。
   /// 句一律不带标点 (用户提交的段本身也不带标点, 标点是另一次提交)。
@@ -85,6 +97,24 @@ public enum AssociationStore {
     ["君问归期未有期", "巴山夜雨涨秋池", "何当共剪西窗烛", "却话巴山夜雨时"],
     // 送杜少府之任蜀州 (王勃, 只有一对, 链到此结束)
     ["海内存知己", "天涯若比邻"],
+    // 日常搭配 (2026-12-22 扩充: 内置表原先只有古诗, 日常
+    // 打字永远触发不了联想)。高频固定搭配, 学到的对子优先。
+    ["谢谢", "你"], ["谢谢你", "的帮助"], ["明天", "见"], ["早上", "好"],
+    ["晚上", "好"], ["下午", "好"], ["生日", "快乐"], ["新年", "快乐"],
+    ["恭喜", "发财"], ["万事", "如意"], ["心想", "事成"], ["一路", "顺风"],
+    ["注意", "安全"], ["路上", "小心"], ["早点", "休息"], ["好好", "休息"],
+    ["我先", "走了"], ["等我", "一下"], ["稍等", "一下"], ["马上", "就到"],
+    ["已经", "到了"], ["在路", "上了"], ["福建省", "厦门市"],
+    ["厦门市", "思明区"], ["中国", "人民"], ["中华", "人民共和国"],
+    ["谢谢你", "辛苦了"], ["没", "关系"], ["没", "问题"],
+    ["好的", "没问题"], ["知道了", "谢谢"], ["晚安", "好梦"],
+    ["明天", "早上"], ["今天", "晚上"], ["下午", "见面"], ["等下", "再说"],
+    ["我先", "去忙了"], ["回头", "再聊"], ["有空", "再聊"],
+    ["发给", "你了"], ["看一下", "这个"], ["帮我", "看一下"], ["等我", "回来"],
+    ["路上", "堵车"], ["注意", "身体"], ["多喝", "热水"], ["早点", "睡觉"],
+    ["吃饭", "了吗"], ["还没", "吃饭"], ["一起", "吃饭"],
+    ["周末", "有空吗"], ["下次", "再约"], ["节日", "快乐"], ["一路", "平安"],
+    ["注意", "休息"],
   ]
 
   /// 内置表: 上一句 -> 下一句列表 (一条链里相邻两句成一对;
@@ -104,57 +134,82 @@ public enum AssociationStore {
   /// 给定刚提交的文字, 返回联想的下一句列表 (最多 maxSuggestions 条)。
   /// 先精确匹配整段; 没有则取提交文字的最长后缀 (>= 2 字) 匹配——
   /// 用户一段提交里可能含多个分句 (一次上屏整句), 后缀能接上链。
-  /// 内置表在前, 学到的对子在后 (按出现次数倒序), 去重。
+  /// 学到的对子在前 (按出现次数倒序, 同次按最近记的在前),
+  /// 内置表补在后面, 去重。例: 反复打 福建省->厦门市 后,
+  /// 提交福建省时厦门市排第一。
   public static func suggestions(after committedText: String) -> [String] {
-    guard isCJKText(committedText) else { return [] }
-    let key = lookupKey(for: committedText)
+    // 单字上屏也查 (统计里 predictionShown 只有 1/44:
+    // 的/个/是这类单字段占了大量上屏, 旧门槛 >=2 字把
+    // 它们全挡在联想外)。查不到对子自然不展示, 不会乱弹。
+    guard isCJKSegment(committedText) else { return [] }
+    // 学到的对子只取一次 (不跟手): 旧实现 lookupKey 按后缀
+    // 长度逐个重读 learnedAssociations、learnedNextLines 再读
+    // 一遍, 每次上屏主线程反复解码整表。
+    let learned = UserDefaults.hamster.learnedAssociations
+    let exactKey = lookupKey(for: committedText, learned: learned)
+    let tailKey = String(committedText.suffix(2))
+    let key = exactKey
+      ?? (bundledNextLines[tailKey] != nil ? tailKey : nil)
     guard let key else { return [] }
-    var result: [String] = bundledNextLines[key] ?? []
-    let learned = learnedNextLines(for: key)
-    for next in learned where !result.contains(next) {
+    var result = exactKey == nil
+      ? [] : learnedNextLines(for: key, learned: learned)
+    for next in bundledNextLines[key] ?? []
+    where next.count >= 2 && !result.contains(next) {
       result.append(next)
+    }
+    if result.isEmpty, exactKey != nil,
+       let once = learned.first(where: {
+         $0.prev == key && $0.count == 1 && $0.next.count >= 2
+       }) {
+      result.append(once.next)
     }
     return Array(result.prefix(maxSuggestions))
   }
 
-  /// 记一对学习联想 (上一段 -> 这段): 两段都得是中文才记,
-  /// 计数与持久化见 UserDefaults.hamster.recordLearnedAssociation。
+  /// 记一对学习联想 (上一段 -> 这段): 两段都得是中文且在
+  /// 词/短语量级才记, 计数与持久化见
+  /// UserDefaults.hamster.recordLearnedAssociation。
   public static func recordLearnedPair(previous prev: String, next: String) {
-    guard isCJKText(prev), isCJKText(next), prev != next else { return }
+    // 一致性测试记录期间冻结学习写入 (LearningFreeze)。
+    guard !LearningFreeze.isFrozen else { return }
+    // 单字段也记对子 (的->都、我->是 这类接续正是联想
+    // 最该学的); 两段都单字时太泛 (的->了), 要求至少
+    // 一段 >=2 字, 免得单字对单字刷满 50 条上限。
+    guard isCJKSegment(prev), isCJKSegment(next), prev != next,
+          prev.count >= 2 || next.count >= 2,
+          prev.count <= maxSegmentLength, next.count <= maxSegmentLength else { return }
     UserDefaults.hamster.recordLearnedAssociation(previous: prev, next: next)
   }
 
   // MARK: - private
 
   /// 查表用的 key: 整段优先, 否则最长后缀。
-  private static func lookupKey(for committedText: String) -> String? {
+  private static func lookupKey(
+    for committedText: String, learned: [UserDefaults.LearnedAssociation]
+  ) -> String? {
     if bundledNextLines[committedText] != nil
-      || UserDefaults.hamster.learnedAssociations.contains(where: { $0.prev == committedText && $0.count >= minLearnedCount }) {
+      || learned.contains(where: { $0.prev == committedText && $0.count >= minLearnedCount }) {
       return committedText
     }
-    let chars = Array(committedText)
-    guard chars.count > 2 else { return nil }
-    for length in (2..<chars.count).reversed() {
-      let suffix = String(chars.suffix(length))
-      if bundledNextLines[suffix] != nil
-        || UserDefaults.hamster.learnedAssociations.contains(where: { $0.prev == suffix && $0.count >= minLearnedCount }) {
-        return suffix
-      }
-    }
+    // 高置信 (2026-12-24): 不再退后缀/尾字查表——
+    // 整句尾字撞上对子就弹联想是 86 展示 1 命中的
+    // 主因。只认整段精确命中 (学到的 >=2 次或内置表)。
     return nil
   }
 
   /// 学到的下一句 (出现 >= minLearnedCount 次的, 按次数倒序)。
-  private static func learnedNextLines(for key: String) -> [String] {
-    UserDefaults.hamster.learnedAssociations
+  private static func learnedNextLines(
+    for key: String, learned: [UserDefaults.LearnedAssociation]
+  ) -> [String] {
+    learned
       .filter { $0.prev == key && $0.count >= minLearnedCount }
       .sorted { $0.count > $1.count }
       .map { $0.next }
   }
 
-  /// 是不是中文段 (>= 2 字且含 CJK 字符; 字母/数字/符号提交不触发联想)。
-  static func isCJKText(_ text: String) -> Bool {
-    guard text.count >= 2 else { return false }
+  /// 是不是中文段 (>= 1 字且含 CJK 字符; 字母/数字/符号提交不触发联想)。
+  static func isCJKSegment(_ text: String) -> Bool {
+    guard !text.isEmpty else { return false }
     return text.unicodeScalars.contains {
       (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value)
     }

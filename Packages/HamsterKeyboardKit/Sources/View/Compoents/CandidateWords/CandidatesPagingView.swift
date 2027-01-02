@@ -120,36 +120,20 @@ class CandidatesPagingCollectionView: UICollectionView {
   private var isShowingExternalSnapshot = false
 
   func combine() {
-    rimeContext.$rimeContext
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] context in
-        guard let self = self else { return }
-        // 外部建议显示期间引擎菜单没变, 不用它覆盖联想词/英文纠错。
-        guard self.rimeContext.externalSuggestionsKind == .none else { return }
-        guard let context = context else { return }
-        self.applyEngineSnapshot(context)
-      }
-      .store(in: &subscriptions)
-
-    // 外部建议 (第 15 轮: 联想词 / 英文纠错) 不走引擎菜单, 直接按
-    // rimeContext.suggestions 出快照; 清掉时 (kind 回 .none) 若当前
-    // 正显示外部快照, 按当前引擎 context 重新出一次, 不留 stale 项。
+    // 分页模式与滑动模式同一数据源 (2026-12-24 de 精确
+    // 单字消失): 只显示 rimeContext.suggestions (已重排/
+    // 冻结/带真实 engine index), 不再直显引擎原始页
+    // 候选 (绕过全拼分区且下标是页内下标, 点选错位)。
     rimeContext.$suggestions
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in
         guard let self = self else { return }
-        if self.rimeContext.externalSuggestionsKind != .none {
-          var snapshot = NSDiffableDataSourceSnapshot<Int, CandidateSuggestion>()
-          snapshot.appendSections([0])
-          snapshot.appendItems(self.rimeContext.suggestions, toSection: 0)
-          self.diffableDataSource.applySnapshotUsingReloadData(snapshot)
-          self.isShowingExternalSnapshot = true
-        } else if self.isShowingExternalSnapshot {
-          self.isShowingExternalSnapshot = false
-          if let context = self.rimeContext.rimeContext {
-            self.applyEngineSnapshot(context)
-          }
-        }
+        var snapshot = NSDiffableDataSourceSnapshot<Int, CandidateSuggestion>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(self.rimeContext.suggestions, toSection: 0)
+        self.diffableDataSource.applySnapshotUsingReloadData(snapshot)
+        self.isShowingExternalSnapshot =
+          self.rimeContext.externalSuggestionsKind != .none
       }
       .store(in: &subscriptions)
   }
@@ -226,7 +210,8 @@ extension CandidatesPagingCollectionView: UICollectionViewDelegate {
 
 extension CandidatesPagingCollectionView: UICollectionViewDelegateFlowLayout {
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, insetForSectionAt section: Int) -> UIEdgeInsets {
-    return UIEdgeInsets(top: 6, left: 0, bottom: 0, right: 0)
+    // 顶 inset 1: 拼音行紧贴候选上方 (编码区 17 后候选行 31)。
+    return UIEdgeInsets(top: 1, left: 0, bottom: 0, right: 0)
   }
 
   // 询问委托一个部分连续的行或列之间的间距。
@@ -248,14 +233,17 @@ extension CandidatesPagingCollectionView: UICollectionViewDelegateFlowLayout {
 
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
     let isVerticalLayout: Bool = !self.candidatesViewState.isCollapse()
-    let heightOfCodingArea: CGFloat = keyboardContext.enableEmbeddedInputMode ? 0 : keyboardContext.heightOfCodingArea
-    let heightOfToolbar: CGFloat = keyboardContext.heightOfToolbar - heightOfCodingArea - 6
+    // cell 高恒等于候选区高减 top inset 1: 候选区 =
+    // 工具栏 48 - 拼音顶留白 2 - 编码区 17 = 29, cell
+    // 须 28。旧公式 48-17-1=30, 内容比容器高 2pt,
+    // 布局在上下找平间漂移 = 候选条上下抖 (2026-12-24)。
+    let heightOfCodingArea: CGFloat = keyboardContext.enableEmbeddedInputMode ? 0 : keyboardContext.heightOfCodingArea + 2
+    let heightOfToolbar: CGFloat = keyboardContext.heightOfToolbar - heightOfCodingArea - 1
 
     let candidate = diffableDataSource.snapshot(for: indexPath.section).items[indexPath.item]
     let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar
 
     let showComment = toolbarConfig?.displayCommentOfCandidateWord ?? false
-    let showIndex = toolbarConfig?.displayIndexOfCandidateWord ?? false
 
     // 为 cell 内容增加左右间距, 对应 cell 的 leading, trailing 的约束
     let intrinsicHorizontalMargin: CGFloat = 14
@@ -263,18 +251,19 @@ extension CandidatesPagingCollectionView: UICollectionViewDelegateFlowLayout {
     // 60 为下拉状态按钮宽度, 220 是 横屏时需要减去全面屏两侧的宽度(注意：这里忽略的非全面屏)
     let maxWidth: CGFloat = UIScreen.main.bounds.width - ((self.window?.screen.interfaceOrientation == .portrait) ? 60 : 220)
 
-    let attributeString = candidate.attributeString(showIndex: showIndex, showComment: showComment, style: style)
-
     // 60 是下拉箭头按键的宽度，垂直滑动的 label 在超出宽度时，文字折叠
     let targetWidth: CGFloat = maxWidth - (isVerticalLayout ? 60 : 0)
 
-    var titleLabelSize = UILabel.estimatedAttributeSize(attributeString, targetSize: CGSize(width: targetWidth, height: 0))
+    // 测宽走与滑动分页共用的缓存 (build-112 不跟手)。
+    var labelWidth = CandidateWidthCache.labelWidth(
+      candidate: candidate, style: style, showComment: showComment, targetWidth: targetWidth)
 
-    if attributeString.string.count == 1, let minWidth = UILabel.fontSizeAndMinWidthMapping[style.candidateTextFont.pointSize] {
-      titleLabelSize.width = minWidth
+    if candidate.title.count == 1, !(showComment && candidate.subtitle != nil),
+       let minWidth = UILabel.fontSizeAndMinWidthMapping[style.candidateTextFont.pointSize] {
+      labelWidth = minWidth
     }
 
-    let width = titleLabelSize.width + intrinsicHorizontalMargin
+    let width = labelWidth + intrinsicHorizontalMargin
     return CGSize(
       // 垂直布局下，cell 宽度不能大于屏幕宽度
       width: isVerticalLayout ? min(width, maxWidth) : width,
@@ -304,6 +293,8 @@ extension CandidatesPagingCollectionView {
       from: self,
       text: text,
       pinned: pinned,
+      currentIndex: index,
+      alternatives: rimeContext.correctionAlternatives(),
       onForget: { [weak self] in _ = self?.rimeContext.forgetCandidateAt(index: index) },
       onTogglePin: { [weak self] in
         guard let self = self else { return }
@@ -312,6 +303,9 @@ extension CandidatesPagingCollectionView {
         } else {
           _ = self.rimeContext.pinCandidateAt(index: index)
         }
+      },
+      onSelectAlternative: { [weak self] displayIndex in
+        self?.rimeContext.selectCandidate(index: displayIndex)
       })
   }
 }

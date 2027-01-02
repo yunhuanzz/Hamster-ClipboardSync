@@ -241,11 +241,16 @@ public enum LayoutDictionary {
       if $1.id == defaultDictionaryId { return false }
       return $0.id < $1.id
     }
-    // 目录还没解压 (首次启动前) 时扫描为空, 至少给一个默认选项,
-    // picker 不会空着; 部署后下次打开列表就全了。
-    if options.isEmpty {
+    // 默认词库永远在列表里: 目录还没解压 (首次启动前) 时扫描
+    // 为空, picker 不能空着; CI 瘦身后的全新安装用户数据里
+    // 没有 rime_ice.dict.yaml 源文件 (只有编译好的 table.bin,
+    // 见 Tools/slim_ipa_payload.py), 扫描也找不到它, 但它
+    // 仍是生效的默认绑定, 必须能显示和选中。
+    if !options.contains(where: { $0.id == defaultDictionaryId }) {
       let meta = bundledMetadata[defaultDictionaryId]!
-      return [DictionaryOption(id: defaultDictionaryId, displayName: meta.displayName, detail: meta.detail, isPinyinCapable: meta.isPinyinCapable)]
+      options.insert(
+        DictionaryOption(id: defaultDictionaryId, displayName: meta.displayName, detail: meta.detail, isPinyinCapable: meta.isPinyinCapable),
+        at: 0)
     }
     return options
   }
@@ -329,9 +334,16 @@ public enum LayoutDictionary {
   /// 而它实测是能编译的。第 12 轮第 7 项)。
   /// import 项去掉行内注释和引号, 只取第一个词 (如 "- cn_dicts/8105 # 字表")。
   static func dictionaryHeaderInfo(fileURL: URL) -> (name: String?, imports: [String]) {
-    guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else {
+    // 只读文件头: 最多前 1MiB (name:/import_tables 都在 "..." 之前,
+    // 注释再长也到不了 1MiB)。旧实现 String(contentsOf:) 读整文件再
+    // 全量 split, 大词典几十 MB, 是设置页滚动卡顿的根源之一。
+    guard let handle = try? FileHandle(forReadingFrom: fileURL),
+          let data = try? handle.read(upToCount: 1024 * 1024),
+          let content = String(data: data, encoding: .utf8)
+    else {
       return (nil, [])
     }
+    try? handle.close()
     var name: String?
     var imports: [String] = []
     var inImports = false
@@ -488,8 +500,9 @@ public enum LayoutDictionary {
   }
 
   /// 删掉本块 (BEGIN 行到 END 行, 含两行本身); 没有本块时原样返回。
-  /// 先删掉残留的模糊音块 (已删除的功能, 不再保留——没有新块会再
-  /// 产生, 残留块只会是旧版本留下的); 再删本块。
+  /// 先删掉模糊音块 (栖字按组 opt-in, 见 FuzzyPinyin); 再删本块。
+  /// 部署流程在本合同之后调 FuzzyPinyin.applySelected() 重打,
+  /// 所以这里删掉不会弄丢用户选的组。
   static func removingDictionaryBlock(from content: String) -> String {
     let content = FuzzyPinyinCleanup.removingStaleBlock(from: content)
     var lines = content.components(separatedBy: .newlines)

@@ -90,6 +90,14 @@ public extension KeyboardAction {
   var standardLongPressAction: GestureAction? {
     switch self {
     case .space: return { _ in }
+    // 发送键长按换行 (用户 2026-12-26): 宿主把换行键变
+    // 发送时, 长按插入换行。走 insertSymbol 与标点顶字
+    // 同路: 组字中先顶首选上屏再换行, 不丢已选前段;
+    // 常用语编辑态由 insertTextPatch 路由进编辑框。
+    // 松手抑制在 KeyboardButton.longPressAction 认领,
+    // 否则松手 release 还会把消息发出去。
+    case .primary(.send):
+      return { $0?.insertSymbol(Symbol(char: .newline)) }
     default: return nil
     }
   }

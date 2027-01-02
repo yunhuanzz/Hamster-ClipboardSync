@@ -18,8 +18,7 @@ public class BackupViewModel {
     text: "软件备份",
     buttonAction: { [unowned self] in
       await backup()
-    },
-    favoriteButton: .appBackup
+    }
   )
 
   /// 备份文件列表
@@ -77,11 +76,11 @@ public class BackupViewModel {
         try FileManager.default.removeItem(at: appConfiguration)
       }
 
-      // 恢复输入方案
+      // 恢复词库与配置
       try FileManager.copyDirectory(override: true, src: FileManager.tempSharedSupportDirectory, dst: FileManager.sandboxSharedSupportDirectory)
       try FileManager.copyDirectory(override: true, src: FileManager.tempUserDataDirectory, dst: FileManager.sandboxUserDataDirectory)
 
-      await ProgressHUD.success("恢复成功, 请重新部署。", delay: 1.5)
+      await ProgressHUD.success("恢复成功", delay: 1.5)
     } catch {
       Logger.statistics.error("App restore error: \(error.localizedDescription)")
       await ProgressHUD.failed("恢复失败")
@@ -103,7 +102,7 @@ public class BackupViewModel {
     // 创建备份临时文件夹
     try FileManager.createDirectory(override: true, dst: FileManager.tempBackupDirectory)
 
-    // copy 当前输入方案
+    // copy 当前词库与配置
     try FileManager.copyDirectory(override: true, src: FileManager.sandboxSharedSupportDirectory, dst: FileManager.tempSharedSupportDirectory)
     try FileManager.copyDirectory(override: true, src: FileManager.sandboxUserDataDirectory, dst: FileManager.tempUserDataDirectory)
 

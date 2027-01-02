@@ -17,7 +17,9 @@ public extension KeyboardType {
   var standardButtonImage: UIImage? {
     switch self {
     case .email: return HamsterUIImage.shared.keyboardEmail
-    case .emojis: return HamsterUIImage.shared.keyboardEmoji
+    // 表情键用自绘 emojiKey (build-114 反馈: 旧资产图粗糙,
+    // 与分类栏细线图标不是一家人); 27pt 键面光学尺寸。
+    case .emojis: return QiziIconSet.image("emojiKey", size: 27)
     case .images: return HamsterUIImage.shared.keyboardImages
     case .alphabetic: return HamsterUIImage.shared.keyboardStateChinese
     // 英文侧返回主键盘的键 (iPhoneKeyboardLayoutProvider.bottomActions

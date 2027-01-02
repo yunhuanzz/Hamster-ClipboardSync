@@ -25,7 +25,10 @@ public extension KeyboardAction {
     case .dismissKeyboard: return HamsterUIImage.shared.keyboardDismiss
     case .image(_, let imageName, _): return UIImage(named: imageName)
     case .keyboardType(let type):
-      if context.keyboardType.isNumber || context.keyboardType.isSymbol {
+      // 数字/符号键盘上的中英切换键走文字不走图标; 但表情键
+      // (267 恢复到数字九键右列) 本身只有图标没有文字, 豁免
+      // 否则键面空白 (269 真机反馈)。
+      if type != .emojis, context.keyboardType.isNumber || context.keyboardType.isSymbol {
         return nil
       }
       return type.standardButtonImage

@@ -142,6 +142,13 @@ open class NumericNineGridKeyboardLayoutProvider: KeyboardLayoutProvider {
     for actions: KeyboardActionRows,
     context: KeyboardContext
   ) -> KeyboardActions {
+    // 右列第三行: 表情键 (与中文九键右列第三行同位,
+    // build-121 曾如此, 123 恢复 @ 时被摘掉, 267 恢复)。
+    // @ 不再占键, 从左侧符号栏/符号页输入。栖字设置关掉
+    // 表情键时这一格回退 @ 键, 不留空位。
+    if context.displayEmojiButton {
+      return [.keyboardType(.emojis)]
+    }
     let action: KeyboardAction = keyboardContext.rightSymbolProcessByRimeOnNineGridOfNumericKeyboard
       ? .characterOfDark("@")
       : .symbolOfDark(.init(char: "@"))
@@ -162,6 +169,11 @@ open class NumericNineGridKeyboardLayoutProvider: KeyboardLayoutProvider {
     for actions: KeyboardActionRows,
     context: KeyboardContext
   ) -> KeyboardActions {
+    // 底行左段: 符号 / 返回 (build-121 前的布局, 无「中文」
+    // 键)。返回短按: 九键进来回中文九键、26键进来回 26键
+    // (入口来源见 KeyboardContext.numericNineGridEntrySource);
+    // 仅 26键进来时可长按返回直达中文九键
+    // (见 KeyboardButton+Touch)。
     return [.keyboardType(.classifySymbolic), .returnLastKeyboard]
   }
 

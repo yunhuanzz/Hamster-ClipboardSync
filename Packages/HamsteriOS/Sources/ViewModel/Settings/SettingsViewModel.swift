@@ -14,24 +14,15 @@ import UIKit
 
 public class SettingsViewModel: ObservableObject {
   private var cancelable = Set<AnyCancellable>()
+  /// 首次启动/迁移是否正在后台跑 (viewDidAppear 会重复调
+  /// loadAppData, 防重入)。
+  private static var isPreparingFirstLaunch = false
   private unowned let mainViewModel: MainViewModel
   private let rimeViewModel: RimeViewModel
-  private let backupViewModel: BackupViewModel
 
-  init(mainViewModel: MainViewModel, rimeViewModel: RimeViewModel, backupViewModel: BackupViewModel) {
+  init(mainViewModel: MainViewModel, rimeViewModel: RimeViewModel) {
     self.mainViewModel = mainViewModel
     self.rimeViewModel = rimeViewModel
-    self.backupViewModel = backupViewModel
-  }
-
-  public var enableColorSchema: Bool {
-    get {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.enableColorSchema ?? false
-    }
-    set {
-      HamsterAppDependencyContainer.shared.configuration.keyboard?.enableColorSchema = newValue
-      HamsterAppDependencyContainer.shared.applicationConfiguration.keyboard?.enableColorSchema = newValue
-    }
   }
 
   public var enableAppleCloud: Bool {
@@ -70,74 +61,16 @@ public class SettingsViewModel: ObservableObject {
     set { UserDefaults.hamster.clipboardSyncPassword = newValue }
   }
 
-  var tableReloadSubject = PassthroughSubject<Bool, Never>()
-  var tableReloadPublished: AnyPublisher<Bool, Never> {
-    tableReloadSubject.eraseToAnyPublisher()
-  }
-
-  func reloadFavoriteButton() {
-    let favoriteButtonSettings = getFavoriteButtons(buttons: UserDefaults.standard.getFavoriteButtons())
-    guard !favoriteButtonSettings.isEmpty else { return }
-
-    let sectionsContainerFavoriteButtons = sections[0].items[0].type == .button
-    if sectionsContainerFavoriteButtons {
-      sections[0].items = favoriteButtonSettings
-    } else {
-      sections = [SettingSectionModel(items: favoriteButtonSettings)] + sections
-    }
-  }
-
-  func getFavoriteButtons(buttons: [FavoriteButton]) -> [SettingItemModel] {
-    // 检测是否有收藏按钮，如果有则添加到初始化数据 settingsViewModel.sections 中
-    // 注意：后续的动态变化将在 combine() 方法中，通过观测 UserDefaults.favoriteButtonSubject 值完成
-    guard !buttons.isEmpty else { return [] }
-    return buttons
-      .compactMap {
-        switch $0 {
-        case .rimeDeploy: return SettingItemModel(
-            text: "重新部署",
-            type: .button,
-            buttonAction: { [weak self] in
-              guard let self = self else { return }
-              await rimeViewModel.rimeDeploy()
-              tableReloadSubject.send(true)
-            },
-            favoriteButton: .rimeDeploy
-          )
-        case .rimeSync: return SettingItemModel(
-            text: "RIME同步",
-            type: .button,
-            buttonAction: { [weak self] in
-              guard let self = self else { return }
-              await rimeViewModel.rimeSync()
-            },
-            favoriteButton: .rimeSync
-          )
-        case .appBackup: return SettingItemModel(
-            text: "应用备份",
-            type: .button,
-            buttonAction: { [weak self] in
-              guard let self = self else { return }
-              await backupViewModel.backup()
-            },
-            favoriteButton: .rimeSync
-          )
-        }
-      }
-  }
-
-  /// 设置选项
-  /// 剪贴板同步设置 (跨设备粘贴传送子页用; 也是 sections 里"剪贴板同步"那一节
-  /// 的唯一来源, 两边共用同一批 item, 数据不重复、不漂移)。
-  /// 搬到子页的原因: 设置首页改成卡片宫格后不再 inline 展示这一节,
-  /// 点卡片"跨设备粘贴传送"进子页改。同步 URL/账号/密码原样保留, 不迁移。
-  public lazy var clipboardSyncSettings: [SettingSectionModel] = [
+  /// "剪贴板与同步"一页装满: 跨设备同步 + 本机 + 备份与换机
+  /// (原剪贴板页/备份枢纽页三页并一页, 设置一个不少, 数据不迁移)。
+  public var clipboardSyncSettings: [SettingSectionModel] {
+    [
     SettingSectionModel(
-      title: "剪贴板同步",
-      footer: "键盘每次弹出时同步一次: 上传本机剪贴板, 再下载服务器最新内容。需在系统设置中为仓输入法开启「允许完全访问」, 否则无法读取剪贴板与联网。注意: iOS 14 起每次读取剪贴板都会在屏幕顶部弹出提示横幅, 这是系统行为。",
+      title: "跨设备同步",
+      footer: "键盘每次弹出时同步一次: 上传本机剪贴板, 再下载服务器最新内容。需在系统设置中为栖字开启「允许完全访问」, 否则无法读取剪贴板与联网。注意: iOS 14 起每次读取剪贴板都会在屏幕顶部弹出提示横幅, 这是系统行为。",
       items: [
         .init(
-          icon: UIImage(systemName: "doc.on.clipboard")!,
+          icon: QiziIcons.image(QiziIcons.clipboard, size: 20),
           text: "启用剪贴板同步",
           type: .toggle,
           toggleValue: { [unowned self] in clipboardSyncEnabled },
@@ -146,7 +79,7 @@ public class SettingsViewModel: ObservableObject {
           }
         ),
         .init(
-          icon: UIImage(systemName: "server.rack")!,
+          icon: UIImage(systemName: "server.rack"),
           placeholder: "服务器地址, 如 https://example.com:8444",
           type: .textField,
           textValue: { [unowned self] in clipboardSyncServerURL },
@@ -155,7 +88,7 @@ public class SettingsViewModel: ObservableObject {
           }
         ),
         .init(
-          icon: UIImage(systemName: "person")!,
+          icon: UIImage(systemName: "person"),
           placeholder: "用户名 (可空)",
           type: .textField,
           textValue: { [unowned self] in clipboardSyncUsername },
@@ -164,7 +97,7 @@ public class SettingsViewModel: ObservableObject {
           }
         ),
         .init(
-          icon: UIImage(systemName: "lock")!,
+          icon: UIImage(systemName: "lock"),
           placeholder: "密码 (可空)",
           type: .textField,
           textValue: { [unowned self] in clipboardSyncPassword },
@@ -173,7 +106,7 @@ public class SettingsViewModel: ObservableObject {
           }
         ),
         .init(
-          icon: UIImage(systemName: "info.circle")!,
+          icon: UIImage(systemName: "info.circle"),
           text: "上次同步",
           navigationLinkLabel: { UserDefaults.hamster.clipboardSyncLastStatusText ?? "尚未同步" }
         ),
@@ -187,210 +120,235 @@ public class SettingsViewModel: ObservableObject {
         ),
       ]
     ),
-  ]
+    SettingSectionModel(
+      title: "本机",
+      footer: "常用语保存后即时生效; 剪贴板历史只存本机最近 20 条。",
+      items: [
+        .init(
+          icon: QiziIcons.image(QiziIcons.phrases, size: 20),
+          text: "常用语",
+          accessoryType: .disclosureIndicator,
+          navigationLinkLabel: { "\(UserDefaults.hamster.commonPhrases.count) 条" },
+          navigationAction: { [unowned self] in navigate(to: .commonPhrases) }
+        ),
+        .init(
+          icon: QiziIcons.image(QiziIcons.clipboard, size: 20),
+          text: "剪贴板历史",
+          accessoryType: .disclosureIndicator,
+          navigationLinkLabel: { "\(UserDefaults.hamster.clipboardHistory.count) 条" },
+          navigationAction: { [unowned self] in navigate(to: .clipboardHistory) }
+        ),
+      ]
+    ),
+    ] + backupHubSections
+  }
 
-  /// 卡片宫格首页导航入口 (mainViewModel 是 private, 首页通过这里跳转子页)。
+  /// 词库枢纽页刷新信号 (清空学习数据后更新已学对数)。
+  public var reloadPhrasesHubSubject = PassthroughSubject<Bool, Never>()
+  public var reloadPhrasesHubPublished: AnyPublisher<Bool, Never> {
+    reloadPhrasesHubSubject.eraseToAnyPublisher()
+  }
+
+  /// 首页卡片/枢纽页导航入口 (mainViewModel 是 private, 通过这里跳转子页)。
   func navigate(to subView: SettingsSubView) {
     mainViewModel.subViewSubject.send(subView)
   }
 
-  /// "更多"页用的列表: 原有 sections 减去首页卡片已覆盖的项——
-  /// 常用语 / 我的词组 / 按键效果 (首页已有卡片),
-  /// "剪贴板同步"一节 (与首页"跨设备粘贴传送"卡片是同一子页, 合并, 不重复列出),
-  /// 以及收藏的快捷操作 (只在首页快捷行出现, 不重复列出)。
-  /// 其余项原样保留, 不删任何功能: 输入方案设置 / Wi-Fi上传方案 /
-  /// 文件管理 / 键盘设置 / 键盘配色 / iCloud同步 / 软件备份 / RIME / 关于。
-  var moreSections: [SettingSectionModel] {
-    let homeCoveredItemTexts: Set<String> = ["常用语", "我的词组", "按键效果"]
-    return sections.compactMap { section in
-      if section.title == "剪贴板同步" { return nil }
-      // 收藏的快捷操作一节: 无标题、全部是按钮 (reloadFavoriteButton 注入的)。
-      if section.title.isEmpty, section.items.allSatisfy({ $0.type == .button }) { return nil }
-      let items = section.items.filter { !homeCoveredItemTexts.contains($0.text) }
-      guard !items.isEmpty else { return nil }
-      return SettingSectionModel(title: section.title, footer: section.footer, items: items)
+  /// 词库行计数缓存 (个人词库/我的词组要读文件, 后台算,
+  /// 变了发 reloadPhrasesHubSubject 刷新行)。
+  private var cachedPersonalWordCount: Int?
+  private var cachedCustomPhraseCount: Int?
+  private var lastCountsRefreshAt: Date?
+
+  private func refreshDictionaryCountsIfNeeded() {
+    if let last = lastCountsRefreshAt,
+       Date().timeIntervalSince(last) < 2 { return }
+    lastCountsRefreshAt = Date()
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let personal = LearnedWordJournal.load().count
+      let custom = CustomPhraseStore.load().count
+      DispatchQueue.main.async {
+        guard let self else { return }
+        if self.cachedPersonalWordCount != personal
+          || self.cachedCustomPhraseCount != custom {
+          self.cachedPersonalWordCount = personal
+          self.cachedCustomPhraseCount = custom
+          self.reloadPhrasesHubSubject.send(true)
+        }
+      }
     }
   }
 
-  public lazy var sections: [SettingSectionModel] = {
-    let sections = [
-      SettingSectionModel(title: "输入相关", items: [
-        .init(
-          icon: UIImage(systemName: "highlighter")!.withTintColor(.yellow),
-          text: "输入方案设置",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.inputSchema)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "wifi")!,
-          text: "Wi-Fi上传方案",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.uploadInputSchema)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "folder")!,
-          text: "文件管理",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.finder)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "text.quote")!,
-          text: "常用语",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.commonPhrases)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "book")!,
-          text: "我的词组",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.customPhrases)
-          }
-        ),
-      ]),
-      SettingSectionModel(title: "键盘相关", items: [
-        .init(
-          icon: UIImage(systemName: "keyboard")!,
-          text: "键盘设置",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.keyboardSettings)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "paintpalette")!,
-          text: "键盘配色",
-          accessoryType: .disclosureIndicator,
-          navigationLinkLabel: { [unowned self] in enableColorSchema ? "启用" : "禁用" },
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.colorSchema)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "speaker.wave.3")!,
-          text: "按键效果",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.feedback)
-          }
-        ),
-      ]),
-      SettingSectionModel(title: "同步与备份", items: [
-        .init(
-          icon: UIImage(systemName: "externaldrive.badge.icloud")!,
-          text: "iCloud同步",
-          accessoryType: .disclosureIndicator,
-          navigationLinkLabel: { [unowned self] in enableAppleCloud ? "启用" : "禁用" },
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.iCloud)
-          }
-        ),
-        .init(
-          icon: UIImage(systemName: "externaldrive.badge.timemachine")!,
-          text: "软件备份",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.backup)
-          }
-        ),
-      ]),
-      clipboardSyncSettings[0],
-      .init(title: "RIME", items: [
-        .init(
-          icon: UIImage(systemName: "r.square")!,
-          text: "RIME",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.rime)
-          }
-        ),
-      ]),
-      .init(title: "关于", items: [
-        .init(
-          icon: UIImage(systemName: "info.circle")!,
-          text: "关于",
-          accessoryType: .disclosureIndicator,
-          navigationAction: { [unowned self] in
-            self.mainViewModel.subViewSubject.send(.about)
-          }
-        ),
-      ]),
+  /// "词库与常用语"枢纽页: 个人词库 (记忆词管理) + 我的词组 +
+  /// 常用语 + 剪贴板历史, 全部本地。每行带计数。
+  var phrasesHubSections: [SettingSectionModel] {
+    refreshDictionaryCountsIfNeeded()
+    return [
+      SettingSectionModel(
+        title: "词库",
+        footer: "个人词库管学习到的记忆词 (置顶/提升/降权/删除); 我的词组是手动短语, 改完自动生效。",
+        items: [
+          .init(
+            icon: UIImage(systemName: "character.book.closed"),
+            text: "个人词库",
+            accessoryType: .disclosureIndicator,
+            navigationLinkLabel: { [unowned self] in
+              cachedPersonalWordCount.map { "\($0) 词" } ?? "…"
+            },
+            navigationAction: { [unowned self] in navigate(to: .personalDictionary) }
+          ),
+          .init(
+            icon: UIImage(systemName: "book"),
+            text: "我的词组",
+            accessoryType: .disclosureIndicator,
+            navigationLinkLabel: { [unowned self] in
+              cachedCustomPhraseCount.map { "\($0) 条" } ?? "…"
+            },
+            navigationAction: { [unowned self] in navigate(to: .customPhrases) }
+          ),
+          .init(
+            icon: UIImage(systemName: "trash"),
+            text: "清空学习数据",
+            secondaryText: "智能候选排序与下文联想学到的搭配, 纯本地",
+            type: .settings,
+            // 与打字与拼音页同一计数: 上下文对子 + 联想对子,
+            // 只算前者恒为 0 (见 KeyboardSettingsViewModel)。
+            navigationLinkLabel: {
+              "已学 \(ContextFreqStore.shared.pairCount + UserDefaults.hamster.learnedAssociations.count) 对"
+            },
+            buttonAction: { [unowned self] in
+              ContextFreqStore.shared.clearAll()
+              UserDefaults.hamster.learnedAssociations = []
+              self.reloadPhrasesHubSubject.send(true)
+            }
+          ),
+        ]
+      ),
+      SettingSectionModel(
+        title: "常用语与剪贴板",
+        footer: "常用语保存后即时生效, 在键盘工具栏的常用语面板里使用; 剪贴板历史只存本机最近 20 条。",
+        items: [
+          .init(
+            icon: QiziIcons.image(QiziIcons.phrases, size: 20),
+            text: "常用语",
+            accessoryType: .disclosureIndicator,
+            navigationLinkLabel: { "\(UserDefaults.hamster.commonPhrases.count) 条" },
+            navigationAction: { [unowned self] in navigate(to: .commonPhrases) }
+          ),
+          .init(
+            icon: QiziIcons.image(QiziIcons.clipboard, size: 20),
+            text: "剪贴板历史",
+            accessoryType: .disclosureIndicator,
+            navigationLinkLabel: { "\(UserDefaults.hamster.clipboardHistory.count) 条" },
+            navigationAction: { [unowned self] in navigate(to: .clipboardHistory) }
+          ),
+        ]
+      ),
     ]
-    return sections
-  }()
+  }
+
+  /// "备份与同步"枢纽页: 软件备份 / iCloud。
+  /// 文件管理入口已删 (build-114 反馈: 无意义), 本地文件不经设置页浏览。
+  /// (Wi-Fi 上传方案与 RIME 入口已删, build-100 反馈 PART B。)
+  var backupHubSections: [SettingSectionModel] {
+    [
+      SettingSectionModel(
+        title: "备份与换机",
+        items: [
+          .init(
+            icon: UIImage(systemName: "externaldrive.badge.timemachine"),
+            text: "软件备份",
+            accessoryType: .disclosureIndicator,
+            navigationAction: { [unowned self] in navigate(to: .backup) }
+          ),
+          .init(
+            icon: UIImage(systemName: "externaldrive.badge.icloud"),
+            text: "iCloud同步",
+            accessoryType: .disclosureIndicator,
+            navigationLinkLabel: { [unowned self] in enableAppleCloud ? "启用" : "禁用" },
+            navigationAction: { [unowned self] in navigate(to: .iCloud) }
+          ),
+        ]
+      ),
+    ]
+  }
 }
-
 extension SettingsViewModel {
-  /// 启动加载数据
+  /// 启动加载数据。首次启动不再阻塞 UI 等编译 (build-100 反馈):
+  /// CI 预部署包 (PrebuiltUserData.zip) 直接解压到沙盒 + App
+  /// Group, 键盘立刻可用; 预部署包缺失/损坏才回退后台部署,
+  /// 全程无「部署中」阻塞屏, 设置页照常操作。完成前 isFirstRunning
+  /// 不清, 中途杀 App 下次启动会重跑 (解压/部署都幂等)。
   func loadAppData() async throws {
-    // PATCH: 仓1.0版本处理
-    if let v1FirstRunning = UserDefaults.hamster._firstRunningForV1, v1FirstRunning == false {
-      await ProgressHUD.animate("迁移 1.0 配置中……", interaction: false)
+    let isV1Migration = UserDefaults.hamster._firstRunningForV1 == false
+    guard isV1Migration || UserDefaults.standard.isFirstRunning else { return }
+    guard !Self.isPreparingFirstLaunch else { return }
+    Self.isPreparingFirstLaunch = true
+    Task.detached(priority: .userInitiated) { [weak self] in
+      defer { Self.isPreparingFirstLaunch = false }
+      guard let self else { return }
+      do {
+        if isV1Migration {
+          try self.migrateFromV1()
+        } else {
+          try self.prepareFirstLaunch()
+        }
+      } catch {
+        Logger.statistics.error("load app data error: \(error.localizedDescription)")
+      }
+    }
+  }
 
-      var appConfig = HamsterAppDependencyContainer.shared.applicationConfiguration
+  /// 仓 1.0 迁移 (后台, 无阻塞 HUD)。
+  private func migrateFromV1() throws {
+    var appConfig = HamsterAppDependencyContainer.shared.applicationConfiguration
+    _setupConfigurationForV1Update(configuration: &appConfig)
+    var configuration = HamsterAppDependencyContainer.shared.configuration
+    configuration = try configuration.merge(with: appConfig, uniquingKeysWith: { _, appConfig in appConfig })
+    try rimeViewModel.rimeContext.deployment(configuration: &configuration)
+    UserDefaults.standard.isFirstRunning = false
+    UserDefaults.hamster._removeFirstRunningForV1()
+    HamsterAppDependencyContainer.shared.configuration = configuration
+    HamsterAppDependencyContainer.shared.applicationConfiguration = appConfig
+    Logger.statistics.info("v1 migration finished in background")
+  }
 
-      // 读取 1.0 配置参数
-      _setupConfigurationForV1Update(configuration: &appConfig)
+  /// 首次启动准备: 预部署解压优先, 回退后台部署。
+  private func prepareFirstLaunch() throws {
+    try FileManager.initSandboxBackupDirectory(override: true)
+    var configuration = HamsterAppDependencyContainer.shared.configuration
 
-      // merge 1.0 配置参数
-      var configuration = HamsterAppDependencyContainer.shared.configuration
-      configuration = try configuration.merge(with: appConfig, uniquingKeysWith: { _, appConfig in appConfig })
-
-      // 部署 RIME
-      try rimeViewModel.rimeContext.deployment(configuration: &configuration)
-
-      // 修改应用首次运行标志
+    if FileManager.installPrebuiltUserData() {
+      // SharedSupport (含 .gram) 同步到 App Group 供键盘读;
+      // 容器 init 已把 SharedSupport.zip 解压到沙盒。
+      try FileManager.initSandboxSharedSupportDirectory(override: false)
+      try LanguageModel.ensureGramFile()
+      try FileManager.syncSandboxSharedSupportDirectoryToAppGroup()
+      // 两套拼音方案开箱可选, current 跟布局走 (默认 26 键雾凇)。
+      rimeViewModel.rimeContext.setAvailableSchemas(QiziLayoutSchema.bundled.sorted())
+      rimeViewModel.rimeContext.applyLayoutSchema(
+        isNineGrid: QiziLayoutSchema.effectiveIsNineGrid(
+          useKeyboardType: configuration.keyboard?.useKeyboardType))
+      // 键盘读的配置 plist 两处都写 (部署路径本来会写)。
+      try? HamsterConfigurationRepositories.shared.saveToPropertyList(
+        config: configuration,
+        path: FileManager.sandboxUserDataDirectory.appendingPathComponent("/build/hamster.plist"))
+      try? HamsterConfigurationRepositories.shared.saveToPropertyList(
+        config: configuration,
+        path: FileManager.appGroupUserDataDirectoryURL.appendingPathComponent("/build/hamster.plist"))
+      UserDefaults.hamster.overrideRimeDirectory = true
       UserDefaults.standard.isFirstRunning = false
-
-      /// 删除 V1 标识
-      UserDefaults.hamster._removeFirstRunningForV1()
-
       HamsterAppDependencyContainer.shared.configuration = configuration
-      HamsterAppDependencyContainer.shared.applicationConfiguration = appConfig
-
-      await ProgressHUD.success("迁移完成", interaction: false, delay: 1.5)
+      Logger.statistics.info("first launch prepared from prebuilt user data, no deployment wait")
       return
     }
 
-    // 判断应用是否首次运行
-    guard UserDefaults.standard.isFirstRunning else { return }
-
-    // 判断是否首次运行
-    await ProgressHUD.animate("初次启动，需要编译输入方案，请耐心等待……", interaction: false)
-
-    // 首次启动始化输入方案目录
-    do {
-      try FileManager.initSandboxUserDataDirectory(override: true, unzip: true)
-      try FileManager.initSandboxBackupDirectory(override: true)
-    } catch {
-      Logger.statistics.error("rime init file directory error: \(error.localizedDescription)")
-      throw error
-    }
-
-    var configuration = HamsterAppDependencyContainer.shared.configuration
-
-    // 部署 RIME
+    // 回退: 预部署包不可用时后台部署 (仍不阻塞 UI)。
+    Logger.statistics.warning("prebuilt user data unavailable, deploying in background")
+    try FileManager.initSandboxUserDataDirectory(override: true, unzip: true)
     try rimeViewModel.rimeContext.deployment(configuration: &configuration)
-
-    // TODO: 内置雾凇方案，将默认选择方案改为雾凇拼音
-    let rimeSchema = RimeSchema(schemaId: "rime_ice", schemaName: "雾凇拼音")
-    rimeViewModel.rimeContext.selectSchemas = [rimeSchema]
-    rimeViewModel.rimeContext.currentSchema = rimeSchema
-
-    // 修改应用首次运行标志
     UserDefaults.standard.isFirstRunning = false
-
     HamsterAppDependencyContainer.shared.configuration = configuration
-
-    await ProgressHUD.success("部署完成", interaction: false, delay: 1.5)
   }
 
   /// 仓1.0迁移配置参数
@@ -485,6 +443,8 @@ extension SettingsViewModel {
         guard !value.isEmpty else { continue }
 
         var key = fullKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 存量字典里可能有空键, removeLast 对空串直接崩。
+        guard !key.isEmpty else { continue }
         let suffix = String(key.removeLast())
         let action: KeyboardAction = .character(key.lowercased())
 

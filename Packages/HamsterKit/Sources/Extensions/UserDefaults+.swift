@@ -9,6 +9,38 @@ import Foundation
 import OSLog
 import Yams
 
+/// JSON 列表的解码缓存 (build-112 不跟手): 置顶/抑制/覆盖层
+/// 三份列表在 syncContext 每键都被读一次, 旧实现每键把三份
+/// JSON 全量重新解码 (上限 50/200/500 条)。以原始 Data 为键
+/// 缓存解码结果: 数据没变直接返回, 主 App 在另一进程改了
+/// 数据时 Data 不同、自动失效重解, 语义与直读完全一致。
+/// build-12x 不跟手复查补上第四份: learnedAssociations 以前
+/// 没走缓存, 每次上屏 recordLearnedAssociation 解两遍 +
+/// suggestions 查表按后缀长度逐个再解, 全在主线程。
+private final class JSONListDecodeCache {
+  static let shared = JSONListDecodeCache()
+  private let lock = NSLock()
+  private var entries: [String: (data: Data, value: Any)] = [:]
+
+  func decode<T: Decodable>(_ type: [T].Type, key: String, data: Data?) -> [T] {
+    guard let data else { return [] }
+    lock.lock()
+    defer { lock.unlock() }
+    if let entry = entries[key], entry.data == data, let value = entry.value as? [T] {
+      return value
+    }
+    let decoded = (try? JSONDecoder().decode(type, from: data)) ?? []
+    entries[key] = (data, decoded)
+    return decoded
+  }
+
+  func store<T>(key: String, data: Data, value: [T]) {
+    lock.lock()
+    defer { lock.unlock() }
+    entries[key] = (data, value)
+  }
+}
+
 /// UserDefault 扩展
 public extension UserDefaults {
   /// AppGroup 共享 UserDefaults
@@ -385,6 +417,193 @@ public extension UserDefaults {
     Logger.statistics.info("clipboard sync server migrated from BWG to LAN defaults")
   }
 
+  // MARK: - 智能输入 (栖字上下文学习, step7 rig 过门)
+
+  /// 智能候选排序 (默认开, 2026-12-22 用户定智能输入全开): 门控上下文学习
+  /// (ContextFreqStore) + 全局有界重排总开关。关 = 停学停排,
+  /// 已学数据保留; 纯本地, 不进同步/备份导出。
+  public var smartCandidateRankingEnabled: Bool {
+    get {
+      if object(forKey: Self.smartCandidateRankingEnabledKey) != nil {
+        return bool(forKey: Self.smartCandidateRankingEnabledKey)
+      }
+      return true
+    }
+    set { set(newValue, forKey: Self.smartCandidateRankingEnabledKey) }
+  }
+
+  /// 下文联想 (默认开, 与既有联想词行为一致): 上屏后在候选栏
+  /// 给下一段联想 (内置/学到的联想对子 + 上下文续接预测)。
+  /// 与智能候选排序独立; 关 = 上屏后候选栏保持清空。
+  public var associationSuggestionsEnabled: Bool {
+    get {
+      if object(forKey: Self.associationSuggestionsEnabledKey) != nil {
+        return bool(forKey: Self.associationSuggestionsEnabledKey)
+      }
+      return true
+    }
+    set { set(newValue, forKey: Self.associationSuggestionsEnabledKey) }
+  }
+
+  /// 智能纠错 (默认开): 组字中长按候选出现「整句备选」列表
+  /// (引擎前 2-10 名整句候选), 点选替换当前组字; 绝不自动
+  /// 改已上屏文字。关 = 长按菜单不显示备选区, 候选本身不变。
+  public var smartCorrectionEnabled: Bool {
+    get {
+      if object(forKey: Self.smartCorrectionEnabledKey) != nil {
+        return bool(forKey: Self.smartCorrectionEnabledKey)
+      }
+      return true
+    }
+    set { set(newValue, forKey: Self.smartCorrectionEnabledKey) }
+  }
+
+  /// Emoji 联想 (默认开, 2026-12-22 智能输入全开): 组字时首选含关键词 (开心/谢谢/猫…)
+  /// 则在候选末尾追加对应 emoji, 点选只上屏 emoji 本身。
+  /// 只追加不重排, 不影响候选顺序。
+  public var emojiAssociationEnabled: Bool {
+    get {
+      if object(forKey: Self.emojiAssociationEnabledKey) != nil {
+        return bool(forKey: Self.emojiAssociationEnabledKey)
+      }
+      return true
+    }
+    set { set(newValue, forKey: Self.emojiAssociationEnabledKey) }
+  }
+
+  // 拼音容错开关已移除 (2026-12-27 智能纠错常开):
+  // typoCorrectionEnabled 属性与两 key 删除, 存量值
+  // 不迁移不读取 (常开语义覆盖旧关/旧开), key 残留
+  // 无害空置。
+
+  // MARK: - 触感详细设置 (栖字 2D 触感盘)
+
+  /// 自定义触感强度 0~1 (nil = 未设置, 键盘回落震动强度档位)。
+  /// 与锐度/预设一起由 QiziHapticProfile 读写, 存 App Group
+  /// 共享 defaults, 主 App 设置页写、键盘进程读。
+  public var qiziHapticIntensity: Double? {
+    get {
+      guard object(forKey: Self.qiziHapticIntensityKey) != nil else { return nil }
+      return min(1, max(0, double(forKey: Self.qiziHapticIntensityKey)))
+    }
+    set {
+      if let newValue {
+        set(min(1, max(0, newValue)), forKey: Self.qiziHapticIntensityKey)
+      } else {
+        removeObject(forKey: Self.qiziHapticIntensityKey)
+      }
+    }
+  }
+
+  /// 自定义触感锐度 0~1 (0 = 柔和, 1 = 清脆; nil = 未设置)。
+  public var qiziHapticSharpness: Double? {
+    get {
+      guard object(forKey: Self.qiziHapticSharpnessKey) != nil else { return nil }
+      return min(1, max(0, double(forKey: Self.qiziHapticSharpnessKey)))
+    }
+    set {
+      if let newValue {
+        set(min(1, max(0, newValue)), forKey: Self.qiziHapticSharpnessKey)
+      } else {
+        removeObject(forKey: Self.qiziHapticSharpnessKey)
+      }
+    }
+  }
+
+  /// 触感预设名 (weak/medium/strong/custom; nil = 未设置)。
+  public var qiziHapticPreset: String? {
+    get { string(forKey: Self.qiziHapticPresetKey) }
+    set {
+      if let newValue {
+        set(newValue, forKey: Self.qiziHapticPresetKey)
+      } else {
+        removeObject(forKey: Self.qiziHapticPresetKey)
+      }
+    }
+  }
+
+  // MARK: - 键盘颜色 (主题色 / 候选词颜色)
+
+  /// 键盘主题色 hex (如 "#33565E", nil = 默认墨青/旧主题)。
+  /// 工具面板开关态、档位徽标、发送键共用; 存 App Group,
+  /// 主 App 偏好设置写、键盘每次打开面板/渲染时读, 改完
+  /// 重开键盘即生效, 不进 hamster.plist 配置文件。
+  public var qiziThemeColorHex: String? {
+    get { string(forKey: Self.qiziThemeColorHexKey) }
+    set {
+      if let newValue { set(newValue, forKey: Self.qiziThemeColorHexKey) }
+      else { removeObject(forKey: Self.qiziThemeColorHexKey) }
+    }
+  }
+
+  /// 候选词颜色 hex (nil = 未单独设置)。
+  public var qiziCandidateColorHex: String? {
+    get { string(forKey: Self.qiziCandidateColorHexKey) }
+    set {
+      if let newValue { set(newValue, forKey: Self.qiziCandidateColorHexKey) }
+      else { removeObject(forKey: Self.qiziCandidateColorHexKey) }
+    }
+  }
+
+  /// 候选词颜色跟随主题色 (默认开)。
+  public var qiziCandidateColorFollowsTheme: Bool {
+    get {
+      if object(forKey: Self.qiziCandidateColorFollowsThemeKey) != nil {
+        return bool(forKey: Self.qiziCandidateColorFollowsThemeKey)
+      }
+      return true
+    }
+    set { set(newValue, forKey: Self.qiziCandidateColorFollowsThemeKey) }
+  }
+
+  /// 上下文学习数据清空代次: 主 App 点「清空学习数据」时 +1,
+  /// 键盘进程的 ContextFreqStore 发现代次变化就丢弃内存副本,
+  /// 防止旧副本把已清数据重新写回文件。
+  public var contextFreqClearEpoch: Int {
+    get { integer(forKey: Self.contextFreqClearEpochKey) }
+    set { set(newValue, forKey: Self.contextFreqClearEpochKey) }
+  }
+
+  /// 输入统计 (默认开): 每次选词/上屏本地记一条事件
+  /// (InputStatisticsStore), 纯本地、不上云、不进备份;
+  /// 关 = 停记, 已记数据保留, 统计页可一键清空。
+  public var inputStatisticsEnabled: Bool {
+    get {
+      if object(forKey: Self.inputStatisticsEnabledKey) != nil {
+        return bool(forKey: Self.inputStatisticsEnabledKey)
+      }
+      return true
+    }
+    set { set(newValue, forKey: Self.inputStatisticsEnabledKey) }
+  }
+
+  /// 输入统计清空代次: 主 App 清空统计时 +1, 键盘进程
+  /// 刷盘前发现代次变化就丢弃未刷的旧事件, 防止已清
+  /// 数据被写回 (与 contextFreqClearEpoch 同款)。
+  public var inputStatisticsClearEpoch: Int {
+    get { integer(forKey: Self.inputStatisticsClearEpochKey) }
+    set { set(newValue, forKey: Self.inputStatisticsClearEpochKey) }
+  }
+
+  /// 一致性测试记录 (临时功能, 默认关): 开 = 键盘记录
+  /// 每步操作与内部状态到本机 trace 文件, 同时冻结学习
+  /// 写入 (LearningFreeze)。设置「输入统计」页开关,
+  /// 导出同页。验证完删除记录器时一并摘除本键。
+  public var consistencyRecorderEnabled: Bool {
+    get { bool(forKey: Self.consistencyRecorderEnabledKey) }
+    set { set(newValue, forKey: Self.consistencyRecorderEnabledKey) }
+  }
+
+  /// 一致性记录导出含学习快照 (记录器子开关, 默认关):
+  /// 开 = trace 附带记录开始时的学习基线 (记忆词日志/
+  /// 联想/上下文频次/置顶抑制覆盖层/引擎 userdb), 供
+  /// Linux 对比器导入同基线重放。快照含打字内容, 仅
+  /// 本机手动导出。删除记录器时一并摘除本键。
+  public var consistencyRecorderSnapshotEnabled: Bool {
+    get { bool(forKey: Self.consistencyRecorderSnapshotEnabledKey) }
+    set { set(newValue, forKey: Self.consistencyRecorderSnapshotEnabledKey) }
+  }
+
   /// 是否启用剪贴板同步 (默认关闭)
   var clipboardSyncEnabled: Bool {
     get { bool(forKey: Self.clipboardSyncEnabledKey) }
@@ -471,7 +690,11 @@ public extension UserDefaults {
   func markClipboardChipDismissed(hash: String, changeCount: Int) {
     guard !hash.isEmpty else { return }
     var hashes = clipboardChipDismissedHashes.filter { $0 != hash }
-    hashes.append(hash)
+    // 最近忽略在前: setter 用 prefix(20) 截断, 旧实现 append 到尾部,
+    // 列表满 20 条后新忽略记录被静默截掉——点 X 消失、1 秒同步刷新
+    // 又把同一条复制内容推回来 (2026-12-28 反馈)。与置顶/剪贴板
+    // 历史同款最近在前, 满额淘汰最旧的忽略记录。
+    hashes.insert(hash, at: 0)
     clipboardChipDismissedHashes = hashes
     clipboardChipDismissedChangeCount = changeCount
   }
@@ -605,15 +828,15 @@ public extension UserDefaults {
   /// 置顶候选列表, 最多保留 50 条 (最近置顶在前)。
   public var pinnedCandidates: [PinnedCandidate] {
     get {
-      if let data = data(forKey: Self.pinnedCandidatesKey),
-         let array = try? JSONDecoder().decode([PinnedCandidate].self, from: data) {
-        return array
-      }
-      return []
+      JSONListDecodeCache.shared.decode(
+        [PinnedCandidate].self, key: Self.pinnedCandidatesKey,
+        data: data(forKey: Self.pinnedCandidatesKey))
     }
     set {
-      if let data = try? JSONEncoder().encode(Array(newValue.prefix(Self.pinnedCandidatesMaxCount))) {
+      let value = Array(newValue.prefix(Self.pinnedCandidatesMaxCount))
+      if let data = try? JSONEncoder().encode(value) {
         set(data, forKey: Self.pinnedCandidatesKey)
+        JSONListDecodeCache.shared.store(key: Self.pinnedCandidatesKey, data: data, value: value)
       }
     }
   }
@@ -636,6 +859,309 @@ public extension UserDefaults {
     pinnedCandidates.contains { $0.code == code && $0.text == text }
   }
 
+  // MARK: - 降权/删除/忘记候选 (栖字个人词库)
+
+  /// 显示层抑制方式:
+  /// - demoted = 沉到候选末尾 (降权);
+  /// - hidden = 不出现在候选里 (个人词库删除; 唯一候选时仍
+  ///   保留, 免得无词可选);
+  /// - permanent = 长按候选「忘记记忆」的永久抑制: 无条件
+  ///   不出现 (唯一候选也摘掉, 用户明确说了忘掉它), 跨九键/
+  ///   26 键生效 (见 canonicalCandidateCode), 直到用户在
+  ///   个人词库「已忘记」区恢复。存 App Group 共享
+  ///   UserDefaults, 升级/换版本不丢; 只有卸载 App 才清。
+  /// custom_phrase 覆盖层做不到降权 (initial_quality 99, 写任何
+  /// 权重都只会更靠前), 所以降权/删除/忘记走显示层, 与置顶
+  /// 同层, 按 (输入码, 词) 匹配 (见 suppressionCodeMatches),
+  /// 不动 userdb 学习分 (忘记另走 delete_candidate 清学习)。
+  /// 注意降级兼容: 不认识 permanent 的旧版本解码整表失败会
+  /// 把抑制列表读成空 (且旧版本一旦写入即覆盖), 不支持降级。
+  public enum SuppressionMode: String, Codable, Equatable {
+    case demoted
+    case hidden
+    case permanent
+  }
+
+  /// 一条抑制记录: code 是归一化输入码 (九宫格数字串 / 全键盘
+  /// 字母串, 无分隔符, 见 normalizedCandidateCode)。
+  /// updatedAt 是最近一次抑制时间 (个人词库「已忘记」排序/
+  /// 展示用); 旧版本写入的记录没有这个字段, 解码为 nil。
+  public struct SuppressedCandidate: Codable, Equatable {
+    public var code: String
+    public var text: String
+    public var mode: SuppressionMode
+    public var updatedAt: Date?
+
+    public init(code: String, text: String, mode: SuppressionMode, updatedAt: Date? = nil) {
+      self.code = code
+      self.text = text
+      self.mode = mode
+      self.updatedAt = updatedAt
+    }
+  }
+
+  /// 输入码归一化: 小写、只留字母数字 (去掉拼音分隔符 ' 与
+  /// 空格)。与 LearnedWordJournal.normalizedCode 同口径,
+  /// 保证日志/抑制/置顶三处记的码能对上。
+  public static func normalizedCandidateCode(_ code: String) -> String {
+    LearnedWordJournal.normalizedCode(code)
+  }
+
+  /// 输入码的九键规范形: 归一化后字母按九宫格键位折成数字
+  /// (abc->2 ... wxyz->9), 数字原样。26 键码 nihao 与九键码
+  /// 64426 折成同一个规范形, permanent 抑制靠它跨布局生效:
+  /// 在一种布局忘掉的词, 换另一种布局打同一读音也不出现。
+  /// 折叠有损 (ni 与 mi 同为 64), 但匹配还要求词面完全相等,
+  /// 所以误伤面只剩「同一词在同键位异读音下出现」——那本来
+  /// 就是同一词, 隐藏符合忘记的本意; 多音字异读音键位不同
+  /// (行 xing=9464 / hang=4264) 不受影响。
+  public static func canonicalCandidateCode(_ code: String) -> String {
+    String(normalizedCandidateCode(code).map { ch -> Character in
+      switch ch {
+      case "a", "b", "c": return "2"
+      case "d", "e", "f": return "3"
+      case "g", "h", "i": return "4"
+      case "j", "k", "l": return "5"
+      case "m", "n", "o": return "6"
+      case "p", "q", "r", "s": return "7"
+      case "t", "u", "v": return "8"
+      case "w", "x", "y", "z": return "9"
+      default: return ch
+      }
+    })
+  }
+
+  /// 抑制记录的码是否命中当前输入码集合 (词面相等由调用方
+  /// 另行保证)。关系: 相等, 或互为前缀 (至少 2 位)——简拼
+  /// (nh 打你好)、只打了前缀 (ni)、组字已选定前段 (完整码
+  /// 含已选段的码) 时抑制仍生效, 与置顶的 displayState
+  /// 匹配同口径 (build-109)。demoted/hidden 按归一化码比
+  /// (不跨布局, 保持既有语义: 个人词库降权/删除本来就双码
+  /// 各记一条); permanent 按九键规范形比, 一条跨两布局。
+  public static func suppressionCodeMatches(
+    storedCode: String, matchCodes: [String], mode: SuppressionMode
+  ) -> Bool {
+    suppressionCodeMatches(
+      storedCode: storedCode, mode: mode,
+      prepared: SuppressionMatchCodes(matchCodes: matchCodes))
+  }
+
+  /// 一次候选渲染的匹配码预处理 (不跟手): 归一化/九键规范形
+  /// 只算一次。旧实现 suppressionCodeMatches 对抑制表每一条
+  /// 都把 matchCodes 重新归一化+折叠一遍 (字符串分配 × 表长
+  /// × 每键), 表长到几百条时纯属浪费; 语义与逐条现算一致。
+  public struct SuppressionMatchCodes {
+    let normalized: [String]
+    let canonical: [String]
+
+    public init(matchCodes: [String]) {
+      normalized = matchCodes.map { UserDefaults.normalizedCandidateCode($0) }
+      canonical = matchCodes.map { UserDefaults.canonicalCandidateCode($0) }
+    }
+  }
+
+  public static func suppressionCodeMatches(
+    storedCode: String, mode: SuppressionMode, prepared: SuppressionMatchCodes
+  ) -> Bool {
+    let stored = mode == .permanent
+      ? canonicalCandidateCode(storedCode)
+      : normalizedCandidateCode(storedCode)
+    guard !stored.isEmpty else { return false }
+    let matchCodes = mode == .permanent ? prepared.canonical : prepared.normalized
+    return matchCodes.contains { matchCode in
+      stored == matchCode
+        || (matchCode.count >= 2 && stored.hasPrefix(matchCode))
+        || (stored.count >= 2 && matchCode.hasPrefix(stored))
+    }
+  }
+
+  /// exact 全覆盖豁免 (2026-12-26 真机: 打 da 候选没有
+  /// 「大」): 种子/永久抑制 (dai, 大) 本意是 dai 输入时
+  /// 「大」作前缀部分候选抢占全拼前位要压掉, 但双向前缀
+  /// 匹配让 da (32) 也命中 stored 324, exact 候选被摘。
+  /// 规则: 候选自身读音与当前剩余输入 exact 全覆盖 (由
+  /// 调用方按候选注释核验, exactReadingCode 为读音字母
+  /// 串) 且 stored 码规范形不等于该 exact 码时, 这条
+  /// 抑制对该候选不生效——用户把读音打全了就是明确要它。
+  /// stored 码等于 exact 码 (在 exact 输入下真忘记/降权,
+  /// 含另一布局同读音码) 照常抑制; 部分/简拼覆盖
+  /// (dai 下的大、nh 下的你好) 候选读音不等于当前输入,
+  /// 调用方不传 exactReadingCode, 前缀抑制照常。比较用
+  /// 规范形: stored 记在九键码 (32) 或字母码 (da) 都与
+  /// exact 读音 da 对得上, 不因布局不同漏豁免/误豁免。
+  public static func suppressionExactExempt(
+    storedCode: String, exactReadingCode: String
+  ) -> Bool {
+    let exact = canonicalCandidateCode(exactReadingCode)
+    guard !exact.isEmpty else { return false }
+    return canonicalCandidateCode(storedCode) != exact
+  }
+
+  /// 抑制列表, 最多保留 1000 条 (最近操作在前)。超限时先
+  /// 淘汰最旧的 demoted/hidden, permanent 最后才淘汰——
+  /// 「永久」不能因为降权了几个词就被挤掉 (上限本身只是
+  /// 防无限增长的兜底, 正常使用碰不到)。
+  public var suppressedCandidates: [SuppressedCandidate] {
+    get {
+      JSONListDecodeCache.shared.decode(
+        [SuppressedCandidate].self, key: Self.suppressedCandidatesKey,
+        data: data(forKey: Self.suppressedCandidatesKey))
+    }
+    set {
+      var value = newValue
+      if value.count > Self.suppressedCandidatesMaxCount {
+        var overflow = value.count - Self.suppressedCandidatesMaxCount
+        // 列表最近在前, 从尾部 (最旧) 先删非 permanent。
+        var index = value.count - 1
+        while overflow > 0, index >= 0 {
+          if value[index].mode != .permanent {
+            value.remove(at: index)
+            overflow -= 1
+          }
+          index -= 1
+        }
+        if overflow > 0 {
+          value = Array(value.prefix(Self.suppressedCandidatesMaxCount))
+        }
+      }
+      if let data = try? JSONEncoder().encode(value) {
+        set(data, forKey: Self.suppressedCandidatesKey)
+        JSONListDecodeCache.shared.store(key: Self.suppressedCandidatesKey, data: data, value: value)
+      }
+    }
+  }
+
+  /// 抑制 (code, text): 码先归一化; 已在列表里的更新方式并
+  /// 移到最前。注意只替换同归一化码的旧记录: permanent 的
+  /// 部分码记录 (如 ni) 与后来同词的完整码降权记录 (nihao)
+  /// 会并存, 过滤时 permanent 优先 (见 RimeContext 显示层);
+  /// 降权/删除/置顶/手动加词的入口都先 unsuppress 清掉相关
+  /// 记录, 不会走到并存。
+  public func suppressCandidate(code: String, text: String, mode: SuppressionMode) {
+    let normalized = Self.normalizedCandidateCode(code)
+    guard !normalized.isEmpty, !text.isEmpty else { return }
+    var list = suppressedCandidates.filter {
+      !(Self.normalizedCandidateCode($0.code) == normalized && $0.text == text)
+    }
+    list.insert(
+      SuppressedCandidate(code: normalized, text: text, mode: mode, updatedAt: Date()),
+      at: 0)
+    suppressedCandidates = list
+  }
+
+  /// 取消抑制: 清掉同词、且码与 code 命中同一抑制范围
+  /// (suppressionCodeMatches) 的全部记录。不能只按码精确
+  /// 相等清: permanent 可能记在部分码/另一布局的码上
+  /// (ni 或 64426), 恢复/置顶时手里的码是 nihao, 精确清
+  /// 掉不了, 词就永远回不来。命中范围要求码互为前缀或
+  /// 规范形互为前缀 + 词面相等, 不会误清异读音的记录。
+  public func unsuppressCandidate(code: String, text: String) {
+    suppressedCandidates = suppressedCandidates.filter { entry in
+      !(entry.text == text
+        && Self.suppressionCodeMatches(
+          storedCode: entry.code, matchCodes: [code], mode: entry.mode))
+    }
+  }
+
+  /// (code, text) 的抑制方式, 无抑制时 nil。按命中范围查
+  /// (同 unsuppressCandidate 的理由); 多条命中时 permanent
+  /// 优先, 其次 hidden, 再 demoted (与显示层过滤的优先级
+  /// 一致)。
+  public func suppressionMode(code: String, text: String) -> SuppressionMode? {
+    let modes = suppressedCandidates
+      .filter {
+        $0.text == text
+          && Self.suppressionCodeMatches(
+            storedCode: $0.code, matchCodes: [code], mode: $0.mode)
+      }
+      .map { $0.mode }
+    if modes.contains(.permanent) { return .permanent }
+    if modes.contains(.hidden) { return .hidden }
+    return modes.first
+  }
+
+  /// 全部 permanent 抑制记录 (个人词库「已忘记」区/统计
+  /// 导出用), 最近忘记在前 (列表本身即此序)。
+  public var permanentlySuppressedCandidates: [SuppressedCandidate] {
+    suppressedCandidates.filter { $0.mode == .permanent }
+  }
+
+  // MARK: - 待 forget 队列 (栖字个人词库删除)
+
+  /// 一条待清学习记录: 主 App 删除记忆词时排队, 键盘扩展下次
+  /// 启动时用 delete_candidate 通道处理 (主 App 不能动 App Group
+  /// 的 userdb, 见 PersonalDictionaryStore 文件头)。
+  /// attempts 是键盘侧已尝试次数, 找不到候选满 3 次就放弃出队
+  /// (显示层隐藏仍在, 词不会再出现)。
+  public struct PendingForgetCandidate: Codable, Equatable {
+    public var code: String
+    public var text: String
+    public var attempts: Int
+  }
+
+  /// 待 forget 队列, 最多保留 100 条。
+  public var pendingForgetCandidates: [PendingForgetCandidate] {
+    get {
+      if let data = data(forKey: Self.pendingForgetCandidatesKey),
+         let array = try? JSONDecoder().decode([PendingForgetCandidate].self, from: data) {
+        return array
+      }
+      return []
+    }
+    set {
+      if let data = try? JSONEncoder().encode(Array(newValue.prefix(Self.pendingForgetCandidatesMaxCount))) {
+        set(data, forKey: Self.pendingForgetCandidatesKey)
+      }
+    }
+  }
+
+  public func enqueuePendingForget(code: String, text: String) {
+    guard !code.isEmpty, !text.isEmpty else { return }
+    var list = pendingForgetCandidates.filter { !($0.code == code && $0.text == text) }
+    // 同 clipboardChipDismissedHashes 的 append+prefix 截断类:
+    // 队列满 100 条时 setter 的 prefix 会把刚入队的新条目截掉,
+    // 用户刚忘的词静默丢失。满额先淘汰队首最旧条目再入队。
+    while list.count >= Self.pendingForgetCandidatesMaxCount {
+      list.removeFirst()
+    }
+    list.append(PendingForgetCandidate(code: code, text: text, attempts: 0))
+    pendingForgetCandidates = list
+  }
+
+  public func dequeuePendingForget(code: String, text: String) {
+    pendingForgetCandidates = pendingForgetCandidates.filter { !($0.code == code && $0.text == text) }
+  }
+
+  /// 个人词库覆盖层元数据 (置顶/提升/手动词的来源与原权重)。
+  /// 存共享 UserDefaults 而不是 App Group 文件: 部署时沙盒 ->
+  /// App Group 是镜像同步, 只存在于 App Group 的文件会被当陈旧
+  /// 文件删掉 (custom_phrase.txt 靠部署前预拷贝才幸免)。
+  public var personalWordOverlays: [PersonalWordOverlay] {
+    get {
+      JSONListDecodeCache.shared.decode(
+        [PersonalWordOverlay].self, key: Self.personalWordOverlaysKey,
+        data: data(forKey: Self.personalWordOverlaysKey))
+    }
+    set {
+      // 超限保留 updatedAt 最新的: 调用方 append 新条目,
+      // 旧 prefix 保留最旧 500 条, 满额后新手动词的
+      // 覆盖元数据被静默丢弃。被淘汰的只是等级元数据,
+      // custom_phrase 词条本身不删。
+      var value = newValue
+      if value.count > Self.personalWordOverlaysMaxCount {
+        let keep = Set(
+          value.sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(Self.personalWordOverlaysMaxCount)
+            .map { "\($0.word)|\($0.pinyin)" })
+        value = value.filter { keep.contains("\($0.word)|\($0.pinyin)") }
+      }
+      if let data = try? JSONEncoder().encode(value) {
+        set(data, forKey: Self.personalWordOverlaysKey)
+        JSONListDecodeCache.shared.store(key: Self.personalWordOverlaysKey, data: data, value: value)
+      }
+    }
+  }
+
   // MARK: - 联想词学习对子 (第 15 轮第 2 项 a)
 
   /// 一条学到的联想: 上一段提交 prev 之后, 用户接着提交了 next (count 次)。
@@ -649,17 +1175,36 @@ public extension UserDefaults {
   }
 
   /// 学到的联想对子列表, 最多保留 50 条 (最近记的在前)。
+  /// 走 JSONListDecodeCache (与置顶/抑制/覆盖层同款): 上屏
+  /// 路径每段都要读它记对子、查联想, 不缓存就是主线程反复
+  /// 全量解码。
   public var learnedAssociations: [LearnedAssociation] {
     get {
-      if let data = data(forKey: Self.learnedAssociationsKey),
-         let array = try? JSONDecoder().decode([LearnedAssociation].self, from: data) {
-        return array
-      }
-      return []
+      JSONListDecodeCache.shared.decode(
+        [LearnedAssociation].self, key: Self.learnedAssociationsKey,
+        data: data(forKey: Self.learnedAssociationsKey))
     }
     set {
-      if let data = try? JSONEncoder().encode(Array(newValue.prefix(Self.learnedAssociationsMaxCount))) {
+      // 超限先淘汰最旧的一次性对子 (count < 2 本就不
+      // 展示), 高频对子保留; 列表最近在前, 从尾部删。
+      var value = newValue
+      if value.count > Self.learnedAssociationsMaxCount {
+        var overflow = value.count - Self.learnedAssociationsMaxCount
+        var index = value.count - 1
+        while overflow > 0, index >= 0 {
+          if value[index].count < 2 {
+            value.remove(at: index)
+            overflow -= 1
+          }
+          index -= 1
+        }
+        if overflow > 0 {
+          value = Array(value.prefix(Self.learnedAssociationsMaxCount))
+        }
+      }
+      if let data = try? JSONEncoder().encode(value) {
         set(data, forKey: Self.learnedAssociationsKey)
+        JSONListDecodeCache.shared.store(key: Self.learnedAssociationsKey, data: data, value: value)
       }
     }
   }
@@ -667,8 +1212,10 @@ public extension UserDefaults {
   /// 记一次 (prev -> next): 已有就 count+1 并移到最前, 否则插到最前。
   public func recordLearnedAssociation(previous prev: String, next: String) {
     guard !prev.isEmpty, !next.isEmpty, prev != next else { return }
-    let count = (learnedAssociations.first { $0.prev == prev && $0.next == next }?.count ?? 0) + 1
-    var list = learnedAssociations.filter { !($0.prev == prev && $0.next == next) }
+    // 只取一次列表 (旧实现取两遍 = 两次全量解码)。
+    let existing = learnedAssociations
+    let count = (existing.first { $0.prev == prev && $0.next == next }?.count ?? 0) + 1
+    var list = existing.filter { !($0.prev == prev && $0.next == next) }
     list.insert(LearnedAssociation(prev: prev, next: next, count: count), at: 0)
     learnedAssociations = list
   }
@@ -679,7 +1226,8 @@ public extension UserDefaults {
   /// 与 UITextChecker.learnWord (系统级生词) 不同, 这是本键盘自己的忽略表。
   public var ignoredEnglishWords: [String] {
     get { stringArray(forKey: Self.ignoredEnglishWordsKey) ?? [] }
-    set { set(newValue, forKey: Self.ignoredEnglishWordsKey) }
+    // 无界增长封顶: 只留最近 500 个 (调用方追加序)。
+    set { set(Array(newValue.suffix(500)), forKey: Self.ignoredEnglishWordsKey) }
   }
 
   // MARK: - 中文主键盘布局 (九宫格 / 26键)
@@ -706,7 +1254,7 @@ public extension UserDefaults {
   // MARK: - 工具栏自定义 (定制工具栏)
 
   /// 工具栏工具顺序: 在工具栏上的工具 id 按显示顺序排列 (不在顺序里的工具
-  /// 在定制面板的工具池里, 点按加入)。未设置过时默认 ["clipboard", "phrases"]。
+  /// 在定制面板的工具池里, 点按加入)。未设置过时默认 ["clipboard"] (常用语不默认钉, 在工具池里)。
   /// 这个顺序是工具栏成员的唯一事实来源 (ITEM 2 修复):
   /// 工具在不在栏上只看它在不在这个顺序里, 不再另由 toolbarVisibleTools
   /// 集合决定——两个键必须时刻一致, 一旦其中一个丢了/旧了, 被拿掉的工具
@@ -733,8 +1281,9 @@ public extension UserDefaults {
     }
   }
 
-  /// 工具栏默认顺序: 剪贴板、常用语 (收起键盘是固定按钮, 不在顺序里)。
-  static let toolbarToolDefaultOrder: [String] = ["clipboard", "phrases"]
+  /// 工具栏默认顺序: 只钉剪贴板, 常用语不默认钉
+  /// (2026-12-23 用户; 已存顺序不受影响, 恢复默认走此)。
+  static let toolbarToolDefaultOrder: [String] = ["clipboard"]
 
   /// 工具栏工具可见性 (旧模型遗留的镜像集合, 仅作兼容保留):
   /// 存放"显示"的工具 id 集合。未设置过时全部显示。
@@ -762,9 +1311,11 @@ public extension UserDefaults {
   /// "定制工具栏"本身是入口, 不上工具栏; "收起键盘"是固定按钮, 不上工具栏
   /// (第 7 轮移出可定制工具; 已存数据里的 "dismiss" 由读写两端的
   /// toolbarToolAllIDs 过滤自动清理)。
+  // 「常用语管理」已并入「常用语」, 不再单独占一格;
+  // 已存顺序里的 managePhrases 在读写时被此表过滤掉。
   static let toolbarToolAllIDs: [String] = [
     "clipboard", "phrases", "switchLayout",
-    "syncNow", "settings", "managePhrases",
+    "syncNow", "settings",
   ]
 
   /// 用户亲手加到工具栏上的工具 id 集合 (第 10 轮)。
@@ -982,7 +1533,7 @@ public extension UserDefaults {
   /// (2026-11-26 用户要求: 所有工具默认排在工具栏右侧)。
   static let toolbarToolDefaultZone: [String: ToolbarToolZone] = [
     "clipboard": .right, "phrases": .right, "switchLayout": .right,
-    "syncNow": .right, "settings": .right, "managePhrases": .right,
+    "syncNow": .right, "settings": .right,
   ]
 
   /// 各工具的分区 (toolID -> 分区)。未设置过时全部归右区
@@ -1036,14 +1587,33 @@ public extension UserDefaults {
   // MARK: - 剪贴板历史 (键盘内剪贴板按钮)
 
   /// 最近剪贴板文本历史, 最新在前, 最多 20 条 (只存文本)
-  var clipboardHistory: [String] {
+  public var clipboardHistory: [String] {
     get { array(forKey: Self.clipboardHistoryKey) as? [String] ?? [] }
     set { set(Array(newValue.prefix(Self.clipboardHistoryMaxCount)), forKey: Self.clipboardHistoryKey) }
   }
 
+  /// 上次因同步完成把当前剪贴板记进历史时的 changeCount。
+  /// 与 clipboardLastSeenChangeCount 分开: 那个管读剪贴板
+  /// 横幅门, 这个管记历史去重——changeCount 没变就不重复
+  /// 记, 否则删掉的顶部条目 (当前剪贴板) 每秒被复活。
+  /// -1 表示从未记过。
+  public var clipboardHistoryRecordedChangeCount: Int {
+    get {
+      guard object(forKey: Self.clipboardHistoryRecordedChangeCountKey) != nil else { return -1 }
+      return integer(forKey: Self.clipboardHistoryRecordedChangeCountKey)
+    }
+    set { set(newValue, forKey: Self.clipboardHistoryRecordedChangeCountKey) }
+  }
+
   /// 记录一条剪贴板文本到历史 (去重、置顶、截断到 20 条)
   func recordClipboardHistory(_ text: String) {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    // 单条封顶 20000 字: 历史存共享 defaults, 20 条
+    // 超长文本会把 suite plist 撑到 MB 级, 拖慢所有
+    // defaults 读写。超长内容仍可从系统剪贴板粘贴,
+    // 只是历史里只留前段。
+    let trimmed = String(
+      text.trimmingCharacters(in: .whitespacesAndNewlines)
+        .prefix(20_000))
     guard !trimmed.isEmpty else { return }
     var history = clipboardHistory
     history.removeAll { $0 == trimmed }
@@ -1107,14 +1677,45 @@ public extension UserDefaults {
   /// 调用点: RimeContext 部署/同步/重置 (原来调 seed() 的三处)。
   public func migrateCustomPhrasesRemoveSeededBuiltinsIfNeeded() {
     guard object(forKey: Self.customPhrasesSeededBuiltinsRemovedMigrationKey) == nil else { return }
-    let seeds = BuiltInCustomPhrases.phrases
+    let (removedTotal, cleaned) = removeCustomPhrases(matching: BuiltInCustomPhrases.phrases)
+    guard cleaned else { return }
+    set(true, forKey: Self.customPhrasesSeededBuiltinsRemovedMigrationKey)
+    if removedTotal > 0 {
+      Logger.statistics.info("custom phrases migrated: removed \(removedTotal) seeded builtin entries, kept user phrases")
+    }
+  }
+
+  /// 一次性迁移 (build-100 反馈): 清掉上游 rime-ice
+  /// custom_phrase.txt 自带的示例条目 (噷/呣/Amazon/…)。它们随
+  /// rime-ice.zip 解压进用户数据目录, 全新安装的「个人词库/
+  /// 我的词组」里就有一堆默认词。构建脚本已把 zip 里的文件
+  /// 写成空表头 (全新安装为空), 这里清已装设备的残留。
+  /// 只删 (词, 码) 完全一致的条目, 用户自己的短语保留。
+  /// 返回删掉的条数 (>0 时调用方应隐藏重新部署一次, 把已编进
+  /// custom_phrase.userdb 的示例词也清掉)。幂等, flag 只在
+  /// 两目录都处理成功后才写。
+  @discardableResult
+  public func migrateCustomPhrasesRemoveUpstreamSamplesIfNeeded() -> Int {
+    guard object(forKey: Self.customPhrasesUpstreamSamplesRemovedMigrationKey) == nil else { return 0 }
+    let (removedTotal, cleaned) = removeCustomPhrases(matching: BuiltInCustomPhrases.upstreamSamples)
+    guard cleaned else { return 0 }
+    set(true, forKey: Self.customPhrasesUpstreamSamplesRemovedMigrationKey)
+    if removedTotal > 0 {
+      Logger.statistics.info("custom phrases migrated: removed \(removedTotal) upstream sample entries, kept user phrases")
+    }
+    return removedTotal
+  }
+
+  /// 两目录 (沙盒 + App Group) 按 (词, 码) 精确匹配删条目,
+  /// 只在内容变了时重写 (重写会同步生成 custom_phrase_t9.txt)。
+  private func removeCustomPhrases(matching targets: [CustomPhrase]) -> (removed: Int, cleaned: Bool) {
     var removedTotal = 0
     var cleaned = true
     for dir in [FileManager.sandboxUserDataDirectory, FileManager.appGroupUserDataDirectoryURL] {
       var existing = CustomPhraseStore.load(from: dir)
       let beforeCount = existing.count
       existing.removeAll { entry in
-        seeds.contains { $0.word == entry.word && $0.code == entry.code }
+        targets.contains { $0.word == entry.word && $0.code == entry.code }
       }
       removedTotal += beforeCount - existing.count
       if existing.count != beforeCount {
@@ -1126,18 +1727,14 @@ public extension UserDefaults {
         }
       }
     }
-    guard cleaned else { return }
-    set(true, forKey: Self.customPhrasesSeededBuiltinsRemovedMigrationKey)
-    if removedTotal > 0 {
-      Logger.statistics.info("custom phrases migrated: removed \(removedTotal) seeded builtin entries, kept user phrases")
-    }
+    return (removedTotal, cleaned)
   }
 
   /// 常用语列表。未设置过时返回空 (2026-11-24 B2: 默认常用语全部
   /// 下线, 不再内置任何句子); 设置过后返回保存的值
   /// (即使删空也返回保存的空数组, 不会重置回内置)。
   /// App 设置页可通过此属性增删; 键盘内长按可删除单条。
-  var commonPhrases: [String] {
+  public var commonPhrases: [String] {
     get {
       if object(forKey: Self.commonPhrasesKey) != nil {
         return array(forKey: Self.commonPhrasesKey) as? [String] ?? []
@@ -1208,6 +1805,21 @@ extension UserDefaults {
 
   // MARK: - 剪贴板同步 (ClipboardSync)
 
+  private static let smartCandidateRankingEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.smartCandidateRankingEnabled"
+  private static let associationSuggestionsEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.associationSuggestionsEnabled"
+  private static let smartCorrectionEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.smartCorrectionEnabled"
+  private static let emojiAssociationEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.emojiAssociationEnabled"
+  private static let qiziHapticIntensityKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticIntensity"
+  private static let qiziHapticSharpnessKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticSharpness"
+  private static let qiziHapticPresetKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziHapticPreset"
+  private static let qiziThemeColorHexKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziThemeColorHex"
+  private static let qiziCandidateColorHexKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziCandidateColorHex"
+  private static let qiziCandidateColorFollowsThemeKey = "com.ihsiao.apps.Hamster.UserDefault.keys.qiziCandidateColorFollowsTheme"
+  private static let contextFreqClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.contextFreqClearEpoch"
+  private static let inputStatisticsEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsEnabled"
+  private static let inputStatisticsClearEpochKey = "com.ihsiao.apps.Hamster.UserDefault.keys.inputStatisticsClearEpoch"
+  private static let consistencyRecorderEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.consistencyRecorderEnabled"
+  private static let consistencyRecorderSnapshotEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.consistencyRecorderSnapshotEnabled"
   private static let clipboardSyncEnabledKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncEnabled"
   private static let clipboardSyncServerURLKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncServerURL"
   private static let clipboardSyncUsernameKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardSyncUsername"
@@ -1226,8 +1838,17 @@ extension UserDefaults {
   private static let tempImageFoldedChangeCountKey = "com.ihsiao.apps.Hamster.UserDefault.keys.tempImageFoldedChangeCount"
   private static let pinnedCandidatesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.pinnedCandidates"
   private static let pinnedCandidatesMaxCount = 50
+  private static let suppressedCandidatesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.suppressedCandidates"
+  private static let suppressedCandidatesMaxCount = 1000
+  private static let pendingForgetCandidatesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.pendingForgetCandidates"
+  private static let pendingForgetCandidatesMaxCount = 100
+  private static let personalWordOverlaysKey = "com.ihsiao.apps.Hamster.UserDefault.keys.personalWordOverlays"
+  private static let personalWordOverlaysMaxCount = 500
   private static let learnedAssociationsKey = "com.ihsiao.apps.Hamster.UserDefault.keys.learnedAssociations"
-  private static let learnedAssociationsMaxCount = 50
+  // 50 条真机已满 (257 快照 50/50): 每记一对新接续就
+  // 挤掉一对旧的, 联想学不稳。200 条约 10KB defaults,
+  // 每上屏过滤扫描仍可忽略。
+  private static let learnedAssociationsMaxCount = 200
   private static let ignoredEnglishWordsKey = "com.ihsiao.apps.Hamster.UserDefault.keys.ignoredEnglishWords"
   private static let clipboardChipDismissedMaxCount = 20
   private static let chinesePrimaryKeyboardIsNineGridKey = "com.ihsiao.apps.Hamster.UserDefault.keys.chinesePrimaryKeyboardIsNineGrid"
@@ -1243,10 +1864,12 @@ extension UserDefaults {
   // MARK: - 剪贴板历史 / 常用语
 
   private static let clipboardHistoryKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardHistory"
+  private static let clipboardHistoryRecordedChangeCountKey = "com.ihsiao.apps.Hamster.UserDefault.keys.clipboardHistoryRecordedChangeCount"
   private static let clipboardHistoryMaxCount = 20
   private static let commonPhrasesKey = "com.ihsiao.apps.Hamster.UserDefault.keys.commonPhrases"
   private static let commonPhrasesBuiltinsRemovedMigrationKey = "com.ihsiao.apps.Hamster.UserDefault.keys.commonPhrasesBuiltinsRemoved"
   private static let customPhrasesSeededBuiltinsRemovedMigrationKey = "com.ihsiao.apps.Hamster.UserDefault.keys.customPhrasesSeededBuiltinsRemoved"
+  private static let customPhrasesUpstreamSamplesRemovedMigrationKey = "com.ihsiao.apps.Hamster.UserDefault.keys.customPhrasesUpstreamSamplesRemoved"
 
   // MARK: - 补丁
 

@@ -129,6 +129,10 @@ public class ChineseNineGridLayoutProvider: KeyboardLayoutProvider {
   ) -> KeyboardActions {
     // 第 3 行右列: 表情键 (仿微信, 😊 图标, 点开表情面板;
     // 换行已移到右下角, 不再跨行占位)。
+    // 栖字设置关掉表情键时留 .none 空位: 右列宽度不变、其余键不
+    // 移位 (换成符号/删除都会与底行或右列其他键重复, 空位最诚实);
+    // .none 样式是 clear/noShadow/noBorder, 视觉上就是一块空白。
+    guard context.displayEmojiButton else { return [.none] }
     return [.keyboardType(.emojis)]
   }
 

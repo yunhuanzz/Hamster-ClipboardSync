@@ -126,8 +126,36 @@ public class KeyboardContext: ObservableObject {
    */
   public private(set) lazy var keyboardType = KeyboardType.chinese(.lowercased)
 
-  /// 主键盘类型栈：用来做返回主键盘的栈结构
-  private lazy var primaryKeyboardStack = [KeyboardType]()
+  /// 键盘导航栈: 记录"从哪个键盘来", 返回键短按回上一键盘
+  /// (英文26 -> 数字 -> 返回回英文26; 中文九键 -> 数字 ->
+  /// 返回回九键; 数字 -> 符号 -> 返回回数字)。旧实现只记
+  /// 主键盘, 嵌套次级键盘 (数字->符号/表情) 返回会跳过
+  /// 中间层直达主键盘。维护规则见 setKeyboardType:
+  /// 同族 (大小写) 不入栈、显式切回栈顶即弹出 (往返不
+  /// 增长)、深度封顶、键盘收起时清空。只在内存里记。
+  private var keyboardNavigationStack = [KeyboardType]()
+
+  /// 导航栈深度上限: 超出丢最旧的, 防长时间往返堆积。
+  private static let keyboardNavigationStackLimit = 8
+
+  /// 数字九宫格的入口来源: 决定数字页返回键行为。
+  /// - chineseNineGrid: 中文九键拼音进来——build-121 前
+  ///   行为, 进数字页不压导航栈, 返回短按直回中文九键,
+  ///   长按返回不做任何事;
+  /// - twentySixKey: 中文26键/英文26键进来——短按回
+  ///   进来的 26键, 长按返回直达中文九键 (唯一保留的
+  ///   build-121 数字页改动);
+  /// - other: 符号/表情等次级键盘进来——短按走导航栈,
+  ///   长按不做任何事。
+  /// 从数字页去符号/表情再回来时来源保留; 回到主键盘
+  /// 或键盘收起时清空。只在内存里记。
+  enum NumericNineGridEntrySource {
+    case chineseNineGrid
+    case twentySixKey
+    case other
+  }
+
+  private(set) var numericNineGridEntrySource: NumericNineGridEntrySource?
 
   /// 切英文前所在的中文布局 (26 键/九宫格): 英文键盘“中”键要回到的地方。
   /// 只在内存里记 (扩展进程重建后键盘回到主键盘, 无记录时回配置主键盘)。
@@ -143,6 +171,30 @@ public class KeyboardContext: ObservableObject {
   private lazy var keyboardTypeSubject = PassthroughSubject<KeyboardType, Never>()
   public var keyboardTypePublished: AnyPublisher<KeyboardType, Never> {
     keyboardTypeSubject.eraseToAnyPublisher()
+  }
+
+  /// 宿主字段类型 (邮箱 @/. 底行、returnKey 文案) 变化
+  /// 通知: 键盘不收起、从普通框点进邮箱框时内部布局
+  /// 类型没变, keyboardTypePublished 不发, 底行停在旧
+  /// 字段形态 (@ 不出现/残留挤空格, 偶发难复现)。
+  /// controller 在 textWillChange/textDidChange 喂当前
+  /// proxy 的 keyboardType+returnKeyType, 变了才发;
+  /// RootView 收到后同类型也重建键盘视图。
+  private lazy var hostFieldTypeSubject = PassthroughSubject<Void, Never>()
+  public var hostFieldTypePublished: AnyPublisher<Void, Never> {
+    hostFieldTypeSubject.eraseToAnyPublisher()
+  }
+  private var lastHostFieldSignature: String?
+
+  /// isBaseline=true 只记签名不发通知: 键盘视图刚按当前
+  /// 字段建好时调用。真实字段变化一律发——旧版把「第一次
+  /// 记录」当基线吞掉, 若首次回调恰好发生在切进邮箱框后,
+  /// 那次切换就永远不重排 (邮箱界面没修好的主因之一)。
+  func noteHostFieldType(keyboardType: UIKeyboardType?, returnKeyType: UIReturnKeyType?, isBaseline: Bool = false) {
+    let signature = "\(keyboardType?.rawValue ?? -1)/\(returnKeyType?.rawValue ?? -1)"
+    guard signature != lastHostFieldSignature else { return }
+    lastHostFieldSignature = signature
+    if !isBaseline { hostFieldTypeSubject.send(()) }
   }
 
   /**
@@ -263,6 +315,12 @@ public class KeyboardContext: ObservableObject {
    */
   public var hamsterConfiguration: HamsterConfiguration?
 
+  /// 上次读 build/hamster.plist 时的文件修改时间 (258:
+  /// 符号栏编辑搬到设置 App 后, 键盘下次弹出要读新表;
+  /// 只在 mtime 变了才重读解码, 平时弹出零开销——plist
+  /// 全量解码约 28ms, 不能每次弹出都付)。
+  private var hamsterConfigurationPlistMtime: Date?
+
   /**
    Create a context instance.
 
@@ -298,6 +356,7 @@ public class KeyboardContext: ObservableObject {
       // plist 格式大约 28.48 ms/ 27.59 ms
       let data = try Data(contentsOf: FileManager.appGroupUserDataDirectoryURL.appendingPathComponent("/build/hamster.plist"))
       self.hamsterConfiguration = try PropertyListDecoder().decode(HamsterConfiguration.self, from: data)
+      self.hamsterConfigurationPlistMtime = Self.hamsterPlistMtime()
     } catch {
       Logger.statistics.error("load build/hamster.yaml error: \(error.localizedDescription)")
     }
@@ -330,11 +389,42 @@ public class KeyboardContext: ObservableObject {
     do {
       let data = try Data(contentsOf: FileManager.appGroupUserDataDirectoryURL.appendingPathComponent("/build/hamster.plist"))
       self.hamsterConfiguration = try PropertyListDecoder().decode(HamsterConfiguration.self, from: data)
+      hamsterConfigurationPlistMtime = Self.hamsterPlistMtime()
       return true
     } catch {
       Logger.statistics.error("reload build/hamster.plist error: \(error.localizedDescription)")
       return false
     }
+  }
+
+  private static func hamsterPlistMtime() -> Date? {
+    let path = FileManager.appGroupUserDataDirectoryURL
+      .appendingPathComponent("/build/hamster.plist").path
+    return (try? FileManager.default.attributesOfItem(atPath: path))?[
+      .modificationDate] as? Date
+  }
+
+  /// plist 被外部 (设置 App 保存符号栏/其它设置, 或部署)
+  /// 改过才重读 (258 B: 符号列下次弹出读新表)。键盘内
+  /// 工具菜单改设置是同步写同一 plist 的, 重读到的与
+  /// 内存一致, 不覆盖新值; mtime 没变直接返回, 弹出
+  /// 路径只多一次 stat。配置为 nil 时走原 reload 路。
+  func reloadHamsterConfigurationIfChanged() {
+    guard hamsterConfiguration != nil else {
+      reloadHamsterConfiguration()
+      return
+    }
+    guard let mtime = Self.hamsterPlistMtime(),
+          mtime != hamsterConfigurationPlistMtime else { return }
+    reloadHamsterConfiguration()
+  }
+
+  /// 键盘内自己写了 hamster.plist 后登记新 mtime (270):
+  /// 下次弹出 reloadHamsterConfigurationIfChanged 不把
+  /// 自己刚写的值当外部改动重读/回滚; 外部 (设置 App)
+  /// 再写仍按 mtime 变化重读。
+  func noteHamsterPlistWritten() {
+    hamsterConfigurationPlistMtime = Self.hamsterPlistMtime()
   }
 
   var handleInputModeBuilder: ((_ from: UIView, _ with: UIEvent) -> Void)?
@@ -421,19 +511,63 @@ public class KeyboardContext: ObservableObject {
     hamsterConfiguration?.keyboard?.symbolsOfGridOfNumericKeyboard ?? []
   }
 
-  /// 中文九宫格符号
+  /// 中文九宫格符号 (左侧标点边栏)。
+  /// 显示前按标点样式转换 (栖字设置): english 时 ，。？！、；：
+  /// 显示为 ,.?!\\;:; chinese 时反向转换。边栏点选直接上屏显示的
+  /// 字符串 (见 ChineseNineGridKeyboard.didSelectItemAt), 所以这里
+  /// 转换显示即转换上屏, 配置里存的原值不动。
   var symbolsOfChineseNineGridKeyboard: [String] {
-    hamsterConfiguration?.keyboard?.symbolsOfChineseNineGridKeyboard ?? []
+    // 转换后去重 (保序): 配置里同时存了 ，和 , 时 english 下都会变
+    // 成 ,, 边栏是 diffable snapshot, 重复 identifier 会崩。
+    var seen = Set<String>()
+    return (hamsterConfiguration?.keyboard?.symbolsOfChineseNineGridKeyboard ?? [])
+      .map { punctuationStyledSymbol($0) }
+      .filter { seen.insert($0).inserted }
   }
 
-  /// 工具栏高度
+  /// 工具栏高度: 固定 48pt (build-105 反馈, 对 GistFlow 截图
+  /// 实测: 工具行 48 + 首行键 inset 4 = 首行键面顶 52pt;
+  /// 两边行距同为 58pt, 键盘偏高全在工具栏区——旧配置里存的
+  /// 大值 (候选栏高设置已删, App 侧 normalize 写 50, 但键盘
+  /// 扩展读到的是旧存量) 不再采信, 键盘侧直接钳制, 免得
+  /// 没打开过新版 App 的存量配置把键盘撑高一截)。
+  /// 候选态同高: 编码区 17 + 候选行 31, 候选字号 20~24 放得下。
   var heightOfToolbar: CGFloat {
-    CGFloat(hamsterConfiguration?.toolbar?.heightOfToolbar ?? 55)
+    // 276: 59->58, 与 GistFlow 工具栏区实测一致
+    // (首行键面顶距键盘顶 62 = 58+键 inset 4);
+    // 配合行高 base-1 总高 286 = GistFlow。候选
+    // cell 高 = 58-19-1 = 38 (275 为 39), 胶囊
+    // 仍约 36, 不回退 275 的气泡加大。
+    58
   }
 
-  /// 工具栏编码区高度
+  /// 工具栏编码区 (拼音行) 高度: 固定 17pt, 不采信存量配置
+  /// (build-109 反馈: 旧值 10 把 12pt 拼音字挤在顶边裁掉;
+  /// 17pt 放 14pt medium 拼音, 紧贴候选行上方不裁字)。
   var heightOfCodingArea: CGFloat {
-    CGFloat(hamsterConfiguration?.toolbar?.heightOfCodingArea ?? 15)
+    17
+  }
+
+  /// 键盘高度缩放 (偏好设置 keyboardHeightScale): 默认 1.0,
+  /// 钳制 0.85~1.20 防设置页滑杆/手改配置把键盘撑爆或压扁;
+  /// 只缩放按键行高 (KeyboardLayoutConfiguration.standard),
+  /// 工具栏/候选栏高度不变。
+  var keyboardHeightScale: CGFloat {
+    let scale = hamsterConfiguration?.keyboard?.keyboardHeightScale ?? 1.0
+    return CGFloat(min(1.20, max(0.85, scale)))
+  }
+
+  /// 候选字号 (偏好设置 candidateFontSize): 默认 20pt,
+  /// 钳制 14~28。nil 时回落旧 toolbar.candidateWordFontSize,
+  /// 再没有才用 20 (见 StandardKeyboardAppearance.candidateBarStyle)。
+  var candidateFontSize: CGFloat? {
+    guard let size = hamsterConfiguration?.keyboard?.candidateFontSize else { return nil }
+    return CGFloat(min(28, max(14, size)))
+  }
+
+  /// 键盘颜色主题 (偏好设置 qiziColorTheme), 原样透传给 QiziTheme。
+  var qiziColorTheme: String? {
+    hamsterConfiguration?.keyboard?.qiziColorTheme
   }
 
   var numberKeyProcessByRimeOnNineGridOfNumericKeyboard: Bool {
@@ -500,12 +634,14 @@ public class KeyboardContext: ObservableObject {
 
   /// Shift 状态锁定
   var lockShiftState: Bool {
-    hamsterConfiguration?.keyboard?.lockShiftState ?? true
+    hamsterConfiguration?.keyboard?.lockShiftState ?? false
   }
 
-  /// 内置成对符号全表 (第 17 轮反馈): 用户配置 (hamster.yaml) 优先,
-  /// 代码表兜底——老用户配置不自动更新, 只改 YAML 不够
-  /// (见 swipeUpDistanceThreshold 的教训)。
+  /// 成对符号全表 (烘进代码, 符号设置页已删): 成对上屏与
+  /// 光标居中共用这一张表——输入开符号自动带上闭符号,
+  /// 光标回到中间。旧配置 (hamster.yaml) 里的
+  /// pairsOfSymbols / symbolsOfCursorBack 自定义值不再读取,
+  /// 解码时未知键自动忽略, 无需迁移。
   /// ASCII 单引号 '' 不在表里: 英文里它是缩写撇 (don't), 配对会打坏单词;
   /// 中文单引号 ‘’ 是独立开闭符, 可以配对。
   static let builtinPairSymbols: [String] = [
@@ -513,23 +649,19 @@ public class KeyboardContext: ObservableObject {
     "《》", "〈〉", "〔〕", "［］", "\"\"", "“”", "‘’",
   ]
 
+  /// 返回主键盘: 在符号键盘输入这些符号后自动返回主键盘。
+  /// 同样烘进代码, 旧配置 symbolsOfReturnToMainKeyboard 不再读取。
+  static let builtinReturnToMainSymbols: [String] = ["，", "。", "！"]
+
   /// 光标回退: 成对符号上屏后光标回到中间。
-  /// 配置表优先, 内置表兜底 (与 getPairSymbols 同理)。
   func cursorBackOfSymbols(key: String) -> Bool {
-    if hamsterConfiguration?.keyboard?.symbolsOfCursorBack?.contains(key) ?? false {
-      return true
-    }
-    return Self.builtinPairSymbols.contains(key)
+    Self.builtinPairSymbols.contains(key)
   }
 
   /// 成对上屏符号: 输入是某对符号的开符号时返回整对, 否则原样返回。
-  /// 配置表优先, 内置表兜底。空键直接原样返回 (空串是所有串的前缀,
-  /// 不守住会误配成第一对)。
+  /// 空键直接原样返回 (空串是所有串的前缀, 不守住会误配成第一对)。
   func getPairSymbols(_ key: String) -> String {
     guard !key.isEmpty else { return key }
-    if let pairValue = hamsterConfiguration?.keyboard?.pairsOfSymbols?.first(where: { $0.hasPrefix(key) }) {
-      return pairValue
-    }
     if let pairValue = Self.builtinPairSymbols.first(where: { $0.hasPrefix(key) }) {
       return pairValue
     }
@@ -539,13 +671,12 @@ public class KeyboardContext: ObservableObject {
   /// 该键是不是某个成对符号的闭符号 (按到闭符号时越过用)。
   func isPairedSymbolCloser(_ key: String) -> Bool {
     guard key.count == 1 else { return false }
-    let pairs = (hamsterConfiguration?.keyboard?.pairsOfSymbols ?? []) + Self.builtinPairSymbols
-    return pairs.contains(where: { $0.hasSuffix(key) && $0.count == 2 })
+    return Self.builtinPairSymbols.contains(where: { $0.hasSuffix(key) && $0.count == 2 })
   }
 
   /// 返回主键盘
   func returnToPrimaryKeyboardOfSymbols(key: String) -> Bool {
-    hamsterConfiguration?.keyboard?.symbolsOfReturnToMainKeyboard?.contains(key) ?? false
+    Self.builtinReturnToMainSymbols.contains(key)
   }
 
   /// 划动阈值
@@ -617,7 +748,59 @@ public class KeyboardContext: ObservableObject {
   }
 
   var enableButtonUnderBorder: Bool {
-    hamsterConfiguration?.keyboard?.enableButtonUnderBorder ?? true
+    hamsterConfiguration?.keyboard?.enableButtonUnderBorder ?? false // 栖字 v4 默认扁平
+  }
+
+  /// 显示表情按键 (栖字设置: 键盘页, 默认显示)。
+  /// 关掉后九宫格右列第三行留空位 (.none)、26 键底行去掉表情键。
+  var displayEmojiButton: Bool {
+    hamsterConfiguration?.keyboard?.displayEmojiButton ?? true
+  }
+
+  /// 上划快捷输入 (栖字设置: 键盘页, 默认开)。
+  /// 关掉后上划不触发 (含空格上划 0、回退上划清空), 角标也不显示;
+  /// 下滑/左滑/右滑不受影响。
+  var enableSwipeUpQuickInput: Bool {
+    hamsterConfiguration?.keyboard?.enableSwipeUpQuickInput ?? true
+  }
+
+  /// 标点样式 (栖字设置: 键盘页): "chinese" 中文标点 (默认) /
+  /// "english" 英文标点。配置里写了别的值时按 chinese 处理
+  /// (只有精确等于 "english" 才算英文, 见 isEnglishPunctuationStyle)。
+  var punctuationStyle: String {
+    hamsterConfiguration?.keyboard?.punctuationStyle ?? "chinese"
+  }
+
+  var isEnglishPunctuationStyle: Bool {
+    punctuationStyle == "english"
+  }
+
+  /// 中英文之间自动加空格 (栖字设置: 键盘页, 默认关)。
+  var autoSpaceBetweenChineseAndEnglish: Bool {
+    hamsterConfiguration?.keyboard?.autoSpaceBetweenChineseAndEnglish ?? false
+  }
+
+  /// 中文与数字之间自动加空格 (栖字设置: 键盘页, 默认关)。
+  var autoSpaceBetweenChineseAndNumber: Bool {
+    hamsterConfiguration?.keyboard?.autoSpaceBetweenChineseAndNumber ?? false
+  }
+
+  /// 中英文标点对照 (栖字标点样式): 只映射这 7 对已知标点,
+  /// 其余符号 (… ~ ' 等) 原样保留。
+  private static let chineseToEnglishPunctuation: [String: String] = [
+    "，": ",", "。": ".", "？": "?", "！": "!",
+    "、": "\\", "；": ";", "：": ":",
+  ]
+
+  /// 按当前标点样式转换单个符号: english 时中文标点换英文,
+  /// chinese 时反过来 (配置里存的是英文标点也换回中文)。
+  /// 多字符符号与不在对照表里的符号原样返回。
+  func punctuationStyledSymbol(_ symbol: String) -> String {
+    guard symbol.count == 1 else { return symbol }
+    if isEnglishPunctuationStyle {
+      return Self.chineseToEnglishPunctuation[symbol] ?? symbol
+    }
+    return Self.chineseToEnglishPunctuation.first(where: { $0.value == symbol })?.key ?? symbol
   }
 }
 
@@ -743,24 +926,160 @@ public extension KeyboardContext {
     } else if type.isChinesePrimaryKeyboard || type.isChineseNineGrid {
       lastChineseKeyboardType = nil
     }
+    // 进数字九宫格先记入口来源 (返回键行为按来源分,
+    // 见 numericNineGridEntrySource)。从符号/表情等次级
+    // 键盘回数字页时保留原来源 (那是同一趟数字页往返,
+    // 不是新入口); 其余入口按进来时的键盘重新记。
+    if type.isNumberNineGrid, !keyboardType.isNumberNineGrid {
+      switch keyboardType {
+      case .chineseNineGrid:
+        numericNineGridEntrySource = .chineseNineGrid
+      case .chinese, .alphabetic, .custom:
+        numericNineGridEntrySource = .twentySixKey
+      default:
+        if numericNineGridEntrySource == nil {
+          numericNineGridEntrySource = .other
+        }
+      }
+    }
+    // 中文九键进数字页不压导航栈 (build-121 前行为:
+    // 数字页不在返回栈里, 返回直回九键, 见 navigateBack)。
+    if type.isNumberNineGrid, keyboardType.isChineseNineGrid {
+      keyboardType = type
+      keyboardTypeSubject.send(type)
+      return
+    }
+    // 26键进数字页长按返回直达中文九键是"回家"语义,
+    // 不是普通前进一层: 清空导航栈再切, 否则离开数字页
+    // 时把数字页压栈, 之后九键 -> 123 -> 返回会被回退
+    // 检测误判成"回数字页的上一层" (如英文来源时返回
+    // 英文而不是刚离开的中文九键)。
+    if type.isChineseNineGrid, keyboardType.isNumberNineGrid {
+      keyboardNavigationStack.removeAll()
+      numericNineGridEntrySource = nil
+      lastChineseKeyboardType = nil
+      keyboardType = type
+      keyboardTypeSubject.send(type)
+      return
+    }
+    // 回到主键盘 (中文26/九键/英文/自定义) 即离开数字页
+    // 这一趟, 入口来源清空; 去符号/表情等次级键盘保留,
+    // 回数字页时返回键行为不变。
     if type.isPrimaryKeyboard(keyboards) {
-      // 切换回 selectKeyboard 时，清空键盘 stack
-      if type == selectKeyboard {
-        primaryKeyboardStack.removeAll()
-      } else if primaryKeyboardStack.isEmpty {
-        primaryKeyboardStack.append(type)
-      } else if let popLastType = primaryKeyboardStack.last, popLastType != type {
-        primaryKeyboardStack.append(type)
+      numericNineGridEntrySource = nil
+    }
+    // 导航栈维护 (返回键回上一键盘):
+    // - 同族切换 (shift 大小写/重复设同一类型) 不是导航, 不入栈;
+    // - 显式切回栈顶 (数字页「中文」键回九键、英文侧「中」键
+    //   回中文、工具栏九键/26键往返) 视为后退一步, 弹出栈顶
+    //   而不是把当前键盘再压回去, 往返不增长、不成环;
+    // - 其余切换把离开的键盘压栈 (大小写归一到小写, 返回
+    //   不带 caps 状态), 深度封顶丢最旧。
+    if Self.keyboardFamily(of: type) == Self.keyboardFamily(of: keyboardType) {
+      // 同族: 栈不动。
+    } else if let top = keyboardNavigationStack.last,
+              Self.keyboardFamily(of: top) == Self.keyboardFamily(of: type) {
+      keyboardNavigationStack.removeLast()
+    } else {
+      keyboardNavigationStack.append(Self.normalizedForNavigationStack(keyboardType))
+      if keyboardNavigationStack.count > Self.keyboardNavigationStackLimit {
+        keyboardNavigationStack.removeFirst(
+          keyboardNavigationStack.count - Self.keyboardNavigationStackLimit)
       }
     }
     keyboardType = type
     keyboardTypeSubject.send(type)
   }
 
-  /// 返回主键盘
-  func returnKeyboardType() -> KeyboardType {
-    guard let type = primaryKeyboardStack.popLast() else { return selectKeyboard }
-    return type
+  /// 键盘族标识: 大小写变体同族 (chinese/alphabetic/custom
+  /// 按名字), 其余类型各自成族。用 id 归一: chinese 的 id
+  /// 带 casing, 这里单独映射。
+  private static func keyboardFamily(of type: KeyboardType) -> String {
+    switch type {
+    case .chinese: return "chinese"
+    case .alphabetic: return "alphabetic"
+    case .custom(let name, _): return "custom_\(name)"
+    default: return type.id
+    }
+  }
+
+  /// 入栈归一: 大小写变体存小写档, 返回时不恢复 caps。
+  private static func normalizedForNavigationStack(_ type: KeyboardType) -> KeyboardType {
+    switch type {
+    case .chinese: return .chinese(.lowercased)
+    case .alphabetic: return .alphabetic(.lowercased)
+    case .custom(let name, _): return .custom(named: name, case: .lowercased)
+    default: return type
+    }
+  }
+
+  /// 返回上一键盘 (返回键短按/表情面板返回): 弹出栈顶并
+  /// 切过去, 不把当前键盘压回去。栈空 (刚弹出键盘/已收起
+  /// 重置过) 回配置主键盘。返回实际切到的类型。
+  @discardableResult
+  func navigateBack() -> KeyboardType {
+    // 中文九键进来的数字页: build-121 前行为, 返回直回
+    // 中文九键, 不读不写导航栈 (进数字页时也没压栈)。
+    if keyboardType.isNumberNineGrid,
+       numericNineGridEntrySource == .chineseNineGrid {
+      numericNineGridEntrySource = nil
+      lastChineseKeyboardType = nil
+      keyboardType = .chineseNineGrid
+      keyboardTypeSubject.send(.chineseNineGrid)
+      return .chineseNineGrid
+    }
+    // 跳过与当前同族的残留项 (理论上维护规则已避免, 兜底)。
+    while let top = keyboardNavigationStack.last,
+          Self.keyboardFamily(of: top) == Self.keyboardFamily(of: keyboardType) {
+      keyboardNavigationStack.removeLast()
+    }
+    let target = keyboardNavigationStack.popLast() ?? selectKeyboard
+    // 直接赋值 + 发通知, 不走 setKeyboardType 的入栈逻辑;
+    // 回中文布局清 lastChineseKeyboardType 记录 (已消费),
+    // 回英文时原记录仍在, 英文侧「中」键照常回中文布局。
+    // 回主键盘清数字页入口来源; 回数字页 (符号/表情返回)
+    // 保留来源, 数字页返回键行为不变。
+    if target.isPrimaryKeyboard(keyboards) {
+      numericNineGridEntrySource = nil
+    }
+    if target.isChinesePrimaryKeyboard || target.isChineseNineGrid {
+      lastChineseKeyboardType = nil
+    }
+    keyboardType = target
+    keyboardTypeSubject.send(target)
+    return target
+  }
+
+  /// 回主键盘 (符号上屏自动返回等"回主键盘"语义): 沿栈
+  /// 弹出直到主键盘 (中文26/九键/英文/自定义主键盘),
+  /// 中间次级键盘一并丢弃; 栈里没有主键盘回配置主键盘。
+  @discardableResult
+  func returnToPrimaryKeyboard() -> KeyboardType {
+    while let top = keyboardNavigationStack.last {
+      keyboardNavigationStack.removeLast()
+      if top.isPrimaryKeyboard(keyboards),
+         Self.keyboardFamily(of: top) != Self.keyboardFamily(of: keyboardType) {
+        numericNineGridEntrySource = nil
+        if top.isChinesePrimaryKeyboard || top.isChineseNineGrid {
+          lastChineseKeyboardType = nil
+        }
+        keyboardType = top
+        keyboardTypeSubject.send(top)
+        return top
+      }
+    }
+    let target = selectKeyboard
+    numericNineGridEntrySource = nil
+    keyboardType = target
+    keyboardTypeSubject.send(target)
+    return target
+  }
+
+  /// 清空导航栈 (键盘收起时): 下次弹出若停在次级键盘,
+  /// 返回键回配置主键盘, 不回上次会话的来源。
+  func resetKeyboardNavigationStack() {
+    keyboardNavigationStack.removeAll()
+    numericNineGridEntrySource = nil
   }
 
   /**

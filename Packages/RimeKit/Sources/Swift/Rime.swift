@@ -206,6 +206,16 @@ public class Rime {
     rimeAPI.setOption(session, andOption: Self.asciiModeKey, andValue: value)
   }
 
+  public func isAsciiPunct() -> Bool {
+    return rimeAPI.getOption(session, andOption: Self.asciiPunctKey)
+  }
+
+  /// 英文标点开关 (ascii_punct, 栖字标点样式 english 时开):
+  /// 引擎把 ，。？！ 等映射成英文标点。与 asciiMode 同款 setOption。
+  public func asciiPunct(_ value: Bool) {
+    rimeAPI.setOption(session, andOption: Self.asciiPunctKey, andValue: value)
+  }
+
   public func getCandidate(index: Int, count: Int) -> [IRimeCandidate] {
     rimeAPI.getCandidateWith(Int32(index), andCount: Int32(count), andSession: session) ?? []
   }
@@ -232,9 +242,9 @@ public class Rime {
   // 第二页: index = 10, count = 10
   // 第二页: index = 20, count = 10
   // 以此类推
-  public func candidateListWithIndex(index: Int, andCount count: Int) -> [CandidateWord] {
+  public func candidateListWithIndex(index: Int, andCount count: Int, deadlineMs: Double = 0, minCount: Int = 0) -> [CandidateWord] {
     let candidates = rimeAPI.getCandidateWith(
-      Int32(index), andCount: Int32(count), andSession: session
+      Int32(index), andCount: Int32(count), deadlineMs: deadlineMs, minCount: Int32(minCount), andSession: session
     )
     if candidates != nil {
       return candidates!.map {
@@ -254,6 +264,18 @@ public class Rime {
 
   public func cleanComposition() {
     rimeAPI.cleanComposition(session)
+  }
+
+  /// 释放 C++ 词典表的瞬态查询状态缓存（Wave 0 / P0-3，供 didReceiveMemoryWarning 调用）。
+  /// 底层通过 RIME_API_AVAILABLE 守卫，旧版 librime framework 无此接口时安全返回 false。
+  @discardableResult
+  public func clearQueryStateCache() -> Bool {
+    return rimeAPI.clearQueryStateCache()
+  }
+
+  /// librime 运行时版本真值, 取不到空串 (记录器导出头用)。
+  public func version() -> String {
+    rimeAPI.getVersion()
   }
 
   public func status() -> IRimeStatus {
@@ -323,5 +345,6 @@ public class Rime {
 
 extension Rime {
   private static let asciiModeKey = "ascii_mode"
+  private static let asciiPunctKey = "ascii_punct"
   private static let simplifiedChineseKey = "simplification"
 }

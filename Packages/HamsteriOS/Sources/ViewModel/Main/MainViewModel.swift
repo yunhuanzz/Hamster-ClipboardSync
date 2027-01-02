@@ -20,21 +20,19 @@ public class MainViewModel: ObservableObject {
     shortcutItemTypeSubject.eraseToAnyPublisher()
   }
 
-  /// 导航到输入方案页面
-  public func navigationToInputSchema() {
-    subViewSubject.send(.inputSchema)
-  }
-
-  /// 导航到 RIME 设置页面
-  public func navigationToRIME() {
-    subViewSubject.send(.rime)
-  }
-
   public func execShortcutCommand(_ shortItemType: ShortcutItemType) {
     shortcutItemTypeSubject.send(shortItemType)
   }
 
-  public func navigation(_ subView: SettingsSubView) {
+  /// 符号栏路由来源 (chinese/numeric, 258 B): URL query
+  /// 带来, MainViewController 打开符号栏页前读它定默认
+  /// 分段。navigation 同步 send, 读时必是本次的值。
+  public private(set) var pendingSymbolBarSource: String?
+
+  public func navigation(_ subView: SettingsSubView, symbolBarSource: String? = nil) {
+    if subView == .symbolBar {
+      pendingSymbolBarSource = symbolBarSource
+    }
     subViewSubject.send(subView)
   }
 }

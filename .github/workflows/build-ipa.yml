@@ -2,14 +2,19 @@ name: Build unsigned IPA
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'qizi-*']
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  qizi-eval-gate:
+    name: Qizi T9 Eval Gate (ubuntu-latest)
+    uses: ./.github/workflows/qizi-eval-gate.yml
+
   build:
+    needs: [qizi-eval-gate]
     runs-on: macos-15
     steps:
       - name: Select newest Xcode
@@ -21,17 +26,57 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # The 4 large FileServer JS bundles (~1MB each) were not pushed to this
-      # repo (GitHub single-file push limit); restore all binary assets
-      # (PNG/PDF/fonts/JS) from upstream so the build has the complete tree.
       - name: Restore binary assets from upstream
         run: |
           git clone --depth 1 https://github.com/imfuxiao/Hamster.git /tmp/upstream-hamster
-          rsync -a --include='*.png' --include='*.jpg' --include='*.pdf' --include='*.ttf' --include='*.otf' --include='*.js' --include='*/' --exclude='*' /tmp/upstream-hamster/ ./
+          rsync -a --exclude='Hamster/Assets/Assets.xcassets/AppIcon.appiconset/' --include='*.png' --include='*.jpg' --include='*.pdf' --include='*.ttf' --include='*.otf' --include='*.js' --include='*/' --exclude='*' /tmp/upstream-hamster/ ./
           rm -rf /tmp/upstream-hamster
+
+      - name: Generate Qizi app icon
+        run: |
+          python3 -m pip install --quiet --break-system-packages pillow
+          python3 Tools/generate_qizi_icon.py
 
       - name: Download librime framework
         run: bash ./librimeFramework.sh
+
+      - name: Run HamsterKit Swift unit tests
+        run: |
+          SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"])
+                      sys.exit(0)
+          sys.exit(1)
+          ')
+          echo "Running HamsterKitTests on simulator $SIM_ID"
+          cd Packages/HamsterKit
+          xcodebuild test \
+            -scheme HamsterKit \
+            -destination "platform=iOS Simulator,id=${SIM_ID}" \
+            -derivedDataPath ../../build/SwiftTestDerivedData/HamsterKit \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Compile-verify HamsterKeyboardKit Swift unit tests (iphoneos)
+        run: |
+          # Frameworks/*.xcframework (v0.5.6-octagram) simulator slice mismatch:
+          # - librime / boost_{atomic,filesystem,regex}: ios-arm64 + ios-arm64-simulator (no x86_64-simulator)
+          # - libglog / libleveldb / libmarisa / libopencc / libyaml-cpp: ios-arm64 + ios-x86_64-simulator (no arm64-simulator)
+          # Only device ios-arm64 has all 9 slices, so HamsterKeyboardKitTests cannot link on any simulator arch.
+          # Compile & link-verify against iphoneos here; restore simulator execution once dependencies gain
+          # arm64-simulator slices or Wave 2 migrates away from legacy C++ xcframeworks.
+          cd Packages/HamsterKeyboardKit
+          xcodebuild build-for-testing \
+            -scheme HamsterKeyboardKit \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ../../build/SwiftTestDerivedData/HamsterKeyboardKit \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
 
       - name: Build input schemas
         run: bash ./InputSchemaBuild.sh
@@ -39,11 +84,44 @@ jobs:
       - name: Copy schema zips
         run: |
           mkdir -p Resources/SharedSupport
-          cp .tmp/SharedSupport/SharedSupport.zip Resources/SharedSupport/ || true
-          cp .tmp/.rime-ice/rime-ice.zip Resources/SharedSupport/ || true
+          cp .tmp/SharedSupport/SharedSupport.zip Resources/SharedSupport/
+          cp .tmp/.rime-ice/rime-ice.zip Resources/SharedSupport/
+          # Prebuilt is mandatory: packaging strips the source
+          # dict texts from the bundle (Tools/slim_ipa_payload.py),
+          # so without the prebuilt table/prism a fresh install
+          # has no dictionary at all. Fail the build here rather
+          # than ship a broken keyboard. (InputSchemaBuild.sh
+          # already fails on prebuilt errors; this is the belt
+          # and braces check that the real zip, not a placeholder,
+          # is what gets copied into the bundle.)
+          cp .tmp/prebuilt-user/PrebuiltUserData.zip Resources/SharedSupport/
+          ls -lh Resources/SharedSupport/
+          python3 - <<'PYEOF'
+          import sys, zipfile
+          path = "Resources/SharedSupport/PrebuiltUserData.zip"
+          with zipfile.ZipFile(path) as z:
+              entries = {i.filename: i.file_size for i in z.infolist()}
+          required = {
+              "build/rime_ice.table.bin": 5_000_000,
+              "build/rime_ice.prism.bin": 1_000,
+              "build/t9.prism.bin": 1_000,
+              "build/rime_ice.reverse.bin": 1_000,
+          }
+          bad = [f"{name} ({entries.get(name, 0)}B < {size}B)"
+                 for name, size in required.items() if entries.get(name, 0) < size]
+          if bad:
+              print(f"::error title=prebuilt::PrebuiltUserData.zip is missing/short: {bad}")
+              sys.exit(1)
+          print("prebuilt check ok:", {k: entries[k] for k in required})
+          PYEOF
 
       - name: Build unsigned .app
         run: |
+          # tee 全量日志; 失败时把 error: 行转义后发 ::error
+          # annotation 到 run 页面 (CI 日志拿不到时也能看到
+          # 编译错误, 与 InputSchemaBuild.sh prebuilt 段同款)。
+          # 步骤仍以 xcodebuild 的退出码失败, 不吞错误。
+          set +e
           xcodebuild -project Hamster.xcodeproj \
             -scheme Hamster \
             -configuration Release \
@@ -51,28 +129,142 @@ jobs:
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO
+          MARKETING_VERSION="1.0.${{ github.run_number }}" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_REQUIRED=NO 2>&1 | tee xcodebuild.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            errors=$(grep -E "error:" xcodebuild.log | head -n 60 | tail -c 6000 | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/%/%25/g' | awk 'BEGIN { ORS = "" } { print $0 "%0A" }')
+            if [ -z "$errors" ]; then
+              errors="(no error: lines in xcodebuild output, last lines of log:)%0A$(tail -n 30 xcodebuild.log | tail -c 4000 | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/%/%25/g' | awk 'BEGIN { ORS = "" } { print $0 "%0A" }')"
+            fi
+            echo "::error title=xcodebuild::xcodebuild failed (exit $status)%0A${errors}"
+            exit "$status"
+          fi
+
+      - name: Build QiziT9Core dicts and download verified KenLM model (qizi-lm-v2)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          command -v cmake >/dev/null || brew install cmake
+          cmake -S Core/QiziT9Core -B .tmp/build-qizi-t9-core \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQIZI_T9_BUILD_TESTS=OFF \
+            -DQIZI_T9_BUILD_TOOLS=ON
+          cmake --build .tmp/build-qizi-t9-core --target qizi_dict_compiler -j"$(sysctl -n hw.ncpu)"
+
+          mkdir -p .tmp/QiziT9Assets
+          python3 Tools/dict-builder/build_qizi_dicts.py --out-dir .tmp/qizi-t9-dicts
+          ./.tmp/build-qizi-t9-core/qizi_dict_compiler \
+            --core-tsv .tmp/qizi-t9-dicts/intermediate/qizi_core.tsv \
+            --core-out .tmp/QiziT9Assets/qizi_core.qdict \
+            --fallback-tsv .tmp/qizi-t9-dicts/intermediate/qizi_fallback.tsv \
+            --fallback-out .tmp/QiziT9Assets/qizi_fallback.qdict
+
+          gh release download qizi-lm-v2 -p qizi_chat.klm -D .tmp/QiziT9Assets --clobber \
+            || curl -fSL "https://github.com/yunhuanzz/Hamster-ClipboardSync/releases/download/qizi-lm-v2/qizi_chat.klm" \
+               -o .tmp/QiziT9Assets/qizi_chat.klm
+
+          EXPECTED_KLM_SIZE=15142984
+          EXPECTED_KLM_SHA256="fc01235c236a18de6d5f54db4b422137dc36dfcc9fda629cfe7ea81db33798c2"
+          ACTUAL_KLM_SIZE=$(stat -f%z .tmp/QiziT9Assets/qizi_chat.klm)
+          if [ "$ACTUAL_KLM_SIZE" -ne "$EXPECTED_KLM_SIZE" ]; then
+            echo "::error title=qizi-klm-size::Unexpected qizi_chat.klm size: $ACTUAL_KLM_SIZE != $EXPECTED_KLM_SIZE"
+            exit 1
+          fi
+          echo "${EXPECTED_KLM_SHA256}  .tmp/QiziT9Assets/qizi_chat.klm" | shasum -a 256 -c -
+          ls -lh .tmp/QiziT9Assets/
 
       - name: Package unsigned IPA
         run: |
+          set -euo pipefail
           APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
           echo "App: $APP_PATH"
           mkdir -p Payload
           cp -r "$APP_PATH" Payload/
-          zip -r Hamster-ClipboardSync-unsigned.ipa Payload
-          ls -lh Hamster-ClipboardSync-unsigned.ipa
+          APP_DIR="Payload/$(basename "$APP_PATH")"
+          # Slimming (build-105 IPA was 162MB): drop the three
+          # copies of the source dict texts, the duplicate
+          # top-level table.bin, unused schemas and essay.txt.
+          # See Tools/slim_ipa_payload.py for what stays and why.
+          python3 Tools/slim_ipa_payload.py "$APP_DIR"
+
+          # PR-10: Inject QiziT9Core read-only mmap assets ONCE into Keyboard Extension (.appex)
+          # so the extension loads directly without waiting for host app launch and without
+          # duplicating binaries inside the main .app bundle.
+          APPEX_ASSETS_DIR="${APP_DIR}/PlugIns/HamsterKeyboard.appex/QiziT9Assets"
+          mkdir -p "$APPEX_ASSETS_DIR"
+          cp .tmp/QiziT9Assets/qizi_core.qdict \
+             .tmp/QiziT9Assets/qizi_fallback.qdict \
+             .tmp/QiziT9Assets/qizi_chat.klm \
+             "$APPEX_ASSETS_DIR/"
+
+          # Explicit pre-IPA CI assertion: all 3 QiziT9Core binaries must exist inside .appex
+          # with expected sizes/SHA256 and zero duplicate copies anywhere else in Payload/.
+          python3 - "$APP_DIR" <<'PYEOF'
+          import hashlib, pathlib, sys
+          app_dir = pathlib.Path(sys.argv[1])
+          appex_assets = app_dir / "PlugIns" / "HamsterKeyboard.appex" / "QiziT9Assets"
+          expected = {
+              "qizi_core.qdict": (1_000_000, None, None),
+              "qizi_fallback.qdict": (100_000, None, None),
+              "qizi_chat.klm": (
+                  15_142_984,
+                  15_142_984,
+                  "fc01235c236a18de6d5f54db4b422137dc36dfcc9fda629cfe7ea81db33798c2",
+              ),
+          }
+          for name, (min_size, exact_size, expected_sha) in expected.items():
+              matches = sorted(app_dir.rglob(name))
+              if len(matches) != 1 or matches[0] != appex_assets / name:
+                  print(
+                      f"::error title=qizi-assets::Expected single copy of {name} at "
+                      f"{appex_assets / name}, found: {[str(m) for m in matches]}"
+                  )
+                  sys.exit(1)
+              target = matches[0]
+              size = target.stat().st_size
+              if size < min_size or (exact_size is not None and size != exact_size):
+                  print(
+                      f"::error title=qizi-assets::{name} size check failed: "
+                      f"got {size}B (min={min_size}B, exact={exact_size})"
+                  )
+                  sys.exit(1)
+              if expected_sha is not None:
+                  actual_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+                  if actual_sha != expected_sha:
+                      print(
+                          f"::error title=qizi-assets::{name} SHA256 mismatch: "
+                          f"{actual_sha} != {expected_sha}"
+                      )
+                      sys.exit(1)
+              print(f"qizi-assets check ok: {target.relative_to(app_dir)} ({size} bytes)")
+          PYEOF
+
+          zip -9 -r Qizi-unsigned.ipa Payload
+          # Size report + hard cap: Wave 2 includes QiziT9Core mmap assets alongside
+          # Wave 3-deferred librime assets (cap 140MB until Wave 3 removes legacy t9 data).
+          echo "== IPA size report"
+          ls -lh Qizi-unsigned.ipa
+          find Payload -type f -exec ls -l {} + | sort -k5 -nr | head -15
+          IPA_BYTES=$(stat -f%z Qizi-unsigned.ipa)
+          echo "IPA bytes: $IPA_BYTES (cap 140000000)"
+          if [ "$IPA_BYTES" -gt 140000000 ]; then
+            echo "::error title=ipa-size::Qizi-unsigned.ipa is $IPA_BYTES bytes, over the 140MB cap"
+            exit 1
+          fi
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Hamster-ClipboardSync-unsigned
-          path: Hamster-ClipboardSync-unsigned.ipa
+          name: Qizi-unsigned
+          path: Qizi-unsigned.ipa
           if-no-files-found: error
       - name: Publish IPA to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" Hamster-ClipboardSync-unsigned.ipa \
+          gh release create "$TAG" Qizi-unsigned.ipa \
             --title "Build ${{ github.run_number }}" \
             --notes "Unsigned IPA (commit ${{ github.sha }}). Sign with LCSign using the LiveContainer Development profile; do not change the Bundle ID and do not import entitlements."

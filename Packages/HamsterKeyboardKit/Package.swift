@@ -13,6 +13,7 @@ let package = Package(
     .library(name: "HamsterKeyboardKit", targets: ["HamsterKeyboardKit"]),
   ],
   dependencies: [
+    .package(path: "../../Core/QiziT9Core"),
     .package(path: "../HamsterKit"),
     .package(path: "../HamsterUIKit"),
     .package(path: "../RimeKit"),
@@ -49,12 +50,26 @@ let package = Package(
       name: "libyaml-cpp",
       path: "../../Frameworks/libyaml-cpp.xcframework"),
     .target(
+      name: "QiziT9Bridge",
+      dependencies: [
+        .product(name: "QiziT9Core", package: "QiziT9Core"),
+      ],
+      path: "QiziT9Bridge",
+      publicHeadersPath: "include",
+      cxxSettings: [
+        .define("KENLM_MAX_ORDER", to: "6"),
+      ],
+      linkerSettings: [
+        .linkedLibrary("c++"),
+      ]),
+    .target(
       name: "HamsterKeyboardKit",
       dependencies: [
         "HamsterKit",
         "HamsterUIKit",
         // "ZippyJSON",
         "RimeKit",
+        "QiziT9Bridge",
       ],
       path: "Sources",
       resources: [.process("Resources")]),
@@ -62,6 +77,7 @@ let package = Package(
       name: "HamsterKeyboardKitTests",
       dependencies: [
         "HamsterKeyboardKit",
+        "QiziT9Bridge",
         "Yams",
         "HamsterKit",
         "HamsterUIKit",
@@ -81,4 +97,5 @@ let package = Package(
       path: "Tests"),
   ],
   swiftLanguageModes: [.v5],
+  cxxLanguageStandard: .cxx17
 )

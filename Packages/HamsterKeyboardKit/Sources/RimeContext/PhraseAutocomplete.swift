@@ -76,8 +76,17 @@ public enum PhraseAutocomplete {
     } else {
       keys = MatchKeys(literal: phrase.lowercased(), pinyin: nil, t9Digits: nil)
     }
+    // 无界缓存封顶: 常用语增删多年进程内只增不减,
+    // 满 512 整表清 (与影子/容错缓存同口径), 重算
+    // 只是拼音转换, 不丢用户短语本身。
+    if keysCache.count >= 512 { keysCache.removeAll() }
     keysCache[phrase] = keys
     return keys
+  }
+
+  /// 内存警告时清匹配键缓存 (RimeContext 转发)。
+  public static func clearKeysCache() {
+    keysCache.removeAll()
   }
 
   /// 汉字短语 -> 拼音 (系统转换, 如“你好”-> nihao)。

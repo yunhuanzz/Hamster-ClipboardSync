@@ -399,14 +399,17 @@ public struct KeySwipe: Codable, Hashable {
   /// 不再是英文符号。仅当用户配置中没有该键的上滑时生效, 与
   /// withDefaultAlphabeticUpSwipe 同模式; 上滑动作保持与按键相同的
   /// 形式 (.character/.symbol), 直接上屏 (processByRIME: false)。
-  public static func withDefaultChineseAlphabeticUpSwipe(_ swipes: [KeySwipe], for action: KeyboardAction) -> [KeySwipe] {
+  public static func withDefaultChineseAlphabeticUpSwipe(_ swipes: [KeySwipe], for action: KeyboardAction, englishPunctuation: Bool = false) -> [KeySwipe] {
     guard !swipes.contains(where: { $0.direction == .up }) else { return swipes }
+    // 栖字标点样式 english: 中文 26 键上滑改用英文标点表
+    // (与英文 26 键同一张 alphabeticUpSwipeMap, 顶行数字不变)。
+    let swipeMap = englishPunctuation ? Self.alphabeticUpSwipeMap : Self.chineseAlphabeticUpSwipeMap
     let swipeAction: KeyboardAction?
     switch action {
     case .character(let char):
-      swipeAction = Self.chineseAlphabeticUpSwipeMap[char.lowercased()].map { .character($0) }
+      swipeAction = swipeMap[char.lowercased()].map { .character($0) }
     case .symbol(let symbol):
-      swipeAction = Self.chineseAlphabeticUpSwipeMap[symbol.char.lowercased()].map { .symbol(Symbol(char: $0)) }
+      swipeAction = swipeMap[symbol.char.lowercased()].map { .symbol(Symbol(char: $0)) }
     default:
       swipeAction = nil
     }
@@ -425,6 +428,7 @@ public struct KeySwipe: Codable, Hashable {
   ]
 
   /// 逗号键默认上滑 (第 17 轮第 4 项, 仿微信): 底行 ， 键上滑输入句号 。。
+  /// 标点样式 english 时底行逗号键是英文 ,, 上滑对应英文句号 .。
   /// 仅当该键没有配置上滑时生效; 两种形式 (.symbol/.character) 都接受,
   /// 上滑动作保持与按键相同的形式, 直接上屏 (processByRIME: false)。
   public static func withDefaultCommaUpSwipe(_ swipes: [KeySwipe], for action: KeyboardAction) -> [KeySwipe] {
@@ -434,6 +438,10 @@ public struct KeySwipe: Codable, Hashable {
       return swipes + [KeySwipe(direction: .up, action: .symbol(Symbol(char: "。")), processByRIME: false, display: true, label: .empty)]
     case .character(let char) where char == "，":
       return swipes + [KeySwipe(direction: .up, action: .character("。"), processByRIME: false, display: true, label: .empty)]
+    case .symbol(let symbol) where symbol.char == ",":
+      return swipes + [KeySwipe(direction: .up, action: .symbol(Symbol(char: ".")), processByRIME: false, display: true, label: .empty)]
+    case .character(let char) where char == ",":
+      return swipes + [KeySwipe(direction: .up, action: .character("."), processByRIME: false, display: true, label: .empty)]
     default:
       return swipes
     }

@@ -32,9 +32,18 @@ public extension KeyboardInputViewController {
     // self.appSettings.keyboardStatus = .switchInputSchema
 //      break
     case .newLine:
-      self.textDocumentProxy.insertText("\r")
+      if !QiziPhraseEditorRouter.routeInsert("\n") {
+        self.textDocumentProxy.insertText("\r")
+      }
     case .clearSpellingArea:
-      self.rimeContext.reset()
+      if self.keyboardContext.enableEmbeddedInputMode {
+        Self.clearEmbeddedMarkedText(on: self.textDocumentProxy)
+      }
+      TestRecorder.shared.recordOp(
+        ["type": "clear", "source": "clearSpellingArea"],
+        call: "clearSpellingArea", context: rimeContext) {
+        self.rimeContext.reset()
+      }
 //    case .selectColorSchema:
 //      // TODO: 颜色方案切换
 //      break
@@ -86,6 +95,13 @@ public extension KeyboardInputViewController {
   }
 
   func switchEnglishChinese() {
+    // 有引擎积压时排到按键之后再读 userInputKey 顶字。
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.switchEnglishChineseNow()
+    }
+  }
+
+  private func switchEnglishChineseNow() {
     //    中文模式下, 在已经有候选字的情况下, 切换英文模式.
     //
     //    情况1. 清空中文输入, 开始英文输入
@@ -95,12 +111,18 @@ public extension KeyboardInputViewController {
     var userInputKey = self.rimeContext.userInputKey
     if !userInputKey.isEmpty {
       userInputKey.removeAll(where: { $0 == " " })
-      self.textDocumentProxy.insertText(userInputKey)
+      if !QiziPhraseEditorRouter.routeInsert(userInputKey) {
+        self.textDocumentProxy.insertText(userInputKey)
+      }
     }
     //    情况3. 首选候选字上屏, 并开启英文输入
     //    _ = self.candidateTextOnScreen()
 
-    rimeContext.switchEnglishChinese()
+    TestRecorder.shared.recordOp(
+      ["type": "switchLayout", "source": "switchEnglishChinese"],
+      call: "switchEnglishChineseNow", context: rimeContext) {
+      rimeContext.switchEnglishChinese()
+    }
   }
 
   /// 首选候选字上屏 (第 1 个引擎候选; 常用语补全项占首位时跳过它,
@@ -146,12 +168,20 @@ public extension KeyboardInputViewController {
 
   /// 切换最近的一次输入方案
   func switchLastInputSchema() {
-    rimeContext.switchLatestInputSchema()
+    TestRecorder.shared.recordOp(
+      ["type": "switchLayout", "source": "switchLastInputSchema"],
+      call: "switchLastInputSchema", context: rimeContext) {
+      rimeContext.switchLatestInputSchema()
+    }
   }
 
   /// RIME Switcher
   func rimeSwitcher() {
-    rimeContext.switcher()
+    TestRecorder.shared.recordOp(
+      ["type": "switchLayout", "source": "rimeSwitcher"],
+      call: "rimeSwitcher", context: rimeContext) {
+      rimeContext.switcher()
+    }
   }
 
   /// 剪切命令
@@ -172,7 +202,8 @@ public extension KeyboardInputViewController {
   /// 粘贴命令 (第 17 轮第 7 项: 经统一门读剪贴板——内容没变时用持久化缓存,
   /// 不读 UIPasteboard、不弹"粘贴自xxx"横幅; 只有内容真的变了才读一次)。
   func pasteCommand() {
-    if let text = ClipboardSyncService.cachedPasteboardText() {
+    if let text = ClipboardSyncService.cachedPasteboardText(),
+       !QiziPhraseEditorRouter.routeInsert(text) {
       textDocumentProxy.insertText(text)
     }
   }
@@ -186,7 +217,8 @@ public extension KeyboardInputViewController {
       return
     }
     let modifier = keyList.compactMap { RimeContext.modifierMapping[$0] }.reduce(0) { $0 | $1 }
-    let handled = rimeContext.tryHandleInputCode(inputKeyCode, modifier: modifier)
+    let handled = rimeContext.tryHandleInputCode(
+      inputKeyCode, modifier: modifier, fallbackToSpecificCode: false)
     Logger.statistics.info("send keys: \(keys) to rime handled \(handled)")
   }
 }
@@ -198,12 +230,14 @@ public extension KeyboardInputViewController {
   func tryHandleSpecificCode(_ code: Int32) {
     switch code {
     case XK_Return:
-      self.textDocumentProxy.insertText(.newline)
+      if !QiziPhraseEditorRouter.routeInsert(.newline) {
+        self.textDocumentProxy.insertText(.newline)
+      }
     case XK_BackSpace:
       let beforeInput = self.textDocumentProxy.documentContextBeforeInput ?? ""
       let afterInput = self.textDocumentProxy.documentContextAfterInput ?? ""
-      // 光标可以居中的符号，成对删除
-      let symbols = self.keyboardContext.hamsterConfiguration?.keyboard?.symbolsOfCursorBack ?? []
+      // 光标可以居中的符号，成对删除 (内置成对表, 符号设置已删)
+      let symbols = KeyboardContext.builtinPairSymbols
       if symbols.contains(String(beforeInput.suffix(1) + afterInput.prefix(1))) {
         self.textDocumentProxy.adjustTextPosition(byCharacterOffset: 1)
         self.textDocumentProxy.deleteBackward(times: 2)
@@ -211,9 +245,13 @@ public extension KeyboardInputViewController {
         self.textDocumentProxy.deleteBackward()
       }
     case XK_Tab:
-      self.textDocumentProxy.insertText(.tab)
+      if !QiziPhraseEditorRouter.routeInsert(.tab) {
+        self.textDocumentProxy.insertText(.tab)
+      }
     case XK_space:
-      self.textDocumentProxy.insertText(.space)
+      if !QiziPhraseEditorRouter.routeInsert(.space) {
+        self.textDocumentProxy.insertText(.space)
+      }
     default:
       break
     }

@@ -21,4 +21,7 @@ public enum SettingType: Hashable, Equatable {
   case settings
 
   case step
+
+  // 分段选择 cell (如划动文本: 关闭/上下/左右)
+  case segmented
 }

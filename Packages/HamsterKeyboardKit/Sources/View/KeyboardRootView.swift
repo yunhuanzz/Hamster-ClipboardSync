@@ -56,6 +56,12 @@ class KeyboardRootView: NibLessView {
   /// 候选文字视图状态
   private var candidateViewState: CandidateBarView.State
 
+  /// 收起态键盘总高缓存 (工具栏+键区): 展开时键区
+  /// 已摘除、bounds 不可信, 展开高恒取此值, 键盘
+  /// 不长高 (274)。每次收起布局刷新, 旋转/换键盘
+  /// 类型后收起即更新。
+  private var collapsedKeyboardHeight: CGFloat = 0
+
   /// 非主键盘的临时键盘Cache
   // private var tempKeyboardViewCache: [KeyboardType: UIView] = [:]
 
@@ -223,9 +229,69 @@ class KeyboardRootView: NibLessView {
     subviews.forEach { $0.removeFromSuperview() }
   }
 
+  /// 顶部玻璃高光: 一层不可交互的渐变 (白 -> 透明, 28pt),
+  /// 盖在画布与工具行之上。旧版 56pt + 白 0.16 把面板上部
+  /// 洗成 #E5E6EA 一条浅带, 与系统底区 #E0E0E8 对比出接缝
+  /// (build-112 截图采样); 收窄减淡后只剩上缘镜面光。
+  private lazy var topSheenView: UIView = {
+    let view = UIView()
+    view.isUserInteractionEnabled = false
+    view.translatesAutoresizingMaskIntoConstraints = false
+    return view
+  }()
+
+  private let topSheenLayer = CAGradientLayer()
+
   override func setupAppearance() {
-    backgroundColor = appearance.backgroundStyle.backgroundColor
+    // 液态玻璃底 (build-112 反馈 1): 键盘是功能层, 玻璃
+    // 属于这一层 (apple_design liquid-glass.md 两层模型);
+    // 大面积表面更不透明保可读 (同文件 Color on glass)。
+    // 实现不用整面板 UIVisualEffectView 真模糊: 键盘扩展
+    // 内存上限低, 整块 ~393×300pt 模糊层常驻要多份 backing
+    // store 且打字时持续合成; 系统在扩展下方本就铺了键盘
+    // 玻璃底 (截图底部地球/麦克风区即同一块材质), 这里只
+    // 叠一层半透明画布色纱: 画布色已采样对齐系统底
+    // (#E0E0E8), 纱叠在同色材质上结果仍是同色, 面板底边
+    // 与系统底区之间不再有色差缝; 万一某宿主下方不是系统
+    // 材质, 0.5 的纱也保证候选/工具文字对比。真玻璃
+    // (UIGlassEffect) 只留给工具圆钮/菜单卡等小面积浮层。
+    // 自定义配色方案 (非默认画布) 尊重方案的不透明底色;
+    // 「降低透明度」开启时回落不透明画布 (审查清单 5)。
+    let dark = keyboardContext.hasDarkColorScheme
+    let canvas = appearance.backgroundStyle.backgroundColor
+    if UIAccessibility.isReduceTransparencyEnabled
+      || !QiziTheme.isDefaultCanvas(canvas, dark: dark) {
+      backgroundColor = canvas ?? QiziTheme.canvas(dark: dark)
+    } else {
+      backgroundColor = QiziTheme.canvas(dark: dark)
+        .withAlphaComponent(dark ? 0.55 : 0.5)
+    }
     contentMode = .redraw
+    // 顶部左右大圆角 (对参考截图面板圆角约 26pt), 底部贴
+    // 系统底区不裁, 与底区连成同一块玻璃。clipsToBounds
+    // 只裁根视图边界, 首行气泡在工具栏区内不受影响。
+    layer.cornerRadius = 26
+    layer.cornerCurve = .continuous
+    layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+    clipsToBounds = true
+    topSheenLayer.colors = [
+      UIColor.white.withAlphaComponent(dark ? 0.06 : 0.10).cgColor,
+      UIColor.white.withAlphaComponent(0).cgColor,
+    ]
+    topSheenLayer.locations = [0, 1]
+    if topSheenView.layer.sublayers?.contains(topSheenLayer) != true {
+      topSheenView.layer.addSublayer(topSheenLayer)
+    }
+    if topSheenView.superview == nil {
+      addSubview(topSheenView)
+      NSLayoutConstraint.activate([
+        topSheenView.topAnchor.constraint(equalTo: topAnchor),
+        topSheenView.leadingAnchor.constraint(equalTo: leadingAnchor),
+        topSheenView.trailingAnchor.constraint(equalTo: trailingAnchor),
+        topSheenView.heightAnchor.constraint(equalToConstant: 28),
+      ])
+    }
+    bringSubviewToFront(topSheenView)
   }
 
   // MARK: - Layout
@@ -353,12 +419,39 @@ class KeyboardRootView: NibLessView {
       .sink { [weak self] in
         guard let self = self else { return }
         guard $0 != currentKeyboardType else { return }
-        currentKeyboardType = $0
+        rebuildKeyboardView(type: $0)
+      }
+      .store(in: &subscriptions)
 
-        Logger.statistics.debug("KeyboardRootView keyboardType combine: \($0.yamlString)")
+    // 宿主字段类型变化 (普通框<->邮箱框): 内部布局类型
+    // 没变也要重建, 否则英文底行 @/. 停在旧字段形态。
+    // 只英文键盘底行受字段类型影响, 其余键盘不重建
+    // (免得组字中途字段签名抖动把键盘视图换掉)。
+    keyboardContext.hostFieldTypePublished
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] in
+        guard let self = self else { return }
+        // 标准布局 (英文/中文26键/数字/符号/自定义) 底行
+        // 都读宿主字段 (邮箱 @/.、returnKey 文案), 同类型
+        // 也要重建; 九宫格/表情/分类符号底行固定, 不重建
+        // 免得组字中途换视图。
+        switch currentKeyboardType {
+        case .alphabetic, .chinese, .numeric, .symbolic, .chineseNumeric, .chineseSymbolic, .custom:
+          rebuildKeyboardView(type: currentKeyboardType)
+        default:
+          break
+        }
+      }
+      .store(in: &subscriptions)
+  }
 
-        guard let keyboardView = chooseKeyboard(keyboardType: $0) else {
-          Logger.statistics.error("\($0.yamlString) cannot find keyboardView.")
+  private func rebuildKeyboardView(type: KeyboardType) {
+        currentKeyboardType = type
+
+        Logger.statistics.debug("KeyboardRootView rebuild: \(type.yamlString)")
+
+        guard let keyboardView = chooseKeyboard(keyboardType: type) else {
+          Logger.statistics.error("\(type.yamlString) cannot find keyboardView.")
           return
         }
 
@@ -387,12 +480,11 @@ class KeyboardRootView: NibLessView {
           addSubview(primaryKeyboardView)
           NSLayoutConstraint.activate(createNoToolbarConstraints())
         }
-      }
-      .store(in: &subscriptions)
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    topSheenLayer.frame = topSheenView.bounds
     // Logger.statistics.debug("KeyboardRootView: layoutSubviews()")
 
     // 检测候选栏状态是否发生变化
@@ -402,13 +494,34 @@ class KeyboardRootView: NibLessView {
     // 候选栏收起
     if candidateViewState.isCollapse() {
       // 键盘显示
+      if primaryKeyboardView.bounds.height > 0 {
+        collapsedKeyboardHeight =
+          primaryKeyboardView.bounds.height
+          + keyboardContext.heightOfToolbar
+      }
       toolbarHeightConstraint?.constant = keyboardContext.heightOfToolbar
       addSubview(primaryKeyboardView)
       NSLayoutConstraint.deactivate(toolbarExpandDynamicConstraints)
       NSLayoutConstraint.activate(toolbarCollapseDynamicConstraints)
     } else {
-      // 键盘隐藏
-      let toolbarHeight = primaryKeyboardView.bounds.height + keyboardContext.heightOfToolbar
+      // 键盘隐藏。274: 展开高恒等于键盘原高, 不许
+      // 长高 (270 的 max(base,355) 比原高约 275 高
+      // 80pt, 273 真机判展开页变高+底部大空白)。
+      // 5 行靠气泡收窄 (36 高) + 删除键悬浮不占行
+      // 放进原高: 拼音 19 + 顶行 38 + 候选 204
+      // (5*36+4*6) + 底 4 = 265 <= 原高 267~275。
+      // 原高取收起缓存; 缓存未建立 (首开即展开)
+      // 用键区现高, 再不行按行高x4 估, 绝不用
+      // 355 之类固定大值兜底。
+      if primaryKeyboardView.bounds.height > 0 {
+        collapsedKeyboardHeight =
+          primaryKeyboardView.bounds.height
+          + keyboardContext.heightOfToolbar
+      }
+      let toolbarHeight = collapsedKeyboardHeight > 0
+        ? collapsedKeyboardHeight
+        : keyboardContext.heightOfToolbar
+          + layoutConfig.rowHeight * 4
       primaryKeyboardView.removeFromSuperview()
 
       toolbarHeightConstraint?.constant = toolbarHeight

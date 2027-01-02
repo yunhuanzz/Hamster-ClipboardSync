@@ -19,23 +19,15 @@ class KeyboardLayoutRootView: NibLessView {
       var configuration = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
       configuration.footerMode = .supplementary
 
+      // 只列内置拼音布局 (自定义布局已从 UI 过滤, 配置保留),
+      // 左滑只进该布局的设置。
       configuration.trailingSwipeActionsConfigurationProvider = { [unowned self] indexPath in
         let item = diffableDataSource.snapshot(for: indexPath.section).items[indexPath.item]
-        let action: UIContextualAction
-
-        if item.keyboardType.isCustom {
-          action = UIContextualAction(style: .destructive, title: "删除", handler: { [unowned self] _, _, completion in
-            keyboardSettingsViewModel.deleteCustomizeKeyboardLayout(item.keyboardType)
-            completion(true)
-          })
-          action.backgroundColor = .systemRed
-        } else {
-          action = UIContextualAction(style: .normal, title: "设置", handler: { [unowned self] _, _, completion in
-            keyboardSettingsAction(item.keyboardType)
-            completion(true)
-          })
-          action.backgroundColor = .systemBlue
-        }
+        let action = UIContextualAction(style: .normal, title: "设置", handler: { [unowned self] _, _, completion in
+          keyboardSettingsAction(item.keyboardType)
+          completion(true)
+        })
+        action.backgroundColor = SettingsAppearance.ink
         return UISwipeActionsConfiguration(actions: [action])
       }
 
@@ -100,12 +92,10 @@ extension KeyboardLayoutRootView {
     UICollectionView.SupplementaryRegistration(elementKind: UICollectionView.elementKindSectionFooter) { footerView, _, _ in
       var configuration = footerView.defaultContentConfiguration()
       configuration.text = """
-      注意：
-      1. 内置键盘向左滑动进入设置页面。
-      2. 自定义布局通过配置文件调整，调整后需重新部署。
+      点选一行切换主键盘; 向左滑动一行可进入该布局的按键设置, 点右侧齿轮也可以。拼音词库在打字与拼音页统一设置。
       """
-      configuration.textProperties.font = UIFont.preferredFont(forTextStyle: .caption2)
-      configuration.textProperties.color = UIColor.secondaryLabel
+      configuration.textProperties.font = SettingsAppearance.sectionFont
+      configuration.textProperties.color = SettingsAppearance.ink3
       footerView.contentConfiguration = configuration
     }
   }

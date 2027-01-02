@@ -3,7 +3,7 @@
 //
 //  键盘内"定制工具栏"面板 (第 13 轮: 就地编辑):
 //  面板不再自己画一排放大的工具栏复制品, 而是贴在真实工具栏下方
-//  (顶贴工具栏底边); 打开面板时真实工具栏进入编辑态 (晃动 + ⊖,
+//  (顶贴工具栏底边); 打开面板时真实工具栏进入编辑态 (晃动,
 //  见 KeyboardToolbarView.enterToolbarCustomizeMode), 被编辑的那行
 //  就是键盘界面上的那行、图标就是真实大小 (~24pt 按钮, 不是 56pt 圆)。
 //  工具栏上的长按拖动换位/换侧、贴边吸附、提起动画都在工具栏本体上
@@ -12,9 +12,9 @@
 //  贴纸按行优先排布, 每列最多 2 个 (池子只有两行高), 列数随工具数
 //  增长: 9 个工具 = 5 列, 内容 468pt, 在 390pt 屏上可视 338pt,
 //  可滑 130pt, 第 4 列露半边、提示可以左滑; 显示全部 9 个工具,
-//  已在栏上的带绿底 (绿 = 在栏上, 与菜单绿格的"亲手加上去"不是同一回事)。
-//  池子点按加入 (进左侧末尾, 可再拖); 点按已在栏上的绿贴纸是开关
-//  (第 14 轮): 点一下从工具栏拿掉 (与 ⊖ 同一语义, 同时清掉
+//  已在栏上的带墨盘 (墨盘 = 在栏上, 与菜单墨盘格的"亲手加上去"不是同一回事)。
+//  池子点按加入 (进左侧末尾, 可再拖); 点按已在栏上的墨盘贴纸是开关
+//  (第 14 轮): 点一下从工具栏拿掉 (同时清掉
 //  "亲手加上去"标记), 再点一下重新加入 (与点按加入同一入口 onAddTool)。
 //  之前点绿的只给一个轻微缩放反馈, 没有实现开关。
 //  池子贴纸也可以长按拿起、拖到真实工具栏上放下 (落点由调用方在栏上
@@ -32,8 +32,8 @@
 //  开关, reload 也没有 tiles 参数。
 //  由 KeyboardToolbarView 以覆盖层方式展示在键盘根视图上 (顶贴工具栏底边)。
 //
-//  绿底 (池子里"已在栏上变绿") 不归面板管: 面板只按调用方给的
-//  onToolbarIDs 显示绿底, 自己不读写任何 UserDefaults。
+//  墨盘 (池子里"已在栏上变墨盘") 不归面板管: 面板只按调用方给的
+//  onToolbarIDs 显示墨盘, 自己不读写任何 UserDefaults。
 //  标记规则 (第 12 轮已定): 标记只发生在调用方: 点按添加 / 池子拖入顶行
 //  → onAddTool (调用方标记); 工具栏本体拖动换位/换侧 → 直接保存布局,
 //  不走 onAddTool、不做"添加"标记 (拖动 ≠ 添加)。
@@ -53,15 +53,15 @@ import UIKit
 
 /// 定制工具栏面板: 绿色 ✓ 圆钮 + "定制工具栏"标题 + 恢复默认
 /// (顶行) + 白色圆角容器里的两行工具池 (连续横向滑动, 显示全部工具,
-/// 已在栏上的带绿底, 点按加入) 。被编辑的工具栏是面板上方真实的
-/// 键盘工具栏 (晃动 + ⊖), 不在面板里。
+/// 已在栏上的带墨盘, 点按加入) 。被编辑的工具栏是面板上方真实的
+/// 键盘工具栏 (晃动), 不在面板里。
 class KeyboardToolbarCustomizePanelView: NibLessView {
   /// 某一池中工具被点按加入时的回调 (toolID), 由调用方加进顺序并重建工具栏。
   /// 灰贴纸点按走这里 (与拖入同一入口, 标记为亲手加上去)。
   var onAddTool: ((String) -> Void)?
-  /// 已在栏上的绿贴纸被点按时的回调 (toolID): 开关的"关"——
-  /// 由调用方从工具栏拿掉 (与 ⊖ 同一语义: 顺序里删掉 + 隐藏 +
-  /// 清掉"亲手加上去"标记), 池子绿底跟着去掉。灰贴纸不走这里。
+  /// 已在栏上的墨盘贴纸被点按时的回调 (toolID): 开关的"关"——
+  /// 由调用方从工具栏拿掉 (顺序里删掉 + 隐藏 +
+  /// 清掉"亲手加上去"标记), 池子墨盘跟着去掉。灰贴纸不走这里。
   var onRemoveTool: ((String) -> Void)?
   /// 点"恢复默认"时的回调 (由调用方恢复默认顺序并全部显示, 再刷新列表)。
   var onReset: (() -> Void)?
@@ -83,14 +83,14 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   /// 全部工具 (注册表顺序, 调用方传入)。
   private var allTools: [Tool] = []
 
-  /// 当前在工具栏上的工具 id (池子里这些带绿底)。
+  /// 当前在工具栏上的工具 id (池子里这些带墨盘)。
   private var onToolbarIDs: Set<String> = []
 
   /// 覆盖式面板底色: 调用方 (KeyboardToolbarView) 传入与键盘本体一致的不透明颜色;
   /// 默认用系统键盘标准底色 (浅色 #D5D6DD / 深色 #2C2C2C, 不透明)。
   /// 注意: 不能用 .clear——第 3 轮的透明修法是错的, 面板是全屏覆盖层,
   /// 透明底会让键盘按键从列表后面透出来。
-  var panelBackgroundColor: UIColor = HamsterUIColor.shared.standardKeyboardBackground {
+  var panelBackgroundColor: UIColor = QiziIcons.canvas {
     didSet {
       backgroundColor = panelBackgroundColor
     }
@@ -105,30 +105,27 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   private static let poolRowsPerColumn = 2
   /// 每列宽度 (贴纸宽)。
   private static let poolColumnWidth: CGFloat = 84
-  /// 工具池格高: 圆图标 36pt + 间距 3pt + 名称 11pt 两行 (26.4pt)
-  /// + 底边 6pt = 71.4, 取整 72。
+  /// 工具池格高 76: 圆图标 44pt + 间距 2pt + 名称区 28pt + 底边 2pt。
   /// 7 字名如“立即同步剪贴板”在 11pt 下一行放得下 (7×11=77 < 列宽
-  /// 84 − 两侧 2pt), 两行是给更长名字的兜底; 格内留给名称的空间
-  /// 是 72−36−3−6=27pt ≥ 两行 26.4pt, 不会把第二行挤掉。
+  /// 84), 两行是给更长名字的兜底; 名称区 28pt ≥ 两行 11pt 的
+  /// 26.4pt, 不会把第二行挤掉 (12pt 时代曾截成“立即同步剪…”,
+  /// 见 PoolToolView.titleLabel)。
   /// PoolToolView 的格高约束也用这个值 (fileprivate, 同文件共享)。
   /// 两排时 72*2+8=152pt。
   /// (build #51 反馈: 面板实测只有 223.7pt 高, 顶行 44pt + 底边 6pt,
   /// 容器最多 173.7pt; 旧格高 78 时容器要 186pt, 被压到 161.7pt,
   /// 第二行贴纸的文字被白卡下沿切掉。池子改紧凑后容器 152+16=168pt,
   /// 余 5.7pt。)
-  fileprivate static let poolCellHeight: CGFloat = 72
+  fileprivate static let poolCellHeight: CGFloat = 76
   /// 工具池圆图标直径 (PoolToolView 也用这个值, 同文件共享)。
   /// 46 -> 36 (build #51 反馈: 池子改紧凑, 见 poolCellHeight)。
-  static let poolCircleDiameter: CGFloat = 36
+  static let poolCircleDiameter: CGFloat = 48
   /// 两行池高: 72*2+8=152pt (8 是列内两行间距, 见 makePoolColumn)。
   private static let poolHeight: CGFloat = poolCellHeight * 2 + 8
   /// 工具池容器圆角 (微信式白色大圆角容器)。
-  private static let poolContainerCornerRadius: CGFloat = 16
+  private static let poolContainerCornerRadius: CGFloat = 22
   /// 工具池容器内边距 (10 -> 8, build #51 反馈: 池子改紧凑)。
-  private static let poolContainerPadding: CGFloat = 8
-  /// ✓ 确认圆钮直径 (与真实工具栏按钮同级大小, 不是原来 56pt 的大圆)。
-  /// 32 -> 28 (build #51 反馈: 顶行省 4pt 给池子)。
-  private static let checkmarkDiameter: CGFloat = 28
+  private static let poolContainerPadding: CGFloat = 6
   /// 池子长按拿起的按住时长: 0.35 秒 (比默认 0.5 秒灵敏一点,
   /// 拿贴纸的手感更跟手; 手指直接滑动时滚动手势先走, 长按因移动
   /// 超限自动失败, 不会误拿)。
@@ -138,56 +135,19 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   private static let poolDropLandingScale: CGFloat = 0.5
 
   /// 工具池容器底色: 浅色纯白, 深色半透明白 (≈深灰), 与菜单格子一致。
-  static let poolContainerBackgroundColor = UIColor { trait in
-    trait.userInterfaceStyle == .dark
-      ? UIColor.white.withAlphaComponent(0.22)
-      : UIColor.white
-  }
+  static let poolContainerBackgroundColor = QiziIcons.cardBackground
 
   /// 工具池圆图标底色: 白容器里要有对比——浅色用浅灰, 深色用更亮的半透明白。
-  static let poolCircleBackgroundColor = UIColor { trait in
-    trait.userInterfaceStyle == .dark
-      ? UIColor.white.withAlphaComponent(0.30)
-      : UIColor.systemGray6
-  }
+  static let poolCircleBackgroundColor = QiziIcons.capsuleBackground
 
-  /// 已在栏上的贴纸绿底 (与菜单格子 activeTileBackgroundColor 同一套绿,
-  /// 浅色 12% / 深色 20% 透明度)。
-  static let onToolbarTileBackgroundColor = UIColor { trait in
-    trait.userInterfaceStyle == .dark
-      ? UIColor(red: 0.03, green: 0.76, blue: 0.38, alpha: 0.20)
-      : UIColor(red: 0.03, green: 0.76, blue: 0.38, alpha: 0.12)
-  }
+  /// 已在栏上 (已固定) 的贴纸墨盘底: 墨盘 + 反白图标 +
+  /// ✓ 徽标 (栖字冷灰墨色语言, 与工具菜单已启用格同一套,
+  /// 见 QiziTheme.selectedTint*); 未上栏是灰圆 + 墨图标。
+  /// 点按贴纸即开关固定状态, 不需要删除徽标。
+  static let onToolbarTileBackgroundColor = QiziIcons.selectedTintBackground
 
-  /// 已在栏上的贴纸图标绿 (与菜单格子 activeIconColor 同一套绿)。
-  static let onToolbarIconColor = UIColor { trait in
-    trait.userInterfaceStyle == .dark
-      ? UIColor(red: 0.20, green: 0.85, blue: 0.50, alpha: 1)
-      : UIColor(red: 0.03, green: 0.76, blue: 0.38, alpha: 1)
-  }
-
-  /// ✓ 关闭圆钮: 微信定制面板左上角的绿色实心圆 + 白色 ✓。
-  private lazy var checkmarkCircleButton: UIButton = {
-    let button = UIButton(type: .system)
-    button.setImage(UIImage(systemName: "checkmark"), for: .normal)
-    button.setPreferredSymbolConfiguration(.init(font: .systemFont(ofSize: 17, weight: .bold), scale: .default), forImageIn: .normal)
-    button.tintColor = .white
-    button.backgroundColor = .systemGreen
-    button.layer.cornerRadius = Self.checkmarkDiameter / 2
-    button.translatesAutoresizingMaskIntoConstraints = false
-    button.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-    return button
-  }()
-
-  /// 顶行标题: 点开定制时一眼看出是在定制工具栏。
-  private lazy var titleLabel: UILabel = {
-    let label = UILabel()
-    label.text = "定制工具栏"
-    label.font = .systemFont(ofSize: 15, weight: .medium)
-    label.textColor = .label
-    label.translatesAutoresizingMaskIntoConstraints = false
-    return label
-  }()
+  /// 已在栏上的贴纸图标色 (tint 圆上的绿)。
+  static let onToolbarIconColor = QiziIcons.selectedTintIcon
 
   /// 工具池白色圆角容器 (微信式)。
   private lazy var poolContainerView: UIView = {
@@ -239,15 +199,6 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   /// 的池子点按直接忽略 (守卫在 makePoolTile 的 onTap 里)。
   private var poolDragEndedAt: TimeInterval = 0
 
-  private lazy var resetButton: UIButton = {
-    let button = UIButton(type: .system)
-    button.setTitle("恢复默认", for: .normal)
-    button.titleLabel?.font = .systemFont(ofSize: 14)
-    button.translatesAutoresizingMaskIntoConstraints = false
-    button.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
-    return button
-  }()
-
   init() {
     super.init(frame: .zero)
     constructViewHierarchy()
@@ -256,9 +207,11 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   }
 
   override func constructViewHierarchy() {
-    addSubview(checkmarkCircleButton)
-    addSubview(titleLabel)
-    addSubview(resetButton)
+    // 玻璃卡底 (build-109 PART C, 与工具菜单同一语言)。
+    QiziGlass.installPanelBackground(in: self)
+    // 无顶行 (用户 2026-12-21 红线: ✓/标题/恢复默认整行不要):
+    // 面板只剩工具池网格; 关闭走工具栏菜单钮 (打开菜单即关
+    // 本面板), 恢复默认在设置 > 偏好设置 > 定制工具栏。
     addSubview(poolContainerView)
     poolContainerView.addSubview(poolScrollView)
     poolScrollView.addSubview(poolColumnsStackView)
@@ -278,20 +231,8 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
     containerHeightConstraint = poolContainerView.heightAnchor.constraint(equalToConstant: Self.poolHeight + Self.poolContainerPadding * 2)
     containerHeightConstraint?.priority = .defaultHigh
     NSLayoutConstraint.activate([
-      checkmarkCircleButton.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 8),
-      checkmarkCircleButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-      checkmarkCircleButton.widthAnchor.constraint(equalToConstant: Self.checkmarkDiameter),
-      checkmarkCircleButton.heightAnchor.constraint(equalToConstant: Self.checkmarkDiameter),
-
-      titleLabel.leadingAnchor.constraint(equalTo: checkmarkCircleButton.trailingAnchor, constant: 10),
-      titleLabel.centerYAnchor.constraint(equalTo: checkmarkCircleButton.centerYAnchor),
-      titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: resetButton.leadingAnchor, constant: -8),
-
-      resetButton.centerYAnchor.constraint(equalTo: checkmarkCircleButton.centerYAnchor),
-      resetButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-      resetButton.heightAnchor.constraint(equalToConstant: 32),
-
-      poolContainerView.topAnchor.constraint(equalTo: checkmarkCircleButton.bottomAnchor, constant: 8),
+      poolContainerView.topAnchor.constraint(greaterThanOrEqualTo: safeAreaLayoutGuide.topAnchor, constant: 8),
+      poolContainerView.centerYAnchor.constraint(equalTo: centerYAnchor),
       poolContainerView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
       poolContainerView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
       containerHeightConstraint!,
@@ -327,21 +268,13 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
     backgroundColor = panelBackgroundColor
   }
 
-  /// 刷新工具池: 全部工具 (注册表顺序) + 已在栏上的 id 集合 (绿底)。
+  /// 刷新工具池: 全部工具 (注册表顺序) + 已在栏上的 id 集合 (墨盘)。
   /// 注意: 参数写完整元组类型, 不用上面私有的 Tool 别名——reload 是
   /// 跨文件调用的内部方法, 签名里用私有别名编译不过。
   func reload(allTools: [(id: String, title: String, systemImage: String)], onToolbarIDs: Set<String>) {
     self.allTools = allTools
     self.onToolbarIDs = onToolbarIDs
     rebuildPool()
-  }
-
-  @objc private func closeTapped() {
-    onClose?()
-  }
-
-  @objc private func resetTapped() {
-    onReset?()
   }
 
   // MARK: - 工具池长按拖动 (贴纸拿起 -> 拖到真实工具栏上放下)
@@ -353,7 +286,7 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
   /// 没放进工具栏则飞回源格子, 什么都不改。
   /// 拖动时关掉池子横滑滚动; 手指直接滑动时滚动手势先走, 长按因
   /// 移动超限自动失败, 所以“滑动浏览”和“按住拿起”不会打架。
-  /// 已在栏上的绿贴纸拿不起来 (拖进工具栏没有意义); 点按是开关的"关"
+  /// 已在栏上的墨盘贴纸拿不起来 (拖进工具栏没有意义); 点按是开关的"关"
   /// (见 PoolToolView.tapped -> onToggleOff -> onRemoveTool)。
   @objc private func handlePoolLongPress(_ gesture: UILongPressGestureRecognizer) {
     switch gesture.state {
@@ -459,7 +392,7 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
 
   /// 按 allTools 重建两行横滑长条: 行优先排布 (每列最多 2 个贴纸),
   /// 9 个工具 = 5 列, 内容 468pt, 比 390pt 屏上 338pt 可视区宽 130pt。
-  /// 全部工具都显示, 已在栏上的带绿底 (不隐藏、不进"已上栏就消失"的旧逻辑)。
+  /// 全部工具都显示, 已在栏上的带墨盘 (不隐藏、不进"已上栏就消失"的旧逻辑)。
   /// 旧算法列数固定封顶 4 列 (index % 4): 9 个工具时第 0 列会塞进
   /// 3 个贴纸 (0、4、8 号), 把列撑出两行高; 现在列数 = 工具数
   /// 向上取整除以 2, 每列最多 2 个, 不会再撑出池高。
@@ -513,7 +446,7 @@ class KeyboardToolbarCustomizePanelView: NibLessView {
     tile.onToggleOff = { [weak self] in
       guard let self else { return }
       // 与加入同一道守卫: 刚结束拖动 0.5 秒内的点按忽略, 免得
-      // 长按松手把刚拖过的绿贴纸又关掉。
+      // 长按松手把刚拖过的墨盘贴纸又关掉。
       if Date().timeIntervalSince1970 - self.poolDragEndedAt < 0.5 { return }
       self.onRemoveTool?(tool.id)
     }
@@ -534,19 +467,19 @@ extension KeyboardToolbarCustomizePanelView: UIGestureRecognizerDelegate {
 
 // MARK: - 工具池格子
 
-/// 工具池格子: 小圆图标 + 名称 (微信式), 点按加入 / 点绿拿掉。
+/// 工具池格子: 圆角方形泡图标 + 名称 (与工具菜单格子同款), 点按加入 / 点绿拿掉。
 /// 圆底在白容器里用浅灰 (浅色) / 半透明白 (深色) 才看得出;
-/// 已在栏上的带绿底 + 绿图标 (只表示在栏上)。
+/// 已在栏上的墨盘 + 反白图标 (只表示在栏上)。
 /// 微信的池子里没有 + 标记, 点按即加入, 这里也不加。
 private class PoolToolView: UIView {
   let tool: (id: String, title: String, systemImage: String)
 
-  /// 是否已在工具栏上: 是则绿底, 点按 = 开关关掉 (onToggleOff),
+  /// 是否已在工具栏上: 是则墨盘, 点按 = 开关关掉 (onToggleOff),
   /// 长按不拿起 (已在栏上, 拖进工具栏没有意义)。
   let isOnToolbar: Bool
 
   var onTap: (() -> Void)?
-  /// 已在栏上的绿贴纸被点按时的回调 (开关关掉, 见面板的 onRemoveTool)。
+  /// 已在栏上的墨盘贴纸被点按时的回调 (开关关掉, 见面板的 onRemoveTool)。
   var onToggleOff: (() -> Void)?
 
   /// 圆图标底。
@@ -554,7 +487,10 @@ private class PoolToolView: UIView {
     let view = UIView()
     view.translatesAutoresizingMaskIntoConstraints = false
     view.backgroundColor = KeyboardToolbarCustomizePanelView.poolCircleBackgroundColor
-    view.layer.cornerRadius = KeyboardToolbarCustomizePanelView.poolCircleDiameter / 2
+    // 与工具菜单格子同款圆角方形泡 (菜单 48pt/r14, 这里 44pt 按比例 r13),
+    // 不再是圆形, 两处定制/菜单视觉统一。
+    view.layer.cornerRadius = 13
+    view.layer.cornerCurve = .continuous
     return view
   }()
 
@@ -562,18 +498,28 @@ private class PoolToolView: UIView {
     let imageView = UIImageView()
     imageView.translatesAutoresizingMaskIntoConstraints = false
     imageView.contentMode = .scaleAspectFit
-    imageView.tintColor = .label
+    imageView.tintColor = QiziIcons.ink
     return imageView
   }()
 
   private let titleLabel: UILabel = {
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.font = .systemFont(ofSize: 11)
+    // 11pt: 7 字名 ("立即同步剪贴板") 7×11=77 < 列宽 84, 一行放得下。
+    // 之前 12pt 时 7×12=84 > 格内可用宽 80 (两侧各留 2), 默认
+    // truncatingTail 直接截成 "立即同步剪…", 两行也没救回来——格高
+    // 76 − 圆 44 − 间距 3 − 底边 6 = 23pt, 挤不下两行 12pt (28.8pt),
+    // 第二行被压没。改 11pt + 按字折行 + 可缩小兜底, 永不截断:
+    // 更长的名字先折两行 (格内留给名称 76−44−2−2=28pt ≥ 两行
+    // 11pt 的 26.4pt), 还放不下再等比缩小到 80%。
+    label.font = .systemFont(ofSize: 11, weight: .medium)
     label.textColor = .label
     label.textAlignment = .center
-    // 7 字工具名 ("立即同步剪贴板") 在列宽 84 的格子里也可能折行, 允许两行。
     label.numberOfLines = 2
+    label.lineBreakMode = .byCharWrapping
+    label.adjustsFontSizeToFitWidth = true
+    label.minimumScaleFactor = 0.8
+    label.baselineAdjustment = .alignCenters
     return label
   }()
 
@@ -590,10 +536,41 @@ private class PoolToolView: UIView {
     addSubview(titleLabel)
     iconImageView.isUserInteractionEnabled = false
     titleLabel.isUserInteractionEnabled = false
-    // 已在栏上的绿底 + 绿图标 (只表示在栏上, 与"亲手加上去"无关)。
+    // 已在栏上 (已固定): 墨盘 + 反白图标 + 右上角 ✓ 徽标;
+    // 未上栏: 灰圆 + 墨图标。点按即开关, 不挂删除徽标
+    // (状态不只靠颜色: ✓ 徽标明示已固定, 与工具菜单
+    // 档位徽标同语言)。
     if isOnToolbar {
       circleView.backgroundColor = KeyboardToolbarCustomizePanelView.onToolbarTileBackgroundColor
       iconImageView.tintColor = KeyboardToolbarCustomizePanelView.onToolbarIconColor
+      let checkBadge = UIView()
+      checkBadge.backgroundColor = QiziIcons.selectedTintBadgeBackground
+      checkBadge.layer.cornerRadius = 8
+      checkBadge.layer.cornerCurve = .continuous
+      checkBadge.layer.shadowColor = UIColor.black.cgColor
+      checkBadge.layer.shadowOpacity = 0.12
+      checkBadge.layer.shadowRadius = 3
+      checkBadge.layer.shadowOffset = CGSize(width: 0, height: 1)
+      checkBadge.isUserInteractionEnabled = false
+      checkBadge.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(checkBadge)
+      let checkIcon = UIImageView(
+        image: QiziIcons.image(QiziIcons.check, size: 10))
+      checkIcon.tintColor = QiziIcons.selectedTintBadgeText
+      checkIcon.contentMode = .scaleAspectFit
+      checkIcon.isUserInteractionEnabled = false
+      checkIcon.translatesAutoresizingMaskIntoConstraints = false
+      checkBadge.addSubview(checkIcon)
+      NSLayoutConstraint.activate([
+        checkBadge.widthAnchor.constraint(equalToConstant: 16),
+        checkBadge.heightAnchor.constraint(equalToConstant: 16),
+        checkBadge.topAnchor.constraint(equalTo: circleView.topAnchor, constant: -2),
+        checkBadge.trailingAnchor.constraint(equalTo: circleView.trailingAnchor, constant: 2),
+        checkIcon.centerXAnchor.constraint(equalTo: checkBadge.centerXAnchor),
+        checkIcon.centerYAnchor.constraint(equalTo: checkBadge.centerYAnchor),
+        checkIcon.widthAnchor.constraint(equalToConstant: 10),
+        checkIcon.heightAnchor.constraint(equalToConstant: 10),
+      ])
     }
     // 格子高与 poolCellHeight 一致 (72pt: 圆 36 + 间距 3 + 两行名称 11pt);
     // 是期望值, 不是硬性: 面板矮时 (小屏/横屏) 可压缩,
@@ -610,22 +587,21 @@ private class PoolToolView: UIView {
 
       iconImageView.centerXAnchor.constraint(equalTo: circleView.centerXAnchor),
       iconImageView.centerYAnchor.constraint(equalTo: circleView.centerYAnchor),
-      iconImageView.heightAnchor.constraint(equalToConstant: 22),
-      iconImageView.widthAnchor.constraint(equalToConstant: 22),
+      iconImageView.heightAnchor.constraint(equalToConstant: 28),
+      iconImageView.widthAnchor.constraint(equalToConstant: 28),
 
-      titleLabel.topAnchor.constraint(equalTo: circleView.bottomAnchor, constant: 3),
-      titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-      titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-      // 第 14 轮: 底边留 6pt (原来 -2pt): 面板矮时格高被压缩
-      // (格高约束是 defaultHigh), 文字底边会被压到离白框底边只剩
-      // 约 1.5pt (build #36 实测); -6pt 保证压缩后文字与底框
-      // 仍有 6pt 间隔, 不贴边。未压缩时文字位置由 top 锚定, 不变。
-      titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -6),
+      // 间距 2pt + 两侧贴边 (列宽 84 全给名称): 给两行 11pt 名称
+      // 留足 76−44−2−2=28pt 高、84pt 宽, 不再截断 (见 titleLabel)。
+      titleLabel.topAnchor.constraint(equalTo: circleView.bottomAnchor, constant: 2),
+      titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+      titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+      // 底边 -2pt (原 -6pt 是给单行文字防贴边的, 现在两行名称需要
+      // 这 4pt 高度; 面板矮时格高被压缩, 文字靠 adjustsFontSizeToFitWidth
+      // 缩小而不是被切掉)。
+      titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
     ])
     titleLabel.text = tool.title
-    iconImageView.image = UIImage(
-      systemName: tool.systemImage,
-      withConfiguration: UIImage.SymbolConfiguration(font: .systemFont(ofSize: 20)))
+    iconImageView.image = QiziIcons.symbolImage(tool.systemImage, size: 28)
     let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
     addGestureRecognizer(tap)
   }
@@ -637,7 +613,7 @@ private class PoolToolView: UIView {
   @objc private func tapped() {
     if isOnToolbar {
       // 已在栏上: 点按是开关的"关"——从工具栏拿掉 (调用方走
-      // onRemoveTool, 与 ⊖ 同一语义 + 清掉"亲手加上去"标记);
+      // onRemoveTool, 清掉"亲手加上去"标记);
       // 拿掉后池子重建, 这格变回灰色 (反馈就是颜色本身)。
       onToggleOff?()
       return

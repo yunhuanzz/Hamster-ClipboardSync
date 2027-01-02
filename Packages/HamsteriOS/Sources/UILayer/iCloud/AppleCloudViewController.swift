@@ -31,6 +31,6 @@ extension AppleCloudViewController {
   override func loadView() {
     title = "iCloud同步"
     let viewModel = appleCloudViewModelFactory.makeAppleCloudViewModel()
-    view = AppleCloudRootView(viewModel: viewModel)
+    view = SettingsListRootView { viewModel.settings }
   }
 }

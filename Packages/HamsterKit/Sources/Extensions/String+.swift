@@ -114,13 +114,38 @@ public extension String {
       .compactMap { pinyinToT9Mapping[$0] ?? $0 }
 
     var previewList = split(separator: " ").map { String($0) }
+    // 码对齐校验 (默认切分 A 层): 逐段验数字段与
+    // 注释音节码对齐, 不对齐整串退回原数字段,
+    // 永不硬截断出残段拼音 (4394 高亮各种 ge
+    // zhong: 段 94 自身是完整音节码 zi/xi/yi, 截
+    // zhong 前两字母得 ge'zh 碎裂残段)。合法截断
+    // 只有两种: 单数字简拼段 (9->x, c'd 口径) 与
+    // 段本身无完整音节读法的打字中途前缀 (842->
+    // tia)。段数与注释音节数不等同样不对齐。
+    guard previewList.count == commentList.count else {
+      return self
+    }
     for (index, t9pinyin) in t9CommentList.enumerated() {
-      if index < previewList.count {
-        if previewList[index].count >= t9pinyin.count {
-          previewList[index] = previewList[index].replacingOccurrences(of: t9pinyin, with: commentList[index])
+      let segment = previewList[index]
+      let syllable = commentList[index]
+      if segment.allSatisfy({ $0 >= "2" && $0 <= "9" }) {
+        if segment == t9pinyin {
+          previewList[index] = syllable
+        } else if t9pinyin.hasPrefix(segment),
+                  segment.count == 1
+                    || (t9ToPinyinMapping[segment] ?? [])
+                      .allSatisfy({ $0.count < 2 }) {
+          previewList[index] = String(
+            syllable.prefix(segment.count))
         } else {
-          previewList[index] = String(commentList[index].prefix(previewList[index].count))
+          return self
         }
+      } else if segment.count >= t9pinyin.count {
+        previewList[index] = segment.replacingOccurrences(
+          of: t9pinyin, with: syllable)
+      } else {
+        previewList[index] = String(
+          syllable.prefix(segment.count))
       }
     }
 

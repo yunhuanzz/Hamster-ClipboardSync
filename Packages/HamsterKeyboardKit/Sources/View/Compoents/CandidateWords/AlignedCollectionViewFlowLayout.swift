@@ -197,6 +197,16 @@ open class AlignedCollectionViewFlowLayout: UICollectionViewFlowLayout {
     //    If there is only one item in a line UICollectionViewFlowLayout will center it.
         
     // We may not change the original layout attributes or UICollectionViewFlowLayout might complain.
+    // 忘记记忆删候选后数据源已缩短, 展开列表旧布局
+    // 还会按旧下标要 attributes (2026-12-24 崩溃:
+    // index 19 beyond bounds 0..18, flow layout 内部
+    // 数组越界)。越界直接返回 nil, 不进 super。
+    if let collectionView,
+       indexPath.section < collectionView.numberOfSections,
+       indexPath.item >= collectionView.numberOfItems(
+         inSection: indexPath.section) {
+      return nil
+    }
     guard let layoutAttributes = super.layoutAttributesForItem(at: indexPath)?.copy() as? UICollectionViewLayoutAttributes else {
       return nil
     }

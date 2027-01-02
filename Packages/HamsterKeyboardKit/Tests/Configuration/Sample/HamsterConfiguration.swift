@@ -35,14 +35,10 @@ extension HamsterConfiguration {
       displayChineseEnglishSwitchButton: true,
       chineseEnglishSwitchButtonIsOnLeftOfSpaceButton: true,
       enableNineGridOfNumericKeyboard: true,
-      enterDirectlyOnScreenByNineGridOfNumericKeyboard: true,
       symbolsOfGridOfNumericKeyboard: ["+", "-", "*", "/"],
       lockShiftState: true,
       enableEmbeddedInputMode: true,
       widthOfOneHandedKeyboard: 80,
-      symbolsOfCursorBack: ["\"\"", "“”", "[]"],
-      symbolsOfReturnToMainKeyboard: [",", ".", "!"],
-      pairsOfSymbols: ["[]", "()", "“”"],
       enableSymbolKeyboard: true,
       lockForSymbolKeyboard: true,
       enableColorSchema: true,
@@ -159,14 +155,6 @@ keyboard:
   lockShiftState: true
   enableEmbeddedInputMode: false
   widthOfOneHandedKeyboard: 80
-  symbolsOfCursorBack:
-    - '""'
-    - "“”"
-    - "[]"
-  symbolsOfReturnToMainKeyboard:
-    - "，"
-    - "。"
-    - "！"
   symbolsOfChineseNineGridKeyboard:
     - "，"
     - "。"
@@ -176,10 +164,6 @@ keyboard:
     - "~"
     - "'"
     - "、"
-  pairsOfSymbols:
-    - "[]"
-    - ()
-    - "“”"
   enableSymbolKeyboard: true
   lockForSymbolKeyboard: false
 

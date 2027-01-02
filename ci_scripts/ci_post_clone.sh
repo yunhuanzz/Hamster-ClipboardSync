@@ -25,3 +25,7 @@ mkdir -p $OUTPUT
 bash ${CI_PRIMARY_REPOSITORY_PATH}/InputSchemaBuild.sh
 cp ${CI_PRIMARY_REPOSITORY_PATH}/.tmp/SharedSupport/SharedSupport.zip $OUTPUT
 cp ${CI_PRIMARY_REPOSITORY_PATH}/.tmp/.rime-ice/rime-ice.zip $OUTPUT
+# 预部署强制: 打包会删源词典文本, 没有预部署包全新安装
+# 就没词典可用; InputSchemaBuild.sh 失败已直接失败构建,
+# 这里 cp 失败同样不能放行。
+cp ${CI_PRIMARY_REPOSITORY_PATH}/.tmp/prebuilt-user/PrebuiltUserData.zip $OUTPUT

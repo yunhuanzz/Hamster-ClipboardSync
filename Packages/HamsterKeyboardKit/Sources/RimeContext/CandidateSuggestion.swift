@@ -37,6 +37,10 @@ public struct CandidateSuggestion: Identifiable, Equatable, Hashable {
   /// 一个可选的字典，可以包含额外的信息。
   public var additionalInfo: [String: Any]
 
+  /// QiziT9Core 原生候选 ID 与快照版本号（仅九键路由填充；nil 表示非 QiziT9 候选）
+  public var qiziCandidateId: UInt32?
+  public var qiziRevisionId: UInt64?
+
   public init(
     index: Int,
     label: String,
@@ -45,7 +49,9 @@ public struct CandidateSuggestion: Identifiable, Equatable, Hashable {
     isAutocomplete: Bool = false,
     isUnknown: Bool = false,
     subtitle: String? = nil,
-    additionalInfo: [String: Any] = [:]
+    additionalInfo: [String: Any] = [:],
+    qiziCandidateId: UInt32? = nil,
+    qiziRevisionId: UInt64? = nil
   ) {
     self.index = index
     self.label = label
@@ -55,6 +61,8 @@ public struct CandidateSuggestion: Identifiable, Equatable, Hashable {
     self.isUnknown = isUnknown
     self.subtitle = subtitle
     self.additionalInfo = additionalInfo
+    self.qiziCandidateId = qiziCandidateId
+    self.qiziRevisionId = qiziRevisionId
   }
 }
 

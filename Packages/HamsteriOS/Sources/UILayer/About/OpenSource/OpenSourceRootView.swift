@@ -20,8 +20,9 @@ class OpenSourceRootView: NibLessView {
   }
 
   let tableView: UITableView = {
-    let tableView = UITableView(frame: .zero, style: .plain)
+    let tableView = UITableView(frame: .zero, style: .insetGrouped)
     tableView.register(OpenSourceTableViewCell.self, forCellReuseIdentifier: OpenSourceTableViewCell.identifier)
+    SettingsAppearance.apply(to: tableView)
     return tableView
   }()
 

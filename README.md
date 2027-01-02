@@ -1,6 +1,6 @@
-# 「仓」输入法
+# 栖字 Qizi
 
-一款基于「[中州韻輸入法引擎／Rime Input Method Engine](https://github.com/rime/librime)」的 iOS 版本输入法.
+字有栖处——本地打字、局域网剪贴板同步的 iOS 输入法，基于「[中州韻輸入法引擎／Rime Input Method Engine](https://github.com/rime/librime)」的 iOS 版本输入法.
 
 # License
 

@@ -14,16 +14,30 @@ class ChineseStanderSystemKeyboardSettingsView: NibLessView {
   private let keyboardSettingsViewModel: KeyboardSettingsViewModel
   private var subscriptions = Set<AnyCancellable>()
 
-  lazy var segmentedControl: UISegmentedControl = {
+  /// 缓存的行数据: 每个 dataSource 回调现算整页模型既慢,
+  /// 又可能与表内行数不一致导致下标越界; 只在刷新信号时重取。
+  private var cachedSections: [SettingSectionModel] = []
+
+  private func reloadSections() {
+    cachedSections = keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems
+    tableView.reloadData()
+  }
+
+  private func item(at indexPath: IndexPath) -> SettingItemModel? {
+    guard cachedSections.indices.contains(indexPath.section) else { return nil }
+    let items = cachedSections[indexPath.section].items
+    guard items.indices.contains(indexPath.row) else { return nil }
+    return items[indexPath.row]
+  }
+
+  lazy var segmentedControl: QiziSegmentedControl = {
     let tags = ["设置", "划动设置"]
-    let segmentedControl = UISegmentedControl(items: tags)
+    let segmentedControl = QiziSegmentedControl(titles: tags)
     segmentedControl.translatesAutoresizingMaskIntoConstraints = false
-    segmentedControl.selectedSegmentIndex = 0
     segmentedControl.addTarget(
       keyboardSettingsViewModel,
       action: #selector(keyboardSettingsViewModel.chineseLayoutSegmentChangeAction(_:)),
       for: .valueChanged)
-    SettingsAppearance.tint(segmentedControl)
     return segmentedControl
   }()
 
@@ -36,18 +50,17 @@ class ChineseStanderSystemKeyboardSettingsView: NibLessView {
 
   lazy var tableView: UITableView = {
     let tableView = UITableView(frame: .zero, style: .insetGrouped)
-    tableView.register(SettingTableViewCell.self, forCellReuseIdentifier: SettingTableViewCell.identifier)
-    tableView.register(ToggleTableViewCell.self, forCellReuseIdentifier: ToggleTableViewCell.identifier)
-    tableView.register(TextFieldTableViewCell.self, forCellReuseIdentifier: TextFieldTableViewCell.identifier)
-    tableView.register(ButtonTableViewCell.self, forCellReuseIdentifier: ButtonTableViewCell.identifier)
-    tableView.register(PullDownMenuCell.self, forCellReuseIdentifier: PullDownMenuCell.identifier)
-    tableView.register(SliderTableViewCell.self, forCellReuseIdentifier: SliderTableViewCell.identifier)
+    tableView.registerSettingCells()
 
     tableView.dataSource = self
     tableView.delegate = self
     tableView.translatesAutoresizingMaskIntoConstraints = false
 
     SettingsAppearance.apply(to: tableView)
+    tableView.sectionHeaderHeight = UITableView.automaticDimension
+    tableView.estimatedSectionHeaderHeight = 38
+    tableView.sectionFooterHeight = UITableView.automaticDimension
+    tableView.estimatedSectionFooterHeight = 30
     return tableView
   }()
 
@@ -70,9 +83,10 @@ class ChineseStanderSystemKeyboardSettingsView: NibLessView {
     addSubview(segmentedControl)
     addSubview(contentContainerView)
     NSLayoutConstraint.activate([
-      segmentedControl.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
-      segmentedControl.leadingAnchor.constraint(equalToSystemSpacingAfter: leadingAnchor, multiplier: 2.0),
-      trailingAnchor.constraint(equalToSystemSpacingAfter: segmentedControl.trailingAnchor, multiplier: 2.0),
+      segmentedControl.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 12),
+      segmentedControl.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+      segmentedControl.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+      segmentedControl.heightAnchor.constraint(equalToConstant: 44),
 
       contentContainerView.topAnchor.constraint(equalTo: segmentedControl.bottomAnchor),
       contentContainerView.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
@@ -104,10 +118,10 @@ class ChineseStanderSystemKeyboardSettingsView: NibLessView {
 
     // 换词库后刷新下拉行的显示值 (PullDownMenuCell 同一个 item
     // 不会自己重读 textValue, 要整个表重载一次)。
-    keyboardSettingsViewModel.reloadChineseStandardKeyboardSettingsPublished
+    keyboardSettingsViewModel.reloadSettingsListPublished
       .receive(on: DispatchQueue.main)
       .sink { [unowned self] _ in
-        tableView.reloadData()
+        reloadSections()
       }
       .store(in: &subscriptions)
   }
@@ -116,6 +130,7 @@ class ChineseStanderSystemKeyboardSettingsView: NibLessView {
     super.didMoveToWindow()
 
     if let _ = window {
+      reloadSections()
       keyboardSettingsViewModel.chineseLayoutSegmentChangeAction(segmentedControl)
     }
   }
@@ -123,68 +138,37 @@ class ChineseStanderSystemKeyboardSettingsView: NibLessView {
 
 extension ChineseStanderSystemKeyboardSettingsView: UITableViewDataSource {
   func numberOfSections(in tableView: UITableView) -> Int {
-    return keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems.count
+    return cachedSections.count
   }
 
   func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-    return keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems[section].items.count
+    guard cachedSections.indices.contains(section) else { return 0 }
+    return cachedSections[section].items.count
   }
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-    let setting = keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems[indexPath.section].items[indexPath.row]
+    guard let setting = item(at: indexPath) else { return UITableViewCell() }
+    return tableView.dequeueSettingCell(for: setting, at: indexPath)
+  }
 
-    switch setting.type {
-    case .navigation:
-      let cell = tableView.dequeueReusableCell(withIdentifier: SettingTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? SettingTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .toggle:
-      let cell = tableView.dequeueReusableCell(withIdentifier: ToggleTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? ToggleTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .textField:
-      let cell = tableView.dequeueReusableCell(withIdentifier: TextFieldTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? TextFieldTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .button:
-      let cell = tableView.dequeueReusableCell(withIdentifier: ButtonTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? ButtonTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .pullDown:
-      let cell = tableView.dequeueReusableCell(withIdentifier: PullDownMenuCell.identifier, for: indexPath)
-      guard let cell = cell as? PullDownMenuCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .settings:
-      let cell = tableView.dequeueReusableCell(withIdentifier: SettingTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? SettingTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .step:
-      let cell = tableView.dequeueReusableCell(withIdentifier: SliderTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? SliderTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
+  func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+    guard cachedSections.indices.contains(section) else { return nil }
+    let title = cachedSections[section].title
+    return title.isEmpty ? nil : SettingsAppearance.headerView(title: title)
+  }
+
+  func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
+    guard cachedSections.indices.contains(section),
+          let footer = cachedSections[section].footer else {
+      return nil
     }
-  }
-
-  func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-    return keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems[section].title
-  }
-
-  func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-    return keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems[section].footer
+    return SettingsAppearance.footerView(text: footer)
   }
 }
 
 extension ChineseStanderSystemKeyboardSettingsView: UITableViewDelegate {
   func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-    let setting = keyboardSettingsViewModel.chineseStanderSystemKeyboardSettingsItems[indexPath.section].items[indexPath.row]
-    setting.navigationAction?()
+    item(at: indexPath)?.navigationAction?()
     tableView.deselectRow(at: indexPath, animated: false)
   }
 }

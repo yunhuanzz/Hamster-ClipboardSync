@@ -1,8 +1,9 @@
 //
-//  CandidateTextBarSettingViewController.swift
+//  ToolbarSettingsViewController.swift
 //  Hamster
 //
-//  Created by morse on 2023/6/15.
+//  "定制工具栏"页 (偏好设置入口, build-114 反馈):
+//  预览 + 菜单开关 + 点按增删/拖手柄排序, 无编辑模式。
 //
 
 import HamsterUIKit
@@ -13,12 +14,11 @@ public class ToolbarSettingsViewController: NibLessViewController {
 
   init(keyboardSettingsViewModel: KeyboardSettingsViewModel) {
     self.keyboardSettingsViewModel = keyboardSettingsViewModel
-
     super.init()
   }
 
   override public func loadView() {
-    title = "候选栏"
+    title = "定制工具栏"
     view = ToolbarSettingsRootView(keyboardSettingsViewModel: keyboardSettingsViewModel)
   }
 }

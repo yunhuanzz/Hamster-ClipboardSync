@@ -27,9 +27,12 @@ public struct SettingItemModel: Hashable, Identifiable {
   public var textHandled: ((String) -> Void)?
   public var shouldBeginEditing: ((UITextField) -> Bool)?
   public var buttonAction: (() async throws -> Void)?
-  public var favoriteButton: FavoriteButton?
-  public var favoriteButtonHandler: (() -> Void)?
   public var pullDownMenuActionsBuilder: (() -> [UIAction])?
+
+  // 分段选择属性 (type == .segmented 时用)
+  public var segmentedTitles: [String]
+  public var segmentedIndex: (() -> Int)?
+  public var segmentedHandled: ((Int) -> Void)?
 
   // step属性
   // step 当前 value 显示，请使用 textValue 设置
@@ -37,6 +40,10 @@ public struct SettingItemModel: Hashable, Identifiable {
   public var maxValue: Double
   public var stepValue: Double
   public var valueChangeHandled: ((Double) -> Void)?
+  // 离散档位 (type == .step 时用): 非空则滑块只停在这几档,
+  // 刻度下显示档位词, 右侧数值也显示档位词不显示数字。
+  // 为空时 cell 按 min/max/step 合成档位兜底。
+  public var sliderSteps: [QiziSliderStep]
 
   init(
     icon: UIImage? = nil,
@@ -56,13 +63,15 @@ public struct SettingItemModel: Hashable, Identifiable {
     textHandled: ((String) -> Void)? = nil,
     shouldBeginEditing: ((UITextField) -> Bool)? = nil,
     buttonAction: (() async throws -> Void)? = nil,
-    favoriteButton: FavoriteButton? = nil,
-    favoriteButtonHandler: (() -> Void)? = nil,
     pullDownMenuActionsBuilder: (() -> [UIAction])? = nil,
+    segmentedTitles: [String] = [],
+    segmentedIndex: (() -> Int)? = nil,
+    segmentedHandled: ((Int) -> Void)? = nil,
     minValue: Double = 0,
     maxValue: Double = 0,
     stepValue: Double = 1,
-    valueChangeHandled: ((Double) -> Void)? = nil
+    valueChangeHandled: ((Double) -> Void)? = nil,
+    sliderSteps: [QiziSliderStep] = []
   ) {
     self.icon = icon
     self.iconBackgroundColor = iconBackgroundColor
@@ -72,7 +81,6 @@ public struct SettingItemModel: Hashable, Identifiable {
     self.secondaryText = secondaryText
     self.accessoryType = accessoryType
     self.type = type
-    self.favoriteButton = favoriteButton
     self.toggleValue = toggleValue
     self.toggleHandled = toggleHandled
     self.navigationLinkLabel = navigationLinkLabel
@@ -82,13 +90,15 @@ public struct SettingItemModel: Hashable, Identifiable {
     self.textHandled = textHandled
     self.shouldBeginEditing = shouldBeginEditing
     self.buttonAction = buttonAction
-    self.favoriteButton = favoriteButton
-    self.favoriteButtonHandler = favoriteButtonHandler
     self.pullDownMenuActionsBuilder = pullDownMenuActionsBuilder
+    self.segmentedTitles = segmentedTitles
+    self.segmentedIndex = segmentedIndex
+    self.segmentedHandled = segmentedHandled
     self.minValue = minValue
     self.maxValue = maxValue
     self.stepValue = stepValue
     self.valueChangeHandled = valueChangeHandled
+    self.sliderSteps = sliderSteps
   }
 }
 

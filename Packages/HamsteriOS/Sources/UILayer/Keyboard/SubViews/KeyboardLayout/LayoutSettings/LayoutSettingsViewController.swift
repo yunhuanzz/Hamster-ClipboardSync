@@ -37,19 +37,30 @@ class LayoutSettingsViewController: NibLessViewController {
     super.init()
   }
 
+  /// 订阅只建一次: viewWillAppear 每次出现都订阅会叠加 sink,
+  /// 同一事件被处理多次 (右上按钮反复设置)。
+  private var didSubscribe = false
+
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
 
     if let settingsKeyboardType = keyboardSettingsViewModel.settingsKeyboardType {
       self.title = settingsKeyboardType.label
+      let targetView: UIView
       if settingsKeyboardType.isChinesePrimaryKeyboard {
-        self.view = self.chineseStanderSystemKeyboardSettingsView
+        targetView = self.chineseStanderSystemKeyboardSettingsView
       } else if settingsKeyboardType.isChineseNineGrid {
-        self.view = self.chineseNineGridKeyboardSettingsView
+        targetView = self.chineseNineGridKeyboardSettingsView
       } else {
-        self.view = self.customKeyboardSettingsView
+        targetView = self.customKeyboardSettingsView
+      }
+      if self.view !== targetView {
+        self.view = targetView
       }
     }
+
+    guard !didSubscribe else { return }
+    didSubscribe = true
 
     /// 中文 26 键右上导航添加按钮
     keyboardSettingsViewModel.segmentActionPublished
@@ -87,22 +98,5 @@ class LayoutSettingsViewController: NibLessViewController {
       }
       .store(in: &subscriptions)
 
-    // 中文九宫格符号编辑
-    keyboardSettingsViewModel.$symbolsOfChineseNineGridIsEditing
-      .receive(on: DispatchQueue.main)
-      .sink { [unowned self] isEditing in
-        guard keyboardSettingsViewModel.settingsKeyboardType?.isChineseNineGrid ?? false else {
-          navigationItem.rightBarButtonItem = nil
-          return
-        }
-        let rightBarButtonItem = UIBarButtonItem(
-          title: isEditing ? "完成" : "编辑",
-          style: .plain,
-          target: keyboardSettingsViewModel,
-          action: #selector(keyboardSettingsViewModel.changeSymbolsOfChineseNineGridEditorState)
-        )
-        navigationItem.rightBarButtonItem = rightBarButtonItem
-      }
-      .store(in: &subscriptions)
   }
 }

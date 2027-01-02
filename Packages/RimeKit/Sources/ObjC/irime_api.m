@@ -1,8 +1,9 @@
 #import "irime_api.h"
 #import "../C/rime_api.h"
 #import "../C/rime_levers_api.h"
+#import <mach/mach_time.h>
 
-static id<IRimeNotificationDelegate> notificationDelegate = nil;
+static __weak id<IRimeNotificationDelegate> notificationDelegate = nil;
 
 // 定义加载模块
 // static RIME_MODULE_LIST(hamster_modules, "default", "levers", "lua");
@@ -12,7 +13,8 @@ static void rimeNotificationHandler(void *contextObject,
                                     const char *messageType,
                                     const char *messageValue) {
 
-  if (notificationDelegate == NULL || messageValue == NULL) {
+  id<IRimeNotificationDelegate> delegate = notificationDelegate;
+  if (delegate == nil || messageType == NULL || messageValue == NULL) {
     return;
   }
 
@@ -20,17 +22,17 @@ static void rimeNotificationHandler(void *contextObject,
   if (!strcmp(messageType, "deploy")) {
 
     if (!strcmp(messageValue, "start")) {
-      [notificationDelegate onDeployStart];
+      [delegate onDeployStart];
       return;
     }
 
     if (!strcmp(messageValue, "success")) {
-      [notificationDelegate onDeploySuccess];
+      [delegate onDeploySuccess];
       return;
     }
 
     if (!strcmp(messageValue, "failure")) {
-      [notificationDelegate onDeployFailure];
+      [delegate onDeployFailure];
       return;
     }
 
@@ -45,14 +47,14 @@ static void rimeNotificationHandler(void *contextObject,
 
   // on loading schema
   if (!strcmp(messageType, "schema")) {
-    [notificationDelegate
+    [delegate
         onLoadingSchema:[NSString stringWithUTF8String:messageValue]];
     return;
   }
 
   // on changing mode:
   if (!strcmp(messageType, "option")) {
-    [notificationDelegate
+    [delegate
         onChangeMode:[NSString stringWithUTF8String:messageValue]];
     return;
   }
@@ -492,6 +494,19 @@ static RimeLeversApi *get_levers() {
                               [text UTF8String]);
 }
 
+- (BOOL)clearQueryStateCache {
+  // (Wave 0 / P0-3) Release transient Table::query_state_cache_ across
+  // loaded dictionary tables on iOS memory warning. Guarded with
+  // RIME_API_AVAILABLE so older librime frameworks without this member
+  // safely return NO.
+  RimeApi *api = rime_get_api();
+  if (!RIME_API_AVAILABLE(api, clear_query_state_cache)) {
+    return NO;
+  }
+  api->clear_query_state_cache();
+  return YES;
+}
+
 - (NSArray<IRimeCandidate *> *)getCandidateList:(RimeSessionId)session {
   @autoreleasepool {
     RimeCandidateListIterator iterator = {0};
@@ -516,6 +531,18 @@ static RimeLeversApi *get_levers() {
 - (NSArray<IRimeCandidate *> *)getCandidateWithIndex:(int)index
                                             andCount:(int)count
                                           andSession:(RimeSessionId)session {
+  return [self getCandidateWithIndex:index
+                            andCount:count
+                         deadlineMs:0
+                           minCount:0
+                          andSession:session];
+}
+
+- (NSArray<IRimeCandidate *> *)getCandidateWithIndex:(int)index
+                                            andCount:(int)count
+                                         deadlineMs:(double)deadlineMs
+                                           minCount:(int)minCount
+                                          andSession:(RimeSessionId)session {
   @autoreleasepool {
     RimeCandidateListIterator iterator = {0};
     if (!RimeCandidateListFromIndex(session, &iterator, index)) {
@@ -527,6 +554,10 @@ static RimeLeversApi *get_levers() {
 
     NSMutableArray<IRimeCandidate *> *candidates = [NSMutableArray array];
     int maxIndex = index + count;
+    // 截止时间 (mach 绝对时间换算 ns): 满 minCount 后每步查表。
+    uint64_t startTicks = mach_absolute_time();
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
     while (RimeCandidateListNext(&iterator)) {
       if (iterator.index >= maxIndex) {
         break;
@@ -538,6 +569,13 @@ static RimeLeversApi *get_levers() {
                                 ? @(iterator.candidate.comment)
                                 : @""];
       [candidates addObject:candidate];
+
+      if (deadlineMs > 0 && (int)candidates.count >= minCount) {
+        uint64_t elapsedNs = (mach_absolute_time() - startTicks) * timebase.numer / timebase.denom;
+        if ((double)elapsedNs / 1e6 >= deadlineMs) {
+          break;
+        }
+      }
     }
     RimeCandidateListEnd(&iterator);
     return [NSArray arrayWithArray:candidates];
@@ -588,6 +626,15 @@ static RimeLeversApi *get_levers() {
 - (void)cleanComposition:(RimeSessionId)session {
   @autoreleasepool {
     RimeClearComposition(session);
+  }
+}
+
+- (NSString *)getVersion {
+  @autoreleasepool {
+    RimeApi *api = rime_get_api();
+    if (api == NULL || api->get_version == NULL) { return @""; }
+    const char *version = api->get_version();
+    return version ? @(version) : @"";
   }
 }
 

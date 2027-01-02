@@ -47,8 +47,15 @@ public class HamsterConfigurationRepositories {
 
   public func saveToPropertyList(config: HamsterConfiguration, path: URL) throws {
     let data = try PropertyListEncoder().encode(config)
-    try? FileManager.default.removeItem(at: path)
-    FileManager.default.createFile(atPath: path.path, contents: data)
+    // 原子写 + 失败抛错 (270 震动间歇消失): 旧实现先删后
+    // createFile 且忽略其 Bool 返回——写失败静默留旧/无
+    // plist, 键盘下次弹出按 mtime 重读旧值把工具栏刚改的
+    // 震动开关回滚; 删-建窗口期键盘读到缺文件/半截文件
+    // 也会 decode 失败。原子写保证读者只见旧整份或新整份。
+    try FileManager.default.createDirectory(
+      at: path.deletingLastPathComponent(),
+      withIntermediateDirectories: true)
+    try data.write(to: path, options: .atomic)
   }
 
   public func saveToJSON(config: HamsterConfiguration, path: URL) throws {

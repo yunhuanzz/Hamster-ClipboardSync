@@ -95,12 +95,44 @@ public class KeyboardButton: UIControl {
 
   let repeatTimer: RepeatGestureTimer = .shared
 
-  lazy var longPressDelay: TimeInterval = {
-    if let longPressDelay = keyboardContext.longPressDelay {
-      return longPressDelay
-    }
-    return GestureButtonDefaults.longPressDelay
-  }()
+  /// 长按触发时长: 每次按下现读配置 (旧实现是 lazy var, 按键实例
+  /// 首次使用时捕获一次, 设置里改了长按时长要等键盘重建才生效,
+  /// 表现为「改了没反应」)。默认 350ms, 钳制在设置滑杆的
+  /// 250~600ms 范围内 (老配置里写了范围外的值也不越界)。
+  var longPressDelay: TimeInterval {
+    let configured = keyboardContext.longPressDelay ?? 0.35
+    return min(0.6, max(0.25, configured))
+  }
+
+  // MARK: - 空格长按语音/移光标状态 (仅空格键用, 见 KeyboardButton+Touch)
+
+  /// 本次按压是否已判定为移光标 (位移先达 10pt): 不再触发语音。
+  var spaceCursorDragClaimed = false
+
+  /// 本次按压是否已被语音听写接管 (含已取消等松开)。
+  var spaceVoiceClaimed = false
+
+  /// 本次按压至今的最大位移 (pt): 长按成立时 <10 才触发语音,
+  /// 否则视为移光标/上滑意图, 本次不触发语音。
+  var spaceMaxDisplacement: CGFloat = 0
+
+  // MARK: - 回退键「清空内容」气泡状态 (仅回退键用, 见 KeyboardButton+Touch)
+
+  /// 本次按压已弹出清空气泡: 手指跟踪中, 松手位置决定删/取消,
+  /// 不再触发 release/重复删除。
+  var clearAllBubbleActive = false
+
+  /// 手指当前是否在气泡上 (高亮态, 松手即确认)。
+  var clearAllBubbleHighlighted = false
+
+  // MARK: - 中英键长按布局气泡状态 (仅中英切换键用)
+
+  /// 本次按压已弹出九键/26键气泡: 手指跟踪中, 松手位置
+  /// 决定切换/钉住点选/取消, 不再触发 release (中英切换)。
+  var layoutBubbleActive = false
+
+  /// 展示中的布局气泡 (钉住点选后所有权转给遮罩层, 这里清空)。
+  var layoutBubbleView: LayoutSwitchBubbleView?
 
   let repeatDelay: TimeInterval = GestureButtonDefaults.repeatDelay
 

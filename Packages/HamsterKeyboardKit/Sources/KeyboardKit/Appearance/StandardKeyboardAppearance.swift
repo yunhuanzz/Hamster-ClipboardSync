@@ -61,7 +61,8 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   /// 应用于整个键盘的背景样式。
   open var backgroundStyle: KeyboardBackgroundStyle {
     var style = KeyboardBackgroundStyle.standard
-    style.backgroundColor = UIColor.white.withAlphaComponent(0.001)
+    // 栖字 v4: 冷灰扁平画布 (深色跟随系统)
+    style.backgroundColor = QiziTheme.canvas(dark: keyboardContext.hasDarkColorScheme)
 
     // 开启键盘配色
     if let hamsterColor = hamsterColor() {
@@ -84,7 +85,7 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
         foregroundColor: hamsterColor.buttonFrontColor,
         pressedForegroundColor: foregroundColor,
         borderColor: hamsterColor.borderColor,
-        shadowColor: hamsterUIColor.standardButtonShadow,
+        shadowColor: .clear, // 栖字 v4 扁平无阴影
         cornerRadius: hamsterColor.cornerRadius,
         // 符号格白键: 自定义配色用方案自己的按键底色/按下底色。
         keyBackgroundColor: hamsterColor.buttonBackColor,
@@ -92,18 +93,18 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
       )
     }
 
-    let backColor = hamsterUIColor.standardDarkButtonBackground(for: keyboardContext)
+    // 栖字 v4: 左标点整列与键帽同为白底大圆角无阴影
+    let dark = keyboardContext.hasDarkColorScheme
     return NonStandardKeyboardStyle(
-      backgroundColor: backColor,
-      pressedBackgroundColor: pressedBackgroundColor,
-      foregroundColor: foregroundColor,
-      pressedForegroundColor: foregroundColor,
+      backgroundColor: QiziTheme.key(dark: dark),
+      pressedBackgroundColor: QiziTheme.keyPressed(dark: dark),
+      foregroundColor: QiziTheme.ink(dark: dark),
+      pressedForegroundColor: QiziTheme.ink(dark: dark),
       borderColor: .clear,
-      shadowColor: hamsterUIColor.standardButtonShadow,
-      cornerRadius: keyboardLayoutConfiguration.buttonCornerRadius,
-      // 符号格白键: 标准配色用输入键底色 (白/深灰, 含深浅模式 bug 修正)。
-      keyBackgroundColor: hamsterUIColor.standardButtonBackground(for: keyboardContext),
-      keyPressedBackgroundColor: hamsterUIColor.standardDarkButtonBackground(for: keyboardContext)
+      shadowColor: .clear,
+      cornerRadius: QiziNineGridGeometry.keyCornerRadius,
+      keyBackgroundColor: QiziTheme.key(dark: dark),
+      keyPressedBackgroundColor: QiziTheme.keyPressed(dark: dark)
     )
   }
 
@@ -186,29 +187,41 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
       return hamsterColor.backColor
     }
 
-    return hamsterUIColor.clearInteractable
+    return QiziTheme.canvas(dark: keyboardContext.hasDarkColorScheme)
   }
 
-  /// 默认拼写区文字大小
+  /// 默认拼写区 (拼音行) 文字大小: 14pt (build-109 反馈:
+  /// 12pt 太小且被 10pt 编码区裁顶; 编码区已固定 17pt)。
   open var phoneticTextFontSize: CGFloat {
-    12
+    14
   }
 
   /// 候选栏样式
   open var candidateBarStyle: CandidateBarStyle {
     var phoneticTextFontSize: CGFloat = phoneticTextFontSize
     if let size = keyboardContext.hamsterConfiguration?.toolbar?.codingAreaFontSize {
-      phoneticTextFontSize = CGFloat(size)
+      // 存量配置 12 不再采信下限: 钳到 14~15 (编码区高
+      // 17pt, 16pt 字行高超区会裁顶, build-112), 免得
+      // 拼音又变小或裁字。
+      phoneticTextFontSize = min(15, max(14, CGFloat(size)))
     }
-    let phoneticTextFont = UIFont.systemFont(ofSize: phoneticTextFontSize)
+    // semibold: 玻璃底上拼音是当前输入的唯一回显, 字重
+    // 加一档保可读, 字号不放大免得挤编码区。
+    let phoneticTextFont = UIFont.systemFont(ofSize: phoneticTextFontSize, weight: .semibold)
 
-    var candidateTextFont: UIFont = KeyboardFont.title3.font
+    // 候选字号 (build-100 反馈): 默认 20pt; 偏好设置
+    // candidateFontSize 优先, 其次旧 toolbar.candidateWordFontSize。
+    var candidateTextFont: UIFont = UIFont.systemFont(ofSize: 20)
     var candidateCommentFont: UIFont = KeyboardFont.caption2.font
     var candidateLabelFont: UIFont = KeyboardFont.caption2.font
-    if let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar {
+    if let candidateFontSize = keyboardContext.candidateFontSize {
+      candidateTextFont = UIFont.systemFont(ofSize: candidateFontSize)
+    } else if let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar {
       if let candidateTextFontSize = toolbarConfig.candidateWordFontSize {
         candidateTextFont = UIFont.systemFont(ofSize: CGFloat(candidateTextFontSize))
       }
+    }
+    if let toolbarConfig = keyboardContext.hamsterConfiguration?.toolbar {
       if let candidateCommentFontSize = toolbarConfig.candidateCommentFontSize {
         candidateCommentFont = UIFont.systemFont(ofSize: CGFloat(candidateCommentFontSize))
       }
@@ -244,14 +257,21 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
       )
     }
 
-    let foregroundColor = hamsterUIColor.standardButtonForeground(for: keyboardContext)
+    let dark = keyboardContext.hasDarkColorScheme
+    let foregroundColor = QiziTheme.ink(dark: dark)
+    // 候选词颜色与键盘主题色分开设置: 首选候选走候选色
+    // (默认跟随主题色), 次选保持墨色不整栏染色; 发送键
+    // 走主题色见下方 button 颜色。
+    let themeAccent = QiziTheme.candidateColor(
+      legacyTheme: keyboardContext.qiziColorTheme, dark: dark)
     return CandidateBarStyle(
-      phoneticTextColor: foregroundColor,
+      phoneticTextColor: QiziTheme.ink2(dark: dark),
       phoneticTextFont: phoneticTextFont,
-      preferredCandidateTextColor: foregroundColor,
-      preferredCandidateCommentTextColor: foregroundColor,
-      preferredCandidateBackgroundColor: hamsterUIColor.standardButtonBackground(for: keyboardContext),
-      preferredCandidateLabelColor: foregroundColor,
+      preferredCandidateTextColor: themeAccent,
+      preferredCandidateCommentTextColor: QiziTheme.ink2(dark: dark),
+      // 栖字 v4: 候选栏无背景, 仅首位白色胶囊 (深色深灰胶囊)
+      preferredCandidateBackgroundColor: QiziTheme.firstCandidateCapsule(dark: dark),
+      preferredCandidateLabelColor: themeAccent,
       candidateTextColor: foregroundColor,
       candidateCommentTextColor: foregroundColor,
       candidateLabelColor: foregroundColor,
@@ -261,8 +281,9 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
       // 无配色方案时工具栏图标也是 .label (与上面配色方案分支一致,
       // build #51 反馈: 全栏图标统一黑色, 对比度高一点)。
       toolbarButtonFrontColor: .label,
-      toolbarButtonBackgroundColor: .clear,
-      toolbarButtonPressedBackgroundColor: .secondarySystemFill
+      // 栖字 v4: 工具栏白色圆形钮
+      toolbarButtonBackgroundColor: QiziTheme.toolCircle(dark: dark),
+      toolbarButtonPressedBackgroundColor: QiziTheme.keyPressed(dark: dark)
     )
   }
 
@@ -270,7 +291,8 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   ///
   /// 在给定的 `isPressed` 状态下，用于特定 `action` 的按键样式。
   open func buttonStyle(for action: KeyboardAction, isPressed: Bool) -> KeyboardButtonStyle {
-    let swipeFont = UIFont.systemFont(ofSize: 8)
+    // 上滑角标多为符号/数字, 与符号键同字重 (build-114)。
+    let swipeFont = UIFont.systemFont(ofSize: 8, weight: QiziTheme.symbolWeight)
 
     // 开启键盘配色
     if let hamsterColor = hamsterColor() {
@@ -300,7 +322,8 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   }
 
   open func buttonStyle(for key: Key, isPressed: Bool) -> KeyboardButtonStyle {
-    let swipeFont = UIFont.systemFont(ofSize: 8)
+    // 上滑角标多为符号/数字, 与符号键同字重 (build-114)。
+    let swipeFont = UIFont.systemFont(ofSize: 8, weight: QiziTheme.symbolWeight)
     let action = key.action
 
     // 开启键盘配色
@@ -403,10 +426,8 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   ///
   /// 用于特定操作的边框样式。
   open func buttonBorderStyle(for action: KeyboardAction) -> KeyboardButtonBorderStyle {
-    switch action {
-    case .emoji, .emojiCategory, .none: return .noBorder
-    default: return .standard
-    }
+    // 栖字 v4: 扁平无边框
+    .noBorder
   }
 
   open func buttonBorderStyle(for action: KeyboardAction, hamsterColor: HamsterKeyboardColor) -> KeyboardButtonBorderStyle {
@@ -420,7 +441,17 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   ///
   /// 用于特定操作的圆角半径。
   open func buttonCornerRadius(for action: KeyboardAction) -> CGFloat {
-    keyboardLayoutConfiguration.buttonCornerRadius
+    // 栖字 v4: 九键 (中文+数字) 共用 keyCornerRadius /
+    // 26键 14pt 大圆角 (iPad 保持原配置)。数字九键此前
+    // 落 14 分支, 与中文九键同尺寸键面圆角不一致
+    // (2026-12-28 反馈), 现同引一处常量防再分叉。
+    if keyboardContext.deviceType == .pad { return keyboardLayoutConfiguration.buttonCornerRadius }
+    switch keyboardContext.keyboardType {
+    case .chineseNineGrid, .numericNineGrid:
+      return QiziNineGridGeometry.keyCornerRadius
+    default:
+      return 14
+    }
   }
 
   open func buttonCornerRadius(for action: KeyboardAction, hamsterColor: HamsterKeyboardColor) -> CGFloat {
@@ -476,27 +507,29 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   /// 用于特定操作的字体大小。
   open func buttonFontSize(for action: KeyboardAction) -> CGFloat {
     if action.isShortCommand {
-      return 16
+      return 15
     }
     if let override = buttonFontSizePadOverride(for: action) { return override }
     if let override = buttonFontSizeActionOverride(for: action) { return override }
     if action == .returnLastKeyboard || action == .cleanSpellingArea {
-      return 16
+      return 15
     }
-    // 九宫格字母 (ABC/DEF…): 20pt, 仿微信九宫格。
-    if case .chineseNineGrid = action { return 20 }
+    // 九宫格字母 (ABC/DEF…): 15.5pt regular (build-105 对
+    // GistFlow 截图实测 ABC 字高 10.7pt ≈ 15pt 字号; 我们
+    // 19pt 字高 13.7pt, 明显偏大)。
+    if case .chineseNineGrid = action { return 15.5 }
     let text = buttonText(for: action) ?? ""
-    // 26 键小写字母: 22pt, 仿微信/系统键盘 (原来 26pt 偏大偏重)。
-    if action.isInputAction && text.isLowercased { return 22 }
-    if action.isSystemAction || action.isPrimaryAction { return 16 }
-    return 23
+    // 26 键小写字母: 18pt regular, 与九键同一字号语言。
+    if action.isInputAction && text.isLowercased { return 18 }
+    if action.isSystemAction || action.isPrimaryAction { return 15 }
+    return 19
   }
 
   open func buttonFontSize(for key: Key) -> CGFloat {
     let action = key.action
 
     if action.isShortCommand {
-      return 16
+      return 15
     }
 
     // patch: 自定义键盘中 symbol 类型且 char 非单个字母的情况，比如 .com / http 等
@@ -507,17 +540,17 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
     if let override = buttonFontSizePadOverride(for: action) { return override }
     if let override = buttonFontSizeActionOverride(for: action) { return override }
     if action == .returnLastKeyboard || action == .cleanSpellingArea {
-      return 16
+      return 15
     }
-    // 九宫格字母 (ABC/DEF…): 20pt, 仿微信九宫格。
-    if case .chineseNineGrid = action { return 20 }
+    // 九宫格字母 (ABC/DEF…): 15.5pt regular, 同上。
+    if case .chineseNineGrid = action { return 15.5 }
     let text = key.labelText
     if action.isInputAction && text.isLowercased {
-      // 26 键小写字母: 22pt, 仿微信/系统键盘 (原来 26pt 偏大偏重)。
-      return 22
+      // 26 键字母 18pt regular, 与九键同一字号语言。
+      return 18
     }
-    if action.isSystemAction || action.isPrimaryAction { return 16 }
-    return 23
+    if action.isSystemAction || action.isPrimaryAction { return 15 }
+    return 19
   }
 
   /// The font size to override for a certain action.
@@ -526,7 +559,7 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   func buttonFontSizeActionOverride(for action: KeyboardAction) -> CGFloat? {
     switch action {
     case .keyboardType(let type): return buttonFontSize(for: type)
-    case .space: return 16
+    case .space: return 15
     default: return nil
     }
   }
@@ -549,8 +582,11 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   /// 用于特定键盘类型的字体大小。
   open func buttonFontSize(for keyboardType: KeyboardType) -> CGFloat {
     switch keyboardType {
-    case .alphabetic: return 15
-    case .numeric: return 16
+    // 中英切换键横排「中英」/符号/123 与功能键同档 15pt
+    // (build-105 对参考截图实测「符号」字高 13pt ≈ 15pt 字号)。
+    case .alphabetic, .chinese, .chineseNineGrid, .custom: return 15
+    case .numeric, .numericNineGrid, .chineseNumeric: return 15
+    case .classifySymbolic, .classifySymbolicOfLight: return 15
     case .symbolic: return 14
     default: return 14
     }
@@ -560,23 +596,43 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   ///
   /// 用于特定操作的字体粗细。
   open func buttonFontWeight(for action: KeyboardAction) -> UIFont.Weight? {
-    switch action {
-    case .backspace: return .regular
-    case .character(let char): return char.isLowercased ? .regular : nil
-    case .symbol(let symbol): return symbol.char.isLowercased ? .regular : nil
-    // default: return buttonImage(for: action) != nil ? .light : nil
-    default: return nil
+    // 键面字重走 QiziTheme token: regular 太细、medium 太粗,
+    // 取中间档; 发送/前往键再加一档强调 (build-109 反馈)。
+    // 符号/标点键升 symbolWeight, 与文字同等粗细
+    // (build-114 反馈: 所有符号和文字一样粗)。
+    if action.isEmphasizedPrimaryAction { return QiziTheme.emphasizedKeyLabelWeight }
+    if isSymbolAction(action, text: buttonText(for: action) ?? "") {
+      return QiziTheme.symbolWeight
     }
+    return QiziTheme.keyLabelWeight
   }
 
   open func buttonFontWeight(for key: Key) -> UIFont.Weight? {
     let action = key.action
+    if action.isEmphasizedPrimaryAction { return QiziTheme.emphasizedKeyLabelWeight }
+    if isSymbolAction(action, text: key.labelText) {
+      return QiziTheme.symbolWeight
+    }
+    return QiziTheme.keyLabelWeight
+  }
+
+  /// 是否符号键: .symbol 族 (标点键/123 页符号)、九键左列
+  /// 符号 (同 action 族里 ABC 等字母键靠文本区分)、纯标点
+  /// .character (英文 ; . @ 等)、#+ = 符号页入口。
+  /// 文本含字母/数字/CJK 的不算 (那是文字键, 走键面字重)。
+  private func isSymbolAction(_ action: KeyboardAction, text: String) -> Bool {
     switch action {
-    case .backspace: return .regular
-    case .character(let char): return char.isLowercased ? .regular : nil
-    case .symbol(let symbol): return symbol.char.isLowercased ? .regular : nil
-    // default: return buttonImage(for: action) != nil ? .light : nil
-    default: return nil
+    case .symbol, .symbolOfDark:
+      return true
+    case .keyboardType(.symbolic), .keyboardType(.chineseSymbolic):
+      return true
+    case .chineseNineGrid, .character, .characterOfDark:
+      guard !text.isEmpty else { return false }
+      return text.unicodeScalars.allSatisfy {
+        !CharacterSet.alphanumerics.contains($0)
+      }
+    default:
+      return false
     }
   }
 
@@ -599,12 +655,8 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
   ///
   /// 用于特定操作的按键阴影样式。
   open func buttonShadowStyle(for action: KeyboardAction) -> KeyboardButtonShadowStyle {
-    switch action {
-    case .characterMargin: return .noShadow
-    case .emoji, .emojiCategory: return .noShadow
-    case .none: return .noShadow
-    default: return .standard
-    }
+    // 栖字 v4: 扁平无阴影
+    .noShadow
   }
 
   // TODO: 自定义阴影配色
@@ -619,6 +671,15 @@ open class StandardKeyboardAppearance: KeyboardAppearance {
 }
 
 extension KeyboardAction {
+  /// 是否为强调型 primary (发送/前往): 黑底白字 medium;
+  /// 换行/完成/搜索等其余 primary 走普通白键。
+  var isEmphasizedPrimaryAction: Bool {
+    if case .primary(let type) = self {
+      return type == .send || type == .go
+    }
+    return false
+  }
+
   /// 所有状态的按键背景颜色
   var buttonBackgroundColorForAllStates: UIColor? {
     switch self {
@@ -645,45 +706,29 @@ extension KeyboardAction {
 
   /// 按键空闲状态的背景颜色
   func buttonBackgroundColorForIdleState(for context: KeyboardContext) -> UIColor {
-    // 九宫格底行 123 / 中/英 (第 11 轮第 4 条): 与输入键同色 (白底),
-    // 与两边的按键对称。只在九宫格上: 26 键的 123/中/英仍是系统灰
-    // (微信 26 键也是灰的)。中/英 action (.keyboardType(.alphabetic))
-    // 在 26 键和九宫格上是同一个, 所以必须用 keyboardType 区分,
-    // 不能只看 action; 符号/换行不动。
-    if context.keyboardType == .chineseNineGrid,
-       self == .keyboardType(.numericNineGrid) || self == .keyboardType(.alphabetic(.lowercased)) {
-      return HamsterUIColor.shared.standardButtonBackground(for: context)
+    let dark = context.hasDarkColorScheme
+    // 仅发送/前往黑底 (深色反转); 换行等普通 primary 与参考截图一致
+    // 用白键 (2026-12-20: 聊天框换行黑键太跳), 其余全部白键。
+    if isEmphasizedPrimaryAction {
+      // 偏好设置颜色主题: 发送/前往键底走主题强调色 (深浅各一档);
+      // 无主题回落默认黑/白反转。
+      return QiziTheme.themeColor(
+        legacyTheme: context.qiziColorTheme, dark: dark)
     }
-    if isUppercasedShiftAction { return buttonBackgroundColorForPressedState(for: context) }
-    // 26 键底行中/英键 (第 17 轮第 4 项, .shortCommand(#中英切换)):
-    // 与旧的 .keyboardType(.alphabetic) 中/英键一样是系统灰底
-    // (微信 26 键底行同款); .shortCommand 本身不是 isSystemAction,
-    // 不加这支会变成白底输入键。
-    if self == .shortCommand(.switchChineseOrEnglish) || isSystemAction || isSymbolOfDarkAction || isCharacterOfDarkAction || isCleanSpellingArea {
-      return HamsterUIColor.shared.standardDarkButtonBackground(for: context)
-    }
-    if isPrimaryAction { return UIColor(red: 0x07 / 255.0, green: 0xC1 / 255.0, blue: 0x60 / 255.0, alpha: 1) } // 微信绿 #07C160 (回车/前往键, 原 systemBlue)
-    if isUppercasedShiftAction { return HamsterUIColor.shared.standardButtonBackground(for: context) }
-    return HamsterUIColor.shared.standardButtonBackground(for: context)
+    if isUppercasedShiftAction { return QiziTheme.keyPressed(dark: dark) }
+    return QiziTheme.key(dark: dark)
   }
 
   /// 按键按下状态的背景颜色
   func buttonBackgroundColorForPressedState(for context: KeyboardContext) -> UIColor {
-    // 九宫格底行 123 / 中/英 (第 11 轮第 4 条): 空闲是白底, 按下就该
-    // 是白键的按下色 (深灰), 不能走系统键的按下分支 (浅色会变白,
-    // 按下去没有反馈)。
-    if context.keyboardType == .chineseNineGrid,
-       self == .keyboardType(.numericNineGrid) || self == .keyboardType(.alphabetic(.lowercased)) {
-      return HamsterUIColor.shared.standardDarkButtonBackground(for: context)
+    let dark = context.hasDarkColorScheme
+    // 主题发送键按下态: 同色压暗一档, 不跳回灰键。
+    if isEmphasizedPrimaryAction {
+      return QiziTheme.themeColor(
+        legacyTheme: context.qiziColorTheme, dark: dark)
+        .withAlphaComponent(0.82)
     }
-    // 同 idle: 26 键底行中/英键 (.shortCommand(#中英切换), 第 17 轮
-    // 第 4 项) 按下时走系统键的按下色 (浅色变白), 与旧中/英键一致。
-    if self == .shortCommand(.switchChineseOrEnglish) || isSystemAction || isSymbolOfDarkAction || isCharacterOfDarkAction || isCleanSpellingArea {
-      return context.hasDarkColorScheme ? HamsterUIColor.shared.standardButtonBackground(for: context) : .white
-    }
-    if isPrimaryAction { return context.hasDarkColorScheme ? HamsterUIColor.shared.standardDarkButtonBackground(for: context) : .white }
-    if isUppercasedShiftAction { return HamsterUIColor.shared.standardDarkButtonBackground(for: context) }
-    return HamsterUIColor.shared.standardDarkButtonBackground(for: context)
+    return QiziTheme.keyPressed(dark: dark)
   }
 
   /// 全部状态下按键的前景色
@@ -715,17 +760,24 @@ extension KeyboardAction {
 
   /// 空闲状态下按键的前景色
   func buttonForegroundColorForIdleState(for context: KeyboardContext) -> UIColor {
-    let standard = HamsterUIColor.shared.standardButtonForeground(for: context)
-    if isSystemAction { return standard }
-    if isPrimaryAction { return .white }
-    return standard
+    let dark = context.hasDarkColorScheme
+    if isEmphasizedPrimaryAction {
+      return QiziTheme.onColorText(QiziTheme.themeColor(
+        legacyTheme: context.qiziColorTheme, dark: dark))
+    }
+    if isSystemAction || isCleanSpellingArea { return QiziTheme.ink2(dark: dark) }
+    return QiziTheme.ink(dark: dark)
   }
 
   /// 按下状态下按键的前景色
   func buttonForegroundColorForPressedState(for context: KeyboardContext) -> UIColor {
-    let standard = HamsterUIColor.shared.standardButtonForeground(for: context)
-    if isSystemAction { return standard }
-    if isPrimaryAction { return context.hasDarkColorScheme ? .white : standard }
-    return standard
+    let dark = context.hasDarkColorScheme
+    // 发送键按下时底色仍是黑/主题色, 字色须与空闲态一致,
+    // 不能回落墨色 (黑底墨字看不见)。
+    if isEmphasizedPrimaryAction {
+      return QiziTheme.onColorText(QiziTheme.themeColor(
+        legacyTheme: context.qiziColorTheme, dark: dark))
+    }
+    return QiziTheme.ink(dark: dark)
   }
 }

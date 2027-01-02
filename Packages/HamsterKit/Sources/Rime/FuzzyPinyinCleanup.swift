@@ -10,9 +10,13 @@
 //
 //  本文件只做一件事: 删掉设备上残留的 "# BEGIN/END
 //  hamster-fuzzy-pinyin" 标记块 (rime_ice.custom.yaml /
-//  t9.custom.yaml, 沙盒 + App Group 两份)。它永远不再插入规则,
-//  也没有任何开关。等所有设备都在删除后的版本上部署过至少一次,
-//  本文件就可以连同调用处一起删掉。
+//  t9.custom.yaml, 沙盒 + App Group 两份)。它自己永远不插入规则。
+//  (栖字设置后来把模糊音做回了按组 opt-in, 见 FuzzyPinyin,
+//  默认全关; LayoutDictionary/T9SyllableInitials 写补丁时仍先调
+//  removingStaleBlock 删模糊音块, 部署流程在它们之后调
+//  FuzzyPinyin.applySelected() 按选中组重打, 所以这里的删除
+//  不会把用户选的组弄丢。removeFromUserData 已无调用处,
+//  保留备查。)
 //
 
 import Foundation

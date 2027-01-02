@@ -30,7 +30,7 @@ class BackupViewController: NibLessViewController {
   }
 
   override func loadView() {
-    title = "备份与恢复"
+    title = "软件备份"
     view = BackupRootView(backupViewModel: backupViewModel)
   }
 

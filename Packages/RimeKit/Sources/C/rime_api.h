@@ -683,6 +683,13 @@ typedef struct rime_api_t {
    */
   Bool (*lock_input_span)(RimeSessionId session_id, size_t pos,
                           size_t count, const char* text);
+
+  //! Release transient in-memory table query caches across loaded tables.
+  /*!
+   *  See RimeClearQueryStateCache(). Added in fork (Wave 0 / P0-3);
+   *  appended at the end of the struct to preserve ABI layout.
+   */
+  void (*clear_query_state_cache)(void);
 } RimeApi;
 
 //! API entry

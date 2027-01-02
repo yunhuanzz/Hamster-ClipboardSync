@@ -20,12 +20,7 @@ class AddKeySwipeRootView: NibLessView {
 
   lazy var tableView: UITableView = {
     let tableView = UITableView(frame: .zero, style: .insetGrouped)
-    tableView.register(SettingTableViewCell.self, forCellReuseIdentifier: SettingTableViewCell.identifier)
-    tableView.register(ToggleTableViewCell.self, forCellReuseIdentifier: ToggleTableViewCell.identifier)
-    tableView.register(TextFieldTableViewCell.self, forCellReuseIdentifier: TextFieldTableViewCell.identifier)
-    tableView.register(ButtonTableViewCell.self, forCellReuseIdentifier: ButtonTableViewCell.identifier)
-    tableView.register(PullDownMenuCell.self, forCellReuseIdentifier: PullDownMenuCell.identifier)
-    tableView.register(SliderTableViewCell.self, forCellReuseIdentifier: SliderTableViewCell.identifier)
+    tableView.registerSettingCells()
 
     tableView.dataSource = self
     tableView.delegate = self
@@ -123,43 +118,7 @@ extension AddKeySwipeRootView: UITableViewDataSource {
       return UITableViewCell(frame: .zero)
     }
 
-    switch setting.type {
-    case .navigation:
-      let cell = tableView.dequeueReusableCell(withIdentifier: SettingTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? SettingTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .toggle:
-      let cell = tableView.dequeueReusableCell(withIdentifier: ToggleTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? ToggleTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .textField:
-      let cell = tableView.dequeueReusableCell(withIdentifier: TextFieldTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? TextFieldTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .button:
-      let cell = tableView.dequeueReusableCell(withIdentifier: ButtonTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? ButtonTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .pullDown:
-      let cell = tableView.dequeueReusableCell(withIdentifier: PullDownMenuCell.identifier, for: indexPath)
-      guard let cell = cell as? PullDownMenuCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .settings:
-      let cell = tableView.dequeueReusableCell(withIdentifier: SettingTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? SettingTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    case .step:
-      let cell = tableView.dequeueReusableCell(withIdentifier: SliderTableViewCell.identifier, for: indexPath)
-      guard let cell = cell as? SliderTableViewCell else { return cell }
-      cell.updateWithSettingItem(setting)
-      return cell
-    }
+    return tableView.dequeueSettingCell(for: setting, at: indexPath)
   }
 }
 

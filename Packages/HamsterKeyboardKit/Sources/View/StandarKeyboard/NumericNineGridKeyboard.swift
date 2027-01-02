@@ -29,6 +29,9 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
   // 键盘是否浮动
   private var isKeyboardFloating: Bool
 
+  /// 上次布局时的键盘高度缩放 (档位调节即时生效)。
+  private var lastHeightScale: CGFloat = 0
+
   /// 符号列表视图
   private lazy var symbolsListView: SymbolsVerticalView = {
     let view = SymbolsVerticalView(
@@ -47,10 +50,29 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     return view
   }()
 
+  /// 按键 insets: 与中文九宫格同一份共享几何
+  /// (QiziNineGridGeometry, 竖屏 4pt/其余 3pt), 键面与
+  /// 按压气泡锚点两处逐项相等, 不再各写一份。
+  private var keyInsets: UIEdgeInsets {
+    if keyboardContext.interfaceOrientation.isPortrait, keyboardContext.deviceType != .pad {
+      return QiziNineGridGeometry.portraitKeyInsets
+    }
+    return QiziNineGridGeometry.fallbackKeyInsets
+  }
+
+  /// 边列宽度占比: 与中文九宫格同一份共享几何 (竖屏
+  /// 17.3%); 横屏保持 provider 值 (16.5% 一带)。
+  private func edgeWidthPercentage(providerValue: CGFloat) -> CGFloat {
+    if keyboardContext.interfaceOrientation.isPortrait, keyboardContext.deviceType != .pad {
+      return QiziNineGridGeometry.portraitEdgeWidthPercentage
+    }
+    return providerValue
+  }
+
   /// 符号列表容器视图
   private lazy var symbolsListContainerView: UIView = {
-    // 九宫格自身的 insets
-    let insets = keyboardLayoutProvider.insets
+    // 与按键同一套 insets, 符号列面与底行「符号」键面严格对齐
+    let insets = keyInsets
 
     let container = UIView(frame: .zero)
     container.translatesAutoresizingMaskIntoConstraints = false
@@ -107,6 +129,19 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     super.init(frame: .zero)
 
     setupKeyboardView()
+
+    // 符号列末格自定义入口 (258 B 方案): 点按跳设置
+    // App 符号栏页, source=numeric 默认数字段 (与中文
+    // 九键同一 openUrl 通道)。保存后符号列下次弹出读
+    // 新表 (viewWillAppear 按 plist mtime 重读配置)。
+    symbolsListView.onCustomTap = { [weak self] in
+      guard let self else { return }
+      actionHandler.handle(
+        .release,
+        on: .url(
+          URL(string: HamsterConstants.appURL + "/symbolBar?source=numeric"),
+          id: "openSymbolBarSettings"))
+    }
   }
 
   @available(*, unavailable)
@@ -131,6 +166,8 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     for (rowIndex, row) in layout.itemRows.enumerated() {
       var tempRow = [KeyboardButton]()
       for (itemIndex, item) in row.enumerated() {
+        var item = item
+        item.insets = keyInsets
         let buttonItem = KeyboardButton(
           row: rowIndex,
           column: itemIndex,
@@ -174,10 +211,15 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
         buttonHeightConstraint.priority = .defaultHigh
         dynamicConstraints.append(buttonHeightConstraint)
 
-        // 按键宽度约束
-        // 注意：最后一行的第一个按钮和每行最后一个按键的宽度是固定的，其他按键的宽度是平分的
+        // 按键宽度约束 (build-121 前的底行布局): 底行首键
+        // (符号, 与左侧符号列同宽) 与每行末键 (右列/发送)
+        // 固定边宽——边宽取共享几何 17.3%, 与中文九宫格
+        // 边列逐项相等; 其余键 (数字/返回/0/空格) 全局等宽
+        // 平分剩余, 与中文九宫格中间三键同一套算法。
         if (button.column == 0 && button.row + 1 == keyboardRows.endIndex) || button.column + 1 == row.endIndex {
-          staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: edgeButtonWidth.percentageValue!))
+          staticConstraints.append(button.widthAnchor.constraint(
+            equalTo: widthAnchor,
+            multiplier: edgeWidthPercentage(providerValue: edgeButtonWidth.percentageValue!)))
         } else {
           availableItems.append(button)
         }
@@ -197,9 +239,17 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
             staticConstraints.append(symbolsListContainerView.widthAnchor.constraint(equalTo: button.widthAnchor))
           }
 
-          // 最后一行添加按键相对视图的 bottom 约束
+          // 最后一行底边与视图底边等高钉死 (与中文九宫格同一条
+          // equal 约束): 旧版 lessThanOrEqual 让数字键盘总高不由
+          // 4×rowHeight 决定、靠系统给高, 与中文九键来回切换时
+          // 键面/气泡锚点 visibly 跳变 (用户 2026-12-21 仍报
+          // 气泡大小不一致, 常量统一后剩的就是这条)。
+          // 布局数学 (竖屏 393pt/行高 56/缩放 1): 两键盘均
+          // 工具栏 48 + 4 行×56 = 272pt 总高; 中键宽
+          // (1−0.173×2)/3×393 = 85.7, 键面 77.7×48 (insets 4),
+          // 气泡 80×92 颈 56, 逐项相等。
           if button.row + 1 == keyboardRows.endIndex {
-            staticConstraints.append(button.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor))
+            staticConstraints.append(button.bottomAnchor.constraint(equalTo: bottomAnchor))
           }
         }
 
@@ -240,9 +290,12 @@ public class NumericNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       keyboardRows.forEach { $0.forEach { $0.setNeedsLayout() }}
     }
 
-    guard interfaceOrientation != keyboardContext.interfaceOrientation || isKeyboardFloating != keyboardContext.isKeyboardFloating else { return }
+    guard interfaceOrientation != keyboardContext.interfaceOrientation
+      || isKeyboardFloating != keyboardContext.isKeyboardFloating
+      || lastHeightScale != keyboardContext.keyboardHeightScale else { return }
     interfaceOrientation = keyboardContext.interfaceOrientation
     isKeyboardFloating = keyboardContext.isKeyboardFloating
+    lastHeightScale = keyboardContext.keyboardHeightScale
 
     // 根据 keyboardContext 获取当前布局配置
     // 注意：临时变量缓存计算属性的值，避免重复计算

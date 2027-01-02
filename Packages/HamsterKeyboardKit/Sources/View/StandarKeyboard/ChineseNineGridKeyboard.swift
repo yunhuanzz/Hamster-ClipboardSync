@@ -31,6 +31,10 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
   // 键盘是否浮动
   private var isKeyboardFloating: Bool
 
+  /// 上次布局时的键盘高度缩放 (工具菜单档位调节即时生效:
+  /// scale 变了就要重算行高约束, 不能等下次打开键盘)。
+  private var lastHeightScale: CGFloat = 0
+
   /// 符号列表视图
 
   private lazy var symbolsListView: SymbolsVerticalView = {
@@ -38,13 +42,14 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       style: nonStanderStyle,
       keyboardContext: keyboardContext,
       actionHandler: actionHandler,
-      dataBuilder: { [unowned self] in
+      dataBuilder: { [weak self] dataSource in
+        guard let self else { return }
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
-        snapshot.appendItems(keyboardContext.symbolsOfChineseNineGridKeyboard, toSection: 0)
-        $0.apply(snapshot, animatingDifferences: false)
+        snapshot.appendItems(self.keyboardContext.symbolsOfChineseNineGridKeyboard, toSection: 0)
+        dataSource.apply(snapshot, animatingDifferences: false)
       },
-      collectionDelegateBuilder: { [unowned self] in self }
+      collectionDelegateBuilder: { [weak self] in self }
     )
     view.translatesAutoresizingMaskIntoConstraints = false
     return view
@@ -52,8 +57,8 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
 
   /// 符号列表容器视图，为了添加 insets
   private lazy var symbolsListContainerView: UIView = {
-    // 九宫格自身的 insets
-    let insets = keyboardLayoutProvider.insets
+    // 与按键同一套 insets, 符号列面与底行「符号」键面、右列严格对齐
+    let insets = keyInsets
 
     let container = UIView(frame: .zero)
     container.backgroundColor = .clear
@@ -89,6 +94,27 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     .standard(for: keyboardContext)
   }
 
+  /// 按键 insets: 竖屏 4pt (2026-12-20 对参考截图实测: 键高 50、
+  /// 行距 58、键间隙约 8、左右边距约 5; provider 原 3pt 使间隙偏窄、
+  /// 边列显宽)。横屏保持 provider 的 3pt。provider 本身不改,
+  /// 在视图层覆盖 item.insets (符号列容器共用同一值)。
+  private var keyInsets: UIEdgeInsets {
+    if keyboardContext.interfaceOrientation.isPortrait, keyboardContext.deviceType != .pad {
+      return QiziNineGridGeometry.portraitKeyInsets
+    }
+    return QiziNineGridGeometry.fallbackKeyInsets
+  }
+
+  /// 边列 (符号列/右列/底行符号/换行) 宽度占比: 竖屏 17.3%
+  /// (参考截图边列键面 68pt/440; provider 18% 键面 73pt 偏宽,
+  /// 中间三键被挤窄)。横屏保持 provider 值。
+  private func edgeWidthPercentage(providerValue: CGFloat) -> CGFloat {
+    if keyboardContext.interfaceOrientation.isPortrait, keyboardContext.deviceType != .pad {
+      return QiziNineGridGeometry.portraitEdgeWidthPercentage
+    }
+    return providerValue
+  }
+
   // MARK: - Initialization
 
   public init(
@@ -118,6 +144,22 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
 
     setupKeyboardView()
 
+    // 符号列末格自定义入口 (258 B 方案): 默认符号态才
+    // 出现, 组字拼音边栏态隐藏 (refreshSidebarSymbols
+    // 切 mode)。点按不再开键盘内面板, 跳设置 App 符号
+    // 栏页 (hamster:// scheme + source=chinese 默认中文
+    // 段; 与工具栏「设置」格同一 openUrl 通道)。保存后
+    // 符号列下次弹出读新表 (viewWillAppear 按 plist
+    // mtime 重读配置)。
+    symbolsListView.onCustomTap = { [weak self] in
+      guard let self else { return }
+      actionHandler.handle(
+        .release,
+        on: .url(
+          URL(string: HamsterConstants.appURL + "/symbolBar?source=chinese"),
+          id: "openSymbolBarSettings"))
+    }
+
     combine()
   }
 
@@ -125,17 +167,30 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     // 屏幕方向改变重新计算动态高度
     keyboardContext.$interfaceOrientation
       .receive(on: DispatchQueue.main)
-      .sink { [unowned self] in
-        guard interfaceOrientation != $0 else { return }
-        setNeedsUpdateConstraints()
+      .sink { [weak self] orientation in
+        guard let self else { return }
+        guard self.interfaceOrientation != orientation else { return }
+        self.setNeedsUpdateConstraints()
       }
       .store(in: &subscriptions)
 
-    // 屏蔽左侧候选拼音功能
+    // 左侧候选拼音边栏: 输入变化 + 候选应用后各刷一次。
+    // 只订输入变化不够: 引擎异步翻译没追上时
+    // getPinyinCandidates 为空, 边栏会留着上一串的音节
+    // (我试一下 后打 da'chang'ku, 边栏还是 wo/yo/w/x);
+    // suggestions 应用时再刷, 引擎追上即自愈。
     rimeContext.userInputKeyPublished
       .receive(on: DispatchQueue.main)
-      .sink { [unowned self] in
-        self.refreshSidebarSymbols(userInputKey: $0)
+      .sink { [weak self] userInputKey in
+        self?.refreshSidebarSymbols(userInputKey: userInputKey)
+      }
+      .store(in: &subscriptions)
+    rimeContext.$suggestions
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        guard let self else { return }
+        self.refreshSidebarSymbols(
+          userInputKey: self.rimeContext.userInputKey)
       }
       .store(in: &subscriptions)
   }
@@ -145,26 +200,57 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
   /// 点选被拒绝时也直接调它自愈: 列表可能是旧的 (快照过期), 同步重算
   /// 一次, 免得用户对着一个点不动的旧音节反复点 (Bug A: 点 天气 后
   /// 边栏仍显示 tian)。逻辑与原来 sink 里的一致, 只是抽出来复用。
+  /// 上次边栏对应的输入串: 判断还是不是同一串组字。
+  private var sidebarInputKey = ""
+
   private func refreshSidebarSymbols(userInputKey: String) {
+    // 同一串组字 = 新输入是旧输入的延伸或回退 (前缀关系)。
+    // 换了一串 (上串已提交/清空后新打, 中间空串通知可能
+    // 被合并掉) 时旧音节一律不许保留。
+    let sameComposition = !sidebarInputKey.isEmpty
+      && (userInputKey.hasPrefix(sidebarInputKey)
+        || sidebarInputKey.hasPrefix(userInputKey))
     var pinyinList = keyboardContext.symbolsOfChineseNineGridKeyboard
+    var isPinyinRail = false
     if !userInputKey.isEmpty {
       let candidatePinyinList = rimeContext.getPinyinCandidates()
       if !candidatePinyinList.isEmpty {
         pinyinList = candidatePinyinList
-      } else {
-        // (2026-11-27 拼音栏变空) 组字中途列表为空时不要悄悄回落到标
-        // 点: 保留当前边栏 (上一次好的拼音列表), 让用户还能点选; 空
-        // 列表本身是数据问题, 不该用标点把它藏起来。组字结束
-        // (userInputKey 为空) 时仍走默认符号。
+        isPinyinRail = true
+      } else if sameComposition
+        && !rimeContext.isRailFullyLocked() {
+        // (2026-11-27 拼音栏变空) 同一串组字中途列表为空
+        // (引擎异步没追上) 时保留当前边栏, 让用户还能点选;
+        // suggestions 应用后会再刷自愈。换串时不保留——
+        // 那是上一串的残留 (wo/yo/w/x 挂在新组字边上)。
         return
       }
+      // 换串且新列表还没算出来: 先回默认符号, 不挂旧音节。
     }
-    var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
-    snapshot.appendSections([0])
-    snapshot.appendItems(pinyinList, toSection: 0)
-    symbolsListView.diffalbeDataSource.apply(snapshot, animatingDifferences: false)
-    // 选完拼音后列表重建 (下一音节): 滚回顶部, 从头看, 不用手动滑回去。
-    symbolsListView.resetScrollToTop()
+    sidebarInputKey = userInputKey
+    // 拼音边栏态整列素面无自定义格; 默认符号态独立
+    // 合并长条+末格入口。mode 没变时 setMode 直接返回。
+    symbolsListView.setMode(isPinyinRail ? .pinyin : .symbols)
+    // 去重保序: diffable snapshot item 标识重复会
+    // 渲染重复/重叠行 (ai/ai bi/bi ci/ci 真机), 入口
+    // 统一去重, 不靠上游每个来源都记得。
+    var seenSymbols = Set<String>()
+    pinyinList = pinyinList.filter {
+      seenSymbols.insert($0).inserted
+    }
+    // 列表没变就不重刷不滚顶: 点选后同步刷新+Combine
+    // 异步 sink 双来, 旧实现每次都 resetScrollToTop,
+    // 列表同帧重排重叠。变化才 apply+滚顶。
+    if symbolsListView.diffalbeDataSource.snapshot().itemIdentifiers != pinyinList {
+      var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+      snapshot.appendSections([0])
+      snapshot.appendItems(pinyinList, toSection: 0)
+      symbolsListView.diffalbeDataSource.apply(snapshot, animatingDifferences: false)
+      symbolsListView.resetScrollToTop()
+    }
+    // 边栏不高亮 (用户纠正: 从没要过): 只清残留
+    // 选中态, 当前段仅靠置顶顺序, 无灰底/加粗。
+    symbolsListView.setCurrentItemHighlighted(false)
   }
 
   // MARK: - Layout
@@ -183,7 +269,9 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
     // 添加按键
     for (rowIndex, row) in layout.itemRows.enumerated() {
       var tempRow = [KeyboardButton]()
-      for (itemIndex, item) in row.enumerated() {
+      for (itemIndex, layoutItem) in row.enumerated() {
+        var item = layoutItem
+        item.insets = keyInsets
         let buttonItem = KeyboardButton(
           row: rowIndex,
           column: itemIndex,
@@ -239,7 +327,7 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
         // 按键宽度约束
         // 注意：最后一行的第一个按钮和每行最后一个按键(除最后一行)的宽度是固定的，其他按键的宽度是平分的
         if (button.column == 0 && button.row + 1 == keyboardRows.endIndex) || (button.column + 1 == row.endIndex && button.row + 1 != keyboardRows.endIndex) {
-          staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: edgeButtonWidth.percentageValue!))
+          staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: edgeWidthPercentage(providerValue: edgeButtonWidth.percentageValue!)))
         } else {
           if button.row + 1 == keyboardRows.endIndex {
             // 底行: 空格键不设宽度约束 (自适应剩余宽度); 其余系统键
@@ -253,7 +341,10 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
             // 所以这里按 action 判断, 不按列号。
             if button.item.action != .space {
               let width = button.item.action.isPrimaryAction ? lowerReturnButtonWidth : lowerSystemButtonWidth
-              staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: width.percentageValue!))
+              let multiplier = button.item.action.isPrimaryAction
+                ? edgeWidthPercentage(providerValue: width.percentageValue!)
+                : width.percentageValue!
+              staticConstraints.append(button.widthAnchor.constraint(equalTo: widthAnchor, multiplier: multiplier))
             }
           } else {
             availableItems.append(button)
@@ -319,10 +410,13 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
       keyboardRows.forEach { $0.forEach { $0.setNeedsLayout() }}
     }
 
-    // 行高调整
-    guard interfaceOrientation != keyboardContext.interfaceOrientation || isKeyboardFloating != keyboardContext.isKeyboardFloating else { return }
+    // 行高调整 (方向/浮动/高度档位任一变化)
+    guard interfaceOrientation != keyboardContext.interfaceOrientation
+      || isKeyboardFloating != keyboardContext.isKeyboardFloating
+      || lastHeightScale != keyboardContext.keyboardHeightScale else { return }
     interfaceOrientation = keyboardContext.interfaceOrientation
     isKeyboardFloating = keyboardContext.isKeyboardFloating
+    lastHeightScale = keyboardContext.keyboardHeightScale
 
     // 根据 keyboardContext 获取当前布局配置
     // 注意：临时变量缓存计算属性的值，避免重复计算
@@ -334,70 +428,136 @@ public class ChineseNineGridKeyboard: KeyboardTouchView, UICollectionViewDelegat
 }
 
 public extension ChineseNineGridKeyboard {
-  func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+  /// 按下即反馈 (与按键 touchesBegan 同步): 列表不可滚时点选
+  /// 意图无歧义, 音效/震动在按下瞬间给, 不等抬手; 可滚时按下
+  /// 可能只是滚动起点, 反馈留到抬手确认选中 (shouldSelect),
+  /// 免得每次滚左栏都震一下。选中动作本身仍在抬手 (didSelect):
+  /// 若按下即换拼音, 滚列表的起始格会被误选且列表当场重建,
+  /// 超 4 格的拼音就再也滚不到了。
+  func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
+    guard !symbolsListView.isContentScrollable else { return }
     let symbol = symbolsListView.diffalbeDataSource.snapshot(for: indexPath.section).items[indexPath.item]
     actionHandler.handle(.press, on: .symbol(.init(char: symbol)))
+  }
+
+  func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+    // 不可滚时反馈已在按下 (didHighlight) 给过, 这里不重复。
+    if symbolsListView.isContentScrollable {
+      let symbol = symbolsListView.diffalbeDataSource.snapshot(for: indexPath.section).items[indexPath.item]
+      actionHandler.handle(.press, on: .symbol(.init(char: symbol)))
+    }
     return true
   }
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-    collectionView.deselectItem(at: indexPath, animated: true)
+    collectionView.deselectItem(at: indexPath, animated: false)
+    // 有引擎积压时边栏点选排到按键之后, 坐标/顶字
+    // 以排空后的组字为准; 符号身份在点按当刻捕获。
+    let symbol = symbolsListView.diffalbeDataSource.snapshot(for: indexPath.section).items[indexPath.item]
+    rimeContext.performOrderedMainOperation { [weak self] in
+      self?.sidebarDidSelect(symbol: symbol)
+    }
+  }
 
-    guard let _ = collectionView.cellForItem(at: indexPath) else { return }
+  private func sidebarDidSelect(symbol: String) {
+
+
+    // 点选后左栏同帧刷新到下一音节/默认符号, 不等 userInputKey
+    // 经 Combine receive(on: .main) 的异步跳 (那会晚一轮 runloop
+    // 才换列表, 是抬手后慢半拍的一部分); 异步 sink 随后到达时
+    // 列表相同, refreshSidebarSymbols 里直接跳过。
+    defer { refreshSidebarSymbols(userInputKey: rimeContext.userInputKey) }
+
+    // PR-10: 九键完全路由至 QiziT9Core，左栏点选直接调用 ToggleSyllableLock。
+    if rimeContext.isQiziT9Active {
+      if !symbol.isMatch(regex: "\\w.*") {
+        if let toppedText = rimeContext.handleQiziT9ForceCommit() {
+          rimeContext.resetCommitText()
+          if !QiziPhraseEditorRouter.routeInsert(toppedText) {
+            keyboardContext.textDocumentProxy.insertText(toppedText)
+          }
+        }
+        rimeContext.clearQiziT9UndoHistory()
+        if !QiziPhraseEditorRouter.routeInsert(symbol) {
+          keyboardContext.textDocumentProxy.insertText(symbol)
+        }
+        return
+      }
+
+      if Int(symbol) != nil {
+        rimeContext.clearQiziT9UndoHistory()
+        if !QiziPhraseEditorRouter.routeInsert(symbol) {
+          keyboardContext.textDocumentProxy.insertText(symbol)
+        }
+        rimeContext.reset()
+        return
+      }
+
+      if !rimeContext.handleQiziT9ToggleSyllableByText(symbol) {
+        refreshSidebarSymbols(userInputKey: rimeContext.userInputKey)
+      }
+      return
+    }
 
     // 符号处理
-    let symbol = symbolsListView.diffalbeDataSource.snapshot(for: indexPath.section).items[indexPath.item]
     // 当 symbol 非字母数字，顶码上屏 (只顶引擎候选的首选; 常用语补全项只能点选, 不顶)
     if !symbol.isMatch(regex: "\\w.*") {
       if let first = rimeContext.firstEngineSuggestion {
-        keyboardContext.textDocumentProxy.insertText(first.title)
-        rimeContext.reset()
+        if !QiziPhraseEditorRouter.routeInsert(first.title) {
+          keyboardContext.textDocumentProxy.insertText(first.title)
+        }
+        // 坏候选标记: 顶字上屏算选中首选, reset 前先定稿。
+        rimeContext.noteFlaggedCandidateCommitted(word: first.title)
+        // 记录器钩子 12/12: 直插文档绕过 insertTextPatch,
+        // 提交账本与 commit op 在此补记。
+        TestRecorder.shared.noteCommitted(first.title)
+        TestRecorder.shared.recordOp(
+          ["type": "commit", "source": "sidebarSymbolTop",
+           "text": first.title],
+          call: "sidebarDidSelect.symbolTop",
+          context: rimeContext) {
+          rimeContext.reset()
+        }
       }
-      keyboardContext.textDocumentProxy.insertText(symbol)
+      if !QiziPhraseEditorRouter.routeInsert(symbol) {
+        keyboardContext.textDocumentProxy.insertText(symbol)
+      }
       return
     }
 
     // 数字候选字直接上屏
     if Int(symbol) != nil {
-      keyboardContext.textDocumentProxy.insertText(symbol)
-      rimeContext.reset()
+      if !QiziPhraseEditorRouter.routeInsert(symbol) {
+        keyboardContext.textDocumentProxy.insertText(symbol)
+      }
+      TestRecorder.shared.noteCommitted(symbol)
+      TestRecorder.shared.recordOp(
+        ["type": "commit", "source": "sidebarDigit", "text": symbol],
+        call: "sidebarDidSelect.digit",
+        context: rimeContext) {
+        rimeContext.reset()
+      }
       return
     }
 
-    // 候选拼音处理: 待修改拼音音节开始位置
-    // (2026-11-24 边栏 jin 重现) 提交后 getInputKeys() 仍含已提交前缀,
-    // 必须只在剩余输入里找, 否则会在已提交的词里命中; 替换也只重敲剩余
-    // 部分, 否则提交状态就丢了 (见 tryHandleReplaceRemainingInputTexts)。
-    // (#43) 剩余输入用边栏列表生成时捕获的快照, 不要在点选时刻重读
-    // preedit: 点选时刻 cached preedit 可能已失效 ("" 或只剩已提交词),
-    // offset 会算成全长、剩余为空, 重敲只剩被点音节, 剩余输入整个丢掉
-    // (天气没了)。快照与当前显示的列表是同一时刻的。
     let (offset, remainingKeys) = rimeContext.sidebarRemainder()
-    var startPos = 0
-    var inputKeys = remainingKeys
-    let inputKeysCount = inputKeys.utf8.count
-
-    if let symbolT9Pinyin = pinyinToT9Mapping[symbol] {
-      while !inputKeys.isEmpty {
-        if inputKeys.hasPrefix(symbolT9Pinyin) {
-          break
-        }
-        startPos += inputKeys.first?.utf8.count ?? 0
-        inputKeys = String(inputKeys.dropFirst())
-      }
+    let segments = RimeContext.displaySegments(
+      preedit: rimeContext.rimeContext?.composition.preedit ?? "",
+      candidates: rimeContext.suggestions).segments
+    guard let target = RimeContext.sidebarTapTarget(
+      symbol: symbol, remainingKeys: remainingKeys,
+      segments: segments)
+    else {
+      Logger.statistics.warning("sidebar tap refused stale symbol=\(symbol) offset=\(offset) remaining='\(remainingKeys)' segments=\(segments)")
+      refreshSidebarSymbols(userInputKey: rimeContext.userInputKey)
+      return
     }
-
-    // 已经选择到输入拼音末尾了
-    if inputKeys.isEmpty, startPos == inputKeysCount, let selectCandidatePinyin = rimeContext.selectCandidatePinyin {
-      startPos = selectCandidatePinyin.1
-    }
-
-    Logger.statistics.warning("sidebar tap symbol=\(symbol) offset=\(offset) remaining='\(remainingKeys)' startPos=\(startPos) count=\(symbol.utf8.count)")
-    let handle = rimeContext.tryHandleReplaceRemainingInputTexts(symbol, startPos: startPos, count: symbol.utf8.count)
+    let startPos = target.startPos
+    let replaceCount = target.count
+    Logger.statistics.warning("sidebar tap symbol=\(symbol) offset=\(offset) remaining='\(remainingKeys)' startPos=\(startPos) count=\(replaceCount)")
+    let handle = rimeContext.tryHandleReplaceRemainingInputTexts(symbol, startPos: startPos, count: replaceCount)
     Logger.statistics.warning("change input text handle = \(handle)")
     if !handle {
-      // 点选被拒绝 (剩余输入已变 / 快照过期): 列表是旧的, 按当前 preedit
-      // 同步重算一次自愈, 免得用户对着一个点不动的旧音节反复点。
       refreshSidebarSymbols(userInputKey: rimeContext.userInputKey)
     }
   }

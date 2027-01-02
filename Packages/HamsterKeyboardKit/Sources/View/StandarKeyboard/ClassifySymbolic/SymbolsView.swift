@@ -16,6 +16,8 @@ class SymbolsView: UICollectionView {
   let viewModel: ClassifySymbolicViewModel
   var subscriptions = Set<AnyCancellable>()
   private var diffableDataSource: UICollectionViewDiffableDataSource<Int, Symbol>!
+  /// 按压放大气泡 (加到父视图符号面板上, 见 SymbolPressBubbleView)。
+  private let pressBubble = SymbolPressBubbleView()
 
   init(style: NonStandardKeyboardStyle, keyboardContext: KeyboardContext, actionHandler: KeyboardActionHandler, viewModel: ClassifySymbolicViewModel) {
     self.style = style
@@ -28,6 +30,8 @@ class SymbolsView: UICollectionView {
       // 旧 SeparatorCollectionViewFlowLayout 会在每行下面画一条横线。
       let layout = UICollectionViewFlowLayout()
       layout.scrollDirection = .vertical
+      // 编辑入口已搬到符号栏末格 (A+P2), 符号菜单不再
+      // 留页脚入口, 免得两个入口改同一列。
       return layout
     }()
 
@@ -49,6 +53,15 @@ class SymbolsView: UICollectionView {
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
+  }
+
+  override func willMove(toWindow newWindow: UIWindow?) {
+    super.willMove(toWindow: newWindow)
+    // 面板离场 (切回主键盘/收起键盘) 时气泡一并收掉,
+    // 它挂在父视图上, 不随本视图自动消失。
+    if newWindow == nil {
+      pressBubble.hide(animated: false)
+    }
   }
 
   func setupAppearance() {
@@ -74,6 +87,7 @@ class SymbolsView: UICollectionView {
     viewModel.$currentCategory
       .receive(on: DispatchQueue.main)
       .sink { [unowned self] in
+        pressBubble.hide(animated: false)
         diffableDataSource.apply(makeSnapshot(symbols: $0.symbols), animatingDifferences: false)
         self.scrollToItem(at: IndexPath(item: 0, section: 0), at: .top, animated: false)
       }
@@ -89,7 +103,10 @@ class SymbolsView: UICollectionView {
         style: style,
         // 第 12 轮第 2 条: 白键只属于符号菜单; 侧栏复用 SymbolCell 时
         // 不传此参数 (默认 false), 保持第 11 轮之前的灰底扁平样式。
-        showsKeyBackground: true
+        showsKeyBackground: true,
+        // 符号菜单大字号 (格子放大到 8 列后同步放大字形, 少误触;
+        // 九宫格左侧符号栏不传, 保持默认 15pt)。
+        fontSize: SymbolGridLayout.glyphFontSize
       )
     }
 
@@ -108,6 +125,30 @@ class SymbolsView: UICollectionView {
 }
 
 extension SymbolsView: UICollectionViewDelegate {
+  /// 按下高亮即浮出放大气泡; 拖动换格时 highlight 跟着换,
+  /// 气泡换字换位不重播动画 (见 SymbolPressBubbleView.show)。
+  func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
+    guard let cell = collectionView.cellForItem(at: indexPath),
+          let container = superview else { return }
+    let item = diffableDataSource.snapshot(for: indexPath.section).items[indexPath.item]
+    pressBubble.show(symbol: item.char, anchoredTo: cell, in: container)
+  }
+
+  func collectionView(_ collectionView: UICollectionView, didUnhighlightItemAt indexPath: IndexPath) {
+    // 格子已滚出/被复用时拿不到 cell, 无条件收, 免得气泡悬空。
+    guard let cell = collectionView.cellForItem(at: indexPath) else {
+      pressBubble.hide()
+      return
+    }
+    pressBubble.hide(anchoredTo: cell)
+  }
+
+  /// 开始滚动即收气泡 (按下拖动滚动时 highlight 也会取消,
+  /// 这里兜底, 不让气泡跟着内容飘)。
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    pressBubble.hide()
+  }
+
   func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
     let item = diffableDataSource.snapshot(for: indexPath.section).items[indexPath.item]
     actionHandler.handle(.press, on: .symbol(item))
@@ -115,6 +156,8 @@ extension SymbolsView: UICollectionViewDelegate {
   }
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+    // 选中即收 (未锁定时马上回主键盘, 不留气泡残影)。
+    pressBubble.hide(animated: false)
     guard let _ = collectionView.cellForItem(at: indexPath) else { return }
     let item = diffableDataSource.snapshot(for: indexPath.section).items[indexPath.item]
     collectionView.deselectItem(at: indexPath, animated: true)
@@ -126,20 +169,20 @@ extension SymbolsView: UICollectionViewDelegate {
 }
 
 extension SymbolsView: UICollectionViewDelegateFlowLayout {
-  /// 网格布局 (第 12 轮第 5 条, 向微信看齐, 实测数见注释):
-  /// 微信一行 10 列, 白键宽 37pt, 白键间隙约 6.7pt, 边距约 5.3pt
-  /// (440pt 宽截图实测: 白键 111px, 间隙 20px, 3px = 1pt);
-  /// 我们之前一行 8 列, 格子 40pt + 间距 15pt, 白键间隙约 19.3pt。
-  /// 本布局: 固定 10 列, 格子宽由实测宽度反推, 行/列间距 2pt;
-  /// 白键 = 格子内缩 2pt (SymbolCell), 故白键间隙 = 2 + 4 = 6pt,
-  /// 与微信的 6.7pt 接近; 440pt 宽时格子 41pt、白键 37pt, 与微信一致。
-  private enum SymbolGridLayout {
-    static let columns: CGFloat = 10
-    static let interitemSpacing: CGFloat = 2
-    static let lineSpacing: CGFloat = 2
-    static let horizontalInset: CGFloat = 6
-    static let verticalInset: CGFloat = 6
-    static let fallbackItemSize = CGSize(width: 40, height: 40)
+  /// 网格布局: 8 列大格 (用户 2026-12-21: 符号太小易误触,
+  /// 格子与字形一起放大, 一行 10 列改 8 列)。格子宽由实测
+  /// 宽度反推, 行/列间距 4pt, 边距 8pt; 白键 = 格子内缩 2pt
+  /// (SymbolCell), 白键间隙 = 4 + 4 = 8pt。393pt 宽时格子
+  /// 43.6pt、白键 39.6pt (旧 10 列为 36.3/32.3pt, 点按面积
+  /// +44%); 440pt 宽时格子 49.5pt、白键 45.5pt。字形 15->20pt。
+  fileprivate enum SymbolGridLayout {
+    static let columns: CGFloat = 8
+    static let interitemSpacing: CGFloat = 4
+    static let lineSpacing: CGFloat = 4
+    static let horizontalInset: CGFloat = 8
+    static let verticalInset: CGFloat = 8
+    static let glyphFontSize: CGFloat = 20
+    static let fallbackItemSize = CGSize(width: 48, height: 48)
   }
 
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, insetForSectionAt section: Int) -> UIEdgeInsets {
@@ -164,8 +207,8 @@ extension SymbolsView: UICollectionViewDelegateFlowLayout {
   }
 
   public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-    // 格子宽按实测宽度反推, 保证恰好 10 列 (不 floor: 余量不足 1pt,
-    // 向下取整会在行尾攒出不对称空隙); 布局未就绪时回退到旧 40x40。
+    // 格子宽按实测宽度反推, 保证恰好 8 列 (不 floor: 余量不足 1pt,
+    // 向下取整会在行尾攒出不对称空隙); 布局未就绪时回退到 48x48。
     let availableWidth = collectionView.bounds.width - SymbolGridLayout.horizontalInset * 2
     guard availableWidth > 0 else { return SymbolGridLayout.fallbackItemSize }
     let width = (availableWidth - SymbolGridLayout.interitemSpacing * (SymbolGridLayout.columns - 1)) / SymbolGridLayout.columns
@@ -173,3 +216,5 @@ extension SymbolsView: UICollectionViewDelegateFlowLayout {
     return CGSize(width: width, height: width)
   }
 }
+
+

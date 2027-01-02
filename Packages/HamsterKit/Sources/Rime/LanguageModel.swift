@@ -102,9 +102,15 @@ public enum LanguageModel {
   public static let t9PatchLines: [String] = [
     "speller/ambiguous_joint_penalty: 0",
     "translator/word_penalty: 7",
+    // Batch2-A (2026-12-27): 句子候选预算 10->20。引擎
+    // 硬编码 10 是短句展开只有约 11 个句子候选的生成
+    // 天花板 (wo'yang'shi 展开 >=3 字候选恰 11); 只
+    // 九键开, 26 键保持默认 10。需 LibrimeKit 带
+    // translator/max_sentences 旋钮 + 重新部署生效。
+    "translator/max_sentences: 20",
   ]
 
-  /// 某个方案文件的完整补丁行 (t9 多两行专属补丁)。
+  /// 某个方案文件的完整补丁行 (t9 多三行专属补丁)。
   static func patchLines(for fileName: String) -> [String] {
     fileName == "t9.custom.yaml" ? patchLines + t9PatchLines : patchLines
   }

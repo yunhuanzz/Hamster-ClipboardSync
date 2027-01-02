@@ -104,4 +104,49 @@ public enum BuiltInCustomPhrases {
     // 的 must-not-regress 项), 所以补位 (33 #1-2, 与 嗯嗯 并列顶栏)。
     CustomPhrase(word: "都得", code: "dd"),
   ]
+
+  /// 上游 rime-ice 仓库 custom_phrase.txt 自带的示例条目
+  /// (build-100 反馈: 全新安装「个人词库/我的词组」里有一堆
+  /// 不是用户加的默认词, 就是这份文件随 rime-ice.zip 解压进
+  /// 用户数据目录的)。构建脚本现在把 zip 里的 custom_phrase
+  /// 写成空表头, 全新安装为空; 这份清单供已装设备一次性迁移
+  /// 清残留 (按 (词, 码) 精确匹配, 用户自己的短语保留;
+  /// 用户自己加的同词同码条目无法区分, 会一并清掉)。
+  public static let upstreamSamples: [CustomPhrase] = [
+    CustomPhrase(word: "噷", code: "hm"),
+    CustomPhrase(word: "呣", code: "m"),
+    CustomPhrase(word: "呒", code: "m"),
+    CustomPhrase(word: "有", code: "u"),
+    CustomPhrase(word: "又", code: "u"),
+    CustomPhrase(word: "由", code: "u"),
+    CustomPhrase(word: "一", code: "i"),
+    CustomPhrase(word: "以", code: "i"),
+    CustomPhrase(word: "已", code: "i"),
+    CustomPhrase(word: "亦", code: "i"),
+    CustomPhrase(word: "一个", code: "ig"),
+    CustomPhrase(word: "有个", code: "ug"),
+    CustomPhrase(word: "是一个", code: "sig"),
+    CustomPhrase(word: "有一个", code: "uig"),
+    CustomPhrase(word: "有一个", code: "uyig"),
+    CustomPhrase(word: "有一个", code: "uyige"),
+    CustomPhrase(word: "有没有", code: "umu"),
+    CustomPhrase(word: "有没有", code: "umeiu"),
+    CustomPhrase(word: "又有", code: "uu"),
+    CustomPhrase(word: "又又又", code: "uuu"),
+    CustomPhrase(word: "又双叒叕", code: "uuuu"),
+    CustomPhrase(word: "go", code: "go"),
+    CustomPhrase(word: "Golang", code: "golang"),
+    CustomPhrase(word: "Hugo", code: "hugo"),
+    CustomPhrase(word: "goto", code: "goto"),
+    CustomPhrase(word: "domain", code: "domain"),
+    CustomPhrase(word: "TODO", code: "todo"),
+    CustomPhrase(word: "Dota", code: "dota"),
+    CustomPhrase(word: "main", code: "main"),
+    CustomPhrase(word: "Amazon", code: "amazon"),
+    CustomPhrase(word: "NASA", code: "nasa"),
+    CustomPhrase(word: "gone", code: "gone"),
+    CustomPhrase(word: "Go程", code: "gocheng"),
+    CustomPhrase(word: "code", code: "code"),
+    CustomPhrase(word: "SOHO", code: "soho"),
+  ]
 }

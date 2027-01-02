@@ -11,8 +11,6 @@ public class InputCalloutView: ShapeView {
   private var calloutContext: InputCalloutContext
   private var keyboardContext: KeyboardContext
   private let style: KeyboardInputCalloutStyle
-  private var popBounds: CGRect = .zero
-  private var originButtonBounds: CGRect = .zero
   private var oldFrame: CGRect = .zero
 
   private let label: UILabel = {
@@ -40,64 +38,21 @@ public class InputCalloutView: ShapeView {
     return boardLayer
   }()
 
+  /// 气泡几何全部取 QiziNineGridGeometry (中文九键/数字
+  /// 九宫格/26键共用同一份常量): 80×92 头、56 颈、圆角
+  /// 16/12、标签内缩与 30pt 字号都不随键盘类型变。键面
+  /// 本身也已统一 (insets/边列同值, 见两九宫格视图),
+  /// 气泡底边锚在键面底 (行底 − 4) 的位置两处一致。
+  static let popSize = QiziNineGridGeometry.calloutPopSize
+  private var neckCenterX: CGFloat = QiziNineGridGeometry.calloutPopSize.width / 2
+
   public var calloutPath: UIBezierPath {
-    if let superview = superview, let rootView = superview.superview {
-      // 气泡左右两侧顶点
-      var leftTopPoint = superview.convert(CGPoint(x: frame.minX, y: frame.minY), to: rootView)
-      var rightTopPoint = superview.convert(CGPoint(x: frame.minX + frame.width, y: frame.minY), to: rootView)
-
-      // 检测气泡左右点是否超出父视图范围
-      var leftTopPointContainsSuperview = rootView.frame.contains(leftTopPoint)
-      var rightTopPointContainsSuperview = rootView.frame.contains(rightTopPoint)
-
-      // 气泡尺寸
-      var popSize = popBounds.size
-
-      // 左右顶点都不在 rootView 时，尝试降低气泡高度
-      if !leftTopPointContainsSuperview && !rightTopPointContainsSuperview {
-        // 未开启工具栏，则首排不显示气泡
-        if !keyboardContext.enableToolbar {
-          return UIBezierPath()
-        }
-
-        let differenceHeight = rootView.frame.minY - leftTopPoint.y + 2
-
-        leftTopPoint.y = leftTopPoint.y + differenceHeight
-        rightTopPoint.y = rightTopPoint.y + differenceHeight
-        popSize.height = popSize.height - differenceHeight
-
-        // 注意：气泡 y 轴也需要降低
-        self.frame = self.frame.offsetBy(dx: 0, dy: differenceHeight)
-
-        leftTopPointContainsSuperview = rootView.frame.contains(leftTopPoint)
-        rightTopPointContainsSuperview = rootView.frame.contains(rightTopPoint)
-      }
-
-      if !leftTopPointContainsSuperview, !rightTopPointContainsSuperview { // 降低高度后，仍不在 rootView 范围内，则不显示气泡
-        return UIBezierPath()
-      } else if !leftTopPointContainsSuperview, rightTopPointContainsSuperview {
-        let diffSize = (popSize.width - originButtonBounds.width) / 2
-        label.frame = CGRect(x: diffSize, y: 0, width: popSize.width - diffSize, height: popSize.height / 2)
-      } else if leftTopPointContainsSuperview, !rightTopPointContainsSuperview {
-        let diffSize = (popSize.width - originButtonBounds.width) / 2
-        label.frame = CGRect(x: 0, y: 0, width: popSize.width - diffSize, height: popSize.height / 2)
-      } else {
-        label.frame = CGRect(x: 0, y: 0, width: popSize.width, height: popSize.height / 2)
-      }
-
-      let path = CAShapeLayer.inputCalloutPath(
-        popSize: popSize,
-        originButtonSize: originButtonBounds.size,
-        cornerRadius: style.callout.cornerRadius,
-        buttonCornerRadius: style.callout.buttonCornerRadius,
-        leftTopPointContainsSuperview: leftTopPointContainsSuperview,
-        rightTopPointContainsSuperview: rightTopPointContainsSuperview
-      )
-
-      return path
-    }
-
-    return UIBezierPath()
+    CAShapeLayer.inputCalloutPath(
+      popSize: Self.popSize,
+      neckWidth: QiziNineGridGeometry.calloutNeckWidth,
+      neckCenterX: neckCenterX,
+      cornerRadius: QiziNineGridGeometry.calloutCornerRadius,
+      buttonCornerRadius: QiziNineGridGeometry.calloutNeckCornerRadius)
   }
 
   init(calloutContext: InputCalloutContext, keyboardContext: KeyboardContext, style: KeyboardInputCalloutStyle) {
@@ -123,21 +78,35 @@ public class InputCalloutView: ShapeView {
   override public func layoutSubviews() {
     super.layoutSubviews()
 
-    guard let _ = self.superview else { return }
+    guard let superview = self.superview else { return }
     guard self.frame != .zero, oldFrame != self.frame else { return }
 
-    // 将 size 扩大两倍，作为气泡的基础大小
-    originButtonBounds = self.bounds
-    popBounds = self.bounds.applying(CGAffineTransform(scaleX: 1.6, y: 2))
+    // 入口 frame = 键面 frame (KeyboardButton 传入 frame.inset(insets))。
 
-    // x 轴居中，y 轴底部对齐
-    let tempFrame = self.frame
-      .applying(CGAffineTransform(translationX: -(popBounds.width - self.bounds.width) / 2, y: -self.bounds.height))
-
-    self.frame = CGRect(origin: tempFrame.origin, size: popBounds.size)
+    // 气泡水平居中于键面, 底边与键面底边对齐; 左右钳制在
+    // 父视图内, 颈部中心随之偏移对准按键中心。
+    let keyCenterX = self.frame.midX
+    var originX = keyCenterX - Self.popSize.width / 2
+    originX = min(max(originX, 2), max(2, superview.bounds.width - Self.popSize.width - 2))
+    var originY = self.frame.maxY - Self.popSize.height
+    // 无工具栏时首行气泡会探出键盘顶: 下移贴住根视图顶边,
+    // 标签仍在气泡上半部可见 (旧实现靠压缩高度, 尺寸又不统一)。
+    if let rootView = superview.superview {
+      let topInRoot = superview.convert(CGPoint(x: 0, y: originY), to: rootView).y
+      if topInRoot < 2 { originY += 2 - topInRoot }
+    }
+    neckCenterX = keyCenterX - originX
+    self.frame = CGRect(x: originX, y: originY, width: Self.popSize.width, height: Self.popSize.height)
     self.oldFrame = self.frame
 
-    // callout 按钮 mask
+    // 标签占气泡上半部 (颈部以上), 居中; 内缩走共享几何。
+    let labelInset = QiziNineGridGeometry.calloutLabelHorizontalInset
+    label.frame = CGRect(
+      x: labelInset,
+      y: QiziNineGridGeometry.calloutLabelTopInset,
+      width: Self.popSize.width - labelInset * 2,
+      height: Self.popSize.height / 2 - 4)
+
     let calloutPath = calloutPath
     maskShapeLayer.path = calloutPath.cgPath
     boardLayer.path = calloutPath.cgPath
@@ -147,10 +116,16 @@ public class InputCalloutView: ShapeView {
 
   func setupAppearance() {
     self.shapeLayer.zPosition = 1000
-    let calloutStyle = style.callout
-    backgroundColor = calloutStyle.backgroundColor
-
-    label.textColor = calloutStyle.textColor
-    label.font = style.font.font
+    // 统一美术: 键帽底 + 墨字 + 发丝描边 (旧 standardButtonBackground
+    // 与画布/键帽不是同一套色)。
+    let dark = keyboardContext.hasDarkColorScheme
+    backgroundColor = QiziTheme.key(dark: dark)
+    boardLayer.strokeColor = QiziTheme.hairline(dark: dark).cgColor
+    boardLayer.opacity = 1
+    label.textColor = QiziTheme.ink(dark: dark)
+    // 按压气泡大字与键面同粗细语言, 符号不显细 (build-114)。
+    label.font = .systemFont(
+      ofSize: QiziNineGridGeometry.calloutFontSize,
+      weight: QiziTheme.symbolWeight)
   }
 }

@@ -31,6 +31,33 @@ public extension FileManager {
     )
   }
 
+  /// 把目录树文件保护等级降到 completeUntilFirstUserAuthentication。
+  ///
+  /// 256 闪退 (0xdead10cc): librime userdb 是 LevelDB, 打开后
+  /// 常驻持有 LOCK 文件锁, 键盘收起不 shutdown (重启冷启动
+  /// 代价大)。锁屏挂起时若 userdb 文件是 Complete 保护等级
+  /// (拷贝/部署带入的旧文件可能如此), RunningBoard 直接
+  /// SIGKILL 键盘扩展。引擎启动前把 user/shared 目录树统一
+  /// 降到首次解锁后可用: 锁屏仍可持有锁, 不再被杀; 首次
+  /// 解锁前不可读, 安全性不低于默认等级。只改属性不碰内容,
+  /// 失败逐个跳过不阻断启动。
+  static func applyUntilFirstUserAuthenticationProtection(roots: [URL]) {
+    let fm = FileManager.default
+    let attrs: [FileAttributeKey: Any] = [
+      .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+    ]
+    for root in roots {
+      guard fm.fileExists(atPath: root.path) else { continue }
+      try? fm.setAttributes(attrs, ofItemAtPath: root.path)
+      guard let enumerator = fm.enumerator(
+        at: root, includingPropertiesForKeys: nil,
+        options: []) else { continue }
+      for case let url as URL in enumerator {
+        try? fm.setAttributes(attrs, ofItemAtPath: url.path)
+      }
+    }
+  }
+
   /// 拷贝文件夹
   /// override: 当目标文件夹存在时，是否覆盖
   /// src: 拷贝源 URL
@@ -415,10 +442,65 @@ public extension FileManager {
     )
 
     if unzip {
-      let src = appSharedSupportDirectory.appendingPathComponent(HamsterConstants.userDataZipFile)
+      // CI 打包已把 rime-ice.zip (源词典文本) 从安装包去掉
+      // (见 Tools/slim_ipa_payload.py), 重置/首次启动回退改解
+      // 预部署包: 里面有编译好的 table/prism + 全部配置,
+      // 部署器走 librime 的 source-less 路径复用 table.bin
+      // (dict.yaml 源文件不在时不重编词典, prism 仍可由
+      // table 的音节表重建), 不需要源词典。本地开发包若还
+      // 带 rime-ice.zip 则优先用它, 行为与以前一致。
+      let userDataZip = appSharedSupportDirectory.appendingPathComponent(HamsterConstants.userDataZipFile)
+      let src = FileManager.default.fileExists(atPath: userDataZip.path)
+        ? userDataZip
+        : appSharedSupportDirectory.appendingPathComponent(HamsterConstants.prebuiltUserDataZipFile)
 
       // 解压缩输入方案zip文件
       try FileManager.default.unzipItem(at: src, to: sandboxUserDataDirectory)
+    }
+  }
+
+  /// 首次启动安装 CI 预部署用户数据: 把安装包 SharedSupport 里的
+  /// PrebuiltUserData.zip 解压到沙盒 + App Group 两个用户数据
+  /// 目录, 并校验两套拼音方案的 prism 都在。成功返回 true;
+  /// 包缺失/解压失败/prism 缺失返回 false, 调用方回退后台部署
+  /// (不阻断 UI)。只供首次启动调用——override 解压会整目录
+  /// 替换, 已有学习数据的设备绝不能走这里。
+  static func installPrebuiltUserData() -> Bool {
+    let src = appSharedSupportDirectory.appendingPathComponent(HamsterConstants.prebuiltUserDataZipFile)
+    guard FileManager.default.fileExists(atPath: src.path) else {
+      Logger.statistics.warning("prebuilt user data zip missing, fall back to deployment")
+      return false
+    }
+    do {
+      for dst in [sandboxUserDataDirectory, appGroupUserDataDirectoryURL] {
+        try FileManager.createDirectory(override: true, dst: dst)
+        try FileManager.default.unzipItem(at: src, to: dst)
+        // 引擎真正读的是 build/ 下的部署产物 (librime
+        // staging_dir = user_data_dir/build, table/prism/
+        // reverse 都从那里解析); 顶层同名 .bin 只是 CI 以前
+        // 拷的副本, 打包瘦身已去掉, 校验也改查 build/
+        // (顶层 prism 仍认, 兼容旧包)。table.bin 是词典
+        // 本体, 缺了键盘零候选, 一并校验。
+        for schemaId in [QiziLayoutSchema.rimeIce.schemaId, QiziLayoutSchema.t9.schemaId] {
+          let prism = dst.appendingPathComponent("build/\(schemaId).prism.bin")
+          let topPrism = dst.appendingPathComponent("\(schemaId).prism.bin")
+          guard FileManager.default.fileExists(atPath: prism.path)
+            || FileManager.default.fileExists(atPath: topPrism.path) else {
+            Logger.statistics.error("prebuilt user data missing prism \(prism.path)")
+            return false
+          }
+        }
+        let table = dst.appendingPathComponent("build/\(QiziLayoutSchema.rimeIce.schemaId).table.bin")
+        guard FileManager.default.fileExists(atPath: table.path) else {
+          Logger.statistics.error("prebuilt user data missing table \(table.path)")
+          return false
+        }
+      }
+      Logger.statistics.info("prebuilt user data installed (sandbox + app group)")
+      return true
+    } catch {
+      Logger.statistics.error("install prebuilt user data error: \(error.localizedDescription)")
+      return false
     }
   }
 
@@ -515,7 +597,11 @@ public extension FileManager {
       try FileManager.incrementalCopy(src: sandboxUserDataDirectory, dst: appGroupUserDataDirectoryURL)
       try FileManager.removeStaleFiles(src: sandboxUserDataDirectory, dst: appGroupUserDataDirectoryURL)
     } else {
-      try FileManager.incrementalCopy(src: sandboxUserDataDirectory, dst: appGroupUserDataDirectoryURL, filterRegex: ["[.]userdb"], filterMatchBreak: true)
+      // 只过滤 LevelDB 目录本身及其内容 (.userdb/…), 不过滤
+      // 同步导出的文本快照 (.userdb.txt): 快照是个人词库的
+      // 记忆词镜像, 要同步到 App Group, 旧正则 "[.]userdb"
+      // 把它一起挡了 (build-100 快照链问题之一)。
+      try FileManager.incrementalCopy(src: sandboxUserDataDirectory, dst: appGroupUserDataDirectoryURL, filterRegex: ["[.]userdb(/|$)"], filterMatchBreak: true)
       try FileManager.removeStaleFiles(src: sandboxUserDataDirectory, dst: appGroupUserDataDirectoryURL, preserveUserDB: true)
     }
   }

@@ -27,6 +27,8 @@ class KeyboardLayoutCell: UICollectionViewListCell {
 
   public lazy var label: UILabel = {
     let label = UILabel()
+    label.font = SettingsAppearance.rowTitleFont
+    label.textColor = SettingsAppearance.ink
     label.textAlignment = .left
     label.isUserInteractionEnabled = true
     label.translatesAutoresizingMaskIntoConstraints = false
@@ -56,6 +58,7 @@ class KeyboardLayoutCell: UICollectionViewListCell {
   }
 
   func setupView() {
+    backgroundColor = SettingsAppearance.cardBackgroundColor
     contentView.addSubview(checkbox)
     contentView.addSubview(label)
     contentView.addSubview(settingView)
@@ -112,7 +115,7 @@ private class Checkbox: UIView {
   public var isSelected: Bool = false {
     didSet {
       checkboxImageView.image = isSelected ? UIImage(systemName: "checkmark.circle") : UIImage(systemName: "circle")
-      checkboxImageView.tintColor = isSelected ? .systemGreen : .systemGray
+      checkboxImageView.tintColor = isSelected ? SettingsAppearance.ink : SettingsAppearance.ink4
     }
   }
 
