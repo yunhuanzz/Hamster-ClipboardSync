@@ -14,6 +14,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSErrorDomain const QiziT9BridgeErrorDomain;
 
+/// Safely reads `documentIdentifier` from a UITextDocumentProxy-like object without
+/// triggering Swift's unconditional non-optional UUID bridging crash when UIKit returns nil
+/// during early keyboard extension lifecycle (`_willResetDocumentState`).
+FOUNDATION_EXPORT NSUUID * _Nullable QiziT9SafeDocumentIdentifier(id _Nullable proxy);
+
 typedef NS_OPTIONS(uint32_t, QiziT9FuzzyOptions) {
   QiziT9FuzzyOptionNone = 0,
   QiziT9FuzzyOptionZZh   NS_SWIFT_NAME(zZh)   = 1u << 0,

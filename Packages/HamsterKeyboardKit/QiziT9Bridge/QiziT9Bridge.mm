@@ -16,6 +16,20 @@
 
 NSErrorDomain const QiziT9BridgeErrorDomain = @"com.qizi.t9.bridge";
 
+@protocol QiziT9DocumentIdentifierProviding <NSObject>
+@optional
+@property (nonatomic, readonly, copy, nullable) NSUUID *documentIdentifier;
+@end
+
+NSUUID * _Nullable QiziT9SafeDocumentIdentifier(id _Nullable proxy) {
+  if (!proxy || ![proxy respondsToSelector:@selector(documentIdentifier)]) {
+    return nil;
+  }
+  id<QiziT9DocumentIdentifierProviding> provider = proxy;
+  NSUUID *identifier = provider.documentIdentifier;
+  return [identifier isKindOfClass:[NSUUID class]] ? identifier : nil;
+}
+
 namespace {
 
 static NSString *QiziNSStringFromUTF8(const std::string &s) {

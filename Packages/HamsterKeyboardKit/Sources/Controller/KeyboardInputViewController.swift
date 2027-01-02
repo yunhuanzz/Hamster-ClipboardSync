@@ -9,6 +9,7 @@
 import Combine
 import HamsterKit
 import OSLog
+import QiziT9Bridge
 import UIKit
 
 /// 常用语面板内编辑的输入路由 (2026-12-24): 编辑态开启时,
@@ -611,7 +612,9 @@ open class KeyboardInputViewController: UIInputViewController, KeyboardControlle
   private var lastQiziDocumentIdentifier: UUID?
 
   private func clearQiziUndoHistoryIfExternalChange() {
-    let currentDocId = textDocumentProxy.documentIdentifier
+    guard let currentDocId = QiziT9SafeDocumentIdentifier(textDocumentProxy) else {
+      return
+    }
     if let lastId = lastQiziDocumentIdentifier, lastId != currentDocId {
       lastQiziDocumentIdentifier = currentDocId
       qiziCommitEchoGraceUntil = 0
@@ -1652,7 +1655,7 @@ private extension KeyboardInputViewController {
     rimeContext.onQiziUndoCommitted = { [weak self] utf16Len in
       guard let self = self else { return }
       self.qiziCommitEchoGraceUntil = ProcessInfo.processInfo.systemUptime + 0.25
-      self.lastQiziDocumentIdentifier = self.textDocumentProxy.documentIdentifier
+      self.lastQiziDocumentIdentifier = QiziT9SafeDocumentIdentifier(self.textDocumentProxy)
       Self.deleteUTF16Backward(utf16Len, on: self.textDocumentProxy)
     }
     rimeContext.userInputKeyPublished
@@ -1678,7 +1681,7 @@ private extension KeyboardInputViewController {
           if isQiziT9 {
             // 保护单步撤销历史不被自身上屏触发的 iOS selectionDidChange/textDidChange 回声清空。
             self.qiziCommitEchoGraceUntil = ProcessInfo.processInfo.systemUptime + 0.25
-            self.lastQiziDocumentIdentifier = self.textDocumentProxy.documentIdentifier
+            self.lastQiziDocumentIdentifier = QiziT9SafeDocumentIdentifier(self.textDocumentProxy)
           }
 
           self.insertTextPatch(commitText)
