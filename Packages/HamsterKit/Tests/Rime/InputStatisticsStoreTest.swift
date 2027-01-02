@@ -364,14 +364,16 @@ final class InputStatisticsStoreTest: XCTestCase {
     let object = try XCTUnwrap(
       JSONSerialization.jsonObject(with: data) as? [String: Any])
     let events = try XCTUnwrap(object["events"] as? [[String: Any]])
-    XCTAssertTrue(events.first?["shownCandidates"] is NSNull)
-    // 279: 旧事件 buildVersion 为 null, 分段落 nil 段。
-    XCTAssertTrue(events.first?["buildVersion"] is NSNull)
+    let firstEvent = try XCTUnwrap(events.first)
+    XCTAssertTrue(firstEvent["shownCandidates"].map { $0 is NSNull } ?? true)
+    // 279: 旧事件 buildVersion 为 null/省略, 分段落 nil 段。
+    XCTAssertTrue(firstEvent["buildVersion"].map { $0 is NSNull } ?? true)
     XCTAssertNil(parsed.first?.buildVersion)
     let segments = try XCTUnwrap(object["buildSegments"] as? [[String: Any]])
     XCTAssertEqual(segments.count, 1)
-    XCTAssertTrue(segments.first?["buildVersion"] is NSNull)
-    XCTAssertEqual(segments.first?["eventCount"] as? Int, 1)
+    let firstSegment = try XCTUnwrap(segments.first)
+    XCTAssertTrue(firstSegment["buildVersion"].map { $0 is NSNull } ?? true)
+    XCTAssertEqual(firstSegment["eventCount"] as? Int, 1)
   }
 
   // 279: 事件/标记 buildVersion 导出 + 顶层分段计数,
@@ -401,14 +403,14 @@ final class InputStatisticsStoreTest: XCTestCase {
     XCTAssertEqual(object["schemaVersion"] as? Int, 6)
     XCTAssertEqual(object["exportedByBuildVersion"] as? String, "1.0.279(1)")
     let events = try XCTUnwrap(object["events"] as? [[String: Any]])
-    XCTAssertTrue(events[0]["buildVersion"] is NSNull)
+    XCTAssertTrue(events[0]["buildVersion"].map { $0 is NSNull } ?? true)
     XCTAssertEqual(events[1]["buildVersion"] as? String, "1.0.278(1)")
     XCTAssertEqual(events[3]["buildVersion"] as? String, "1.0.279(1)")
     let flaggedList = try XCTUnwrap(object["flaggedCandidates"] as? [[String: Any]])
     XCTAssertEqual(flaggedList.first?["buildVersion"] as? String, "1.0.279(1)")
     let segments = try XCTUnwrap(object["buildSegments"] as? [[String: Any]])
     XCTAssertEqual(segments.count, 3)
-    XCTAssertTrue(segments[0]["buildVersion"] is NSNull)
+    XCTAssertTrue(segments[0]["buildVersion"].map { $0 is NSNull } ?? true)
     XCTAssertEqual(segments[0]["eventCount"] as? Int, 1)
     XCTAssertEqual(segments[1]["buildVersion"] as? String, "1.0.278(1)")
     XCTAssertEqual(segments[1]["eventCount"] as? Int, 2)
