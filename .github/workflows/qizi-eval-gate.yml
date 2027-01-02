@@ -36,15 +36,17 @@ jobs:
             --fallback-tsv Tools/qizi-eval/.cache/pr5-dicts/intermediate/qizi_fallback.tsv \
             --fallback-out Tools/qizi-eval/.cache/qizi_fallback.qdict
 
-      - name: Download official quantized KenLM model (qizi-lm-v1) and verify SHA256
+      - name: Download official quantized KenLM model (qizi-lm-v2) and verify size & SHA256
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p Tools/qizi-eval/.cache
-          gh release download qizi-lm-v1 -p qizi_chat.klm -D Tools/qizi-eval/.cache --clobber \
-            || curl -fSL "https://github.com/yunhuanzz/Hamster-ClipboardSync/releases/download/qizi-lm-v1/qizi_chat.klm" \
+          gh release download qizi-lm-v2 -p qizi_chat.klm -D Tools/qizi-eval/.cache --clobber \
+            || curl -fSL "https://github.com/yunhuanzz/Hamster-ClipboardSync/releases/download/qizi-lm-v2/qizi_chat.klm" \
                -o Tools/qizi-eval/.cache/qizi_chat.klm
-          echo "c5cefc3422eaa3236f61591b759a601b972f34391b16563f0fcb15b04ee5819d  Tools/qizi-eval/.cache/qizi_chat.klm" | sha256sum -c -
+          ACTUAL_SIZE="$(stat -c%s Tools/qizi-eval/.cache/qizi_chat.klm)"
+          test "${ACTUAL_SIZE}" -eq 15142984 || { echo "Unexpected qizi_chat.klm size: ${ACTUAL_SIZE} != 15142984"; exit 1; }
+          echo "fc01235c236a18de6d5f54db4b422137dc36dfcc9fda629cfe7ea81db33798c2  Tools/qizi-eval/.cache/qizi_chat.klm" | sha256sum -c -
 
       - name: Enforce 100-case Zero-Cross-Talk Gate on official assets
         run: |

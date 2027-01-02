@@ -43,7 +43,7 @@ DEFAULT_SOURCE_DIR = REPO_ROOT / "Resources" / "SharedSupport"
 DEFAULT_WHITELIST_DIR = SCRIPT_DIR / "whitelists"
 
 SCHEMA_SPEC_VERSION = "qizi-dict-v1"
-DICT_VERSION = "2027-01-01-pr5"
+DICT_VERSION = "2027-01-02-pr9c"
 
 # T9 digit mapping (matches Qizi / librime t9.schema.yaml)
 T9_MAP: Dict[str, str] = {
@@ -60,6 +60,94 @@ T9_MAP: Dict[str, str] = {
 PARTICLES: Set[str] = set("啊呢吧吗呀哦嗯啦哇嘛")
 NUM_CHARS: Set[str] = set("〇零一二三四五六七八九十百千万亿点")
 VALID_PY_RE = re.compile(r"^[a-z]+( [a-z]+)*$")
+
+# Ultra-high-frequency characters whose bound/literary secondary readings are ONLY isolated
+# as SINGLE-CHAR entries into qizi_fallback (all multi-char words such as 了解/目的/说服/
+# 首都/着陆/会计/大夫/暖和/没收 remain untouched in qizi_core).
+# Because KenLM scores surface text without pronunciation, keeping these single-char entries
+# in Core lets secondary readings inherit massive main-reading LM/static probabilities and
+# pollute multi-word T9 Lattice decoding (e.g. 了(liao) stealing 5426 from 见/件/聊).
+POLYPHONIC_FALLBACK_SINGLE_READINGS: Set[Tuple[str, str]] = {
+    # Primary bound/literary secondary readings of ultra-high-frequency characters
+    ("了", "liao"),
+    ("的", "di"),
+    ("说", "shui"),
+    ("说", "yue"),
+    ("都", "du"),
+    ("着", "zhuo"),
+    ("什", "shi"),
+    ("给", "ji"),
+    ("会", "kuai"),
+    ("呢", "ni"),
+    ("大", "dai"),
+    ("和", "huo"),
+    ("和", "hu"),
+    ("见", "xian"),
+    ("没", "mo"),
+    # Cold literary/archaic readings of high-frequency function chars (if present in 8105)
+    ("么", "ma"),
+    ("么", "yao"),
+    ("不", "fou"),
+    ("哪", "nuo"),
+    ("那", "nuo"),
+    ("将", "qiang"),
+    ("阿", "e"),
+    ("无", "mo"),
+}
+
+# Red-line guard: spoken standalone secondary readings that MUST stay in Core Dict.
+POLYPHONIC_CORE_REDLINE_READINGS: Set[Tuple[str, str]] = {
+    ("得", "dei"),
+    ("地", "di"),
+    ("着", "zhao"),
+    ("还", "huan"),
+    ("重", "chong"),
+    ("长", "zhang"),
+    ("行", "hang"),
+}
+assert POLYPHONIC_FALLBACK_SINGLE_READINGS.isdisjoint(POLYPHONIC_CORE_REDLINE_READINGS), (
+    "Red-line spoken standalone readings must never be sunk to Fallback!"
+)
+
+# High-frequency standalone function-word primary readings protected from downward
+# scaling when calibrating shared-weight polyphonic characters via multi-char word shares
+# (e.g. standalone adverbial 地/de has a small multi-char share vs 地/di).
+PROTECTED_FUNCTION_PRIMARY_READINGS: Set[Tuple[str, str]] = {
+    ("了", "le"),
+    ("的", "de"),
+    ("得", "de"),
+    ("地", "de"),
+    ("着", "zhe"),
+    ("还", "hai"),
+    ("这", "zhe"),
+    ("那", "na"),
+    ("哪", "na"),
+    ("么", "me"),
+    ("呢", "ne"),
+    ("啊", "a"),
+    ("哦", "o"),
+    ("嗯", "en"),
+    ("不", "bu"),
+    ("没", "mei"),
+    ("和", "he"),
+    ("都", "dou"),
+    ("会", "hui"),
+    ("给", "gei"),
+    ("大", "da"),
+    ("说", "shuo"),
+    ("见", "jian"),
+    ("无", "wu"),
+    ("什", "shen"),
+    ("为", "wei"),
+    ("只", "zhi"),
+    ("过", "guo"),
+    ("把", "ba"),
+    ("被", "bei"),
+    ("要", "yao"),
+    ("在", "zai"),
+    ("是", "shi"),
+    ("有", "you"),
+}
 
 # Footer preserved from upstream rime_ice.dict.yaml (A-Z, 0-9, 3G-5G, 3D打印)
 RIME_ICE_FOOTER = """\
@@ -317,11 +405,35 @@ def build_dual_layer_dicts(
                     existing.flags.append(fl)
 
     # 2. Partition 8105 single characters
+    sunk_polyphonic_singles: List[Dict[str, object]] = []
     for r in d8105:
         if len(r.word) != 1 or not VALID_PY_RE.match(r.pinyin):
             drop_reasons["8105_invalid"] += 1
             continue
         is_nonbmp = ord(r.word) > 0xFFFF
+        if (not is_nonbmp) and (r.word, r.pinyin) in POLYPHONIC_FALLBACK_SINGLE_READINGS:
+            # Physical isolation: bound/literary secondary reading of ultra-high-frequency char
+            # goes ONLY to Fallback as a single char (multi-char compounds stay in Core).
+            fb_wt = max(1, min(5000, r.weight // 100)) if r.weight >= 100 else max(1, r.weight)
+            put_entry(
+                fallback_map,
+                r.word,
+                r.pinyin,
+                fb_wt,
+                1,
+                "8105",
+                ["POLYPHONIC_BOUND_FALLBACK", "FALLBACK_ONLY"],
+            )
+            sunk_polyphonic_singles.append(
+                {
+                    "word": r.word,
+                    "pinyin": r.pinyin,
+                    "t9_code": pinyin_to_t9(r.pinyin),
+                    "raw_weight": r.weight,
+                    "fallback_weight": fb_wt,
+                }
+            )
+            continue
         if (not is_nonbmp) and r.word in level1_chars and (
             r.weight >= 50 or r.weight == char_max_wt.get(r.word, 0)
         ):
@@ -456,6 +568,63 @@ def build_dual_layer_dicts(
             ["CORE_WORD", "COLLOQUIAL_BACKFILL"],
         )
 
+    # 5b. Calibrate retained Core polyphonic single characters whose 8105.dict.yaml weights
+    #     are equal or near-equal across readings (shared total count). Allocate per-reading
+    #     weights using smoothed reading shares from Core multi-char words, while skipping
+    #     protected standalone function-word primary readings (e.g. 了/le, 的/de, 得/de, 地/de).
+    word_reading_wt: Dict[Tuple[str, str], int] = collections.defaultdict(int)
+    for e in core_map.values():
+        if len(e.word) >= 2:
+            syls = e.pinyin.split()
+            if len(syls) == len(e.word):
+                for ch, syl in zip(e.word, syls):
+                    word_reading_wt[(ch, syl)] += e.weight
+
+    core_singles_by_char: Dict[str, List[CompiledEntry]] = collections.defaultdict(list)
+    for e in core_map.values():
+        if len(e.word) == 1:
+            core_singles_by_char[e.word].append(e)
+
+    calibrated_polyphonic_chars = 0
+    calibrated_polyphonic_entries = 0
+    calibrated_samples: List[Dict[str, object]] = []
+    alpha_smooth = 50.0
+    for ch, entries_for_ch in sorted(core_singles_by_char.items()):
+        if len(entries_for_ch) < 2:
+            continue
+        wts = [e.weight for e in entries_for_ch]
+        max_w = max(wts)
+        min_w = min(wts)
+        if max_w < 50 or min_w < 0.85 * max_w:
+            continue
+        tot_word_wt = sum(word_reading_wt[(ch, e.pinyin)] for e in entries_for_ch)
+        if tot_word_wt <= 0:
+            continue
+        denom = float(tot_word_wt) + alpha_smooth * float(len(entries_for_ch))
+        changed = False
+        per_reading_log: Dict[str, str] = {}
+        for e in entries_for_ch:
+            if (ch, e.pinyin) in PROTECTED_FUNCTION_PRIMARY_READINGS:
+                per_reading_log[e.pinyin] = f"{e.weight}(protected)"
+                continue
+            share = (float(word_reading_wt[(ch, e.pinyin)]) + alpha_smooth) / denom
+            new_wt = max(50, int(round(float(max_w) * share)))
+            if new_wt != e.weight:
+                old_wt = e.weight
+                e.weight = new_wt
+                e.librime_weight = new_wt
+                if "POLYPHONIC_CALIBRATED" not in e.flags:
+                    e.flags.append("POLYPHONIC_CALIBRATED")
+                changed = True
+                calibrated_polyphonic_entries += 1
+                per_reading_log[e.pinyin] = f"{old_wt}->{new_wt}({share * 100:.1f}%)"
+            else:
+                per_reading_log[e.pinyin] = f"{e.weight}(unchanged)"
+        if changed:
+            calibrated_polyphonic_chars += 1
+            if max_w >= 180000:
+                calibrated_samples.append({"char": ch, "raw_weight": max_w, "readings": per_reading_log})
+
     # Ensure strict disjointness: if (word, pinyin) is in Core, remove from Fallback
     for key in list(core_map.keys()):
         if key in fallback_map:
@@ -464,11 +633,19 @@ def build_dual_layer_dicts(
     core_entries = sorted(core_map.values(), key=lambda e: (-e.weight, e.word, e.pinyin))
     fallback_entries = sorted(fallback_map.values(), key=lambda e: (-e.weight, e.word, e.pinyin))
 
+    sunk_polyphonic_singles.sort(key=lambda x: (-int(x["raw_weight"]), str(x["word"]), str(x["pinyin"])))
+    calibrated_samples.sort(key=lambda x: (-int(x["raw_weight"]), str(x["char"])))
+
     stats: Dict[str, object] = {
         "level1_char_count": len(level1_chars),
         "common_char_count": len(common_chars),
         "pro_terms_count": len(pro_terms),
         "colloquial_backfill_count": len(colloquial),
+        "polyphonic_sunk_single_count": len(sunk_polyphonic_singles),
+        "polyphonic_sunk_singles": sunk_polyphonic_singles,
+        "polyphonic_calibrated_char_count": calibrated_polyphonic_chars,
+        "polyphonic_calibrated_entry_count": calibrated_polyphonic_entries,
+        "polyphonic_calibrated_top_samples": calibrated_samples[:20],
         "source_counts": {
             "8105": len(d8105),
             "base": len(dbase),
@@ -651,10 +828,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     manifest_path = inter_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+    sunk_list = build_stats.get("polyphonic_sunk_singles", [])
+    sunk_summary = ", ".join(
+        f"{item['word']}/{item['pinyin']}(t9={item['t9_code']},raw={item['raw_weight']}->fb={item['fallback_weight']})"
+        for item in sunk_list
+    )
     print(
         f"[build_qizi_dicts] Core={len(core_entries)} ({core_yaml.stat().st_size / 1e6:.2f} MB), "
         f"Fallback={len(fallback_entries)} ({fallback_yaml.stat().st_size / 1e6:.2f} MB), "
         f"Total={len(core_entries) + len(fallback_entries)} (tencent excluded)"
+    )
+    print(
+        f"[build_qizi_dicts] Polyphonic isolation: sunk {len(sunk_list)} bound single-char readings -> Fallback: "
+        f"{sunk_summary}"
+    )
+    print(
+        f"[build_qizi_dicts] Polyphonic calibration: calibrated {build_stats.get('polyphonic_calibrated_entry_count', 0)} "
+        f"entries across {build_stats.get('polyphonic_calibrated_char_count', 0)} retained Core polyphonic chars"
     )
     print(f"[build_qizi_dicts] Manifest written to {manifest_path}")
     return 0

@@ -593,6 +593,119 @@ void TestWordLatticeBackwardAStarExactNBestAndMemoryCap() {
   std::filesystem::remove_all(dir);
 }
 
+void TestPolyphonicBoundFallbackIsolation() {
+  using namespace qizi::t9;
+  const auto dir = MakeTempDir("qizi_test_polyphonic_fallback");
+  const std::string core_path = (dir / "core.qdict").string();
+  const std::string fallback_path = (dir / "fallback.qdict").string();
+  const std::string arpa_path = (dir / "chat.arpa").string();
+  const std::string klm_path = (dir / "chat_q8.klm").string();
+
+  // Mirror PR-9c Stage 2 dict layout:
+  // - Multi-char compound "了解" (liao jie) stays in Core.
+  // - Main reading single char "了" (le) stays in Core.
+  // - Bound secondary single-char reading "了" (liao, T9=5426) is isolated in Fallback.
+  // - Core "见" (jian, T9=5426) and "回头" (hui tou, T9=484868) stay in Core.
+  std::vector<DictInputEntry> core_entries = {
+      {"回头", "hui tou", -2.10, kWordFlagCoreWord},
+      {"了解", "liao jie", -2.05, kWordFlagCoreWord},
+      {"了", "le", -1.10, kWordFlagSingleL1},
+      {"见", "jian", -2.40, kWordFlagSingleL1},
+      {"聊", "liao", -2.60, kWordFlagSingleL1},
+      {"解", "jie", -2.50, kWordFlagSingleL1},
+  };
+  std::vector<DictInputEntry> fallback_entries = {
+      {"了", "liao", -2.00, kWordFlagFallbackOnly},
+  };
+
+  std::string err;
+  EXPECT_TRUE(CompileQDict(core_entries, QDictKind::kCore, core_path, nullptr, &err));
+  EXPECT_TRUE(CompileQDict(fallback_entries, QDictKind::kFallback, fallback_path, nullptr, &err));
+
+  // Pronunciation-blind KenLM strongly prefers "回头 了 </s>" over "回头 见 </s>"
+  // (reproducing the exact PR-9b failure mode where 了(liao) hijacked 5426).
+  {
+    std::ofstream out(arpa_path, std::ios::binary);
+    out << "\\data\\\n"
+        << "ngram 1=7\n"
+        << "ngram 2=7\n"
+        << "ngram 3=2\n\n"
+        << "\\1-grams:\n"
+        << "-6.0000\t<unk>\t0.0000\n"
+        << "-99.0000\t<s>\t-0.2000\n"
+        << "-1.5000\t</s>\t0.0000\n"
+        << "-1.1000\t回头\t-0.2000\n"
+        << "-0.9000\t了\t-0.2000\n"
+        << "-1.6000\t见\t-0.2000\n"
+        << "-1.1000\t了解\t-0.2000\n\n"
+        << "\\2-grams:\n"
+        << "-0.3000\t<s> 回头\t-0.1000\n"
+        << "-0.1000\t回头 了\t-0.1000\n"
+        << "-0.1000\t了 </s>\n"
+        << "-0.5000\t回头 见\t-0.1000\n"
+        << "-0.3000\t见 </s>\n"
+        << "-0.2500\t<s> 了解\t-0.1000\n"
+        << "-0.2000\t了解 </s>\n\n"
+        << "\\3-grams:\n"
+        << "-0.0500\t回头 了 </s>\n"
+        << "-0.2500\t回头 见 </s>\n\n"
+        << "\\end\\\n";
+  }
+  EXPECT_TRUE(KenLmModel::CompileArpaToQuantizedKlm(arpa_path, klm_path, 8, 8, &err));
+
+  ResourcePaths paths{};
+  paths.core_dict_path = core_path;
+  paths.fallback_dict_path = fallback_path;
+  paths.kenlm_path = klm_path;
+  auto res = EngineResources::Load(paths, &err);
+  EXPECT_TRUE(res != nullptr);
+
+  EngineConfig cfg{};
+  cfg.user_db_mode = UserDbMode::kReadOnlyIsolated;
+  cfg.typo.enable_1edit_adj_sub = false;
+  cfg.typo.enable_1edit_omission = false;
+  CompositionSession session(res, cfg);
+
+  // 1) Single syllable "5426": paging MUST still surface "了" (liao) in Bucket 4 AFTER Core "见"/"聊".
+  SessionSnapshot snap{};
+  for (char c : std::string_view("5426")) {
+    snap = session.PushDigit(c);
+  }
+  auto all_5426 = session.FetchCandidates(snap.revision_id, 0, 64);
+  const int jian_idx = FindCandidateIndex(all_5426, "见");
+  const int liao_le_idx = FindCandidateIndex(all_5426, "了");
+  EXPECT_TRUE(jian_idx >= 0);
+  EXPECT_TRUE(liao_le_idx >= 0);
+  if (jian_idx >= 0 && liao_le_idx >= 0) {
+    EXPECT_TRUE(jian_idx < liao_le_idx);
+    EXPECT_TRUE(all_5426[static_cast<size_t>(liao_le_idx)].bucket ==
+                CandidateBucket::kBucket4_FallbackRare);
+    EXPECT_TRUE(all_5426[static_cast<size_t>(liao_le_idx)].is_fallback);
+  }
+
+  // 2) Multi-word sentence "4848685426" (回头见): "回头见" MUST be Top-1 and "回头了" MUST NOT appear!
+  session.Reset();
+  for (char c : std::string_view("4848685426")) {
+    snap = session.PushDigit(c);
+  }
+  auto all_sent = session.FetchCandidates(snap.revision_id, 0, 64);
+  EXPECT_TRUE(!all_sent.empty());
+  EXPECT_EQ(all_sent.front().text, std::string("回头见"));
+  EXPECT_EQ(FindCandidateIndex(all_sent, "回头了"), -1);
+
+  // 3) Multi-char Core compound "5426543" (了解): MUST remain Top-1 in Bucket 0 (Core)!
+  session.Reset();
+  for (char c : std::string_view("5426543")) {
+    snap = session.PushDigit(c);
+  }
+  EXPECT_TRUE(!snap.top_candidates.empty());
+  EXPECT_EQ(snap.top_candidates.front().text, std::string("了解"));
+  EXPECT_TRUE(!snap.top_candidates.front().is_fallback);
+  EXPECT_TRUE(snap.top_candidates.front().bucket == CandidateBucket::kBucket0_PrimaryFull);
+
+  std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
@@ -601,6 +714,7 @@ int main() {
   TestIncrementalVsFullConsistency();
   TestLeftContextViaBeamAndSessionResetIsolation();
   TestWordLatticeBackwardAStarExactNBestAndMemoryCap();
+  TestPolyphonicBoundFallbackIsolation();
   if (g_failures > 0) {
     std::cerr << "test_beam_decoder FAILED with " << g_failures << " failure(s).\n";
     return 1;

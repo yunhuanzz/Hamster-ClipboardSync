@@ -408,38 +408,94 @@ void TestRanks11To20SecondaryPrefixQuotaAndFoldedOrder() {
                 -2.0f, 3, 6));
   }
 
-  // 5 aligned 2-syllable Core prefix anchors: Top-2 go to Top-10 Rule B (is_prefix_guaranteed=true),
-  // next 3 ("需求", "外卖", "奶茶") must land in ranks 11..20 (indices 10..19, is_prefix_guaranteed=false).
+  // 3 aligned 2-syllable Core prefix anchors: Top-2 ("无数", "足球") go to Top-10 Rule B
+  // (is_prefix_guaranteed=true), 3rd distinct Top-5 prefix ("需求") lands in ranks 11..20
+  // (secondary quota = 1, reclaiming 2 full-sentence slots for C/D recall).
   bundle.candidates.push_back(MakeRaw("无数", 5, false, -1.5f, -1.5f, 1, 2));
+  bundle.candidates.push_back(MakeRaw("无数评", 8, false, -1.55f, -1.55f, 1, 3));  // same #1 sentence!
   bundle.candidates.push_back(MakeRaw("足球", 5, false, -1.6f, -1.6f, 1, 2));
   bundle.candidates.push_back(MakeRaw("需求", 5, false, -1.7f, -1.7f, 1, 2));
-  bundle.candidates.push_back(MakeRaw("外卖", 5, false, -1.8f, -1.8f, 1, 2));
-  bundle.candidates.push_back(MakeRaw("奶茶", 5, false, -1.9f, -1.9f, 1, 2));
 
   RankContext ctx{};
   ctx.tail_len = 16;
   const RankResult res = UnifiedRanker::Rank(bundle, cfg, ctx);
 
   // Verify folded #3 ("无数评审测算") is NOT in Top-5, yet appears inside Top-10 (NOT buried at #27!).
+  // Verify distinct Top-5 prefixes ("无数", "足球" in Top-10; "需求" in ranks 11..20) beat
+  // redundant same-sentence prefix "无数评".
   int folded_idx = -1;
+  int wushu_idx = -1;
+  int zuqiu_idx = -1;
   int xuqiu_idx = -1;
-  int waimai_idx = -1;
-  int naicha_idx = -1;
   int guaranteed_in_top10 = 0;
   for (size_t i = 0; i < res.candidates.size(); ++i) {
     const auto& c = res.candidates[i].cand;
     if (i < 10 && c.is_prefix_guaranteed) ++guaranteed_in_top10;
     if (c.text == "无数评审测算") folded_idx = static_cast<int>(i);
+    if (c.text == "无数") wushu_idx = static_cast<int>(i);
+    if (c.text == "足球") zuqiu_idx = static_cast<int>(i);
     if (c.text == "需求") xuqiu_idx = static_cast<int>(i);
-    if (c.text == "外卖") waimai_idx = static_cast<int>(i);
-    if (c.text == "奶茶") naicha_idx = static_cast<int>(i);
   }
   EXPECT_EQ(guaranteed_in_top10, 2);
   EXPECT_TRUE(folded_idx >= 5 && folded_idx < 10);
+  EXPECT_TRUE(wushu_idx >= 5 && wushu_idx < 10);
+  EXPECT_TRUE(zuqiu_idx >= 5 && zuqiu_idx < 10);
   EXPECT_TRUE(xuqiu_idx >= 10 && xuqiu_idx < 20);
-  EXPECT_TRUE(waimai_idx >= 10 && waimai_idx < 20);
-  EXPECT_TRUE(naicha_idx >= 10 && naicha_idx < 20);
   EXPECT_TRUE(!res.candidates[static_cast<size_t>(xuqiu_idx)].cand.is_prefix_guaranteed);
+}
+
+void TestDynamicCompetitive1EditTailSlots() {
+  using namespace qizi::t9;
+  EngineConfig cfg{};
+
+  // Case A: Weak 1-edit (score well below exact Top-1 -> gap < -1.2) MUST NOT steal Top-20 slots!
+  {
+    RawDecodeBundle b{};
+    b.has_exact_0edit_full = true;
+    b.has_multi_syllable_path = true;
+    for (int i = 0; i < 22; ++i) {
+      const std::string tag = std::string(1, static_cast<char>('A' + i));
+      b.candidates.push_back(
+          MakeRaw(tag + "干" + tag + "净整句" + tag, 16, true, -2.0f - 0.1f * static_cast<float>(i),
+                  -2.0f, 2, 4));
+    }
+    // 1-edit penalized by -3.8 -> total_score much lower than exact Top-1 (gap = -3.8 < -1.2)
+    b.candidates.push_back(MakeRaw("弱容错句", 16, true, -2.0f, -2.0f, 2, 4, false, false, true));
+    RankContext ctx{};
+    ctx.tail_len = 16;
+    const RankResult r = UnifiedRanker::Rank(b, cfg, ctx);
+    for (size_t i = 0; i < 20 && i < r.candidates.size(); ++i) {
+      EXPECT_TRUE(!r.candidates[i].cand.used_1edit);
+    }
+  }
+
+  // Case B: Strong 1-edit (after -3.8 penalty, still beats exact Top-1 by >= +2.0, while exact
+  // Top-1 stays above trigger_exact_score_floor) surfaces in ranks 16..20 WITHOUT touching Top-5!
+  {
+    RawDecodeBundle b{};
+    b.has_exact_0edit_full = true;
+    b.has_multi_syllable_path = true;
+    for (int i = 0; i < 22; ++i) {
+      const std::string tag = std::string(1, static_cast<char>('A' + i));
+      b.candidates.push_back(
+          MakeRaw(tag + "精" + tag + "确弱句" + tag, 16, true, -10.0f - 0.1f * static_cast<float>(i),
+                  -2.0f, 2, 4));
+    }
+    // Exact Top-1 score = -10.0 + 0.85*(-2.0) - 1.65*2 = -15.0 (above floor -18.5*4/3 = -24.67).
+    // Strong 1-edit lm=-3.5 -> score = -3.5 - 1.7 - 3.3 - 3.8 = -12.3 (gap = +2.7 >= +2.0!).
+    b.candidates.push_back(MakeRaw("强容错句", 16, true, -3.5f, -2.0f, 2, 4, false, false, true));
+    RankContext ctx{};
+    ctx.tail_len = 16;
+    const RankResult r = UnifiedRanker::Rank(b, cfg, ctx);
+    int idx_1e = -1;
+    for (size_t i = 0; i < r.candidates.size(); ++i) {
+      if (r.candidates[i].cand.text == "强容错句") {
+        idx_1e = static_cast<int>(i);
+        break;
+      }
+    }
+    EXPECT_TRUE(idx_1e >= 15 && idx_1e < 20);
+  }
 }
 
 }  // namespace
@@ -450,6 +506,7 @@ int main() {
   TestRuleBPrefixGuaranteeAndBuckets();
   TestFourStatesAndBucket0DualSlot();
   TestRanks11To20SecondaryPrefixQuotaAndFoldedOrder();
+  TestDynamicCompetitive1EditTailSlots();
   if (g_failures > 0) {
     std::cerr << "test_unified_ranker FAILED with " << g_failures << " failure(s).\n";
     return 1;
