@@ -66,7 +66,9 @@ add_library(qizi_t9_core STATIC
   src/syllable_dag.cpp
   src/kenlm_model.cpp
   src/beam_decoder.cpp
-  src/qizi_t9_core_stub.cpp
+  src/user_db.cpp
+  src/unified_ranker.cpp
+  src/composition_session.cpp
 )
 
 add_library(Qizi::T9Core ALIAS qizi_t9_core)
@@ -157,4 +159,35 @@ if(QIZI_T9_BUILD_TESTS)
     target_compile_options(test_latency_and_budget PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
   add_test(NAME qizi_t9_latency_and_budget COMMAND test_latency_and_budget)
+
+  add_executable(test_user_db tests/test_user_db.cpp)
+  target_link_libraries(test_user_db PRIVATE qizi_t9_core)
+  if(NOT MSVC)
+    target_compile_options(test_user_db PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME qizi_t9_user_db COMMAND test_user_db)
+
+  add_executable(test_unified_ranker tests/test_unified_ranker.cpp)
+  target_link_libraries(test_unified_ranker PRIVATE qizi_t9_core)
+  if(NOT MSVC)
+    target_compile_options(test_unified_ranker PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME qizi_t9_unified_ranker COMMAND test_unified_ranker)
+
+  add_executable(test_composition_session tests/test_composition_session.cpp)
+  target_link_libraries(test_composition_session PRIVATE qizi_t9_core)
+  if(NOT MSVC)
+    target_compile_options(test_composition_session PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME qizi_t9_composition_session COMMAND test_composition_session)
+
+  add_executable(test_zero_cross_talk tests/test_zero_cross_talk.cpp)
+  target_link_libraries(test_zero_cross_talk PRIVATE qizi_t9_core)
+  target_compile_definitions(test_zero_cross_talk PRIVATE
+    QIZI_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../.."
+  )
+  if(NOT MSVC)
+    target_compile_options(test_zero_cross_talk PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME qizi_t9_zero_cross_talk COMMAND test_zero_cross_talk)
 endif()

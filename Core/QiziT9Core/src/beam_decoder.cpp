@@ -600,6 +600,21 @@ void BeamLayerCache::ExpandLayer(size_t pos,
         next.text.append(prev.text);
         next.text.append(word_text.data(), word_text.size());
 
+        next.syllable_ids.reserve(prev.syllable_ids.size() + arc.syllable_count);
+        next.syllable_ids.assign(prev.syllable_ids.begin(), prev.syllable_ids.end());
+        for (uint8_t si = 0; si < arc.syllable_count; ++si) {
+          next.syllable_ids.push_back(arc.syllable_ids[si]);
+        }
+
+        next.word_spans.reserve(prev.word_spans.size() + 1);
+        next.word_spans = prev.word_spans;
+        BeamHypothesis::WordSpanMeta span{};
+        span.text_offset = static_cast<uint16_t>(prev.text.size());
+        span.text_len = static_cast<uint16_t>(word_text.size());
+        span.syl_offset = static_cast<uint8_t>(prev.syllable_ids.size());
+        span.syl_count = arc.syllable_count;
+        next.word_spans.push_back(span);
+
         next.display_pinyin.reserve(prev.display_pinyin.size() + arc_pinyin.size() + 1);
         next.display_pinyin.append(prev.display_pinyin);
         if (!next.display_pinyin.empty() && !arc_pinyin.empty()) {
@@ -744,6 +759,13 @@ void BeamLayerCache::SynthesizeGreedyCutoffLayer(size_t target_pos) {
         const float step_lm = (kenlm_ != nullptr && kenlm_->is_open())
                                   ? kenlm_->Score(cur.lm_state, word_text, &next_lm)
                                   : 0.0f;
+        BeamHypothesis::WordSpanMeta span{};
+        span.text_offset = static_cast<uint16_t>(cur.text.size());
+        span.text_len = static_cast<uint16_t>(word_text.size());
+        span.syl_offset = static_cast<uint8_t>(cur.syllable_ids.size());
+        span.syl_count = 1;
+        cur.word_spans.push_back(span);
+        cur.syllable_ids.push_back(edge.syllable_id);
         cur.text.append(word_text.data(), word_text.size());
         const std::string py = FormatSyllablePinyin(&edge.syllable_id, 1);
         if (!cur.display_pinyin.empty() && !py.empty()) {
@@ -1297,6 +1319,472 @@ void BeamLayerCache::CollectCandidates(std::vector<Candidate>* out_candidates,
   emit_bucket(bucket2);
   emit_bucket(bucket3);
   emit_bucket(bucket4);
+}
+
+void BeamLayerCache::CollectRawCandidates(RawDecodeBundle* out_bundle,
+                                          uint16_t digit_offset) const {
+  if (out_bundle == nullptr) {
+    return;
+  }
+  *out_bundle = RawDecodeBundle{};
+  out_bundle->best_exact_0edit_score = -std::numeric_limits<float>::infinity();
+
+  const size_t n = dag_.length();
+  if (n == 0) {
+    return;
+  }
+
+  const RankerWeights& w = config_.weights;
+  const auto& top_layer = beam_layers_[n];
+  const KenLmState root_lm = beam_layers_[0].exact_beam.empty()
+                                 ? KenLmState{}
+                                 : beam_layers_[0].exact_beam.front().lm_state;
+
+  // Determine whether the active tail covers >= 2 syllables (used by Rule B).
+  // True if there is a multi-syllable path in exact_beam[n], OR a separator '\'' exists,
+  // OR there is a valid prefix syllable ending strictly inside [1, n) with further digits after it.
+  bool has_single_syl_exact_full = false;
+  for (const auto& edge : dag_.Layer(n)) {
+    if (edge.start == 0 && !edge.is_fuzzy() && EdgeAllowedByLocks(edge)) {
+      has_single_syl_exact_full = true;
+      break;
+    }
+  }
+  out_bundle->has_single_syllable_exact_full = has_single_syl_exact_full;
+
+  bool has_multi_syl_path = (dag_.keys().find('\'') != std::string_view::npos);
+  if (!has_multi_syl_path) {
+    // Check reachability of >= 2 exact syllables in the DAG.
+    std::vector<uint8_t> reachable(n + 1, 0);
+    reachable[0] = 1;
+    for (size_t p = 1; p <= n; ++p) {
+      if (dag_.keys()[p - 1] == '\'') {
+        reachable[p] = reachable[p - 1];
+        continue;
+      }
+      for (const auto& edge : dag_.Layer(p)) {
+        if (!EdgeAllowedByLocks(edge)) {
+          continue;
+        }
+        if (edge.start == 0) {
+          if (reachable[p] == 0) {
+            reachable[p] = 1;
+          }
+          if (p < n) {
+            // Even mid-typing after a complete first syllable (e.g. "jintian" + "t"),
+            // the input spans >= 2 syllables (first syllable complete + trailing digit(s)).
+            bool has_digit_after = false;
+            for (size_t q = p; q < n; ++q) {
+              if (dag_.keys()[q] != '\'') {
+                has_digit_after = true;
+                break;
+              }
+            }
+            if (has_digit_after && !has_single_syl_exact_full) {
+              has_multi_syl_path = true;
+            }
+          }
+        } else if (reachable[edge.start] >= 1) {
+          reachable[p] = 2;
+          has_multi_syl_path = true;
+        }
+      }
+    }
+  }
+
+  auto make_full_raw = [&](const BeamHypothesis& h) -> RawDecodedCandidate {
+    RawDecodedCandidate r{};
+    r.cand.text = h.text;
+    r.cand.display_pinyin = h.display_pinyin;
+    r.cand.digit_start = digit_offset;
+    r.cand.digit_end = static_cast<uint16_t>(digit_offset + n);
+    r.cand.char_count = h.char_count;
+    r.cand.is_full_cover = true;
+    r.cand.is_fallback = false;
+    r.cand.used_fuzzy = (h.fuzzy_count > 0);
+    r.cand.used_1edit = (h.edit_count > 0);
+
+    const float eos_lm = (kenlm_ != nullptr && kenlm_->is_open())
+                             ? kenlm_->ScoreEndSentence(h.lm_state)
+                             : 0.0f;
+    r.lm_score = h.lm_score + eos_lm;
+    r.lex_score = h.lex_score;
+    r.user_score = h.user_score;
+    r.seg_penalty = h.seg_penalty;
+    r.word_count = h.word_count;
+    r.syllable_count = h.syllable_count;
+    r.fuzzy_count = h.fuzzy_count;
+    r.edit_count = h.edit_count;
+    r.abbrev_count = h.abbrev_count;
+    r.is_exact_core_word =
+        (h.word_count == 1 && !r.cand.used_fuzzy && !r.cand.used_1edit && h.abbrev_count == 0);
+    r.syllable_ids = h.syllable_ids;
+    r.word_spans = h.word_spans;
+
+    float score = w.w_lm * r.lm_score + w.w_lex * r.lex_score + w.w_user * r.user_score -
+                  w.w_word_count_pen * r.seg_penalty -
+                  w.w_fuzzy_pen * static_cast<float>(r.fuzzy_count) -
+                  w.w_1edit_pen * static_cast<float>(r.edit_count) -
+                  w.w_abbrev_pen * static_cast<float>(r.abbrev_count);
+    if (r.is_exact_core_word) {
+      score += w.exact_core_bonus;
+    }
+    r.cand.total_score = score;
+    return r;
+  };
+
+  // 1. Full-cover 0-edit (exact + fuzzy) hypotheses from exact_beam[n].
+  for (const auto& h : top_layer.exact_beam) {
+    RawDecodedCandidate r = make_full_raw(h);
+    if (r.syllable_count >= 2) {
+      has_multi_syl_path = true;
+    }
+    if (!r.cand.used_fuzzy && !r.cand.used_1edit) {
+      out_bundle->has_exact_0edit_full = true;
+      if (r.is_exact_core_word) {
+        out_bundle->has_exact_core_word = true;
+      }
+      if (r.cand.total_score > out_bundle->best_exact_0edit_score) {
+        out_bundle->best_exact_0edit_score = r.cand.total_score;
+        out_bundle->best_full_syllable_count = r.syllable_count;
+      }
+    }
+    out_bundle->candidates.push_back(std::move(r));
+  }
+
+  // 2. Full-cover 1-edit hypotheses from typo_beam[n].
+  for (const auto& h : top_layer.typo_beam) {
+    RawDecodedCandidate r = make_full_raw(h);
+    if (r.syllable_count >= 2) {
+      has_multi_syl_path = true;
+    }
+    out_bundle->candidates.push_back(std::move(r));
+  }
+
+  // 3. ShortCodeIndex hits (Core Dict only, 2..4 keys, no separator/locks).
+  if (core_dict_ != nullptr && core_dict_->is_open() && core_dict_->has_short_code_index() &&
+      n >= kShortCodeMinLen && n <= kShortCodeMaxLen && syllable_locks_.empty() &&
+      dag_.keys().find('\'') == std::string_view::npos) {
+    std::vector<ShortCodeHit> sc_hits;
+    core_dict_->LookupShortCode(dag_.keys(), &sc_hits, /*include_abbrev=*/true);
+    for (const auto& hit : sc_hits) {
+      if (hit.entry == nullptr || hit.text.empty()) {
+        continue;
+      }
+      out_bundle->has_short_code_hit = true;
+      KenLmState next_lm{};
+      const float lm = (kenlm_ != nullptr && kenlm_->is_open())
+                           ? kenlm_->Score(root_lm, hit.text, &next_lm)
+                           : 0.0f;
+      const float eos = (kenlm_ != nullptr && kenlm_->is_open())
+                            ? kenlm_->ScoreEndSentence(next_lm)
+                            : 0.0f;
+      const float lex = DecodeLogpQ8(hit.entry->logp_q8);
+      const uint16_t chars = UnpackCharCount(hit.entry->meta);
+      const uint16_t syls = UnpackSyllableCount(hit.entry->meta);
+      const float seg_pen = WordSegPenalty(chars);
+
+      RawDecodedCandidate r{};
+      r.cand.text.assign(hit.text.data(), hit.text.size());
+      r.cand.display_pinyin.assign(dag_.keys().data(), dag_.keys().size());
+      r.cand.digit_start = digit_offset;
+      r.cand.digit_end = static_cast<uint16_t>(digit_offset + n);
+      r.cand.char_count = chars;
+      r.cand.is_full_cover = true;
+      r.cand.is_fallback = false;
+      r.lm_score = lm + eos;
+      r.lex_score = lex;
+      r.user_score = 0.0f;
+      r.seg_penalty = seg_pen;
+      r.word_count = 1;
+      r.syllable_count = syls;
+      r.abbrev_count = hit.is_abbrev ? 1 : 0;
+      r.is_exact_core_word = !hit.is_abbrev;
+      r.is_short_code_hit = true;
+
+      float score = w.w_lm * r.lm_score + w.w_lex * r.lex_score -
+                    w.w_word_count_pen * r.seg_penalty -
+                    w.w_abbrev_pen * static_cast<float>(r.abbrev_count);
+      if (r.is_exact_core_word) {
+        score += w.exact_core_bonus;
+      }
+      r.cand.total_score = score;
+
+      if (!hit.is_abbrev) {
+        out_bundle->has_exact_0edit_full = true;
+        out_bundle->has_exact_core_word = true;
+        if (score > out_bundle->best_exact_0edit_score) {
+          out_bundle->best_exact_0edit_score = score;
+          out_bundle->best_full_syllable_count = syls;
+        }
+      }
+      out_bundle->candidates.push_back(std::move(r));
+    }
+  }
+
+  out_bundle->has_multi_syllable_path = has_multi_syl_path;
+
+  // 4. Core Dict prefix anchor words covering [0, end) with end < n (Bucket 2 input).
+  if (core_dict_ != nullptr && core_dict_->is_open()) {
+    const uint32_t prefix_top_k =
+        std::max<uint32_t>(kMinHomophonesHardFloor, config_.min_homophones_per_syl);
+
+    auto emit_prefix_word = [&](const WordEntry& entry, const uint16_t* sids, size_t syl_cnt,
+                                size_t end, const std::string& py) {
+      const std::string_view word_text = core_dict_->GetWordText(entry);
+      if (word_text.empty()) {
+        return;
+      }
+      KenLmState ignored{};
+      const float lm = (kenlm_ != nullptr && kenlm_->is_open())
+                           ? kenlm_->Score(root_lm, word_text, &ignored)
+                           : 0.0f;
+      const float lex = DecodeLogpQ8(entry.logp_q8);
+      const float usr = user_score_fn_ ? user_score_fn_(sids, syl_cnt, word_text) : 0.0f;
+      const uint16_t chars = UnpackCharCount(entry.meta);
+      const float seg_pen = WordSegPenalty(chars);
+
+      RawDecodedCandidate r{};
+      r.cand.text.assign(word_text.data(), word_text.size());
+      r.cand.display_pinyin = py;
+      r.cand.digit_start = digit_offset;
+      r.cand.digit_end = static_cast<uint16_t>(digit_offset + end);
+      r.cand.char_count = chars;
+      r.cand.bucket = CandidateBucket::kBucket2_PrefixAnchor;
+      r.cand.is_full_cover = false;
+      r.cand.is_fallback = false;
+      r.lm_score = lm;
+      r.lex_score = lex;
+      r.user_score = usr;
+      r.seg_penalty = seg_pen;
+      r.word_count = 1;
+      r.syllable_count = static_cast<uint16_t>(syl_cnt);
+      r.is_exact_core_word = false;
+      r.syllable_ids.assign(sids, sids + syl_cnt);
+      BeamHypothesis::WordSpanMeta span{};
+      span.text_offset = 0;
+      span.text_len = static_cast<uint16_t>(word_text.size());
+      span.syl_offset = 0;
+      span.syl_count = static_cast<uint8_t>(syl_cnt);
+      r.word_spans.push_back(span);
+      r.cand.total_score = w.w_lm * lm + w.w_lex * lex + w.w_user * usr -
+                           w.w_word_count_pen * seg_pen;
+      out_bundle->candidates.push_back(std::move(r));
+    };
+
+    for (size_t end = n; end-- > 1;) {
+      if (dag_.keys()[end - 1] == '\'') {
+        continue;
+      }
+      // (a) Non-leaf exact Trie prefixes starting at 0 ending at `end`.
+      for (const auto& st : exact_trie_layers_[end]) {
+        if (st.word_start != 0 || st.fuzzy_count > 0 || st.edit_count > 0) {
+          continue;
+        }
+        const PostingRange range = core_dict_->NodePostings(st.trie_node);
+        const WordEntrySlice slice = core_dict_->SlicePostings(range, prefix_top_k);
+        if (slice.empty()) {
+          continue;
+        }
+        const std::string py = FormatSyllablePinyin(st.syllable_ids, st.syllable_count);
+        for (const auto& entry : slice) {
+          emit_prefix_word(entry, st.syllable_ids, st.syllable_count, end, py);
+        }
+      }
+
+      // (b) 1-syllable exact Core words at [0, end) (covers leaf nodes too).
+      for (const auto& edge : dag_.Layer(end)) {
+        if (edge.start != 0 || edge.is_fuzzy() || !EdgeAllowedByLocks(edge)) {
+          continue;
+        }
+        const uint32_t node_idx = core_dict_->FindChild(0, edge.syllable_id);
+        if (node_idx == kInvalidTrieNode) {
+          continue;
+        }
+        const PostingRange range = core_dict_->NodePostings(node_idx);
+        const WordEntrySlice slice = core_dict_->SlicePostings(range, prefix_top_k);
+        if (slice.empty()) {
+          continue;
+        }
+        const std::string py = FormatSyllablePinyin(&edge.syllable_id, 1);
+        for (const auto& entry : slice) {
+          emit_prefix_word(entry, &edge.syllable_id, 1, end, py);
+        }
+      }
+
+      // (c) Multi-syllable leaf Core words covering [0, end) via exact_beam[end].
+      for (const auto& h : beam_layers_[end].exact_beam) {
+        if (h.word_count != 1 || h.fuzzy_count > 0 || h.edit_count > 0) {
+          continue;
+        }
+        RawDecodedCandidate r{};
+        r.cand.text = h.text;
+        r.cand.display_pinyin = h.display_pinyin;
+        r.cand.digit_start = digit_offset;
+        r.cand.digit_end = static_cast<uint16_t>(digit_offset + end);
+        r.cand.char_count = h.char_count;
+        r.cand.bucket = CandidateBucket::kBucket2_PrefixAnchor;
+        r.cand.is_full_cover = false;
+        r.cand.is_fallback = false;
+        r.lm_score = h.lm_score;
+        r.lex_score = h.lex_score;
+        r.user_score = h.user_score;
+        r.seg_penalty = h.seg_penalty;
+        r.word_count = 1;
+        r.syllable_count = h.syllable_count;
+        r.syllable_ids = h.syllable_ids;
+        r.word_spans = h.word_spans;
+        r.cand.total_score = h.total_score;
+        out_bundle->candidates.push_back(std::move(r));
+      }
+    }
+  }
+
+  // 5. Isolated Fallback Dict hits (Bucket 4 input; strictly never enters multi-word Beam).
+  if (fallback_dict_ != nullptr && fallback_dict_->is_open()) {
+    // (a) Single-syllable exact span [0, n).
+    for (const auto& edge : dag_.Layer(n)) {
+      if (edge.start != 0 || edge.is_fuzzy() || !EdgeAllowedByLocks(edge)) {
+        continue;
+      }
+      const PostingRange range = fallback_dict_->LookupSingle(edge.syllable_id);
+      const WordEntrySlice slice =
+          fallback_dict_->SlicePostings(range, kMaxFallbackSinglePostings);
+      if (slice.empty()) {
+        continue;
+      }
+      const std::string py = FormatSyllablePinyin(&edge.syllable_id, 1);
+      for (const auto& entry : slice) {
+        const std::string_view word_text = fallback_dict_->GetWordText(entry);
+        if (word_text.empty()) {
+          continue;
+        }
+        KenLmState ignored{};
+        const float lm = (kenlm_ != nullptr && kenlm_->is_open())
+                             ? kenlm_->Score(root_lm, word_text, &ignored)
+                             : 0.0f;
+        const float lex = DecodeLogpQ8(entry.logp_q8);
+        const uint16_t chars = UnpackCharCount(entry.meta);
+        const float seg_pen = WordSegPenalty(chars);
+
+        RawDecodedCandidate r{};
+        r.cand.text.assign(word_text.data(), word_text.size());
+        r.cand.display_pinyin = py;
+        r.cand.digit_start = digit_offset;
+        r.cand.digit_end = static_cast<uint16_t>(digit_offset + n);
+        r.cand.char_count = chars;
+        r.cand.bucket = CandidateBucket::kBucket4_FallbackRare;
+        r.cand.is_full_cover = true;
+        r.cand.is_fallback = true;
+        r.lm_score = lm;
+        r.lex_score = lex;
+        r.seg_penalty = seg_pen;
+        r.word_count = 1;
+        r.syllable_count = 1;
+        r.syllable_ids.push_back(edge.syllable_id);
+        BeamHypothesis::WordSpanMeta span{0, static_cast<uint16_t>(word_text.size()), 0, 1};
+        r.word_spans.push_back(span);
+        r.cand.total_score = w.w_lm * lm + w.w_lex * lex - w.w_word_count_pen * seg_pen;
+        out_bundle->candidates.push_back(std::move(r));
+      }
+    }
+
+    // (b) Exact full-span rare proper noun fallback ONLY when Core has no exact full word AND
+    //     no high-score exact 0-edit full-cover sentence.
+    const bool allow_full_proper_fallback =
+        !out_bundle->has_exact_core_word &&
+        (!out_bundle->has_exact_0edit_full ||
+         out_bundle->best_exact_0edit_score < config_.typo.trigger_exact_score_floor);
+    if (allow_full_proper_fallback) {
+      std::vector<std::vector<TriePrefixState>> fb_layers(n + 1);
+      const auto* fb_nodes = fallback_dict_->trie_nodes();
+      const uint16_t max_span = std::min<uint16_t>(
+          static_cast<uint16_t>(8), std::max<uint16_t>(1, config_.max_syllables_span));
+
+      for (size_t pos = 1; pos <= n; ++pos) {
+        if (dag_.keys()[pos - 1] == '\'') {
+          fb_layers[pos] = fb_layers[pos - 1];
+          continue;
+        }
+        for (const auto& edge : dag_.Layer(pos)) {
+          if (edge.is_fuzzy() || !EdgeAllowedByLocks(edge)) {
+            continue;
+          }
+          if (edge.start == 0) {
+            const uint32_t child = fallback_dict_->FindChild(0, edge.syllable_id);
+            if (child != kInvalidTrieNode && fb_nodes[child].child_count > 0 && max_span > 1) {
+              TriePrefixState st{};
+              st.word_start = 0;
+              st.trie_node = child;
+              st.syllable_count = 1;
+              st.syllable_ids[0] = edge.syllable_id;
+              fb_layers[pos].push_back(st);
+            }
+          } else {
+            for (const auto& prev : fb_layers[edge.start]) {
+              if (prev.syllable_count >= max_span) {
+                continue;
+              }
+              const uint32_t child = fallback_dict_->FindChild(prev.trie_node, edge.syllable_id);
+              if (child == kInvalidTrieNode) {
+                continue;
+              }
+              TriePrefixState st = prev;
+              st.trie_node = child;
+              st.syllable_count = static_cast<uint8_t>(prev.syllable_count + 1);
+              st.syllable_ids[prev.syllable_count] = edge.syllable_id;
+              if (pos == n) {
+                const PostingRange range = fallback_dict_->NodePostings(child);
+                const WordEntrySlice slice =
+                    fallback_dict_->SlicePostings(range, kMaxFallbackFullPostings);
+                const std::string py = FormatSyllablePinyin(st.syllable_ids, st.syllable_count);
+                for (const auto& entry : slice) {
+                  const std::string_view word_text = fallback_dict_->GetWordText(entry);
+                  if (word_text.empty()) {
+                    continue;
+                  }
+                  KenLmState next_lm{};
+                  const float lm = (kenlm_ != nullptr && kenlm_->is_open())
+                                       ? kenlm_->Score(root_lm, word_text, &next_lm)
+                                       : 0.0f;
+                  const float eos = (kenlm_ != nullptr && kenlm_->is_open())
+                                        ? kenlm_->ScoreEndSentence(next_lm)
+                                        : 0.0f;
+                  const float lex = DecodeLogpQ8(entry.logp_q8);
+                  const uint16_t chars = UnpackCharCount(entry.meta);
+                  const float seg_pen = WordSegPenalty(chars);
+
+                  RawDecodedCandidate r{};
+                  r.cand.text.assign(word_text.data(), word_text.size());
+                  r.cand.display_pinyin = py;
+                  r.cand.digit_start = digit_offset;
+                  r.cand.digit_end = static_cast<uint16_t>(digit_offset + n);
+                  r.cand.char_count = chars;
+                  r.cand.bucket = CandidateBucket::kBucket4_FallbackRare;
+                  r.cand.is_full_cover = true;
+                  r.cand.is_fallback = true;
+                  r.lm_score = lm + eos;
+                  r.lex_score = lex;
+                  r.seg_penalty = seg_pen;
+                  r.word_count = 1;
+                  r.syllable_count = st.syllable_count;
+                  r.syllable_ids.assign(st.syllable_ids, st.syllable_ids + st.syllable_count);
+                  BeamHypothesis::WordSpanMeta span{
+                      0, static_cast<uint16_t>(word_text.size()), 0, st.syllable_count};
+                  r.word_spans.push_back(span);
+                  r.cand.total_score =
+                      w.w_lm * (lm + eos) + w.w_lex * lex - w.w_word_count_pen * seg_pen;
+                  out_bundle->candidates.push_back(std::move(r));
+                }
+              } else if (fb_nodes[child].child_count > 0 && st.syllable_count < max_span) {
+                fb_layers[pos].push_back(st);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 }  // namespace qizi::t9

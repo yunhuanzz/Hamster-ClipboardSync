@@ -29,6 +29,18 @@ struct ActiveSyllableLock {
 };
 
 struct BeamHypothesis {
+  struct WordSpanMeta {
+    uint16_t text_offset = 0;
+    uint16_t text_len = 0;
+    uint8_t syl_offset = 0;
+    uint8_t syl_count = 0;
+
+    bool operator==(const WordSpanMeta& other) const noexcept {
+      return text_offset == other.text_offset && text_len == other.text_len &&
+             syl_offset == other.syl_offset && syl_count == other.syl_count;
+    }
+  };
+
   std::string text;
   std::string display_pinyin;
   KenLmState lm_state{};
@@ -46,6 +58,8 @@ struct BeamHypothesis {
   uint8_t abbrev_count = 0;
   bool has_edit = false;
   uint16_t last_edit_pos = 0;
+  std::vector<uint16_t> syllable_ids;
+  std::vector<WordSpanMeta> word_spans;
 
   bool operator==(const BeamHypothesis& other) const noexcept {
     return text == other.text && display_pinyin == other.display_pinyin &&
@@ -56,8 +70,37 @@ struct BeamHypothesis {
            syllable_count == other.syllable_count && word_count == other.word_count &&
            fuzzy_count == other.fuzzy_count && edit_count == other.edit_count &&
            abbrev_count == other.abbrev_count && has_edit == other.has_edit &&
-           last_edit_pos == other.last_edit_pos;
+           last_edit_pos == other.last_edit_pos && syllable_ids == other.syllable_ids &&
+           word_spans == other.word_spans;
   }
+};
+
+struct RawDecodedCandidate {
+  Candidate cand;
+  float lm_score = 0.0f;     // cumulative KenLM log10 prob (includes </s> when is_full_cover)
+  float lex_score = 0.0f;    // cumulative Core/Fallback Dict static log10 prob
+  float user_score = 0.0f;   // cumulative UserDB saturated decay score
+  float seg_penalty = 0.0f;  // cumulative word/char segmentation penalty
+  uint16_t word_count = 0;
+  uint16_t syllable_count = 0;
+  uint8_t fuzzy_count = 0;
+  uint8_t edit_count = 0;
+  uint8_t abbrev_count = 0;
+  bool is_exact_core_word = false;
+  bool is_short_code_hit = false;
+  std::vector<uint16_t> syllable_ids;
+  std::vector<BeamHypothesis::WordSpanMeta> word_spans;
+};
+
+struct RawDecodeBundle {
+  std::vector<RawDecodedCandidate> candidates;
+  bool has_exact_0edit_full = false;
+  bool has_exact_core_word = false;
+  bool has_single_syllable_exact_full = false;
+  bool has_short_code_hit = false;
+  bool has_multi_syllable_path = false;
+  float best_exact_0edit_score = -1e30f;
+  uint16_t best_full_syllable_count = 0;
 };
 
 struct BeamLayer {
@@ -135,6 +178,11 @@ class BeamLayerCache {
   // (Bucket 2), and isolated Fallback hits (Bucket 4).
   void CollectCandidates(std::vector<Candidate>* out_candidates,
                          uint16_t digit_offset = 0) const;
+
+  // Collect unranked raw candidates with full scoring feature components, ShortCodeIndex hits,
+  // and word/syllable span metadata for UnifiedRanker and CompositionSession (PR-8).
+  void CollectRawCandidates(RawDecodeBundle* out_bundle,
+                            uint16_t digit_offset = 0) const;
 
   // Inspection & diagnostics
   std::string_view keys() const noexcept { return dag_.keys(); }
