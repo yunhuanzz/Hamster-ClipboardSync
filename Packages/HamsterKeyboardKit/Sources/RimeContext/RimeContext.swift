@@ -69,7 +69,7 @@ public class RimeContext {
   }
 
   /// 待上屏文字
-  public private(set) lazy var commitText: String = ""
+  public internal(set) lazy var commitText: String = ""
 
   /// 长组字引擎流水线状态 (见 EnginePipeline.swift):
   /// 后台串行队列独占引擎翻译, 主线程只应用快照。
@@ -7764,7 +7764,7 @@ public extension RimeContext {
   /// setEngineSuggestions 每键都发一次, 工具栏/CandidateBar
   /// 的 sink 每键多跑一整轮显隐与约束切换 (build-112 不跟手)。
   @MainActor
-  fileprivate func setExternalSuggestionsKindIfChanged(_ kind: ExternalSuggestionKind) {
+  func setExternalSuggestionsKindIfChanged(_ kind: ExternalSuggestionKind) {
     enginePipeline.setExternalSuggestionsAreNone(kind == .none)
     guard externalSuggestionsKind != kind else { return }
     externalSuggestionsKind = kind
