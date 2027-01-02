@@ -84,7 +84,7 @@ jobs:
           with zipfile.ZipFile(path) as z:
               entries = {i.filename: i.file_size for i in z.infolist()}
           required = {
-              "build/rime_ice.table.bin": 10_000_000,
+              "build/rime_ice.table.bin": 5_000_000,
               "build/rime_ice.prism.bin": 1_000,
               "build/t9.prism.bin": 1_000,
               "build/rime_ice.reverse.bin": 1_000,

@@ -2,6 +2,22 @@
 # encoding: utf-8
 set -e
 
+# 词库模式开关：默认使用 Wave 1 / PR-5 Core+Fallback 双层精校词库（彻底剔除 tencent.dict.yaml）。
+# 传入 --legacy-dict 或设置 QIZI_LEGACY_DICT=1 可一键回滚至旧版五表合并词库。
+QIZI_LEGACY_DICT="${QIZI_LEGACY_DICT:-0}"
+for _arg in "$@"; do
+  case "$_arg" in
+    --legacy-dict)
+      QIZI_LEGACY_DICT=1
+      ;;
+    *)
+      echo "ERROR: unknown argument '$_arg' (supported: --legacy-dict)" >&2
+      exit 2
+      ;;
+  esac
+done
+export QIZI_LEGACY_DICT
+
 # 输入方案临时目录
 if [[ -z "${CI_PRIMARY_REPOSITORY_PATH}" ]]; then
   CI_PRIMARY_REPOSITORY_PATH="$PWD"
@@ -150,19 +166,34 @@ rm -rf $OUTPUT/.$input_scheme_name && \
       echo "ERROR: t9.schema.yaml 的 speller/algebra 应为 20 条 (当前 $_algebra_count 条)" >&2
       exit 1
     fi
-    # Step 3 词典权重重校准: 用随仓库 vendored 的重校准版 cn_dicts
-    # 覆盖上游原表 (整表按对话语料词频同一公式重算, 不是逐词打补丁)。
-    # 已装设备的旧文件由运行时的 DictRecalibrationCleanup 在部署时
-    # 覆盖 (zip 只在首次运行/重置时才解压, 老用户升级收不到)。
-    # 源文件缺失时直接失败, 免得脏包出厂。
-    for _dict in 8105 base ext others tencent; do
-      _src="$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/${_dict}.dict.yaml"
-      if [[ ! -f "$_src" ]]; then
-        echo "ERROR: 缺少重校准词典表 $_src" >&2
+    # Wave 1 / PR-5: 默认编译 Core+Fallback 双层精校词库（彻底剔除 tencent.dict.yaml）；
+    # 传入 --legacy-dict 或 QIZI_LEGACY_DICT=1 可一键回滚至旧版五表词典。
+    if [[ "${QIZI_LEGACY_DICT}" == "1" ]]; then
+      echo "==> [dict] QIZI_LEGACY_DICT=1: using legacy 5-table cn_dicts (8105+base+ext+others+tencent)"
+      for _dict in 8105 base ext others tencent; do
+        _src="$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport/${_dict}.dict.yaml"
+        if [[ ! -f "$_src" ]]; then
+          echo "ERROR: 缺少重校准词典表 $_src" >&2
+          exit 1
+        fi
+        cp "$_src" "cn_dicts/${_dict}.dict.yaml"
+      done
+    else
+      echo "==> [dict] Building Qizi Core+Fallback dual-layer dicts (excluding tencent.dict.yaml)..."
+      _qizi_dicts_out="$OUTPUT/qizi-dicts"
+      python3 "$CI_PRIMARY_REPOSITORY_PATH/Tools/dict-builder/build_qizi_dicts.py" \
+        --source-dir "$CI_PRIMARY_REPOSITORY_PATH/Resources/SharedSupport" \
+        --out-dir "$_qizi_dicts_out"
+      rm -f cn_dicts/8105.dict.yaml cn_dicts/base.dict.yaml cn_dicts/ext.dict.yaml \
+            cn_dicts/others.dict.yaml cn_dicts/tencent.dict.yaml cn_dicts/41448.dict.yaml
+      cp "$_qizi_dicts_out/cn_dicts/qizi_core.dict.yaml" cn_dicts/qizi_core.dict.yaml
+      cp "$_qizi_dicts_out/cn_dicts/qizi_fallback.dict.yaml" cn_dicts/qizi_fallback.dict.yaml
+      cp "$_qizi_dicts_out/rime_ice.dict.yaml" rime_ice.dict.yaml
+      if [[ -f cn_dicts/tencent.dict.yaml ]]; then
+        echo "ERROR: tencent.dict.yaml must not be present in Core+Fallback build" >&2
         exit 1
       fi
-      cp "$_src" "cn_dicts/${_dict}.dict.yaml"
-    done
+    fi
     # 上游 custom_phrase.txt 自带示例条目 (噷/呣/Amazon/…,
     # build-100 反馈: 全新安装个人词库/我的词组里一堆默认词)。
     # 写成空表头再打包, 全新安装为空; 已装设备残留由运行时
@@ -288,7 +319,7 @@ rules = swift_array(t9init, "rules")
 assert len(lm_lines) == 11, f"LanguageModel.patchLines count {len(lm_lines)} != 11"
 assert len(lm_t9_lines) == 3, f"LanguageModel.t9PatchLines count {len(lm_t9_lines)} != 3"
 assert len(supp_lines) == 6, f"SupplementalDictionary.patchLines count {len(supp_lines)} != 6"
-assert len(rules) == 76, f"T9SyllableInitials.rules count {len(rules)} != 76"
+assert len(rules) == 68, f"T9SyllableInitials.rules count {len(rules)} != 68"
 
 lm_begin = swift_marker(lm, "beginMarker")
 lm_end = swift_marker(lm, "endMarker")

@@ -68,36 +68,38 @@ public enum FuzzyPinyin {
     "z_zh", "c_ch", "s_sh", "n_l", "f_h", "an_ang", "en_eng", "in_ing",
   ]
 
-  /// 每组的 derive 规则对。z/c/s 三组由旧版合并规则
-  /// `derive/^([zcs])h/$1/` + `derive/^([zcs])([^h])/$1h$2/`
+  /// 每组的 fuzz 规则对 (Wave 1 / PR-5 由 derive 改为 fuzz，让引擎以
+  /// kFuzzySpelling 带惩罚区分精确匹配与模糊匹配，避免模糊读法污染
+  /// kNormalSpelling 与 Poet beam)。z/c/s 三组由旧版合并规则
+  /// `fuzz/^([zcs])h/$1/` + `fuzz/^([zcs])([^h])/$1h$2/`
   /// 按声母拆开 (语义不变: zh<->z 时要求 z 后跟非 h 字符,
   /// 与合并版一致); 其余组与旧版 12 条里对应的一对相同。
   public static let groupRules: [String: [String]] = [
-    "z_zh": ["derive/^zh/z/", "derive/^z([^h])/zh$1/"],
-    "c_ch": ["derive/^ch/c/", "derive/^c([^h])/ch$1/"],
-    "s_sh": ["derive/^sh/s/", "derive/^s([^h])/sh$1/"],
-    "n_l": ["derive/^l/n/", "derive/^n/l/"],
-    "f_h": ["derive/^f/h/", "derive/^h/f/"],
-    "an_ang": ["derive/ang$/an/", "derive/an$/ang/"],
-    "en_eng": ["derive/eng$/en/", "derive/en$/eng/"],
-    "in_ing": ["derive/in$/ing/", "derive/ing$/in/"],
+    "z_zh": ["fuzz/^zh/z/", "fuzz/^z([^h])/zh$1/"],
+    "c_ch": ["fuzz/^ch/c/", "fuzz/^c([^h])/ch$1/"],
+    "s_sh": ["fuzz/^sh/s/", "fuzz/^s([^h])/sh$1/"],
+    "n_l": ["fuzz/^l/n/", "fuzz/^n/l/"],
+    "f_h": ["fuzz/^f/h/", "fuzz/^h/f/"],
+    "an_ang": ["fuzz/ang$/an/", "fuzz/an$/ang/"],
+    "en_eng": ["fuzz/eng$/en/", "fuzz/en$/eng/"],
+    "in_ing": ["fuzz/in$/ing/", "fuzz/ing$/in/"],
   ]
 
-  /// 旧版 12 条合并规则 (保留备查; 现在实际写入的是按组拆开的
+  /// 旧版 12 条合并规则 (保留备查，同步改为 fuzz/；现在实际写入的是按组拆开的
   /// groupRules, 全开时 16 条, 覆盖面与这 12 条相同)。
   public static let rules: [String] = [
-    "derive/^([zcs])h/$1/",
-    "derive/^([zcs])([^h])/$1h$2/",
-    "derive/^l/n/",
-    "derive/^n/l/",
-    "derive/^f/h/",
-    "derive/^h/f/",
-    "derive/ang$/an/",
-    "derive/an$/ang/",
-    "derive/eng$/en/",
-    "derive/en$/eng/",
-    "derive/in$/ing/",
-    "derive/ing$/in/",
+    "fuzz/^([zcs])h/$1/",
+    "fuzz/^([zcs])([^h])/$1h$2/",
+    "fuzz/^l/n/",
+    "fuzz/^n/l/",
+    "fuzz/^f/h/",
+    "fuzz/^h/f/",
+    "fuzz/ang$/an/",
+    "fuzz/an$/ang/",
+    "fuzz/eng$/en/",
+    "fuzz/en$/eng/",
+    "fuzz/in$/ing/",
+    "fuzz/ing$/in/",
   ]
 
   /// 选中组在共享 UserDefaults 里的键 ([String], 默认 [] = 全关)。

@@ -2,7 +2,22 @@
 # Build native Linux librime (v0.5.6-octagram + octagram-step3/step4 + lua)
 # plus qizi_rime_bridge and prebuilt t9 schema/dict/gram environment for qizi-eval.
 # Never modifies sibling LibrimeKit checkout; builds entirely inside CACHE_DIR.
+# Pass --legacy-dict (or QIZI_LEGACY_DICT=1) to roll back to legacy 5-table dicts.
 set -euo pipefail
+
+QIZI_LEGACY_DICT="${QIZI_LEGACY_DICT:-0}"
+for _arg in "$@"; do
+  case "$_arg" in
+    --legacy-dict)
+      QIZI_LEGACY_DICT=1
+      ;;
+    *)
+      echo "ERROR: unknown argument '${_arg}' (supported: --legacy-dict)" >&2
+      exit 2
+      ;;
+  esac
+done
+export QIZI_LEGACY_DICT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -12,7 +27,7 @@ LIBRIME_COMMIT="08dd95f5d9282346f0d4a3e8fc6b20811dc3d063"
 OCTAGRAM_COMMIT="57d18b9f58e5284bd891d559f6bdd16cf60341e9"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
-echo "==> [qizi-eval] CACHE_DIR=${CACHE_DIR}"
+echo "==> [qizi-eval] CACHE_DIR=${CACHE_DIR} (QIZI_LEGACY_DICT=${QIZI_LEGACY_DICT})"
 mkdir -p "${CACHE_DIR}"
 
 PATCH_DIR=""
@@ -156,10 +171,12 @@ SHARED_DIR="${CACHE_DIR}/shared_data"
 USER_DIR="${CACHE_DIR}/user_data"
 MARKER_FILE="${CACHE_DIR}/data_fingerprint.txt"
 
-DATA_FP="$(python3 - "${REPO_ROOT}" <<'PYEOF'
+DATA_FP="$(python3 - "${REPO_ROOT}" "${QIZI_LEGACY_DICT}" <<'PYEOF'
 import hashlib, pathlib, sys
 repo = pathlib.Path(sys.argv[1])
+legacy = sys.argv[2]
 h = hashlib.sha256()
+h.update(f"QIZI_LEGACY_DICT={legacy}\n".encode())
 files = [
     "Resources/SharedSupport/8105.dict.yaml",
     "Resources/SharedSupport/base.dict.yaml",
@@ -169,16 +186,20 @@ files = [
     "Resources/SharedSupport/hamster_supplemental.dict.yaml",
     "Resources/SharedSupport/hamster_supplemental.schema.yaml",
     "Resources/SharedSupport/hamster-chat-zh-hans.gram.gz",
+    "Tools/dict-builder/build_qizi_dicts.py",
+    "Tools/dict-builder/whitelists/professional_terms.txt",
+    "Tools/dict-builder/whitelists/colloquial_backfill.tsv",
     "Packages/HamsterKit/Sources/Rime/LanguageModel.swift",
     "Packages/HamsterKit/Sources/Rime/SupplementalDictionary.swift",
     "Packages/HamsterKit/Sources/Rime/T9SyllableInitials.swift",
+    "Packages/HamsterKit/Sources/Rime/FuzzyPinyin.swift",
 ]
 for rel in files:
     p = repo / rel
     if p.exists():
         st = p.stat()
         h.update(f"{rel}:{st.st_size}:{int(st.st_mtime)}".encode())
-        # Hash content for small config/Swift files
+        # Hash content for small config/Swift/script files
         if st.st_size < 1_000_000:
             h.update(p.read_bytes())
 print(h.hexdigest())
@@ -194,7 +215,7 @@ if [[ ! -f "${MARKER_FILE}" ]] || [[ "$(cat "${MARKER_FILE}")" != "${DATA_FP}" ]
 fi
 
 if [[ "${NEED_DEPLOY}" == "1" ]]; then
-  echo "==> Preparing Rime t9 schema, vendored dicts, patches, and octagram .gram..."
+  echo "==> Preparing Rime t9 schema, dicts (legacy=${QIZI_LEGACY_DICT}), patches, and octagram .gram..."
   rm -rf "${SHARED_DIR}" "${USER_DIR}"
   mkdir -p "${SHARED_DIR}" "${USER_DIR}"
 
@@ -218,12 +239,24 @@ if [[ "${NEED_DEPLOY}" == "1" ]]; then
   cp -R "${RIME_ICE_TMP}/." "${USER_DIR}/"
   rm -rf "${USER_DIR}/.git" "${RIME_ICE_TMP}"
 
+  # Build Core+Fallback dicts (default) or install legacy 5-table dicts (--legacy-dict)
+  QIZI_DICTS_DIR="${CACHE_DIR}/qizi-dicts"
+  if [[ "${QIZI_LEGACY_DICT}" != "1" ]]; then
+    echo "==> Building Qizi Core+Fallback dual-layer dicts (excluding tencent.dict.yaml)..."
+    rm -rf "${QIZI_DICTS_DIR}"
+    python3 "${REPO_ROOT}/Tools/dict-builder/build_qizi_dicts.py" \
+      --source-dir "${REPO_ROOT}/Resources/SharedSupport" \
+      --out-dir "${QIZI_DICTS_DIR}"
+  fi
+
   # Apply the exact two t9.schema.yaml derive replacements from InputSchemaBuild.sh
-  python3 - "${REPO_ROOT}" "${USER_DIR}" <<'PYEOF'
+  python3 - "${REPO_ROOT}" "${USER_DIR}" "${QIZI_LEGACY_DICT}" "${QIZI_DICTS_DIR}" <<'PYEOF'
 import pathlib, re, shutil, sys
 
 repo = pathlib.Path(sys.argv[1])
 user = pathlib.Path(sys.argv[2])
+legacy_mode = sys.argv[3] == "1"
+qizi_dicts_dir = pathlib.Path(sys.argv[4])
 
 t9_schema = user / "t9.schema.yaml"
 lines = t9_schema.read_text(encoding="utf-8").splitlines()
@@ -241,11 +274,21 @@ for line in lines:
         new_lines.append(line)
 t9_schema.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
 
-# Copy vendored recalibrated cn_dicts
-for name in ["8105", "base", "ext", "others", "tencent"]:
-    src = repo / f"Resources/SharedSupport/{name}.dict.yaml"
-    dst = user / f"cn_dicts/{name}.dict.yaml"
-    shutil.copy2(src, dst)
+# Install dictionaries according to mode
+if legacy_mode:
+    for name in ["8105", "base", "ext", "others", "tencent"]:
+        src = repo / f"Resources/SharedSupport/{name}.dict.yaml"
+        dst = user / f"cn_dicts/{name}.dict.yaml"
+        shutil.copy2(src, dst)
+else:
+    for name in ["8105", "base", "ext", "others", "tencent", "41448"]:
+        old = user / f"cn_dicts/{name}.dict.yaml"
+        if old.exists():
+            old.unlink()
+    shutil.copy2(qizi_dicts_dir / "cn_dicts/qizi_core.dict.yaml", user / "cn_dicts/qizi_core.dict.yaml")
+    shutil.copy2(qizi_dicts_dir / "cn_dicts/qizi_fallback.dict.yaml", user / "cn_dicts/qizi_fallback.dict.yaml")
+    shutil.copy2(qizi_dicts_dir / "rime_ice.dict.yaml", user / "rime_ice.dict.yaml")
+    assert not (user / "cn_dicts/tencent.dict.yaml").exists()
 
 # Copy supplemental dictionary & schema
 for name in ["hamster_supplemental.dict.yaml", "hamster_supplemental.schema.yaml"]:

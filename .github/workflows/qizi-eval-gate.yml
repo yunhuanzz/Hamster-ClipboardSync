@@ -31,17 +31,18 @@ jobs:
         with:
           path: .tmp/qizi-eval-env
           key: >-
-            qizi-eval-v1-${{ runner.os }}-${{
+            qizi-eval-v2-${{ runner.os }}-${{
               hashFiles(
                 'librimeFramework.sh',
                 'Tools/qizi-eval/build_librime_linux.sh',
                 'Tools/qizi-eval/cpp/qizi_rime_bridge.cc',
+                'Tools/dict-builder/**',
                 'Resources/SharedSupport/**',
                 'Packages/HamsterKit/Sources/Rime/*.swift'
               )
             }}
           restore-keys: |
-            qizi-eval-v1-${{ runner.os }}-
+            qizi-eval-v2-${{ runner.os }}-
 
       - name: Build native librime (v0.5.6-octagram) and deploy t9 schema
         run: bash Tools/qizi-eval/build_librime_linux.sh
@@ -56,12 +57,12 @@ jobs:
             --output /tmp/qizi-eval-current.json \
             --report /tmp/qizi-eval-current.md
 
-      - name: Enforce regression gate against baseline_v0.json
+      - name: Enforce regression gate against baseline_v1_pr5.json
         id: gate
         run: |
           set +e
           python3 Tools/qizi-eval/qizi_eval.py compare \
-            --baseline Tools/qizi-eval/baseline_v0.json \
+            --baseline Tools/qizi-eval/baseline_v1_pr5.json \
             --current /tmp/qizi-eval-current.json \
             --diff-report /tmp/qizi-eval-report-diff.md \
             --gate
@@ -69,6 +70,21 @@ jobs:
           set -e
           if [ -f /tmp/qizi-eval-report-diff.md ]; then
             cat /tmp/qizi-eval-report-diff.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # Informational comparison against historical pre-PR-5 legacy 5-table baseline_v0.json
+          python3 Tools/qizi-eval/qizi_eval.py compare \
+            --baseline Tools/qizi-eval/baseline_v0.json \
+            --current /tmp/qizi-eval-current.json \
+            --diff-report /tmp/qizi-eval-report-diff-vs-v0.md || true
+          if [ -f /tmp/qizi-eval-report-diff-vs-v0.md ]; then
+            {
+              echo ""
+              echo "<details><summary>Historical comparison vs baseline_v0.json (legacy 5-table dict)</summary>"
+              echo ""
+              cat /tmp/qizi-eval-report-diff-vs-v0.md
+              echo ""
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
 
@@ -79,6 +95,7 @@ jobs:
           name: qizi-eval-reports
           path: |
             /tmp/qizi-eval-report-diff.md
+            /tmp/qizi-eval-report-diff-vs-v0.md
             /tmp/qizi-eval-current.md
             /tmp/qizi-eval-current.json
           if-no-files-found: warn
