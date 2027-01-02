@@ -11,8 +11,16 @@ from typing import Any
 
 from .base import Candidate, EngineAdapter, StepResult
 from .librime_adapter import LibrimeAdapter
+from .qizi_t9_core_adapter import QiziT9CoreAdapter
 
-__all__ = ["Candidate", "EngineAdapter", "StepResult", "LibrimeAdapter", "create_adapter"]
+__all__ = [
+    "Candidate",
+    "EngineAdapter",
+    "StepResult",
+    "LibrimeAdapter",
+    "QiziT9CoreAdapter",
+    "create_adapter",
+]
 
 
 def create_adapter(engine: str, env_dir: Path | str, **kwargs: Any) -> EngineAdapter:
@@ -20,7 +28,5 @@ def create_adapter(engine: str, env_dir: Path | str, **kwargs: Any) -> EngineAda
     if engine_norm in ("librime", "librime-t9"):
         return LibrimeAdapter(env_dir=env_dir, **kwargs)
     if engine_norm in ("qizi-t9-core", "qizi_t9_core"):
-        raise NotImplementedError(
-            "QiziT9CoreAdapter will be wired in Wave 2 / PR-6 using this exact EngineAdapter interface."
-        )
+        return QiziT9CoreAdapter(env_dir=env_dir, **kwargs)
     raise ValueError(f"Unknown engine adapter: {engine!r}")

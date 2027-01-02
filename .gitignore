@@ -35,3 +35,7 @@ qizi-consistency-*.json
 *learning-snapshot*.json
 __pycache__/
 *.pyc
+# QiziT9Core 大体积二进制资产与评测缓存，严禁进入 git
+Tools/qizi-eval/.cache/
+*.qdict
+*.klm

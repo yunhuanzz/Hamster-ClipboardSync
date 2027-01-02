@@ -169,7 +169,7 @@ void SyllableDagCache::Collect1EditEdges(size_t pos,
     return false;
   };
 
-  const size_t max_len = std::min<size_t>(kMaxSyllableLen, pos);
+  const size_t max_len = std::min<size_t>(kMaxSyllableLen + 1, pos);
   std::vector<Syllable1EditMatch> matches;
   matches.reserve(32);
 
@@ -180,7 +180,7 @@ void SyllableDagCache::Collect1EditEdges(size_t pos,
     }
     const std::string_view span(keys_.data() + start, len);
 
-    if (enable_adj_sub) {
+    if (enable_adj_sub && len <= kMaxSyllableLen) {
       matches.clear();
       matcher_->Match1EditSub(span, &matches);
       for (const auto& m : matches) {
@@ -215,6 +215,29 @@ void SyllableDagCache::Collect1EditEdges(size_t pos,
           edge.end = static_cast<uint16_t>(pos);
           edge.syllable_id = m.syllable_id;
           edge.cost_flags = kDagEdge1EditOmit;
+          edge.fuzzy_flags = kFuzzyNone;
+          edge.edit_pos = static_cast<uint16_t>(start + m.edit_offset);
+          out_edges->push_back(edge);
+        }
+      }
+    }
+
+    // Single extra-key deletion: drop 1 stray key from a 3..7 digit span (or 2-digit span
+    // without an exact match) to recover an exact canonical syllable of length 1..6.
+    if (enable_omission && len >= 2) {
+      const bool allow_extra = (len >= 3) || !matcher_->HasExactMatch(span);
+      if (allow_extra) {
+        matches.clear();
+        matcher_->Match1EditExtra(span, &matches);
+        for (const auto& m : matches) {
+          if (already_in_base(static_cast<uint16_t>(start), m.syllable_id)) {
+            continue;
+          }
+          SyllableDagEdge edge{};
+          edge.start = static_cast<uint16_t>(start);
+          edge.end = static_cast<uint16_t>(pos);
+          edge.syllable_id = m.syllable_id;
+          edge.cost_flags = kDagEdge1EditExtra;
           edge.fuzzy_flags = kFuzzyNone;
           edge.edit_pos = static_cast<uint16_t>(start + m.edit_offset);
           out_edges->push_back(edge);

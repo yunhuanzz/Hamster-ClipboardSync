@@ -83,7 +83,7 @@ def render_baseline_markdown(report: Dict[str, Any]) -> str:
         f"| **无效/重复候选率 (Junk+Dup@5)** | {fmt_pct(ov['junk_dup_at5'])} | 垃圾率 {fmt_pct(ov['junk_at5'])} + 近似重复率 {fmt_pct(ov['dup_at5'])} |",
         f"| **平均选词次数 (策略 2)** | {ov['avg_selections']:.3f} | 贪心分段选词仿真平均点选次数（理想=1.000） |",
         f"| **平均翻页与修改次数 (策略 2)** | {ov['avg_pages_and_mods']:.3f} | 翻页 {ov['avg_pages']:.3f} + 修改/重输 {ov['avg_modifications']:.3f} |",
-        f"| **单键解码延迟 (P50 / P95 / P99 / Max)** | {lat['p50']:.0f} / {lat['p95']:.0f} / {lat['p99']:.0f} / {lat['max']:.0f} μs | 原生 C++ `RimeProcessKey` + Top-20 读取（均值 {lat['mean']:.0f} μs） |",
+        f"| **单键解码延迟 (P50 / P95 / P99 / Max)** | {lat['p50']:.0f} / {lat['p95']:.0f} / {lat['p99']:.0f} / {lat['max']:.0f} μs | 原生 C++ `{'QiziT9Core::PushDigit' if meta['engine'].startswith('qizi') else 'RimeProcessKey'}` + Top-20 读取（均值 {lat['mean']:.0f} μs） |",
         f"| **F 组交互状态机通过率** | **{fmt_pct(ov['group_f_pass_rate'])}** | {by_g['F']['passed']} / {by_g['F']['count']} 通过（如实反映当前引擎状态机现状） |",
         "",
         "---",
@@ -305,12 +305,14 @@ def _eval_shard(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     top_k: int = payload["top_k"]
     worker_id: int = int(payload.get("worker_id", 0))
     ckpt_file: str = str(payload.get("checkpoint_file", ""))
+    adapter_kwargs: Dict[str, Any] = dict(payload.get("adapter_kwargs", {}))
+    is_qizi_core = engine.strip().lower() in ("qizi-t9-core", "qizi_t9_core")
 
     t0 = time.monotonic()
     out: List[Dict[str, Any]] = []
     ckpt_fh = open(ckpt_file, "a", encoding="utf-8") if ckpt_file else None
     try:
-        with create_adapter(engine, env_dir=env_dir, version_label=version) as adapter:
+        with create_adapter(engine, env_dir=env_dir, version_label=version, **adapter_kwargs) as adapter:
             entered_f = False
             total = len(cases)
             for idx, case in enumerate(cases, 1):
@@ -318,6 +320,9 @@ def _eval_shard(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
                 if group == "F":
                     if not entered_f:
                         entered_f = True
+                        adapter.fresh_session(wipe_userdb=True)
+                    elif is_qizi_core:
+                        # Spec Section VII.1: Group F enables/destroys kReadWrite UserDB sandbox per case.
                         adapter.fresh_session(wipe_userdb=True)
                     res = run_group_f_script(adapter, case, candidate_limit=top_k)
                     rec = res
@@ -403,8 +408,27 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"[qizi-eval] Resumed {len(raw_by_id)} completed cases from {ckpt_dir}")
 
     pending_cases = [c for c in cases if c["id"] not in raw_by_id]
+    is_qizi_core = args.engine.strip().lower() in ("qizi-t9-core", "qizi_t9_core")
+    version_label = args.version
+    if not version_label:
+        version_label = "qizi-t9-core-v1" if is_qizi_core else "v0.5.6-octagram"
+
+    adapter_kwargs: Dict[str, Any] = {}
+    if is_qizi_core:
+        if args.qizi_core_dict:
+            adapter_kwargs["core_dict_path"] = args.qizi_core_dict
+        if args.qizi_fallback_dict:
+            adapter_kwargs["fallback_dict_path"] = args.qizi_fallback_dict
+        if args.qizi_kenlm:
+            adapter_kwargs["kenlm_path"] = args.qizi_kenlm
+        if args.qizi_bridge:
+            adapter_kwargs["bridge_bin"] = args.qizi_bridge
+        adapter_kwargs["enable_1edit"] = not bool(args.no_1edit)
+        fuzzy_raw = str(args.fuzzy_flags).strip().lower()
+        adapter_kwargs["fuzzy_flags"] = 0x1FF if fuzzy_raw == "all" else int(fuzzy_raw, 0)
+
     print(
-        f"[qizi-eval] Starting engine={args.engine} version={args.version} "
+        f"[qizi-eval] Starting engine={args.engine} version={version_label} "
         f"total={len(cases)} pending={len(pending_cases)} workers={workers} env={env_dir}..."
     )
     t_start = time.monotonic()
@@ -422,10 +446,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             "cases": non_empty_shards[0],
             "engine": args.engine,
             "env_dir": str(env_dir),
-            "version": args.version,
+            "version": version_label,
             "top_k": args.top_k,
             "worker_id": 1,
             "checkpoint_file": ckpt_file,
+            "adapter_kwargs": adapter_kwargs,
         }):
             raw_by_id[r["id"]] = r
     elif len(non_empty_shards) > 1:
@@ -437,10 +462,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                         "cases": sh,
                         "engine": args.engine,
                         "env_dir": str(env_dir),
-                        "version": args.version,
+                        "version": version_label,
                         "top_k": args.top_k,
                         "worker_id": wid,
                         "checkpoint_file": str(ckpt_dir / f"shard_{wid}.jsonl") if ckpt_dir else "",
+                        "adapter_kwargs": adapter_kwargs,
                     },
                 )
                 for wid, sh in enumerate(non_empty_shards, 1)
@@ -492,7 +518,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "schema_version": 1,
         "metadata": {
             "engine": args.engine,
-            "version": args.version,
+            "version": version_label,
             "corpus_file": corpus_path.name,
             "corpus_count": len(cases),
             "workers": workers,
@@ -562,6 +588,36 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_zero_cross_talk(args: argparse.Namespace) -> int:
+    from adapters.qizi_t9_core_adapter import QiziT9CoreAdapter
+
+    fuzzy_raw = str(args.fuzzy_flags).strip().lower()
+    fuzzy_flags = 0x1FF if fuzzy_raw == "all" else int(fuzzy_raw, 0)
+    kwargs: Dict[str, Any] = {
+        "env_dir": args.env_dir,
+        "enable_1edit": not bool(args.no_1edit),
+        "fuzzy_flags": fuzzy_flags,
+    }
+    if args.qizi_core_dict:
+        kwargs["core_dict_path"] = args.qizi_core_dict
+    if args.qizi_fallback_dict:
+        kwargs["fallback_dict_path"] = args.qizi_fallback_dict
+    if args.qizi_kenlm:
+        kwargs["kenlm_path"] = args.qizi_kenlm
+    if args.qizi_bridge:
+        kwargs["bridge_bin"] = args.qizi_bridge
+
+    with QiziT9CoreAdapter(**kwargs) as adapter:
+        res = adapter.check_zero_cross_talk(args.corpus)
+    print(
+        f"[qizi-eval] Zero-Cross-Talk Gate: {'PASS' if res.get('ok') else 'FAIL'} | "
+        f"cases={res.get('cases')} non_empty={res.get('non_empty')} "
+        f"mismatches={res.get('mismatches')}"
+        + (f" first_mismatch={res.get('first_mismatch')}" if res.get("first_mismatch") else "")
+    )
+    return 0 if res.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="qizi-eval: real T9 keystroke evaluation & CI regression gate")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -570,11 +626,17 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--corpus", default=str(SCRIPT_DIR / "corpus_v1.jsonl"))
     run_p.add_argument("--env-dir", default=str(REPO_ROOT / ".tmp/qizi-eval-env"))
     run_p.add_argument("--engine", default="librime")
-    run_p.add_argument("--version", default="v0.5.6-octagram")
+    run_p.add_argument("--version", default="", help="Version label (auto-defaults per engine)")
     run_p.add_argument("--top-k", type=int, default=20)
     run_p.add_argument("--workers", type=int, default=0, help="Parallel worker processes (0=auto up to 4)")
     run_p.add_argument("--checkpoint-dir", default="", help="Optional dir for resumable per-shard checkpoints")
     run_p.add_argument("--limit", type=int, default=0, help="Optional cap on cases for quick smoke test")
+    run_p.add_argument("--qizi-core-dict", default="", help="Path to qizi_core.qdict")
+    run_p.add_argument("--qizi-fallback-dict", default="", help="Path to qizi_fallback.qdict")
+    run_p.add_argument("--qizi-kenlm", default="", help="Path to qizi_chat.klm")
+    run_p.add_argument("--qizi-bridge", default="", help="Path to qizi_t9_core_bridge binary")
+    run_p.add_argument("--no-1edit", action="store_true", help="Disable 1-edit tolerance (for ablation check)")
+    run_p.add_argument("--fuzzy-flags", default="0", help="Fuzzy bitmask (int/hex) or 'all'")
     run_p.add_argument("--output", required=True, help="Output JSON path")
     run_p.add_argument("--report", default="", help="Optional Markdown report path")
     run_p.set_defaults(func=cmd_run)
@@ -585,6 +647,17 @@ def build_parser() -> argparse.ArgumentParser:
     cmp_p.add_argument("--diff-report", default=str(SCRIPT_DIR / "report_diff.md"))
     cmp_p.add_argument("--gate", action="store_true", help="Exit non-zero if SevereBroke > 0 or delta_mrr < 0")
     cmp_p.set_defaults(func=cmd_compare)
+
+    zct_p = sub.add_parser("zero-cross-talk", help="Run 100-case sequential Reset() vs fresh_session gate")
+    zct_p.add_argument("--corpus", default=str(SCRIPT_DIR / "corpus_v1.jsonl"))
+    zct_p.add_argument("--env-dir", default=str(SCRIPT_DIR / ".cache"))
+    zct_p.add_argument("--qizi-core-dict", default="")
+    zct_p.add_argument("--qizi-fallback-dict", default="")
+    zct_p.add_argument("--qizi-kenlm", default="")
+    zct_p.add_argument("--qizi-bridge", default="")
+    zct_p.add_argument("--no-1edit", action="store_true")
+    zct_p.add_argument("--fuzzy-flags", default="0")
+    zct_p.set_defaults(func=cmd_zero_cross_talk)
 
     return p
 
@@ -597,3 +670,4 @@ def main(argv: List[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

@@ -82,6 +82,11 @@ class SyllableMatcher {
   void Match1EditOmit(std::string_view t9_span,
                       std::vector<Syllable1EditMatch>* out_matches) const;
 
+  // Append single extra-key deletion matches (dropping 1 stray digit from a 2..7 digit span
+  // to recover an exact canonical syllable of length 1..6).
+  void Match1EditExtra(std::string_view t9_span,
+                       std::vector<Syllable1EditMatch>* out_matches) const;
+
   const SyllableMeta* GetMeta(uint16_t syllable_id) const noexcept;
   size_t syllable_count() const noexcept { return id_to_meta_.size(); }
   size_t index_entry_count() const noexcept { return entries_.size(); }

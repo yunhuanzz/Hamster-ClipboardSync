@@ -303,23 +303,111 @@ RankedCandidate ToRanked(ScoredItem&& item, uint32_t cand_id) {
   return rc;
 }
 
+std::vector<uint32_t> DecodeUtf8CodePoints(std::string_view utf8) {
+  std::vector<uint32_t> cps;
+  cps.reserve(utf8.size() / 3 + 2);
+  size_t i = 0;
+  while (i < utf8.size()) {
+    const auto b0 = static_cast<unsigned char>(utf8[i]);
+    if (b0 < 0x80u) {
+      cps.push_back(b0);
+      i += 1;
+    } else if ((b0 & 0xE0u) == 0xC0u && i + 1 < utf8.size()) {
+      const uint32_t cp = ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(utf8[i + 1]) & 0x3Fu);
+      cps.push_back(cp);
+      i += 2;
+    } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < utf8.size()) {
+      const uint32_t cp = ((b0 & 0x0Fu) << 12) |
+                          ((static_cast<unsigned char>(utf8[i + 1]) & 0x3Fu) << 6) |
+                          (static_cast<unsigned char>(utf8[i + 2]) & 0x3Fu);
+      cps.push_back(cp);
+      i += 3;
+    } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < utf8.size()) {
+      const uint32_t cp = ((b0 & 0x07u) << 18) |
+                          ((static_cast<unsigned char>(utf8[i + 1]) & 0x3Fu) << 12) |
+                          ((static_cast<unsigned char>(utf8[i + 2]) & 0x3Fu) << 6) |
+                          (static_cast<unsigned char>(utf8[i + 3]) & 0x3Fu);
+      cps.push_back(cp);
+      i += 4;
+    } else {
+      cps.push_back(b0);
+      i += 1;
+    }
+  }
+  return cps;
+}
+
+bool IsNearDupCodePoints(const std::vector<uint32_t>& a,
+                         const std::vector<uint32_t>& b) noexcept {
+  if (a == b) {
+    return true;
+  }
+  const size_t la = a.size();
+  const size_t lb = b.size();
+  if (la < 2 || lb < 2) {
+    return false;
+  }
+  const size_t max_len = std::max(la, lb);
+  if ((la > lb ? la - lb : lb - la) > 1) {
+    return false;
+  }
+  const size_t min_len = std::min(la, lb);
+  size_t cpl = 0;
+  while (cpl < min_len && a[cpl] == b[cpl]) {
+    ++cpl;
+  }
+  // Shared prefix >= 60% of max length.
+  if (cpl * 5 < max_len * 3) {
+    return false;
+  }
+  // Check edit distance <= 1 starting from first mismatch at cpl.
+  if (la == lb) {
+    for (size_t i = cpl + 1; i < la; ++i) {
+      if (a[i] != b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+  // Lengths differ by 1: skip 1 char in the longer sequence at cpl.
+  const auto& longer = (la > lb) ? a : b;
+  const auto& shorter = (la > lb) ? b : a;
+  for (size_t i = cpl; i < shorter.size(); ++i) {
+    if (longer[i + 1] != shorter[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 struct SkeletonTracker {
   std::unordered_map<std::string, size_t> prefix_counts;
   std::unordered_map<std::string, size_t> suffix_counts;
+  std::vector<std::vector<uint32_t>> recorded_cps;
+  size_t near_dup_slots = 0;
 
   bool WouldExceedCap(std::string_view text) const {
     std::string pref;
     std::string suff;
-    if (!UnifiedRanker::ExtractSkeletons(text, &pref, &suff)) {
-      return false;
+    if (UnifiedRanker::ExtractSkeletons(text, &pref, &suff)) {
+      auto pit = prefix_counts.find(pref);
+      if (pit != prefix_counts.end() && pit->second >= kMaxSameSkeletonInTop5) {
+        return true;
+      }
+      auto sit = suffix_counts.find(suff);
+      if (sit != suffix_counts.end() && sit->second >= kMaxSameSkeletonInTop5) {
+        return true;
+      }
     }
-    auto pit = prefix_counts.find(pref);
-    if (pit != prefix_counts.end() && pit->second >= kMaxSameSkeletonInTop5) {
-      return true;
-    }
-    auto sit = suffix_counts.find(suff);
-    if (sit != suffix_counts.end() && sit->second >= kMaxSameSkeletonInTop5) {
-      return true;
+    // General Top-5 near-duplicate diversity cap: allow at most 1 near-duplicate slot
+    // (shared prefix >= 60% and Levenshtein <= 1) across Top-5 whenever diverse candidates exist.
+    const auto cps = DecodeUtf8CodePoints(text);
+    if (cps.size() >= 3 && near_dup_slots >= 1) {
+      for (const auto& prev : recorded_cps) {
+        if (IsNearDupCodePoints(prev, cps)) {
+          return true;
+        }
+      }
     }
     return false;
   }
@@ -327,11 +415,18 @@ struct SkeletonTracker {
   void Record(std::string_view text) {
     std::string pref;
     std::string suff;
-    if (!UnifiedRanker::ExtractSkeletons(text, &pref, &suff)) {
-      return;
+    if (UnifiedRanker::ExtractSkeletons(text, &pref, &suff)) {
+      ++prefix_counts[std::move(pref)];
+      ++suffix_counts[std::move(suff)];
     }
-    ++prefix_counts[std::move(pref)];
-    ++suffix_counts[std::move(suff)];
+    auto cps = DecodeUtf8CodePoints(text);
+    for (const auto& prev : recorded_cps) {
+      if (IsNearDupCodePoints(prev, cps)) {
+        ++near_dup_slots;
+        break;
+      }
+    }
+    recorded_cps.push_back(std::move(cps));
   }
 };
 
@@ -623,12 +718,19 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
 
   // 3. Bucket 0 admission (Spec Section V.3 Constraint 4 & Section VI.3):
   //    - 1-edit promotes to Bucket 0 ONLY when no 0-edit exact full-cover exists OR
-  //      best_exact_0edit_score < trigger_exact_score_floor, AND typo top-1 beats exact top-1.
+  //      best_exact_0edit_score < syllable-normalized trigger_exact_score_floor, AND typo top-1
+  //      beats exact top-1.
   //    - Otherwise Bucket 0 gets Top-1 exact full-cover, plus optional 2nd slot when exact core
   //      word and Top-1 multi-word sentence differ by < 0.5 points.
+  const float effective_exact_floor =
+      (best_full_syllable_count <= 3)
+          ? config.typo.trigger_exact_score_floor
+          : (config.typo.trigger_exact_score_floor *
+             static_cast<float>(best_full_syllable_count) / 3.0f);
+
   std::vector<ScoredItem> bucket0;
   const bool allow_1edit_top1 =
-      !has_exact_0edit_full || (best_exact_0edit_score < config.typo.trigger_exact_score_floor);
+      !has_exact_0edit_full || (best_exact_0edit_score < effective_exact_floor);
   bool promoted_typo_top1 = false;
   if (allow_1edit_top1 && !typo_full.empty()) {
     const float exact_bar =
@@ -695,10 +797,48 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
       bundle.has_multi_syllable_path && !prefix_anchors.empty() &&
       (!bundle.has_single_syllable_exact_full || best_full_syllable_count >= 2);
 
+  // Collect top full-cover texts so guaranteed prefix anchors prefer genuine prefixes of top
+  // full-cover words/sentences (covering both multi-word sentences and 4-char Core compounds)
+  // over dead-end short prefixes.
+  std::vector<std::string> top_full_texts;
+  top_full_texts.reserve(8);
+  for (const auto& s : bucket0) {
+    if (top_full_texts.size() < 8) {
+      top_full_texts.push_back(s.cand.text);
+    }
+  }
+  for (const auto& s : bucket1) {
+    if (top_full_texts.size() < 8) {
+      top_full_texts.push_back(s.cand.text);
+    }
+  }
+
+  auto find_full_prefix_rank = [&top_full_texts](const ScoredItem& item) -> size_t {
+    if (item.syllable_count < 2 || item.cand.text.empty()) {
+      return 9999;
+    }
+    for (size_t i = 0; i < top_full_texts.size(); ++i) {
+      const std::string& ft = top_full_texts[i];
+      if (ft.size() > item.cand.text.size() &&
+          ft.compare(0, item.cand.text.size(), item.cand.text) == 0) {
+        return i;
+      }
+    }
+    return 9999;
+  };
+
   std::vector<ScoredItem> guaranteed_prefixes;
   std::vector<ScoredItem> rest_bucket2;
   if (rule_b_active) {
-    std::sort(prefix_anchors.begin(), prefix_anchors.end(), PrefixGuaranteeBest);
+    std::sort(prefix_anchors.begin(), prefix_anchors.end(),
+              [&find_full_prefix_rank](const ScoredItem& a, const ScoredItem& b) {
+                const size_t ra = find_full_prefix_rank(a);
+                const size_t rb = find_full_prefix_rank(b);
+                if (ra != rb) {
+                  return ra < rb;
+                }
+                return PrefixGuaranteeBest(a, b);
+              });
     const size_t take = std::min(kMaxGuaranteedPrefixSlots, prefix_anchors.size());
     guaranteed_prefixes.reserve(take);
     for (size_t i = 0; i < take; ++i) {
@@ -752,20 +892,41 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
     try_push(std::move(item));
   }
 
-  // Split Bucket 1 into Top-5 accepted (respecting Rule A: <= 2 per skeleton in Top-5),
+  // Split Bucket 1 into Top-5 accepted (respecting Rule A & Top-5 diversity),
   // remaining post-Top-5 non-folded Bucket 1, and folded Bucket 1 (deferred to index >= 5).
   std::vector<ScoredItem> rest_bucket1;
   std::vector<ScoredItem> folded_bucket1;
-  for (auto& item : bucket1) {
-    if (assembled.size() < kTop5Limit) {
-      if (top5_skel.WouldExceedCap(item.cand.text)) {
-        folded_bucket1.push_back(std::move(item));
+  auto feed_primary_full = [&](std::vector<ScoredItem>& src) {
+    for (auto& item : src) {
+      if (assembled.size() < kTop5Limit) {
+        if (top5_skel.WouldExceedCap(item.cand.text)) {
+          folded_bucket1.push_back(std::move(item));
+        } else {
+          try_push(std::move(item));
+        }
       } else {
-        try_push(std::move(item));
+        rest_bucket1.push_back(std::move(item));
       }
-    } else {
-      rest_bucket1.push_back(std::move(item));
     }
+  };
+
+  if (promoted_typo_top1) {
+    // Already in typo-recovery state (0-edit absent or below floor): keep alternative full-cover
+    // typo/fuzzy sentences right behind Bucket 0 instead of burying them after 50+ partial prefixes.
+    std::vector<ScoredItem> merged_typo_and_exact;
+    merged_typo_and_exact.reserve(bucket3.size() + bucket1.size());
+    for (auto& item : bucket3) {
+      merged_typo_and_exact.push_back(std::move(item));
+    }
+    bucket3.clear();
+    for (auto& item : bucket1) {
+      merged_typo_and_exact.push_back(std::move(item));
+    }
+    bucket1.clear();
+    std::sort(merged_typo_and_exact.begin(), merged_typo_and_exact.end(), ScoreDesc);
+    feed_primary_full(merged_typo_and_exact);
+  } else {
+    feed_primary_full(bucket1);
   }
 
   // Emit Rule B guaranteed prefix anchors immediately after Top-5 (or inside Top-5 if
@@ -805,11 +966,48 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
   }
   (void)guaranteed_emitted;
 
-  // Emit remaining Bucket 1 (non-folded then folded, all at index >= 5 whenever >= 5 total).
+  // Separate competitive 1-edit full-cover alternatives (already penalized by -w_1edit_pen yet
+  // still scoring above or close to exact Top-1) so they surface inside Top-20 (ranks 14..20)
+  // without ever displacing Bucket 0 Top-1 or Top-5 exact candidates.
+  std::vector<ScoredItem> competitive_1edit;
+  if (!promoted_typo_top1 && !bucket3.empty() && has_exact_0edit_full) {
+    std::vector<ScoredItem> remaining_b3;
+    remaining_b3.reserve(bucket3.size());
+    constexpr size_t kMaxCompetitive1Edit = 5;
+    for (auto& item : bucket3) {
+      if (item.cand.used_1edit && !item.cand.used_fuzzy &&
+          competitive_1edit.size() < kMaxCompetitive1Edit &&
+          item.cand.total_score >= best_exact_0edit_score - 1.5f) {
+        competitive_1edit.push_back(std::move(item));
+      } else {
+        remaining_b3.push_back(std::move(item));
+      }
+    }
+    bucket3.swap(remaining_b3);
+  }
+
+  // Emit remaining Bucket 1 (first up to 15 total candidates so Top-20 reserves room for
+  // competitive 1-edit recovery when triggered, then remaining Bucket 1 + folded Bucket 1).
+  std::vector<ScoredItem> deferred_bucket1;
+  const size_t b1_before_typo_cap = competitive_1edit.empty() ? 1000000u : 14u;
   for (auto& item : rest_bucket1) {
-    try_push(std::move(item));
+    if (assembled.size() < b1_before_typo_cap) {
+      try_push(std::move(item));
+    } else {
+      deferred_bucket1.push_back(std::move(item));
+    }
   }
   for (auto& item : folded_bucket1) {
+    if (assembled.size() < b1_before_typo_cap) {
+      try_push(std::move(item));
+    } else {
+      deferred_bucket1.push_back(std::move(item));
+    }
+  }
+  for (auto& item : competitive_1edit) {
+    try_push(std::move(item));
+  }
+  for (auto& item : deferred_bucket1) {
     try_push(std::move(item));
   }
 
@@ -847,8 +1045,7 @@ RankResult UnifiedRanker::Rank(const RawDecodeBundle& bundle,
     } else {
       out.state = InputState::kShortCode;
     }
-  } else if (!has_exact_0edit_full ||
-             best_exact_0edit_score < config.typo.trigger_exact_score_floor) {
+  } else if (!has_exact_0edit_full || best_exact_0edit_score < effective_exact_floor) {
     out.state = InputState::kLockedOrFuzzy;
   } else if (ctx.tail_len <= 10) {
     out.state = InputState::kPhrase;

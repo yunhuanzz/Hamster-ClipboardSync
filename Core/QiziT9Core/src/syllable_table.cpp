@@ -528,6 +528,42 @@ void SyllableMatcher::Match1EditOmit(std::string_view t9_span,
   }
 }
 
+void SyllableMatcher::Match1EditExtra(std::string_view t9_span,
+                                      std::vector<Syllable1EditMatch>* out_matches) const {
+  if (out_matches == nullptr || t9_span.size() < 2 || t9_span.size() > kMaxSyllableLen + 1) {
+    return;
+  }
+  char buf[kMaxSyllableLen + 1];
+  const size_t n = t9_span.size();
+  for (size_t drop = 0; drop < n; ++drop) {
+    size_t w = 0;
+    for (size_t i = 0; i < n; ++i) {
+      if (i != drop) {
+        buf[w++] = t9_span[i];
+      }
+    }
+    const uint32_t packed = PackT9Digits(std::string_view(buf, w));
+    if (packed == 0) {
+      continue;
+    }
+    auto it = std::lower_bound(
+        entries_.begin(), entries_.end(), packed,
+        [](const SyllableT9Match& e, uint32_t key) { return e.packed_t9 < key; });
+    while (it != entries_.end() && it->packed_t9 == packed) {
+      if (it->required_fuzzy_flags == kFuzzyNone) {
+        Syllable1EditMatch m{};
+        m.packed_t9 = packed;
+        m.syllable_id = it->syllable_id;
+        m.surface_len = static_cast<uint8_t>(n);
+        m.edit_offset = static_cast<uint8_t>(drop);
+        m.is_omission = 2;
+        out_matches->push_back(m);
+      }
+      ++it;
+    }
+  }
+}
+
 const SyllableMeta* SyllableMatcher::GetMeta(uint16_t syllable_id) const noexcept {
   if (syllable_id == kInvalidSyllableId || syllable_id > id_to_meta_.size()) {
     return nullptr;

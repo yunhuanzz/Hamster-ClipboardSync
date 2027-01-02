@@ -93,7 +93,7 @@ void TestJsonWeightLoading() {
   EXPECT_NEAR(w.w_lm, 1.35, 1e-5);
   EXPECT_NEAR(w.w_1edit_pen, 4.25, 1e-5);
   EXPECT_NEAR(w.exact_core_bonus, 1.10, 1e-5);
-  EXPECT_NEAR(w.w_lex, 0.85, 1e-5);  // preserved default
+  EXPECT_NEAR(w.w_lex, RankerWeights{}.w_lex, 1e-5);  // preserved default
 
   // Full serialization round-trip via file.
   const auto tmp = std::filesystem::temp_directory_path() / "qizi_test_weights.json";

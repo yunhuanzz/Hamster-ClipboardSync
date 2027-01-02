@@ -13,11 +13,12 @@
 namespace qizi::t9 {
 
 enum DagEdgeFlags : uint16_t {
-  kDagEdgeExact     = 0,
-  kDagEdgeFuzzy     = 1u << 0,  // matched dynamically via EngineConfig::fuzzy_flags
-  kDagEdgeAbbrev    = 1u << 1,  // reserved for PR-7 initial abbreviation
-  kDagEdge1EditSub  = 1u << 2,  // reserved for PR-7 3x3 1-edit substitution
-  kDagEdge1EditOmit = 1u << 3,  // reserved for PR-7 1-edit omission
+  kDagEdgeExact      = 0,
+  kDagEdgeFuzzy      = 1u << 0,  // matched dynamically via EngineConfig::fuzzy_flags
+  kDagEdgeAbbrev     = 1u << 1,  // reserved for PR-7 initial abbreviation
+  kDagEdge1EditSub   = 1u << 2,  // 3x3 1-edit substitution
+  kDagEdge1EditOmit  = 1u << 3,  // 1-edit omission (missing key)
+  kDagEdge1EditExtra = 1u << 4,  // 1-edit extra key (stray/doubled key)
 };
 
 struct SyllableDagEdge {
@@ -30,10 +31,11 @@ struct SyllableDagEdge {
 
   bool is_fuzzy() const noexcept { return (cost_flags & kDagEdgeFuzzy) != 0u; }
   bool is_1edit() const noexcept {
-    return (cost_flags & (kDagEdge1EditSub | kDagEdge1EditOmit)) != 0u;
+    return (cost_flags & (kDagEdge1EditSub | kDagEdge1EditOmit | kDagEdge1EditExtra)) != 0u;
   }
   bool is_1edit_sub() const noexcept { return (cost_flags & kDagEdge1EditSub) != 0u; }
   bool is_1edit_omit() const noexcept { return (cost_flags & kDagEdge1EditOmit) != 0u; }
+  bool is_1edit_extra() const noexcept { return (cost_flags & kDagEdge1EditExtra) != 0u; }
 
   bool operator==(const SyllableDagEdge& other) const noexcept {
     return start == other.start && end == other.end &&

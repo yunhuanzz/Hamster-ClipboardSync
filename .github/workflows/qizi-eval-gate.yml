@@ -8,7 +8,50 @@ on:
   workflow_dispatch:
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
+  qizi-t9-core-gate:
+    name: QiziT9Core C++17 CTest & 100-case Zero-Cross-Talk Gate (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build QiziT9Core (Release), qizi_dict_compiler, and qizi_t9_core_bridge
+        run: bash Tools/qizi-eval/build_qizi_t9_core_linux.sh
+
+      - name: Run full QiziT9Core C++17 CTest suite
+        run: ctest --test-dir Tools/qizi-eval/.cache/build-qizi-t9-core --output-on-failure
+
+      - name: Compile PR-5 dual-layer .qdict binaries on-site
+        run: |
+          python3 Tools/dict-builder/build_qizi_dicts.py \
+            --out-dir Tools/qizi-eval/.cache/pr5-dicts
+          ./Tools/qizi-eval/.cache/build-qizi-t9-core/qizi_dict_compiler \
+            --core-tsv Tools/qizi-eval/.cache/pr5-dicts/intermediate/qizi_core.tsv \
+            --core-out Tools/qizi-eval/.cache/qizi_core.qdict \
+            --fallback-tsv Tools/qizi-eval/.cache/pr5-dicts/intermediate/qizi_fallback.tsv \
+            --fallback-out Tools/qizi-eval/.cache/qizi_fallback.qdict
+
+      - name: Download official quantized KenLM model (qizi-lm-v1) and verify SHA256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p Tools/qizi-eval/.cache
+          gh release download qizi-lm-v1 -p qizi_chat.klm -D Tools/qizi-eval/.cache --clobber \
+            || curl -fSL "https://github.com/yunhuanzz/Hamster-ClipboardSync/releases/download/qizi-lm-v1/qizi_chat.klm" \
+               -o Tools/qizi-eval/.cache/qizi_chat.klm
+          echo "c5cefc3422eaa3236f61591b759a601b972f34391b16563f0fcb15b04ee5819d  Tools/qizi-eval/.cache/qizi_chat.klm" | sha256sum -c -
+
+      - name: Enforce 100-case Zero-Cross-Talk Gate on official assets
+        run: |
+          python3 Tools/qizi-eval/qizi_eval.py zero-cross-talk \
+            --corpus Tools/qizi-eval/corpus_v1.jsonl \
+            --env-dir Tools/qizi-eval/.cache
+
   qizi-eval:
     name: T9 2,000-case Keystroke Regression Gate (Linux)
     runs-on: ubuntu-latest
