@@ -143,6 +143,109 @@ const std::vector<SyllableDagEdge>& SyllableDagCache::Layer(size_t pos) const {
   return layers_[pos];
 }
 
+void SyllableDagCache::Collect1EditEdges(size_t pos,
+                                         bool enable_adj_sub,
+                                         bool enable_omission,
+                                         std::vector<SyllableDagEdge>* out_edges) const {
+  if (out_edges == nullptr) {
+    return;
+  }
+  out_edges->clear();
+  if ((!enable_adj_sub && !enable_omission) || matcher_ == nullptr || pos == 0 ||
+      pos > keys_.size()) {
+    return;
+  }
+  if (keys_[pos - 1] == '\'') {
+    return;
+  }
+
+  const auto& base_layer = layers_[pos];
+  auto already_in_base = [&base_layer](uint16_t start, uint16_t sid) {
+    for (const auto& e : base_layer) {
+      if (e.start == start && e.syllable_id == sid) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const size_t max_len = std::min<size_t>(kMaxSyllableLen, pos);
+  std::vector<Syllable1EditMatch> matches;
+  matches.reserve(32);
+
+  for (size_t len = 1; len <= max_len; ++len) {
+    const size_t start = pos - len;
+    if (keys_[start] == '\'') {
+      break;
+    }
+    const std::string_view span(keys_.data() + start, len);
+
+    if (enable_adj_sub) {
+      matches.clear();
+      matcher_->Match1EditSub(span, &matches);
+      for (const auto& m : matches) {
+        if (already_in_base(static_cast<uint16_t>(start), m.syllable_id)) {
+          continue;
+        }
+        SyllableDagEdge edge{};
+        edge.start = static_cast<uint16_t>(start);
+        edge.end = static_cast<uint16_t>(pos);
+        edge.syllable_id = m.syllable_id;
+        edge.cost_flags = kDagEdge1EditSub;
+        edge.fuzzy_flags = kFuzzyNone;
+        edge.edit_pos = static_cast<uint16_t>(start + m.edit_offset);
+        out_edges->push_back(edge);
+      }
+    }
+
+    if (enable_omission && len < kMaxSyllableLen) {
+      // Single-key omission: always allow on len >= 2 spans (for multi-key syllables missing a
+      // key), and on len == 1 spans only when the 1-digit span has no exact syllable match
+      // (digits 4,5,7,8,9) so we avoid noisy 1-key omission fan-out on exact 'a'/'e'/'o'.
+      const bool allow_omit = (len >= 2) || !matcher_->HasExactMatch(span);
+      if (allow_omit) {
+        matches.clear();
+        matcher_->Match1EditOmit(span, &matches);
+        for (const auto& m : matches) {
+          if (already_in_base(static_cast<uint16_t>(start), m.syllable_id)) {
+            continue;
+          }
+          SyllableDagEdge edge{};
+          edge.start = static_cast<uint16_t>(start);
+          edge.end = static_cast<uint16_t>(pos);
+          edge.syllable_id = m.syllable_id;
+          edge.cost_flags = kDagEdge1EditOmit;
+          edge.fuzzy_flags = kFuzzyNone;
+          edge.edit_pos = static_cast<uint16_t>(start + m.edit_offset);
+          out_edges->push_back(edge);
+        }
+      }
+    }
+  }
+
+  // Deterministic ordering + deduplicate same (start, syllable_id) preferring adj-sub over omit.
+  std::sort(out_edges->begin(), out_edges->end(),
+            [](const SyllableDagEdge& a, const SyllableDagEdge& b) {
+              if (a.start != b.start) return a.start < b.start;
+              if (a.syllable_id != b.syllable_id) return a.syllable_id < b.syllable_id;
+              if (a.cost_flags != b.cost_flags) return a.cost_flags < b.cost_flags;
+              return a.edit_pos < b.edit_pos;
+            });
+
+  size_t write_idx = 0;
+  for (size_t i = 0; i < out_edges->size(); ++i) {
+    if (write_idx > 0 && (*out_edges)[write_idx - 1].start == (*out_edges)[i].start &&
+        (*out_edges)[write_idx - 1].syllable_id == (*out_edges)[i].syllable_id) {
+      continue;
+    }
+    if (write_idx != i) {
+      (*out_edges)[write_idx] = (*out_edges)[i];
+    }
+    ++write_idx;
+  }
+  out_edges->resize(write_idx);
+}
+
 bool SyllableDagCache::HasCompletePath(size_t start_pos) const {
   const size_t n = keys_.size();
   if (start_pos > n) {

@@ -8,16 +8,70 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(QIZI_T9_BUILD_TOOLS "Build offline tools such as qizi_dict_compiler" ON)
 option(QIZI_T9_BUILD_TESTS "Build C++ unit tests for QiziT9Core" ON)
 
+# Pure C++17 embedded KenLM query + quantized binary support (zero Boost / system libs).
+add_library(qizi_kenlm STATIC
+  third_party/kenlm/lm/bhiksha.cc
+  third_party/kenlm/lm/binary_format.cc
+  third_party/kenlm/lm/config.cc
+  third_party/kenlm/lm/lm_exception.cc
+  third_party/kenlm/lm/model.cc
+  third_party/kenlm/lm/quantize.cc
+  third_party/kenlm/lm/read_arpa.cc
+  third_party/kenlm/lm/search_hashed.cc
+  third_party/kenlm/lm/search_trie.cc
+  third_party/kenlm/lm/sizes.cc
+  third_party/kenlm/lm/trie.cc
+  third_party/kenlm/lm/trie_sort.cc
+  third_party/kenlm/lm/value_build.cc
+  third_party/kenlm/lm/virtual_interface.cc
+  third_party/kenlm/lm/vocab.cc
+  third_party/kenlm/util/bit_packing.cc
+  third_party/kenlm/util/double-conversion/bignum.cc
+  third_party/kenlm/util/double-conversion/bignum-dtoa.cc
+  third_party/kenlm/util/double-conversion/cached-powers.cc
+  third_party/kenlm/util/double-conversion/double-to-string.cc
+  third_party/kenlm/util/double-conversion/fast-dtoa.cc
+  third_party/kenlm/util/double-conversion/fixed-dtoa.cc
+  third_party/kenlm/util/double-conversion/string-to-double.cc
+  third_party/kenlm/util/double-conversion/strtod.cc
+  third_party/kenlm/util/ersatz_progress.cc
+  third_party/kenlm/util/exception.cc
+  third_party/kenlm/util/file.cc
+  third_party/kenlm/util/file_piece.cc
+  third_party/kenlm/util/float_to_string.cc
+  third_party/kenlm/util/integer_to_string.cc
+  third_party/kenlm/util/mmap.cc
+  third_party/kenlm/util/murmur_hash.cc
+  third_party/kenlm/util/parallel_read.cc
+  third_party/kenlm/util/pool.cc
+  third_party/kenlm/util/read_compressed.cc
+  third_party/kenlm/util/scoped.cc
+  third_party/kenlm/util/spaces.cc
+  third_party/kenlm/util/string_piece.cc
+)
+target_compile_definitions(qizi_kenlm PUBLIC KENLM_MAX_ORDER=6)
+target_compile_features(qizi_kenlm PUBLIC cxx_std_17)
+target_include_directories(qizi_kenlm SYSTEM PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/kenlm>
+)
+if(NOT MSVC)
+  target_compile_options(qizi_kenlm PRIVATE -w)
+endif()
+
 add_library(qizi_t9_core STATIC
   src/qdict_format.cpp
   src/qdict_reader.cpp
   src/qdict_writer.cpp
   src/syllable_table.cpp
   src/syllable_dag.cpp
+  src/kenlm_model.cpp
+  src/beam_decoder.cpp
   src/qizi_t9_core_stub.cpp
 )
 
 add_library(Qizi::T9Core ALIAS qizi_t9_core)
+
+target_link_libraries(qizi_t9_core PRIVATE qizi_kenlm)
 
 target_include_directories(qizi_t9_core
   PUBLIC
@@ -73,4 +127,34 @@ if(QIZI_T9_BUILD_TESTS)
     target_compile_options(test_fuzzy_dag PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
   add_test(NAME qizi_t9_fuzzy_dag COMMAND test_fuzzy_dag)
+
+  find_package(Threads REQUIRED)
+
+  add_executable(test_kenlm tests/test_kenlm.cpp)
+  target_link_libraries(test_kenlm PRIVATE qizi_t9_core Threads::Threads)
+  if(NOT MSVC)
+    target_compile_options(test_kenlm PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME qizi_t9_kenlm COMMAND test_kenlm)
+
+  add_executable(test_beam_decoder tests/test_beam_decoder.cpp)
+  target_link_libraries(test_beam_decoder PRIVATE qizi_t9_core)
+  if(NOT MSVC)
+    target_compile_options(test_beam_decoder PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME qizi_t9_beam_decoder COMMAND test_beam_decoder)
+
+  add_executable(test_typo_1edit tests/test_typo_1edit.cpp)
+  target_link_libraries(test_typo_1edit PRIVATE qizi_t9_core)
+  if(NOT MSVC)
+    target_compile_options(test_typo_1edit PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME qizi_t9_typo_1edit COMMAND test_typo_1edit)
+
+  add_executable(test_latency_and_budget tests/test_latency_and_budget.cpp)
+  target_link_libraries(test_latency_and_budget PRIVATE qizi_t9_core)
+  if(NOT MSVC)
+    target_compile_options(test_latency_and_budget PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME qizi_t9_latency_and_budget COMMAND test_latency_and_budget)
 endif()

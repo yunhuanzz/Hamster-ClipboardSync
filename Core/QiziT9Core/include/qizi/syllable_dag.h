@@ -26,13 +26,19 @@ struct SyllableDagEdge {
   uint16_t syllable_id = 0;  // canonical SyllableId in SyllableTable
   uint16_t cost_flags = 0;   // DagEdgeFlags bitmask
   uint32_t fuzzy_flags = 0;  // subset of FuzzyFlags activated for this edge (0 if exact)
+  uint16_t edit_pos = 0;     // key index in keys_ where 1-edit occurred (valid when is_1edit())
 
   bool is_fuzzy() const noexcept { return (cost_flags & kDagEdgeFuzzy) != 0u; }
+  bool is_1edit() const noexcept {
+    return (cost_flags & (kDagEdge1EditSub | kDagEdge1EditOmit)) != 0u;
+  }
+  bool is_1edit_sub() const noexcept { return (cost_flags & kDagEdge1EditSub) != 0u; }
+  bool is_1edit_omit() const noexcept { return (cost_flags & kDagEdge1EditOmit) != 0u; }
 
   bool operator==(const SyllableDagEdge& other) const noexcept {
     return start == other.start && end == other.end &&
            syllable_id == other.syllable_id && cost_flags == other.cost_flags &&
-           fuzzy_flags == other.fuzzy_flags;
+           fuzzy_flags == other.fuzzy_flags && edit_pos == other.edit_pos;
   }
   bool operator!=(const SyllableDagEdge& other) const noexcept { return !(*this == other); }
 };
@@ -77,11 +83,19 @@ class SyllableDagCache {
   size_t length() const noexcept { return keys_.size(); }
   uint32_t fuzzy_flags() const noexcept { return fuzzy_flags_; }
   const SyllableDagStats& stats() const noexcept { return stats_; }
+  const SyllableMatcher* matcher() const noexcept { return matcher_; }
 
   // Layer index `pos` is in [0, length()]. Layer 0 is always empty.
-  // Layer `pos` contains all valid syllable edges with edge.end == pos.
+  // Layer `pos` contains all valid exact + fuzzy syllable edges with edge.end == pos.
   size_t layer_count() const noexcept { return layers_.size(); }
   const std::vector<SyllableDagEdge>& Layer(size_t pos) const;
+
+  // On-demand 3x3 1-edit substitution and single-key omission edges ending at `pos`.
+  // Respects '\'' separator boundaries and omits edges already present as exact/fuzzy in Layer(pos).
+  void Collect1EditEdges(size_t pos,
+                         bool enable_adj_sub,
+                         bool enable_omission,
+                         std::vector<SyllableDagEdge>* out_edges) const;
 
   // Check whether there is at least one valid path covering [start_pos, length()]
   // (skipping separator positions).

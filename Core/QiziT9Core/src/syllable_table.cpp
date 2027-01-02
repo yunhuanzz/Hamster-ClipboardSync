@@ -242,6 +242,29 @@ uint16_t FindCanonicalSyllableId(std::string_view pinyin) noexcept {
   return it->syllable_id;
 }
 
+std::string_view T9AdjacentNeighbors(char digit) noexcept {
+  // Exact 3x3 keypad 4-adjacency matrix (QIZI_T9_CORE_SPEC.md Section V.3):
+  //   1     2(abc) 3(def)
+  //   4(ghi) 5(jkl) 6(mno)
+  //   7(pqrs) 8(tuv) 9(wxyz)
+  switch (digit) {
+    case '2': return "35";
+    case '3': return "26";
+    case '4': return "57";
+    case '5': return "2468";
+    case '6': return "359";
+    case '7': return "48";
+    case '8': return "579";
+    case '9': return "68";
+    default: return "";
+  }
+}
+
+bool AreT9KeysAdjacent(char a, char b) noexcept {
+  const std::string_view neighbors = T9AdjacentNeighbors(a);
+  return neighbors.find(b) != std::string_view::npos;
+}
+
 SyllableMatcher::SyllableMatcher(const SyllableMeta* metas, size_t count) {
   Build(metas, count);
 }
@@ -253,6 +276,8 @@ SyllableMatcher::SyllableMatcher(const std::vector<SyllableMeta>& metas) {
 void SyllableMatcher::Build(const SyllableMeta* metas, size_t count) {
   id_to_meta_.clear();
   entries_.clear();
+  sub_entries_.clear();
+  omit_entries_.clear();
   if (metas == nullptr || count == 0) {
     return;
   }
@@ -269,6 +294,8 @@ void SyllableMatcher::Build(const SyllableMeta* metas, size_t count) {
   std::vector<std::pair<std::string, uint32_t>> full_vars;
   std::string t9_buf;
   entries_.reserve(count * 3);
+  sub_entries_.reserve(count * 10);
+  omit_entries_.reserve(count * 4);
 
   for (size_t i = 0; i < count; ++i) {
     const SyllableMeta& meta = metas[i];
@@ -304,6 +331,51 @@ void SyllableMatcher::Build(const SyllableMeta* metas, size_t count) {
       entry.fuzzy_rule_count = PopCount32(req_flags);
       entry.required_fuzzy_flags = req_flags;
       entries_.push_back(entry);
+    }
+
+    // Precompute 3x3 4-adjacent 1-edit substitution surface keys for this canonical syllable.
+    const std::string_view canon_t9(meta.t9_digits, meta.t9_len);
+    for (size_t pos = 0; pos < canon_t9.size(); ++pos) {
+      const std::string_view neighbors = T9AdjacentNeighbors(canon_t9[pos]);
+      for (char nb : neighbors) {
+        t9_buf.assign(canon_t9.data(), canon_t9.size());
+        t9_buf[pos] = nb;
+        const uint32_t packed = PackT9Digits(t9_buf);
+        if (packed == 0) {
+          continue;
+        }
+        Syllable1EditMatch m{};
+        m.packed_t9 = packed;
+        m.syllable_id = meta.syllable_id;
+        m.surface_len = static_cast<uint8_t>(t9_buf.size());
+        m.edit_offset = static_cast<uint8_t>(pos);
+        m.is_omission = 0;
+        sub_entries_.push_back(m);
+      }
+    }
+
+    // Precompute single-key omission surface keys (user omitted 1 digit of canon_t9).
+    if (canon_t9.size() >= 2) {
+      for (size_t omitted_pos = 0; omitted_pos < canon_t9.size(); ++omitted_pos) {
+        t9_buf.clear();
+        t9_buf.reserve(canon_t9.size() - 1);
+        t9_buf.append(canon_t9.data(), omitted_pos);
+        t9_buf.append(canon_t9.data() + omitted_pos + 1, canon_t9.size() - omitted_pos - 1);
+        const uint32_t packed = PackT9Digits(t9_buf);
+        if (packed == 0) {
+          continue;
+        }
+        Syllable1EditMatch m{};
+        m.packed_t9 = packed;
+        m.syllable_id = meta.syllable_id;
+        m.surface_len = static_cast<uint8_t>(t9_buf.size());
+        // Map omitted slot to its adjacent surface key index for consecutive-edit checks.
+        const size_t local_off =
+            (omitted_pos < t9_buf.size()) ? omitted_pos : (t9_buf.size() - 1);
+        m.edit_offset = static_cast<uint8_t>(local_off);
+        m.is_omission = 1;
+        omit_entries_.push_back(m);
+      }
     }
   }
 
@@ -345,6 +417,42 @@ void SyllableMatcher::Build(const SyllableMeta* metas, size_t count) {
               if (a.syllable_id != b.syllable_id) return a.syllable_id < b.syllable_id;
               return a.required_fuzzy_flags < b.required_fuzzy_flags;
             });
+
+  auto sort_and_dedup_1edit = [this](std::vector<Syllable1EditMatch>* vec) {
+    std::sort(vec->begin(), vec->end(),
+              [](const Syllable1EditMatch& a, const Syllable1EditMatch& b) {
+                if (a.packed_t9 != b.packed_t9) return a.packed_t9 < b.packed_t9;
+                if (a.syllable_id != b.syllable_id) return a.syllable_id < b.syllable_id;
+                return a.edit_offset < b.edit_offset;
+              });
+    std::vector<Syllable1EditMatch> clean;
+    clean.reserve(vec->size());
+    for (const auto& e : *vec) {
+      if (!clean.empty() && clean.back().packed_t9 == e.packed_t9 &&
+          clean.back().syllable_id == e.syllable_id) {
+        continue;
+      }
+      // Skip if (packed_t9, syllable_id) is already an exact 0-edit match.
+      auto it = std::lower_bound(
+          entries_.begin(), entries_.end(), e.packed_t9,
+          [](const SyllableT9Match& ex, uint32_t key) { return ex.packed_t9 < key; });
+      bool is_exact_same = false;
+      while (it != entries_.end() && it->packed_t9 == e.packed_t9) {
+        if (it->required_fuzzy_flags == kFuzzyNone && it->syllable_id == e.syllable_id) {
+          is_exact_same = true;
+          break;
+        }
+        ++it;
+      }
+      if (!is_exact_same) {
+        clean.push_back(e);
+      }
+    }
+    vec->swap(clean);
+  };
+
+  sort_and_dedup_1edit(&sub_entries_);
+  sort_and_dedup_1edit(&omit_entries_);
 }
 
 void SyllableMatcher::Match(std::string_view t9_span,
@@ -365,6 +473,57 @@ void SyllableMatcher::Match(std::string_view t9_span,
     if ((it->required_fuzzy_flags & active_fuzzy_flags) == it->required_fuzzy_flags) {
       out_matches->push_back(*it);
     }
+    ++it;
+  }
+}
+
+bool SyllableMatcher::HasExactMatch(std::string_view t9_span) const noexcept {
+  if (t9_span.empty() || t9_span.size() > kMaxSyllableLen) {
+    return false;
+  }
+  const uint32_t packed = PackT9Digits(t9_span);
+  if (packed == 0) {
+    return false;
+  }
+  auto it = std::lower_bound(
+      entries_.begin(), entries_.end(), packed,
+      [](const SyllableT9Match& e, uint32_t key) { return e.packed_t9 < key; });
+  return it != entries_.end() && it->packed_t9 == packed &&
+         it->required_fuzzy_flags == kFuzzyNone;
+}
+
+void SyllableMatcher::Match1EditSub(std::string_view t9_span,
+                                    std::vector<Syllable1EditMatch>* out_matches) const {
+  if (out_matches == nullptr || t9_span.empty() || t9_span.size() > kMaxSyllableLen) {
+    return;
+  }
+  const uint32_t packed = PackT9Digits(t9_span);
+  if (packed == 0) {
+    return;
+  }
+  auto it = std::lower_bound(
+      sub_entries_.begin(), sub_entries_.end(), packed,
+      [](const Syllable1EditMatch& e, uint32_t key) { return e.packed_t9 < key; });
+  while (it != sub_entries_.end() && it->packed_t9 == packed) {
+    out_matches->push_back(*it);
+    ++it;
+  }
+}
+
+void SyllableMatcher::Match1EditOmit(std::string_view t9_span,
+                                     std::vector<Syllable1EditMatch>* out_matches) const {
+  if (out_matches == nullptr || t9_span.empty() || t9_span.size() >= kMaxSyllableLen) {
+    return;
+  }
+  const uint32_t packed = PackT9Digits(t9_span);
+  if (packed == 0) {
+    return;
+  }
+  auto it = std::lower_bound(
+      omit_entries_.begin(), omit_entries_.end(), packed,
+      [](const Syllable1EditMatch& e, uint32_t key) { return e.packed_t9 < key; });
+  while (it != omit_entries_.end() && it->packed_t9 == packed) {
+    out_matches->push_back(*it);
     ++it;
   }
 }
