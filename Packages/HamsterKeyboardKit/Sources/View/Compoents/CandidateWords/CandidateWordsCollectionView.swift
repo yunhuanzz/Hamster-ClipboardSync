@@ -68,6 +68,7 @@ public class CandidateWordsCollectionView: UICollectionView {
   /// 字符串区分不了新旧意图, 版本可以)。
   private var expandedSnapshotPublication:
     RimeContext.CandidatePublicationVersion?
+  private var expandedSnapshotQiziRevision: UInt64 = 0
 
   /// 单字页显示表 (275): 快照每次定格/追加时重算
   /// 一次, 数据源回调只读。旧实现每次
@@ -226,6 +227,13 @@ public class CandidateWordsCollectionView: UICollectionView {
       }) {
       guard seen.insert(candidate.text).inserted else { continue }
       singles.append(candidate)
+    }
+    if rimeContext.isQiziT9Active {
+      if !singles.isEmpty, !singles.contains(where: { $0.isAutocomplete }) {
+        singles[0].isAutocomplete = true
+      }
+      singleCharacterCandidates = singles
+      return
     }
     func rank(_ candidate: CandidateSuggestion) -> Int {
       if candidate.isAutocomplete || candidate.index == -1 {
@@ -591,11 +599,12 @@ public class CandidateWordsCollectionView: UICollectionView {
         cancelExpandedCollapseDefer()
       }
     }
-    let inputChanged = currentUserInputKey != rimeContext.userInputKey
+    let qiziRevChanged = rimeContext.isQiziT9Active
+      && expandedSnapshotQiziRevision != rimeContext.qiziSnapshot.revisionId
+    let inputChanged = currentUserInputKey != rimeContext.userInputKey || qiziRevChanged
     if inputChanged {
       currentUserInputKey = rimeContext.userInputKey
-      // 新 composition: 显示懒载回首屏 36 (两排法都重置)。
-      if expandedLimitInput != rimeContext.userInputKey {
+      if expandedLimitInput != rimeContext.userInputKey || qiziRevChanged {
         expandedLimitInput = rimeContext.userInputKey
         expandedVisibleLimit = [:]
         expandedFillAttempts = [:]
@@ -616,23 +625,24 @@ public class CandidateWordsCollectionView: UICollectionView {
         "\($0.text)|\($0.index)|\($0.isAutocomplete)"
       }
     }
-    // 展开态同输入 (2026-12-24 底部行延迟刷新): 预取
-    // 已补满时打开即完整表, 这里通常无事发生; 续抓/
-    // 影子晚到只 insertItems 纯追加到尾部, 已显示行
-    // 不 reload、不重排、contentOffset 不动。无新增
-    // 直接返回, 连 reloadData 都不做。
     if !candidatesViewState.isCollapse(), !inputChanged,
        !suggestions.isEmpty,
        expandedSnapshotInput == rimeContext.userInputKey {
-      // 忘记记忆/抑制让 suggestions 缩短时快照必须
-      // 同步重建: 只追加不删除会让布局按旧条数要
-      // attributes, 越界崩溃 (2026-12-24 index 19
-      // beyond bounds 0..18)。
-      // 270 冻结表: 定格后晚到波次 (纠错/主条影子)
-      // 改 suggestions 不进展开表——快照项不在新表
-      // 但在冻结表内不重建, 新增项不在冻结表内不
-      // 追加。补满排空定格时扣住的追加都在冻结表
-      // 内, 照常一波放行。
+      if rimeContext.isQiziT9Active {
+        guard suggestions.count > expandedSnapshot.count else { return }
+        let shownBeforeAdditions = displayedCandidates().count
+        let additions = Array(suggestions.dropFirst(expandedSnapshot.count))
+        expandedSnapshot.append(contentsOf: additions)
+        if contentOffset.y > 1,
+           visibleLimit() <= shownBeforeAdditions {
+          expandedVisibleLimit[expandedMode] =
+            visibleLimit() + Self.expandedBatchCount
+        }
+        let shownAfterAdditions = displayedCandidates().count
+        insertExpandedItems(
+          from: shownBeforeAdditions, to: shownAfterAdditions)
+        return
+      }
       let frozenTexts: Set<String> =
         rimeContext.expandedFrozenForCurrentInput
           ? Set(rimeContext.expandedFrozenTable.map { $0.text })
@@ -656,24 +666,9 @@ public class CandidateWordsCollectionView: UICollectionView {
       }
       guard !additions.isEmpty else { return }
       let shownBeforeAdditions = displayedCandidates().count
-      // 补满还在飞且用户停在顶部时扣住追加 (2026-12-26
-      // 展开后逐波长出新行): 续抓/影子多波回来逐波
-      // insert, 首屏没填满视口时新行在可见区一波波冒
-      // 出。扣到补满排空后一波 insert; 已下滑找词
-      // (offset>1) 不扣, 追加在折叠线以下。放行靠最
-      // 后一波合并发布, 无合并收尾由
-      // noteExpandedFillSettled 重发触发。
       if rimeContext.expandedFillInFlight, contentOffset.y <= 1 {
         return
       }
-      // 277 分区最后 (展开显示路): 追加成员按
-      // suggestions 的分区序落位, 不再 append 到
-      // 快照尾——影子/续抓晚到的 exact/简拼/单字
-      // 被追加序埋到异读尾之后, 正是展开尾部混排
-      // 的显示侧根因。快照成员集不变 (冻结成员+
-      // 本次追加), 序与 suggestions 同源; 已显示
-      // 行序变化时下方 insert 计数守卫走整表
-      // reload, 不带旧计数 insert。
       let mergedTexts = Set(
         expandedSnapshot.map { $0.text })
         .union(additions.map { $0.text })
@@ -694,22 +689,14 @@ public class CandidateWordsCollectionView: UICollectionView {
           expandedSnapshot, preedit: expandedSnapshotInput)
         return
       }
-      // 显示懒载: 新增项先入冻结表, 只把已载上限内
-      // 的部分 insert 上屏, 其余等滚动近底再放行;
-      // 深页续抓 (nextPage) 回来时用户已在底部, 同步
-      // 放行一批免得滚到底没新行。
       if contentOffset.y > 1,
          visibleLimit() <= shownBeforeAdditions {
         expandedVisibleLimit[expandedMode] =
           visibleLimit() + Self.expandedBatchCount
       }
       let shownAfterAdditions = displayedCandidates().count
-      // 计数守卫入口: 切页 reload 未落布局时内部
-      // 计数还是旧排法数, 直 insert 必崩 (273)。
       insertExpandedItems(
         from: shownBeforeAdditions, to: shownAfterAdditions)
-      // 270: 追加放行后回存显示序为冻结表 (在飞
-      // 时 context 侧守卫跳过, 排空那波再存)。
       rimeContext.noteExpandedDisplayedSnapshot(
         expandedSnapshot, preedit: expandedSnapshotInput)
       return
@@ -718,6 +705,7 @@ public class CandidateWordsCollectionView: UICollectionView {
       expandedSnapshotInput = rimeContext.userInputKey
       expandedSnapshotPublication =
         rimeContext.candidatePublicationVersion
+      expandedSnapshotQiziRevision = rimeContext.qiziSnapshot.revisionId
       expandedSnapshot = suggestions
     }
     reloadData()
@@ -855,6 +843,7 @@ public class CandidateWordsCollectionView: UICollectionView {
       expandedSnapshotInput = rimeContext.userInputKey
       expandedSnapshotPublication =
         rimeContext.candidatePublicationVersion
+      expandedSnapshotQiziRevision = rimeContext.qiziSnapshot.revisionId
       expandedSnapshot = rimeContext.suggestions
       // 同串重开保留已载量 (冻结恢复原样); 新串回 36。
       if expandedLimitInput != rimeContext.userInputKey {
@@ -974,11 +963,19 @@ extension CandidateWordsCollectionView: UICollectionViewDelegate {
     }
     // 用于触发反馈
     actionHandler.handle(.press, on: .character(""))
+    if rimeContext.isQiziT9Active {
+      let displayed = displayedCandidates()
+      if indexPath.item < displayed.count {
+        rimeContext.selectDisplayedCandidate(
+          displayed[indexPath.item],
+          displayedInput: rimeContext.userInputKey
+        )
+      }
+      return
+    }
     if let index = suggestionIndex(forDisplayed: indexPath.item) {
       self.rimeContext.selectCandidate(index: index)
     } else {
-      // 263: 显示项已不在 suggestions (波次换表) 不再
-      // 静默无反应, 按显示身份走直上屏/丢弃计数。
       let displayed = displayedCandidates()
       if indexPath.item < displayed.count {
         rimeContext.selectDisplayedCandidate(

@@ -891,14 +891,41 @@ class KeyboardToolbarView: NibLessView {
 
     // 检测是否启用内嵌编码
     guard !keyboardContext.enableEmbeddedInputMode else { return }
-    if self.keyboardContext.keyboardType.isChineseNineGrid {
-      // Debug
-      // self.phoneticArea.text = inputKeys + " | " + self.rimeContext.t9UserInputKey
-      // 270 学 GistFlow: 未锁定拼音浅色, 锁定段深色 semibold。
+    if self.rimeContext.isQiziT9Active {
+      let preedit = self.rimeContext.qiziPreeditView
+      let fullText = preedit.fullText
+      let baseFont = candidateBarView.phoneticLabel.font
+        ?? .systemFont(ofSize: 14)
+      let attributed = NSMutableAttributedString(
+        string: fullText,
+        attributes: [
+          .font: baseFont,
+          .foregroundColor: UIColor.secondaryLabel,
+        ])
+      let totalUtf16 = fullText.utf16.count
+      let lockedStarts = Set(
+        self.rimeContext.qiziLeftSyllableChips
+          .filter { $0.isLocked }
+          .map { $0.digitStart }
+      )
+      for seg in preedit.segments {
+        guard seg.isConfirmedHanzi || seg.isLiteralPrefix || lockedStarts.contains(seg.digitStart) else {
+          continue
+        }
+        let loc = Int(seg.utf16Offset)
+        let len = Int(seg.utf16Length)
+        guard loc >= 0, len > 0, loc + len <= totalUtf16 else { continue }
+        attributed.addAttributes(
+          [
+            .font: UIFont.systemFont(
+              ofSize: baseFont.pointSize, weight: .semibold),
+            .foregroundColor: UIColor.label,
+          ],
+          range: NSRange(location: loc, length: len))
+      }
+      candidateBarView.phoneticLabel.attributedText = attributed
+    } else if self.keyboardContext.keyboardType.isChineseNineGrid {
       let phonetic = self.rimeContext.t9UserInputKey
-      // 274: 按显示拼音逐段对齐剩余码取锁定段,
-      // 多段连锁 (hou'xuan) 每段都深色, 不再因
-      // 剩余码字母连写搜不到而整行变浅。
       let locked = self.rimeContext.t9LockedSyllables(in: phonetic)
       let baseFont = candidateBarView.phoneticLabel.font
         ?? .systemFont(ofSize: 14)

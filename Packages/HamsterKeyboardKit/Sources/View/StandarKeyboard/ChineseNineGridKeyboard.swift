@@ -468,6 +468,37 @@ public extension ChineseNineGridKeyboard {
     // 列表相同, refreshSidebarSymbols 里直接跳过。
     defer { refreshSidebarSymbols(userInputKey: rimeContext.userInputKey) }
 
+    // PR-10: 九键完全路由至 QiziT9Core，左栏点选直接调用 ToggleSyllableLock。
+    if rimeContext.isQiziT9Active {
+      if !symbol.isMatch(regex: "\\w.*") {
+        if let toppedText = rimeContext.handleQiziT9ForceCommit() {
+          rimeContext.resetCommitText()
+          if !QiziPhraseEditorRouter.routeInsert(toppedText) {
+            keyboardContext.textDocumentProxy.insertText(toppedText)
+          }
+        }
+        rimeContext.clearQiziT9UndoHistory()
+        if !QiziPhraseEditorRouter.routeInsert(symbol) {
+          keyboardContext.textDocumentProxy.insertText(symbol)
+        }
+        return
+      }
+
+      if Int(symbol) != nil {
+        rimeContext.clearQiziT9UndoHistory()
+        if !QiziPhraseEditorRouter.routeInsert(symbol) {
+          keyboardContext.textDocumentProxy.insertText(symbol)
+        }
+        rimeContext.reset()
+        return
+      }
+
+      if !rimeContext.handleQiziT9ToggleSyllableByText(symbol) {
+        refreshSidebarSymbols(userInputKey: rimeContext.userInputKey)
+      }
+      return
+    }
+
     // 符号处理
     // 当 symbol 非字母数字，顶码上屏 (只顶引擎候选的首选; 常用语补全项只能点选, 不顶)
     if !symbol.isMatch(regex: "\\w.*") {
@@ -509,25 +540,7 @@ public extension ChineseNineGridKeyboard {
       return
     }
 
-    // 候选拼音处理: 待修改拼音音节开始位置
-    // (2026-11-24 边栏 jin 重现) 提交后 getInputKeys() 仍含已提交前缀,
-    // 必须只在剩余输入里找, 否则会在已提交的词里命中; 替换也只重敲剩余
-    // 部分, 否则提交状态就丢了 (见 tryHandleReplaceRemainingInputTexts)。
-    // (#43) 剩余输入用边栏列表生成时捕获的快照, 不要在点选时刻重读
-    // preedit: 点选时刻 cached preedit 可能已失效 ("" 或只剩已提交词),
-    // offset 会算成全长、剩余为空, 重敲只剩被点音节, 剩余输入整个丢掉
-    // (天气没了)。快照与当前显示的列表是同一时刻的。
     let (offset, remainingKeys) = rimeContext.sidebarRemainder()
-    // 目标段按段表定位 (第一个未锁定段), 不再拿
-    // 被点音节 T9 码在剩余输入里滑动找子串——部分
-    // 选词后子串会在后面段误命中/同读锁定候选不变
-    // 边栏却推进 (确实后点 tai 边栏变 man/mao/nan/
-    // nao 而 preedit/候选没变)。段表取转换后段
-    // (数字段/字母段与边栏列表/分区同源), 已提交
-    // 前缀偏移由 sidebarRemainder 的 offset 承担,
-    // startPos 是剩余输入内相对坐标。被点音节与
-    // 目标段对不上 = 列表过期, 刷新边栏不动引擎,
-    // 候选不跳不重叠一帧。
     let segments = RimeContext.displaySegments(
       preedit: rimeContext.rimeContext?.composition.preedit ?? "",
       candidates: rimeContext.suggestions).segments
@@ -545,8 +558,6 @@ public extension ChineseNineGridKeyboard {
     let handle = rimeContext.tryHandleReplaceRemainingInputTexts(symbol, startPos: startPos, count: replaceCount)
     Logger.statistics.warning("change input text handle = \(handle)")
     if !handle {
-      // 点选被拒绝 (剩余输入已变 / 快照过期): 列表是旧的, 按当前 preedit
-      // 同步重算一次自愈, 免得用户对着一个点不动的旧音节反复点。
       refreshSidebarSymbols(userInputKey: rimeContext.userInputKey)
     }
   }

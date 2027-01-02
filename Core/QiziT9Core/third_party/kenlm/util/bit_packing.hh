@@ -20,7 +20,7 @@
 
 #include <cassert>
 #ifdef __APPLE__
-#include <architecture/byte_order.h>
+#include <machine/endian.h>
 #elif __linux__
 #include <endian.h>
 #elif !defined(_WIN32) && !defined(_WIN64)

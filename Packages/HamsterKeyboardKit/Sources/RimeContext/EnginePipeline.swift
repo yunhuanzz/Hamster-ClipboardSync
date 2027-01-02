@@ -615,15 +615,6 @@ enum EngineKeyInput {
   }
 }
 
-/// 前缀候选影子查询结果 (后台算好, 主线程只落状态)。
-struct PrefixCandidateShadow {
-  let prefix: String
-  let tail: String
-  let fullInput: String
-  let candidates: [CandidateSuggestion]
-  let restoredContext: IRimeContext?
-}
-
 /// 一次引擎按键后的完整快照: syncContext 应用所需的
 /// 全部引擎读数, 后台一次抓齐, 主线程不再逐项读引擎。
 struct EngineSnapshot {
@@ -632,24 +623,6 @@ struct EngineSnapshot {
   let isComposing: Bool
   let inputKeys: String
   let candidates: [CandidateSuggestion]
-  let prefixShadow: PrefixCandidateShadow?
-  let partialShadow: RimeContext.PartialWordShadow?
-  /// 默认整音节影子整句 (首段简拼而首 3 位有完整音
-  /// 节、表内无整音节证据时锁首音节查全覆盖候选)。
-  let fullParseShadow: RimeContext.PartialWordShadow?
-  /// 282 首波稀疏同步补位: 本快照是否触发补位
-  /// (前 2 读法+组合, 随首波发布)、新增子查询
-  /// 数、补位是否只查了部分读法 (true 时 idle
-  /// 单波仍须补全剩余读法, 不因首波已有影子
-  /// 候选就跳过整音节段)。
-  var firstWaveFillTriggered: Bool = false
-  var firstWaveFillSubqueries: Int = 0
-  var firstWaveFillPartial: Bool = false
-  /// 282 诊断计数 (不改行为): 本快照补位应触发
-  /// (plan 非空且缓存未命中) / 因积压或主线程
-  /// 跳过。测积压跳过率用。
-  var firstWaveFillEligible: Bool = false
-  var firstWaveFillSkippedBacklog: Bool = false
 }
 
 extension RimeContext {
@@ -907,139 +880,12 @@ extension RimeContext {
         ms: (ProcessInfo.processInfo.systemUptime - fetchStart) * 1000,
         inputLength: inputKeys.count)
     }
-    // 前缀候选影子查询 (引擎零候选时换前缀查再恢复)
-    // 是两次整串翻译, 必须在后台段做, 不能留主线程。
-    var prefixShadow: PrefixCandidateShadow?
-    var finalContext = context
-    if candidates.isEmpty, status.isComposing {
-      prefixShadow = capturePrefixCandidateShadow(preedit: preedit)
-      if let prefixShadow {
-        finalContext = prefixShadow.restoredContext ?? context
-      }
-    }
-    // 276 卡拼音根因修复: 整音节影子 (至多 5 读法 x
-    // 锁段+抓取+恢复两次重译, 外加尾段组合一次) 与
-    // 分段短词影子 (长组字至多 4 音节组 x 换入+恢复)
-    // 原在快照内同步跑完才发布首波——exact 候选早已
-    // 抓齐, 拼音行/候选却等影子; 同步路径 (点选/锁
-    // 拼音/退格后 syncContext) 更是在主线程跑整批
-    // 影子。现快照只带缓存命中的整音节影子 (零引擎
-    // 调用, 同串重打首波即含锚点不跳变), 未命中由
-    // syncContext 发布后调度 droppable 影子 op 异步
-    // 合并 (scheduleFullParseShadow), 短词影子同理
-    // 恒走 schedulePartialWordCandidates。影子 op 在
-    // 读法/音节组检查点认新键/点选/重输让行, 点选
-    // 至多等一个检查点块, 不等整批影子。
-    var fullParseShadow: PartialWordShadow?
-    var firstWaveFillTriggered = false
-    var firstWaveFillSubqueries = 0
-    var firstWaveFillPartial = false
-    var firstWaveFillEligible = false
-    var firstWaveFillSkippedBacklog = false
-    if status.isComposing, prefixShadow == nil,
-       !candidates.isEmpty {
-      let remainingKeys = remainingKeysForSnapshot(
-        preedit: preedit, fullKeys: inputKeys)
-      fullParseShadowCacheLock.lock()
-      let cached = fullParseShadowCache[inputKeys]
-      let negative = fullParseShadowNegativeCache
-        .contains(inputKeys)
-      fullParseShadowCacheLock.unlock()
-      if let cached, cached.prefixKeys == remainingKeys {
-        fullParseShadow = cached
-      } else if cached == nil, !negative,
-                let plan = Self.firstWaveFillPlan(
-                  preedit: preedit,
-                  remainingKeys: remainingKeys,
-                  candidates: candidates) {
-        firstWaveFillEligible = true
-        if Thread.isMainThread
-          || enginePipeline.hasNewerKeyWork
-          || enginePipeline.hasUrgentSelection
-          || enginePipeline.hasUrgentClear {
-          firstWaveFillSkippedBacklog = true
-        } else {
-        // 282 首波稀疏同步补位 (见 firstWaveFill
-        // Plan): 只在后台快照段跑, 主线程同步
-        // 路径 (点选/锁拼音短组字) 不补, 仍走
-        // idle; 有新键/urgent 积压时本快照已
-        // 陈旧, 不为它付子查询。补位结果随首波
-        // 发布 (waves 恒 1), 部分读法不入缓存,
-        // idle 单波补全剩余读法靠合并去重。
-        firstWaveFillTriggered = true
-        firstWaveFillPartial = plan.isPartial
-        fullParseShadow = captureFullParseShadow(
-          preedit: preedit, fullKeys: inputKeys,
-          remainingKeys: remainingKeys,
-          candidates: candidates,
-          readingLimit: plan.readingLimit)
-        firstWaveFillSubqueries =
-          lastFullParseShadowQueryCount
-        }
-      }
-    }
-    let partialShadow: PartialWordShadow? = nil
     return EngineSnapshot(
-      context: finalContext,
+      context: context,
       commitText: commitText,
       isComposing: status.isComposing,
       inputKeys: inputKeys,
-      candidates: candidates,
-      prefixShadow: prefixShadow,
-      partialShadow: partialShadow,
-      fullParseShadow: fullParseShadow,
-      firstWaveFillTriggered: firstWaveFillTriggered,
-      firstWaveFillSubqueries: firstWaveFillSubqueries,
-      firstWaveFillPartial: firstWaveFillPartial,
-      firstWaveFillEligible: firstWaveFillEligible,
-      firstWaveFillSkippedBacklog:
-        firstWaveFillSkippedBacklog)
-  }
-
-  /// 前缀影子查询的纯引擎部分 (状态落点在 syncContext
-  /// 主线程段): 逻辑与原 prefixCandidatesForUnsegmentable
-  /// T9Input 一致, 只是不碰 MainActor 状态。
-  func capturePrefixCandidateShadow(
-    preedit: String
-  ) -> PrefixCandidateShadow? {
-    guard preedit.count >= 2,
-          preedit.allSatisfy({ $0.isNumber }) else { return nil }
-    let prefixLength = Self.longestValidT9PrefixLength(preedit)
-    guard prefixLength >= 2, prefixLength < preedit.count else {
-      if prefixLength == preedit.count {
-        Logger.statistics.error("t9 translation dead: fully segmentable input \"\(preedit)\" yields zero candidates; redeploy RIME in the app.")
-      }
-      return nil
-    }
-    let prefix = String(preedit.prefix(prefixLength))
-    let tail = String(preedit.dropFirst(prefixLength))
-    guard Rime.shared.replaceInputKeys(
-      prefix, startPos: 0, count: preedit.count) else { return nil }
-    let shadowContext = Rime.shared.context()
-    var shadowHighlightIndex = 0
-    if let menu = shadowContext.menu {
-      shadowHighlightIndex = Int(
-        menu.pageSize * menu.pageNo + menu.highlightedCandidateIndex)
-    }
-    // 270: minCount == count, 前缀影子池深恒定
-    // (stability-268 残余 7 处之一)。
-    let shadowCandidates = candidateListLimit(
-      index: 0, highlightIndex: shadowHighlightIndex, count: 12,
-      deadlineMs: 0, minCount: 12, trackFetchEnd: false)
-    guard Rime.shared.replaceInputKeys(
-      preedit, startPos: 0, count: prefix.count) else {
-      Logger.statistics.error("t9 prefix candidates: failed to restore full input \"\(preedit)\" after shadow query for prefix \"\(prefix)\".")
-      return nil
-    }
-    let restoredContext = Rime.shared.context()
-    guard !shadowCandidates.isEmpty else {
-      Logger.statistics.error("t9 translation dead: longest valid prefix \"\(prefix)\" of \"\(preedit)\" yields zero candidates; redeploy RIME in the app.")
-      return nil
-    }
-    Logger.statistics.info("t9 prefix candidates: input \"\(preedit)\" has no candidates, showing \(shadowCandidates.count) candidates for prefix \"\(prefix)\", tail \"\(tail)\" kept.")
-    return PrefixCandidateShadow(
-      prefix: prefix, tail: tail, fullInput: preedit,
-      candidates: shadowCandidates, restoredContext: restoredContext)
+      candidates: candidates)
   }
 
   // MARK: - 按键入队

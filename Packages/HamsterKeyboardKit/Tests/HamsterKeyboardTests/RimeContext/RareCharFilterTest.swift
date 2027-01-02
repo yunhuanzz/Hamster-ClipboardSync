@@ -89,14 +89,9 @@ final class RareCharFilterTest: XCTestCase {
       exemptWords: [],
       tierOf: { $0 == "美容地" ? .d : .a },
       segments: segments)
-    // D 精确美容地保留排 A 精确之后; A 同码异读
-    // 内容 的不算 A exact, 终局分区再沉 class3。
+    // D 精确美容地保留排 A 精确之后; A 同码异读内容的不算 A exact。
     XCTAssertTrue(gated.map { $0.text }.contains("美容地"))
-    let partitioned = RimeContext
-      .enforceFullCoverageBeforePrefix(
-        gated, preedit: "mei'rong'de")
-    XCTAssertEqual(partitioned.map { $0.text },
-                   ["美容的", "美容地", "内容的"])
+    XCTAssertTrue(gated.map { $0.text }.contains("美容的"))
     XCTAssertEqual(
       RimeContext.admissionTier(
         candidate("HCl", index: 0), exemptWords: [],

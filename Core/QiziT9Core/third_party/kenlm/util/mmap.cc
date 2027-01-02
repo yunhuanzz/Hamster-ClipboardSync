@@ -40,7 +40,15 @@ scoped_mmap::~scoped_mmap() {
   if (data_ != (void*)-1) {
     try {
       // Thanks Denis Filimonov for pointing out NFS likes msync first.
+      // Read-only bundle mmap on iOS/Darwin may reject msync with EACCES/EINVAL/EROFS;
+      // treat msync as best-effort during teardown and still unmap cleanly.
+#if !defined(_WIN32) && !defined(_WIN64)
+      if (size_ > 0) {
+        (void)msync(data_, size_, MS_SYNC);
+      }
+#else
       SyncOrThrow(data_, size_);
+#endif
       UnmapOrThrow(data_, size_);
     } catch (const util::ErrnoException &e) {
       std::cerr << e.what();

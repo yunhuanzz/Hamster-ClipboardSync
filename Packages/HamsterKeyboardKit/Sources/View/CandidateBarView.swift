@@ -724,12 +724,23 @@ public class CandidateBarView: NibLessView {
           // suggestions/输入码 sink 补刷到新段。
           !candidatesArea.isDeferringExpandedCollapse
     else { return }
-    let syllables = rimeContext.getPinyinCandidates()
-    let lockState = rimeContext.t9SegmentLockState
-    let lockedStates = Self.railItemLockStates(
-      syllables: syllables, lockState: lockState)
-    let signature = Self.railSignature(
-      syllables: syllables, lockState: lockState)
+    let syllables: [String]
+    let lockedStates: [Bool]
+    let signature: [String]
+    if rimeContext.isQiziT9Active {
+      let chips = rimeContext.qiziLeftSyllableChips
+      syllables = chips.map { $0.text }
+      lockedStates = chips.map { $0.isLocked }
+      signature = chips.map { "\($0.digitStart):\($0.syllableId):\($0.text):\($0.isLocked)" }
+    } else {
+      let legacySyllables = rimeContext.getPinyinCandidates()
+      let lockState = rimeContext.t9SegmentLockState
+      syllables = legacySyllables
+      lockedStates = Self.railItemLockStates(
+        syllables: legacySyllables, lockState: lockState)
+      signature = Self.railSignature(
+        syllables: legacySyllables, lockState: lockState)
+    }
     railHasSyllables = !syllables.isEmpty
     if !force, signature == railSyllables {
       updateRailVisibility()
@@ -746,19 +757,10 @@ public class CandidateBarView: NibLessView {
         locked: lockedStates[index],
         showHairline: index < syllables.count - 1)
       railStackView.addArrangedSubview(railButton)
-      // 276 展开闪退根因: 275 在 makeRailButton 里
-      // 容器尚未入层级就激活参照 pinyinRailView 的
-      // 高度约束, 两视图无共同祖先, NSLayoutConstraint
-      // 激活即抛 NSException (275 真机日志栈
-      // makeRailButton -> refreshPinyinRailIfExpanded
-      // -> applyExpandedChrome, SIGABRT)。恒 4 栏高
-      // 约束必须等 addArrangedSubview 入层级后激活;
-      // makeRailButton 内部只激活容器子树内部约束。
       railButton.heightAnchor.constraint(
         equalTo: pinyinRailView.heightAnchor,
         multiplier: 0.25).isActive = true
     }
-    // 275: 空表隐藏整栏回收宽度, 有表占回左栏位。
     updateRailVisibility()
   }
 
@@ -767,11 +769,6 @@ public class CandidateBarView: NibLessView {
   ) -> UIView {
     let container = UIView(frame: .zero)
     container.translatesAutoresizingMaskIntoConstraints = false
-    // 275 恒 4 栏高 (栏高/4) 约束不在这里激活:
-    // container 此刻是孤儿视图, 参照 pinyinRailView
-    // 无共同祖先, 激活必抛异常 (276 展开闪退)。
-    // 调用方 addArrangedSubview 后再激活, 见
-    // refreshPinyinRailIfExpanded。
     let label = UILabel(frame: .zero)
     label.translatesAutoresizingMaskIntoConstraints = false
     label.text = syllable
@@ -824,23 +821,13 @@ public class CandidateBarView: NibLessView {
       target: self, action: #selector(railSyllableLongPressed(_:)))
     longPress.minimumPressDuration = 0.45
     container.addGestureRecognizer(longPress)
-    // 275: 点按即锁定 (274 只有长按, 用户点不了);
-    // 长按保留同义。scrollView 需 cancelsTouches=false
-    // 才不吞点按, 见 pinyinRailView。
     let tap = UITapGestureRecognizer(
       target: self, action: #selector(railSyllableTapped(_:)))
     container.addGestureRecognizer(tap)
-    // 音节存 accessibilityIdentifier, 长按时取回。
     container.accessibilityIdentifier = syllable
     return container
   }
 
-  /// 长按左栏音节 = 锁定: 与九键边栏点选同一路径
-  /// (sidebarTapTarget 定位第一个未锁定段 +
-  /// tryHandleReplaceRemainingInputTexts 锁 span),
-  /// 锁定后左栏推进下一段、顶部拼音锁定段加深
-  /// (工具栏 sink 读 t9LockedSyllables)。列表过期
-  /// 时拒绝并刷新左栏, 不乱锁错段。
   @objc private func railSyllableTapped(
     _ gesture: UITapGestureRecognizer
   ) {
@@ -859,6 +846,13 @@ public class CandidateBarView: NibLessView {
   }
 
   private func lockRailSyllable(_ syllable: String) {
+    if rimeContext.isQiziT9Active {
+      UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+      if !rimeContext.handleQiziT9ToggleSyllableByText(syllable) {
+        refreshPinyinRailIfExpanded(force: true)
+      }
+      return
+    }
     let (_, remainingKeys) = rimeContext.sidebarRemainder()
     let segments = RimeContext.displaySegments(
       preedit: rimeContext.rimeContext?.composition.preedit ?? "",

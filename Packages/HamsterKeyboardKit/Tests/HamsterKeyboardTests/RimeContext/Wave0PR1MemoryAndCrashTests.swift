@@ -172,24 +172,35 @@ final class Wave0PR1MemoryAndCrashTests: XCTestCase {
     XCTAssertEqual(exhaustedResult.endIndex, 17)
   }
 
-  // MARK: - P0-3: didReceiveMemoryWarning 清理 Swift 瞬态缓存与 C++ 引擎缓存
+  // MARK: - P0-3 & PR-10: didReceiveMemoryWarning 清理瞬态缓存并触发 QiziT9Core TrimMemory
+
+  @MainActor
+  private final class TrimRecordingAdapter: QiziT9EngineDriving {
+    var isReady: Bool { true }
+    var trimCount = 0
+    func refreshSettingsFromDefaults() {}
+    func setExternalContext(_ utf8LeftContext: String) {}
+    func clearUndoHistory() {}
+    func canUndoLastCommit() -> Bool { false }
+    func pushDigit(_ asciiDigit: UInt8) -> QiziT9SnapshotData? { nil }
+    func pushLiteralChar(_ asciiChar: UInt8) -> QiziT9SnapshotData? { nil }
+    func pushSeparator() -> QiziT9SnapshotData? { nil }
+    func selectCandidate(candId: UInt32, revisionId: UInt64) -> QiziT9SnapshotData? { nil }
+    func toggleSyllableLock(digitStart: UInt16, syllableId: UInt16) -> QiziT9SnapshotData? { nil }
+    func backspace() -> QiziT9SnapshotData? { nil }
+    func undoLastCommit() -> QiziT9SnapshotData? { nil }
+    func reset() -> QiziT9SnapshotData? { nil }
+    func forceCommit() -> QiziT9SnapshotData? { nil }
+    func fetchCandidates(revisionId: UInt64, offset: UInt32, limit: UInt32) -> [QiziT9CandidateData] { [] }
+    func flushAndCloseUserDB() {}
+    func trimMemory() { trimCount += 1 }
+  }
 
   @MainActor
   func testClearTransientCachesForMemoryWarningReleasesSwiftCachesAndInvokesEngineHook() {
     let context = RimeContext()
-    let dummyShadow = RimeContext.PartialWordShadow(
-      candidates: [CandidateSuggestion(index: -4, label: "1", text: "测试")],
-      selections: [:],
-      prefixKeys: "2374",
-      keepWholeFirst: false)
-
-    context.fullParseShadowCache["2374"] = dummyShadow
-    context.fullParseShadowNegativeCache.insert("9999")
-    context.storePartialPrefixPool("23", [(text: "测", subtitle: "ce", engineIndex: 0)])
-    context.toleranceCandidateCache["2374"] = [(text: "测试", subtitle: "ce shi", engineIndex: 0)]
-    context.expandedShadowCache = dummyShadow
-    context.expandedShadowCacheInput = "2374"
-    context.expandedShadowCachePreedit = "ce shi"
+    let adapter = TrimRecordingAdapter()
+    context.setQiziT9AdapterForTesting(adapter)
     context.userInputKey = "2374"
 
     var engineCacheClearedCount = 0
@@ -197,39 +208,21 @@ final class Wave0PR1MemoryAndCrashTests: XCTestCase {
       engineCacheClearedCount += 1
     })
 
-    XCTAssertTrue(context.fullParseShadowCache.isEmpty)
-    XCTAssertTrue(context.fullParseShadowNegativeCache.isEmpty)
-    XCTAssertNil(context.partialPrefixPool("23"))
-    XCTAssertTrue(context.toleranceCandidateCache.isEmpty)
-    XCTAssertNil(context.expandedShadowCache)
-    XCTAssertEqual(context.expandedShadowCacheInput, "")
-    XCTAssertEqual(context.expandedShadowCachePreedit, "")
     XCTAssertEqual(engineCacheClearedCount, 1, "内存告警应触发 C++ 词典查询缓存清理接口")
+    XCTAssertEqual(adapter.trimCount, 1, "内存告警应触发 QiziT9Core TrimMemory()")
     XCTAssertEqual(context.userInputKey, "2374", "清理瞬态缓存不得破坏当前正在输入的组字状态")
   }
 
   @MainActor
   func testDidReceiveMemoryWarningClearsTransientCachesWithoutRestartingRime() {
     let vc = KeyboardInputViewController()
-    let dummyShadow = RimeContext.PartialWordShadow(
-      candidates: [CandidateSuggestion(index: -4, label: "1", text: "内存")],
-      selections: [:],
-      prefixKeys: "634286",
-      keepWholeFirst: false)
-
-    vc.rimeContext.fullParseShadowCache["634286"] = dummyShadow
-    vc.rimeContext.toleranceCandidateCache["634286"] = [(text: "内存", subtitle: "nei cun", engineIndex: 0)]
-    vc.rimeContext.storePartialPrefixPool("634", [(text: "内", subtitle: "nei", engineIndex: 0)])
-    vc.rimeContext.expandedShadowCache = dummyShadow
-    vc.rimeContext.expandedShadowCacheInput = "634286"
+    let adapter = TrimRecordingAdapter()
+    vc.rimeContext.setQiziT9AdapterForTesting(adapter)
     vc.rimeContext.userInputKey = "634286"
 
     vc.didReceiveMemoryWarning()
 
-    XCTAssertTrue(vc.rimeContext.fullParseShadowCache.isEmpty)
-    XCTAssertTrue(vc.rimeContext.toleranceCandidateCache.isEmpty)
-    XCTAssertNil(vc.rimeContext.partialPrefixPool("634"))
-    XCTAssertNil(vc.rimeContext.expandedShadowCache)
+    XCTAssertEqual(adapter.trimCount, 1, "didReceiveMemoryWarning 必须触发 QiziT9Core TrimMemory()")
     XCTAssertEqual(vc.rimeContext.userInputKey, "634286", "didReceiveMemoryWarning 不应重启引擎或清空当前组字")
   }
 }

@@ -110,20 +110,39 @@ public class RimeContext {
     didSet { inputState.expandedModeRaw = expandedModeRaw }
   }
 
+  // MARK: - QiziT9Core Routing State (Wave 2 / PR-10)
+
+  /// Strict dual-engine routing: nine-key (`t9`) -> `.qiziT9`, 26-key (`rime_ice`) -> `.rime`.
+  @MainActor
+  public internal(set) var activeInputEngine: ActiveInputEngine = .rime
+
+  /// MainActor-serialized adapter wrapping lock-free C++17 QiziT9Core.
+  @MainActor
+  internal lazy var qiziT9Adapter: QiziT9EngineDriving = QiziT9EngineAdapter()
+
+  /// Latest immutable snapshot produced synchronously by QiziT9Core.
+  @MainActor
+  public internal(set) var qiziSnapshot: QiziT9SnapshotData = .empty
+
+  /// Total candidates loaded into `suggestions` for the current `qiziSnapshot.revisionId`.
+  @MainActor
+  internal var qiziLoadedCandidateCount: UInt32 = 0
+
+  /// Callback invoked when QiziT9Core returns ActionEffect.undoCommitted with UTF-16 length to delete from host.
+  @MainActor
+  public var onQiziUndoCommitted: ((UInt32) -> Void)?
+
+  /// Optional closure provided by KeyboardInputViewController to supply host left context for KenLM bias.
+  @MainActor
+  public var leftContextProvider: (() -> String)?
+
   /// P2-1: 键盘 VC 重建或新 RimeContext 接入进程级 EnginePipelineState.shared 时,
-  /// 将实例级世代号对齐并单调推进至高于单例当前值, 清空旧会话残留的 appliedInputKeys
-  /// 并作废旧世代 droppable 影子, 防止新实例从 0 重计导致世代倒退与撕裂。
+  /// 将实例级世代号对齐并单调推进至高于单例当前值, 清空旧会话残留的 appliedInputKeys。
   @MainActor
   func alignGenerationsWithPipeline() {
     let aligned = enginePipeline.alignForNewContext(
-      minInput: inputState.generation,
-      minPartial: partialWordGeneration,
-      minFullParse: fullParseGeneration,
-      minTolerance: toleranceGeneration)
+      minInput: inputState.generation)
     inputState.generation = aligned.inputGeneration
-    partialWordGeneration = aligned.partialGeneration
-    fullParseGeneration = aligned.fullParseGeneration
-    toleranceGeneration = aligned.toleranceGeneration
   }
 
   /// P2-1: 重新绑定当前 RimeContext 为 Rime 通知弱代理 (VC 重建且引擎常驻时调用)。
@@ -131,12 +150,7 @@ public class RimeContext {
     Rime.shared.setNotificationDelegate(self)
   }
 
-  /// 278 P0 输入意图入口: 主线程、任何入队之前
-  /// 调用。bump 代数并镜像后台, 取消上一意图的
-  /// 延迟影子/展开预取定时器 (新意图的
-  /// syncContext 会按新输入重调度)。返回新代数。
-  /// 同一意图多入口重复 bump 无害 (只进不退,
-  /// 单波在 syncContext 调度时认当刻代数)。
+  /// 278 P0 输入意图入口: 主线程、任何入队之前调用。
   @MainActor
   @discardableResult
   func beginInputIntent() -> Int {
@@ -145,17 +159,6 @@ public class RimeContext {
       enginePipeline.currentInputGeneration) + 1
     inputState.generation = nextGeneration
     enginePipeline.setInputGeneration(nextGeneration)
-    // 281 idle 影子: 新意图 (新键/锁拼音/点选/
-    // 回退/reset, 入口见各 beginInputIntent 调用
-    // 点) 取消待发影子并清待发参数, 计时由新
-    // 意图 syncContext 尾部 scheduleShadowWaves
-    // 重新起算。连打期间影子永不建波占串行队列。
-    if pendingShadowSchedule != nil {
-      idleShadowCancelledCount += 1
-    }
-    pendingShadowSchedule = nil
-    deferredShadowWorkItem?.cancel()
-    deferredShadowWorkItem = nil
     expandedPrefetchWorkItem?.cancel()
     expandedPrefetchWorkItem = nil
     return inputState.generation
@@ -167,99 +170,14 @@ public class RimeContext {
   public var onUnhandledInputText: ((String) -> Void)?
   public var onUnhandledInputCode: ((Int32) -> Void)?
 
-  /// T9拼音，将用户T9拼音输入还原为正常的拼音
+  /// T9 拼音展示串：直接消费 QiziT9Core 的 `SessionSnapshot.preedit.fullText` 单一事实源。
   @MainActor
   public var t9UserInputKey: String {
-    // 组字已清空（例如点击「重输」/ reset）时直接返回空串，避免读取尚未刷新的引擎快照残留 preedit。
     guard !userInputKey.isEmpty else { return "" }
-    // 默认切分单一事实源 (A 层): 顶部显示与候选
-    // 分区/段表同源派生, 不再各选各的切分。
-    // 1) 前排 exact 全覆盖证据 (符号 fu'hao/各自
-    //    ge'zi/带饼干 dai'bing'gan): 显示 = 首候选
-    //    读音, 逐音节码拼串 == 剩余输入。
-    // 2) 3 位码整音节默认 (946 xin / 943 zhe): 引擎
-    //    preedit 是简拼切分 zh'm/z'ge, 整音节单字
-    //    证据定默认读音。
-    // 3) 段表口径 (displaySegments, 与分区/边栏
-    //    remainingPinyin 同源): 段表全字母才显,
-    //    含锁定读法 (剩余含字母 = 边栏已锁定, 显
-    //    用户选择不覆盖)。
-    // 4) 硬转回退须码对齐校验 (t9pinyinToPinyin
-    //    内验): 4394 旧口径拿引擎高亮各种 ge zhong
-    //    硬截断出 ge'zh 残段, 与段表 ge'zi/首候选
-    //    各自脱钩; 校验不过不显码不对齐的碎裂拼音。
-    // 5) 末环音节回退 (2026-12-26 324346462 真机
-    //    拼音栏 3'24346'462): 前四环全落空时按音节
-    //    表 DP 切剩余数字码显音节, 永不裸显数字段;
-    //    读音取舍认前排候选注释证据。仅剩余码无合
-    //    法音节切分 (或单键无候选) 时保留数字段——
-    //    无切分证据造读音比显数字更假。
-    let remaining = sidebarRemainder().remainingKeys
-    if let syllables = Self.defaultFullParseSyllables(
-      remainingKeys: remaining, candidates: suggestions) {
-      return committedPrefixText()
-        + syllables.joined(separator: "'")
+    if isQiziT9Active {
+      return qiziSnapshot.preedit.fullText
     }
-    if let syllable = Self.defaultFullSyllable(
-      remainingKeys: remaining, candidates: suggestions) {
-      return committedPrefixText() + syllable
-    }
-    let preedit = rimeContext?.composition.preedit ?? ""
-    let segments = Self.displaySegments(
-      preedit: preedit, candidates: suggestions).segments
-    if !segments.isEmpty,
-       segments.allSatisfy({ Self.isLetterSegment($0) }) {
-      return committedPrefixText()
-        + segments.joined(separator: "'")
-    }
-    var preview = preedit
-    // 275 硬转旁路同口径 (code-audit P1-2): preedit
-    // 全单数字段 (>=3 段) 且前 10 有 B 类尾段补全
-    // 时不拿引擎高亮注释硬转——967 高亮三字简拼
-    // 注释硬转出 y'm's, 完全不经段表口径, 修好
-    // displaySegments 也会被旁路锚回。跳过硬转后
-    // preview 含数字, 落 phoneticFallback 尾段回退
-    // 显 wo's。无 B 时硬转是纯声母显示的唯一证据
-    // (977 x's's/559 k'k'z), 保留, 不裸显数字。
-    let preeditDigitSegments = Self.remainingPreeditSegments(
-      preedit.lowercased()).segments
-    let pureInitialPreedit = preeditDigitSegments.count >= 3
-      && preeditDigitSegments.allSatisfy {
-        Self.isDigitSegment($0) && $0.count == 1
-      }
-    let hasTailCompletion = remaining.count >= 2
-      && remaining.allSatisfy { $0 >= "2" && $0 <= "9" }
-      && suggestions.prefix(10).contains {
-        let tier = Self.digitCoverageTier(
-          $0, totalDigits: remaining)
-        return tier == 1 || tier == 2
-      }
-    if !(pureInitialPreedit && hasTailCompletion),
-       let highlightIndex = rimeContext?.menu.highlightedCandidateIndex,
-       let candidates = rimeContext?.menu.candidates,
-       highlightIndex < candidates.count
-    {
-      let candidate = candidates[Int(highlightIndex)]
-      preview = preview.t9pinyinToPinyin(comment: candidate.comment ?? "")
-    }
-    // 硬转结果仍含数字段 (校验不过退回数字) 时走
-    // 末环音节回退, 不再 replaceT9pinyin 把数字逐
-    // 位映射成假拼音, 也不裸显数字段 (324346462
-    // 旧口径在此显 3'24346'462 定格)。回退切不出
-    // 合法音节才显段表数字段 (无证据不造读音)。
-    if preview.contains(where: { $0.isNumber }) {
-      if let syllables = Self.phoneticFallbackSyllables(
-        remainingKeys: remaining, segments: segments,
-        candidates: suggestions) {
-        return committedPrefixText()
-          + syllables.joined(separator: "'")
-      }
-      if !segments.isEmpty {
-        return committedPrefixText()
-          + segments.joined(separator: "'")
-      }
-    }
-    return preview.replaceT9pinyin
+    return userInputKey
   }
 
   /// 九键拼音段锁定状态（按段序号对齐，消除展开左栏重复音节字面误亮，见 P2-3）。
@@ -342,6 +260,9 @@ public class RimeContext {
 
   @MainActor
   public func t9LockedSyllables(in phonetic: String) -> [String] {
+    if isQiziT9Active {
+      return qiziSnapshot.leftSyllables.filter { $0.isLocked }.map { $0.text }
+    }
     let state = Self.t9SegmentLockState(
       in: phonetic,
       remainingKeys: sidebarRemainder().remainingKeys)
@@ -361,7 +282,10 @@ public class RimeContext {
   /// 顶部拼音栏锁定段列表: 与顶部显示拼音同源对齐。
   @MainActor
   public var t9LockedSyllables: [String] {
-    t9LockedSyllables(in: t9UserInputKey)
+    if isQiziT9Active {
+      return qiziSnapshot.leftSyllables.filter { $0.isLocked }.map { $0.text }
+    }
+    return t9LockedSyllables(in: t9UserInputKey)
   }
 
   /// rime option 选项对应的值的缓存
@@ -630,85 +554,6 @@ public class RimeContext {
   /// insertAutocompleteSuggestion (替换当前词 + 补空格)。
   public var onApplyEnglishCorrection: ((AutocompleteSuggestion) -> Void)?
 
-  /// 前缀候选模式: 引擎对完整九宫格输入给不出候选时, 展示最长合法前缀的候选。
-  /// (用户乱按的长串常常整体切不全, 但前半段是合法音节; 微信会给前缀候选,
-  /// 我们之前只显示一串字母。) 引擎输入始终保持完整串, 只有候选列表来自前缀;
-  /// 选词时先把引擎换回前缀再选, 选完把尾巴数字重新敲回去。
-  /// 为 true 时, suggestions 属于 prefixCandidateInput, 不是完整输入。
-  @MainActor
-  var isShowingPrefixCandidates = false
-
-  /// 前缀候选对应的输入 (最长合法前缀, 全数字串)。
-  @MainActor
-  private var prefixCandidateInput = ""
-
-  /// 前缀之后的尾巴数字 (选词后要重新敲回引擎的新输入)。
-  @MainActor
-  private var prefixCandidateTail = ""
-
-  /// 展示前缀候选时引擎里实际的完整输入 (全数字串)。
-  @MainActor
-  private var prefixCandidateFullInput = ""
-
-  /// 九键容错候选 (index=-3) 点选回放登记, 见 NineKeyTolerance。
-  @MainActor
-  var toleranceSelections: [UUID: ToleranceSelection] = [:]
-
-  /// 九键容错影子查询缓存 (变体全码 -> 前 3 候选), 进程内。
-  @MainActor
-  var toleranceCandidateCache: [String: [(text: String, subtitle: String?, engineIndex: Int)]] = [:]
-
-  /// 九键容错防抖任务: 停顿后才算, 按键路径零影子查询
-  /// (热修复 2026-12-22, 见 NineKeyTolerance.schedule)。
-  /// 分段短词候选 (index=-4) 点选回放登记与代数,
-  /// 见 PartialWordCandidates。
-  @MainActor
-  var partialWordSelections: [UUID: PartialWordSelection] = [:]
-  /// 默认整音节影子结果缓存 (fullKeys -> 影子候选,
-  /// 含无命中负缓存): 同串退格重打/重复输入不再付
-  /// 两次整句重译。提交/分段学习时失效, 学习后的
-  /// 新序不被旧缓存压住; 普通 reset 不清。后台抓
-  /// 取与主线程失效共用,
-  /// 锁保护。
-  var fullParseShadowCache: [String: PartialWordShadow] = [:]
-  var fullParseShadowNegativeCache: Set<String> = []
-  /// 282 诊断: 最近一次 captureFullParseShadow
-  /// 真实引擎子查询数 (读法锁段查询 + 尾段组合
-  /// 查询; 缓存命中/负缓存为 0)。后台串行队列
-  /// 写、快照段同队列读, 首波补位成本量化用。
-  var lastFullParseShadowQueryCount = 0
-  let fullParseShadowCacheLock = NSLock()
-  /// 279A 增量段缓存: 短词/展开影子按前缀段
-  /// (prefixFullInput+段表前缀+音节组+抓取档) 缓存
-  /// 核验后候选池。长句逐键追加尾码时首 1-4 音节
-  /// 前缀不变, 旧实现每键对同一前缀整串换入重译+
-  /// 抓取+恢复重译 (展开影子至多 4 组 x2 次重译),
-  /// 是单波合并发布后仍 waves/queue 不降的主因之一。
-  /// 命中只按当前 tailKeys 重建回放登记, 零引擎调用;
-  /// 池存核验全集 (不按当时 seen 截断), 组装时再
-  /// 按当前 seen 过滤+原 takeLimit 截取, 与现查等价。
-  /// 提交/分段学习失效同 fullParse (见
-  /// invalidateFullParseShadowCache), reset 不清。
-  var partialPrefixShadowCache:
-    [String: [(text: String, subtitle: String?,
-               engineIndex: Int)]] = [:]
-  let partialPrefixShadowCacheLock = NSLock()
-  @MainActor
-  var partialWordGeneration = 0
-  /// 276 整音节/短词影子异步化登记: 代数作废旧波,
-  /// in-flight 输入进展开冻结判定 (定格等影子排空)。
-  @MainActor
-  var fullParseGeneration = 0
-  @MainActor
-  var fullParseShadowInFlightInput = ""
-  @MainActor
-  var partialShadowInFlightInput = ""
-
-  @MainActor
-  var toleranceWorkItem: DispatchWorkItem?
-  @MainActor
-  var toleranceGeneration = 0
-
   /// 最近一次提交 (第 14 轮第 5 项 a): (提交时的原始输入码, 提交的文字)。
   /// 仅在“刚提交、还没输别的”期间有效; 退格删掉这段文字时用来撤销学习。
   @MainActor
@@ -965,822 +810,6 @@ public class RimeContext {
   @MainActor
   var expandedPrefetchWorkItem: DispatchWorkItem?
 
-  /// 281 idle 影子 (1+4 之 1): 280 真机 waves
-  /// 2.43/queueWait avg54/tapQueue avg106, 选拼音
-  /// 要点两三下、回退卡、打完候选还在变。根因每
-  /// 键调度影子波占串行队列 (277 只延迟 urgent 后
-  /// >=9 码 150ms, 打字路径每键直发单波)。现全部
-  /// 码长统一 idle: 打字期间只发布首波 exact,
-  /// 无新意图停顿后才建单波 (partial/fullParse/
-  /// tolerance 能力不删, 只改时机)。延迟分档:
-  /// >=9 码 280ms (长句影子重译贵, 停手确认再跑),
-  /// 1-8 码 150ms (短组字影子子查询少成本低, 且
-  /// 短词停手即选, 晚到跳变更伤; 连打间隔通常
-  /// <150ms 仍不建波)。新键/锁拼音/点选/回退/
-  /// reset 经 beginInputIntent 取消待发并重置计时
-  /// (入口全覆盖核对: tryHandleInputText/
-  /// tryHandleInputCode/deleteBackward/
-  /// tryHandleReplaceInputTexts 解锁/
-  /// tryHandleReplaceRemainingInputTexts 锁拼音/
-  /// selectTappedCandidate 点选双入口/reset)。
-  /// 展开打开立即按需补影子 (firePendingShadow
-  /// WavesNow, 不等 idle); 展开预取同 idle 口径
-  /// (idle 到期建波后零延迟排预取, 不再每键排
-  /// 220ms 防抖)。缓存命中的整音节影子零引擎
-  /// 调用: 快照路径本就随首波合并 (captureEngine
-  /// Snapshot 只带缓存命中), 调度尾部再查一次
-  /// 缓存同步合并 (快照后刚被预取/展开填入的),
-  /// 不为它单独建波。
-  static let idleShadowDelayLong: TimeInterval = 0.28
-  static let idleShadowDelayShort: TimeInterval = 0.15
-  @MainActor
-  var deferredShadowWorkItem: DispatchWorkItem?
-  /// 281 待发影子参数: idle 到期/展开立即补齐
-  /// 共用; beginInputIntent 清除。exact 三表按
-  /// 280 直发口径原样保存 (partial wanted 判定/
-  /// 整音节读法证据/纠错触发证据不因延迟漂移
-  /// 成显示表口径), 只改建波时机不改判定证据。
-  struct PendingShadowSchedule {
-    var exact: [CandidateSuggestion]
-    var fullParseExact: [CandidateSuggestion]?
-    var toleranceExact: [CandidateSuggestion]
-    var fullKeys: String
-    var preedit: String
-    var includePartial: Bool
-    var includeFullParse: Bool
-    var scheduleKey: String
-  }
-  @MainActor
-  var pendingShadowSchedule: PendingShadowSchedule?
-  /// 281 调度计数 (harness/诊断读): 待发登记/
-  /// 到期或展开建波/被新意图取消/单波真入队。
-  /// 连打期 fired/built 应为 0, 停手后各 +1。
-  @MainActor
-  var idleShadowScheduledCount = 0
-  @MainActor
-  var idleShadowFiredCount = 0
-  @MainActor
-  var idleShadowCancelledCount = 0
-  @MainActor
-  var singleShadowWaveBuiltCount = 0
-  /// 282 首波稀疏同步补位计数 (harness/诊断
-  /// 读): 触发快照数/新增引擎子查询总数。连打
-  /// 期补位随首波发布, 不建波; 子查询封顶
-  /// 3/触发键 (2 读法 + 1 组合)。
-  @MainActor
-  var firstWaveFillCount = 0
-  @MainActor
-  var firstWaveFillSubqueryCount = 0
-  @MainActor
-  var firstWaveFillEligibleCount = 0
-  @MainActor
-  var firstWaveFillSkippedBacklogCount = 0
-  /// 280 P0-1 影子调度去重键: 同一 compositionID+
-  /// generation+输入+段开关只调度一次。syncContext
-  /// 同一意图可被多入口重复调用 (点选多分支/合并
-  /// 波收尾), 旧实现每波尾部无条件再调度单波+
-  /// 预取, 新波 bump 三套影子代数作废在飞旧波,
-  /// 389/425 异步 op 过期大半是生产端自造。意图
-  /// 变化 generation 必变, 去重不挡新输入影子;
-  /// 延迟路径携带同键, 到期时键已被更新的
-  /// 调度覆盖则整单放弃 (见 scheduleDeferred
-  /// ShadowWaves), 不与直发波重复建波。
-  @MainActor
-  var lastShadowScheduleKey: String = ""
-
-  /// P0-1 最小安全护栏: 检测当前是否存在原生已选前段
-  /// 或已锁音节。后台影子/容错任务内部会调用
-  /// `replaceInputKeys` (底层 `RimeClearComposition` +
-  /// 重放整串), 若此时存在原生已选前段或已锁音节,
-  /// 重放会直接冲毁已选前段与锁段, 必须直接跳过。
-  static func shouldSkipBackgroundShadowReplay(
-    preedit: String,
-    fullKeys: String,
-    remainingKeys: String,
-    selStart: Int = 0,
-    isNineKeySchema: Bool = false
-  ) -> Bool {
-    if selStart > 0 { return true }
-    if remainingPreeditSegments(preedit).hasCommittedPrefix { return true }
-    if !fullKeys.isEmpty, remainingKeys.count < fullKeys.count { return true }
-    let hasLetters = remainingKeys.contains { $0 >= "a" && $0 <= "z" }
-    if hasLetters {
-      if isNineKeySchema { return true }
-      if remainingKeys.contains(where: { $0 >= "2" && $0 <= "9" }) {
-        return true
-      }
-    }
-    return false
-  }
-
-  @MainActor
-  func shouldSkipBackgroundShadowReplay(
-    preedit: String,
-    fullKeys: String,
-    remainingKeys: String
-  ) -> Bool {
-    let livePreedit = rimeContext?.composition.preedit ?? ""
-    let effectivePreedit = livePreedit.isEmpty ? preedit : livePreedit
-    return Self.shouldSkipBackgroundShadowReplay(
-      preedit: effectivePreedit,
-      fullKeys: fullKeys,
-      remainingKeys: remainingKeys,
-      selStart: Int(rimeContext?.composition.selStart ?? 0),
-      isNineKeySchema: currentSchema?.schemaId == "t9")
-  }
-
-  /// syncContext 尾部影子调度统一入口 (281):
-  /// 全部码长只登记待发 + idle 定时, 不再每键
-  /// 建波。延迟到期时输入已变则丢弃 (新输入的
-  /// syncContext 已自调度); 仍有 urgent/按键积压
-  /// 则再等 120ms, 至多 8 次后保留待发参数供
-  /// 展开立即补齐 + 排预取补齐, 不靠旧项续命。
-  @MainActor
-  func scheduleShadowWaves(
-    exact: [CandidateSuggestion],
-    fullParseExact: [CandidateSuggestion]? = nil,
-    fullKeys: String,
-    remainingKeys: String, preedit: String,
-    includePartial: Bool, includeFullParse: Bool,
-    toleranceExact: [CandidateSuggestion]
-  ) {
-    // P0-1 最小安全护栏: 存在原生已选前段或已锁音节时,
-    // 跳过所有会调用 replaceInputKeys 的后台影子/容错任务。
-    if shouldSkipBackgroundShadowReplay(
-      preedit: preedit, fullKeys: fullKeys,
-      remainingKeys: remainingKeys) {
-      deferredShadowWorkItem?.cancel()
-      deferredShadowWorkItem = nil
-      pendingShadowSchedule = nil
-      return
-    }
-    // 280 P0-1 生产端收敛: 同版本同输入重复调度
-    // 直接返回 (见 lastShadowScheduleKey)。影子
-    // 合并波不走 syncContext 尾部, 本键主要挡
-    // 同意图多次 syncContext 的链式重调度。
-    let scheduleKey = "\(inputState.compositionID)|"
-      + "\(inputState.generation)|\(fullKeys)|"
-      + "\(remainingKeys)|\(includePartial)|"
-      + "\(includeFullParse)"
-    guard scheduleKey != lastShadowScheduleKey else {
-      return
-    }
-    lastShadowScheduleKey = scheduleKey
-    var includeFullParse = includeFullParse
-    // 281 缓存命中整音节影子同步合并 (零引擎
-    // 调用, 同首波一帧): 快照未命中但调度当刻
-    // 缓存已填 (预取/展开刚捕获) 时不再等 idle
-    // 单独一波。合并自带去重 no-op 与前排冻结。
-    if includeFullParse,
-       externalSuggestionsKind == .none,
-       expandedFrozenRestoredInput != fullKeys,
-       enginePipeline.appliedInputKeys == fullKeys {
-      fullParseShadowCacheLock.lock()
-      let cached = fullParseShadowCache[fullKeys]
-      fullParseShadowCacheLock.unlock()
-      if let cached, cached.prefixKeys == remainingKeys {
-        mergeFullParseShadow(
-          cached, fullKeys: fullKeys,
-          remainingKeys: remainingKeys, preedit: preedit)
-        includeFullParse = false
-      }
-    }
-    pendingShadowSchedule = PendingShadowSchedule(
-      exact: exact, fullParseExact: fullParseExact,
-      toleranceExact: toleranceExact,
-      fullKeys: fullKeys, preedit: preedit,
-      includePartial: includePartial,
-      includeFullParse: includeFullParse,
-      scheduleKey: scheduleKey)
-    idleShadowScheduledCount += 1
-    deferredShadowWorkItem?.cancel()
-    scheduleDeferredShadowWaves(
-      fullKeys: fullKeys, preedit: preedit, attemptsLeft: 8,
-      includePartial: includePartial,
-      includeFullParse: includeFullParse,
-      scheduleKey: scheduleKey,
-      delay: fullKeys.count >= 9
-        ? Self.idleShadowDelayLong
-        : Self.idleShadowDelayShort)
-  }
-
-  /// 281 展开立即补影子: 打开展开不等 idle,
-  /// 待发影子当刻建单波 (partial/fullParse/
-  /// tolerance 全段, 与 idle 到期同计划); 无待发
-  /// 或待发属旧输入则无操作 (展开自有整音节/
-  /// 短词/续抓调度照常)。建波后清待发, idle
-  /// 定时器取消, 不重复建波。
-  @MainActor
-  func firePendingShadowWavesNow() {
-    guard let pending = pendingShadowSchedule,
-          pending.fullKeys
-            == enginePipeline.appliedInputKeys,
-          lastShadowScheduleKey == pending.scheduleKey,
-          externalSuggestionsKind == .none,
-          pending.includePartial || pending.includeFullParse
-            ? !isShowingPrefixCandidates : true
-    else { return }
-    deferredShadowWorkItem?.cancel()
-    deferredShadowWorkItem = nil
-    pendingShadowSchedule = nil
-    let remainingKeys =
-      sidebarRemainder(fullKeys: pending.fullKeys)
-        .remainingKeys
-    guard !shouldSkipBackgroundShadowReplay(
-      preedit: pending.preedit, fullKeys: pending.fullKeys,
-      remainingKeys: remainingKeys)
-    else { return }
-    idleShadowFiredCount += 1
-    scheduleSingleShadowWave(
-      exact: pending.exact,
-      fullParseExact: pending.fullParseExact,
-      fullKeys: pending.fullKeys,
-      remainingKeys: remainingKeys,
-      preedit: pending.preedit,
-      includePartial: pending.includePartial,
-      includeFullParse: pending.includeFullParse,
-      toleranceExact: pending.toleranceExact)
-  }
-
-  /// 278 P0 单波影子 (见 scheduleShadowWaves):
-  /// 调度时在主线程预计算各段 wanted (复刻旧三
-  /// 调度器守卫) 与调度副作用 (旧代数 bump/
-  /// in-flight 登记/toleranceSelections 清空),
-  /// 捕获 distinct exact 快照 (partial exact /
-  /// fullParseExact / toleranceExact 口径不变);
-  /// 整音节缓存命中也进波合并, 不再同步抢先
-  /// 合并一波。后台一段一个检查点: 代数过期/
-  /// 新键/点选/重输/引擎输入已变即停, 后段不
-  /// 再消费串行队列 (旧三波各自排队跑到各自
-  /// 检查点, skippedStale 占 async 增量 69%)。
-  /// 主段一次发布: 缓存先写 (纠错耗尽时, 同旧
-  /// flush), 总守卫后按旧入队序 partial ->
-  /// fullParse -> tolerance 顺序合并, 收尾
-  /// noteExpandedFillSettled 一次。无段 wanted
-  /// 时不入队 (与旧三调度器守卫返回等价, 不
-  /// 多发一波空发布)。
-  @MainActor
-  private func scheduleSingleShadowWave(
-    exact: [CandidateSuggestion],
-    fullParseExact: [CandidateSuggestion]? = nil,
-    fullKeys: String,
-    remainingKeys: String, preedit: String,
-    includePartial: Bool, includeFullParse: Bool,
-    toleranceExact: [CandidateSuggestion]
-  ) {
-    guard !shouldSkipBackgroundShadowReplay(
-      preedit: preedit, fullKeys: fullKeys,
-      remainingKeys: remainingKeys)
-    else { return }
-    let generation = inputState.generation
-    // 旧调度副作用复刻: partial 调度器先 bump
-    // 再认守卫; tolerance 调度器恒 bump + 取消
-    // 防抖项; fullParse 只在真入队捕获时 bump
-    // (缓存命中/负缓存/in-flight 不 bump, 不作废
-    // 预取/展开打开已在飞的整音节恢复 op)。
-    if includePartial {
-      partialWordGeneration += 1
-      enginePipeline.setPartialGeneration(partialWordGeneration)
-    }
-    toleranceWorkItem?.cancel()
-    toleranceWorkItem = nil
-    toleranceGeneration += 1
-    enginePipeline.setToleranceGeneration(toleranceGeneration)
-    let partialGeneration = partialWordGeneration
-    let toleranceGen = toleranceGeneration
-
-    let segments = Self.effectiveSegmentCount(
-      preedit: preedit, candidates: exact)
-    let isLong = Self.isLongComposition(
-      remainingSegments: segments)
-    let partialAlreadyMerged = exact.contains(where: {
-      $0.index == -4
-        && !(partialWordSelections[$0.id]?.tailKeys
-          .isEmpty ?? true)
-    })
-    let partialWanted = includePartial
-      && (isLong || Self.shouldShowPartialWords(
-        preedit: preedit, remainingKeys: remainingKeys,
-        candidates: exact))
-      && !partialAlreadyMerged
-
-    let fullParseExactList = fullParseExact ?? exact
-    var fullParseCached: PartialWordShadow?
-    var fullParseWanted = false
-    if includeFullParse, !fullParseExactList.isEmpty,
-       !fullKeys.isEmpty,
-       externalSuggestionsKind == .none,
-       expandedFrozenRestoredInput != fullKeys {
-      let hasLockedLetters = remainingKeys.contains {
-        $0 >= "a" && $0 <= "z"
-      }
-      if hasLockedLetters
-        || Self.fullParseShadowReadings(
-          preedit: preedit, remainingKeys: remainingKeys,
-          candidates: fullParseExactList) != nil {
-        fullParseShadowCacheLock.lock()
-        let cached = fullParseShadowCache[fullKeys]
-        let negative = fullParseShadowNegativeCache
-          .contains(fullKeys)
-        fullParseShadowCacheLock.unlock()
-        if let cached, cached.prefixKeys == remainingKeys {
-          fullParseCached = cached
-        } else if !negative,
-                  fullParseShadowInFlightInput != fullKeys {
-          // 279A 长句封顶触发: 剩余 >=9 码且首选已是
-          // A 档全覆盖真词时, 整音节影子只补替代读法
-          // 尾部候选, 不改首选/前排, 每键付至多 3 读法
-          // 锁段重译+组合查询不值; 本波跳过, 停顿预取/
-          // 展开打开仍走 scheduleFullParseShadow 补齐
-          // (锚点不永久缺席)。符号栏 8 码/先不做首选
-          // 非 A 全覆盖/旧的问题首选非 A 时不封顶。
-          let strongHead = remainingKeys.count >= 9
-            && Self.hasStrongExactHead(
-              exact: fullParseExactList,
-              remaining: remainingKeys,
-              isNineKey: remainingKeys.allSatisfy {
-                $0 >= "2" && $0 <= "9"
-              }, headCount: 1)
-          fullParseWanted = !strongHead
-        }
-      }
-    }
-    if fullParseWanted {
-      fullParseGeneration += 1
-      enginePipeline.setFullParseGeneration(fullParseGeneration)
-    }
-    let fullParseGen = fullParseGeneration
-
-    let toleranceIsNineKey = remainingKeys.allSatisfy {
-      $0 >= "2" && $0 <= "9"
-    }
-    let toleranceWanted = remainingKeys.count >= 3
-      && remainingKeys.count <= 32
-      && remainingKeys.allSatisfy({
-        ($0 >= "2" && $0 <= "9") || ($0 >= "a" && $0 <= "z")
-      })
-      && Self.smartCorrectionTriggered(
-        exact: toleranceExact, remaining: remainingKeys,
-        isNineKey: toleranceIsNineKey)
-
-    if partialWanted {
-      partialShadowInFlightInput = fullKeys
-    }
-    if fullParseWanted {
-      fullParseShadowInFlightInput = fullKeys
-    }
-    if toleranceWanted {
-      toleranceSelections = [:]
-    }
-    let toleranceCache = toleranceCandidateCache
-    let attempted = partialWanted || fullParseWanted
-      || fullParseCached != nil
-    guard attempted || toleranceWanted else { return }
-
-    final class WaveBox {
-      var partialShadow: PartialWordShadow?
-      var fullParseShadow: PartialWordShadow?
-      var toleranceFresh: [CandidateSuggestion] = []
-      var toleranceSelections: [UUID: ToleranceSelection] = [:]
-      var toleranceUpdates:
-        [String: [(text: String, subtitle: String?,
-                   engineIndex: Int)]] = [:]
-      var toleranceExhausted = false
-      // 278 long15 修复: 段级未完成标记, 不再整波
-      // 连坐。旧三波各自发布, 一段让行不丢已发布
-      // 段; 单波全有全无时 tolerance 轮间一中止,
-      // 已捕获 partial/fullParse 全丢 (long15 首选
-      // 天气/天气真的 -> 天/田)。现已捕获段照常
-      // 一次发布 (主段陈旧守卫仍认代数/输入/urgent/
-      // 缓冲), 未完成段只记 incomplete 供展开重试。
-      var incompleteSegments = false
-      // tolerance 让行续排携带状态 (见下): 已攒 fresh/
-      // selections/updates 直接累积进 tolerance* 字段,
-      // 耗尽才置 toleranceExhausted; waveFinished 前
-      // 中间 op 的主段不发布, 全程恒一次发布。
-      var toleranceCacheState:
-        [String: [(text: String, subtitle: String?,
-                   engineIndex: Int)]]? = nil
-      // 279A: 变体表整波只生成一次 (旧每轮 2 变体
-      // 重跑全位置编辑枚举+DP 评分, 长码 24 变体=
-      // 12 轮重复生成), 轮间/让行续排携带。
-      var toleranceVariants: [String]? = nil
-      var toleranceVariantOffset = 0
-      var toleranceYieldCount = 0
-      var waveFinished = false
-      var partialDone = false
-      var fullParseDone = false
-      var tolerancePhaseStarted = false
-      var publishedPartial = false
-      var publishedFullParse = false
-      var publishArm = 0
-      var publishedArm = -1
-      // 280 P0-1 整波扩展子查询预算 (计数, 见
-      // EnginePipelineState.consumeShadowUnit):
-      // 8 额度封顶长句单波尾部放大 (读法/音节组/
-      // 纠错轮次), 首段保底不吃额度; tolerance
-      // 让行续排携带剩余不重置。
-      var budgetUnits = 8
-    }
-    let box = WaveBox()
-    box.fullParseShadow = fullParseCached
-
-    // 278 long15 修复二: tolerance 恢复旧 pending>2
-    // 让行续排, 但携带已捕获段/已攒纠错, 终局才
-    // 一次发布。删让行后单波 tolerance 全变体整段
-    // 霸占串行队列, 后续键排水与新波 partial 合并
-    // 被堵, 快打表塌到 exact 单字 (天/田); 旧三波
-    // 靠让行让 partial 先合并。续排上限 3 次防
-    // 自填队列 (P0), 超限放弃纠错段先发布。
-    func enqueueWave() {
-    let arm = box.publishArm
-    enqueueEngineOperation(
-      droppable: true,
-      // 279: epoch 认本波代数而非入队当刻代数——
-      // tolerance 续排在后台入队时用户可能已打
-      // 下一键/点选, 续排冒充新代数会躲过真取消
-      // 再跑一轮陈旧纠错堵 tap; 认原代数则入队/
-      // 取队当刻被真移除, onSkipped 销登记同旧跳过。
-      epoch: generation,
-      onSkipped: { [weak self] in
-        guard let self else { return }
-        if partialWanted,
-           self.partialShadowInFlightInput == fullKeys {
-          self.partialShadowInFlightInput = ""
-        }
-        if fullParseWanted,
-           self.fullParseShadowInFlightInput == fullKeys {
-          self.fullParseShadowInFlightInput = ""
-        }
-        if attempted,
-           self.expandedAttemptedInput == fullKeys {
-          self.expandedFillIncompleteInput = fullKeys
-        }
-        self.noteExpandedFillSettled()
-      },
-      background: { [weak self] in
-        guard let self else { return }
-        self.enginePipeline.beginShadowBudget(
-          units: box.budgetUnits)
-        defer {
-          box.budgetUnits =
-            self.enginePipeline.shadowBudgetRemaining
-            ?? box.budgetUnits
-          self.enginePipeline.endShadowBudget()
-        }
-        // 陈旧判定只认代数/新键/urgent。引擎输入漂移
-        // (前段影子恢复失败/锁段残留) 不是陈旧: 旧
-        // partial/fullParse 各自守卫 getInputKeys, 一段
-        // 漂移只丢自己; 单波把漂移扩到 tolerance 轮间
-        // 且连坐整波是 long15 丢段路径之一。现段前先
-        // 恢复引擎输入到 fullKeys, 恢复失败只跳本段。
-        func checkpoint() -> Bool {
-          self.enginePipeline.currentInputGeneration
-              == generation
-            && !self.enginePipeline.hasNewerKeyWork
-            && !self.enginePipeline.hasUrgentSelection
-            && !self.enginePipeline.hasUrgentClear
-        }
-        func restoreEngineInput() -> Bool {
-          let current = Rime.shared.getInputKeys()
-          if current == fullKeys { return true }
-          return Rime.shared.replaceInputKeys(
-            fullKeys, startPos: 0, count: current.count)
-            && Rime.shared.getInputKeys() == fullKeys
-        }
-        if partialWanted, !box.partialDone {
-          box.partialDone = true
-          guard checkpoint() else {
-            box.incompleteSegments = true
-            box.waveFinished = true
-            return
-          }
-          if restoreEngineInput() {
-          box.partialShadow = isLong
-            ? self.captureExpandedShortWordShadow(
-                preedit: preedit, fullKeys: fullKeys,
-                remainingKeys: remainingKeys,
-                forMainBar: true, candidates: exact)
-            : self.capturePartialWordShadow(
-                preedit: preedit, fullKeys: fullKeys,
-                remainingKeys: remainingKeys,
-                candidates: exact)
-          // 280 补修: 展开短词预算截断记段级
-          // incomplete (同 fullParse truncated/
-          // tolerance), 主段据此记 expandedFill
-          // Incomplete, 展开不定格半成品。
-          if box.partialShadow?.incomplete == true {
-            box.incompleteSegments = true
-          }
-          } else {
-            box.incompleteSegments = true
-          }
-        }
-        if fullParseWanted, !box.fullParseDone {
-          box.fullParseDone = true
-          guard checkpoint() else {
-            box.incompleteSegments = true
-            box.waveFinished = true
-            return
-          }
-          if restoreEngineInput() {
-            box.fullParseShadow = self.captureFullParseShadow(
-              preedit: preedit, fullKeys: fullKeys,
-              remainingKeys: remainingKeys,
-              candidates: fullParseExactList,
-              generation: fullParseGen)
-          } else {
-            box.incompleteSegments = true
-          }
-        }
-        if toleranceWanted, !box.tolerancePhaseStarted {
-          // 两阶段单波: partial/fullParse 先发布, 纠错
-          // 续排后到才第二发布 (仅纠错真追加时表变)。
-          // 纠错全变体时长拖住 partial 合并是 long15
-          // step13 表塌单字根因; 旧三波 partial 本就
-          // 先合并。调度仍单波一计划、代数守卫不变。
-          // 279 检查点加密: partial/fullParse 捕获
-          // 期间已有新键/点选/重输时不再续排纠错
-          // op (旧实现无条件续排, 续排 op 排在 tap
-          // 前面靠队首跳过销账); 已捕获段照常走
-          // 主段发布守卫, 纠错段记 incomplete。
-          box.tolerancePhaseStarted = true
-          guard checkpoint() else {
-            box.incompleteSegments = true
-            box.waveFinished = true
-            return
-          }
-          box.publishArm += 1
-          enqueueWave()
-          box.waveFinished = true
-          return
-        }
-        if toleranceWanted {
-          box.waveFinished = false
-          var cache = box.toleranceCacheState ?? toleranceCache
-          var variantOffset = box.toleranceVariantOffset
-          var fresh = box.toleranceFresh
-          var selections = box.toleranceSelections
-          var updates = box.toleranceUpdates
-          while true {
-            // 轮间检查点: 陈旧中止整段丢弃已攒 fresh
-            // (旧语义); 队列有用户 op (pending>2:
-            // 本 op+预取=2 为常态) 时让行续排携带
-            // 已攒部分, 不发半波。
-            guard checkpoint() else {
-              // 纠错段整单放弃已攒 fresh (旧语义), 但
-              // 已捕获 partial/fullParse 不连坐, 主段
-              // 仍一次发布。
-              box.incompleteSegments = true
-              box.waveFinished = true
-              return
-            }
-            guard restoreEngineInput() else {
-              box.incompleteSegments = true
-              box.waveFinished = true
-              return
-            }
-            if self.enginePipeline.pendingOperationCount > 2 {
-              // 让行上限 3: 超限放弃纠错段先发布已捕获
-              // partial/fullParse。发布被 tolerance 拖住
-              // 时快打表塌到 exact 单字 (long15 step13
-              // 天/田), 前排完整度优先于本串纠错补齐;
-              // 下一键/停顿重调度纠错。
-              guard box.toleranceYieldCount < 3 else {
-                box.incompleteSegments = true
-                box.waveFinished = true
-                return
-              }
-              box.toleranceCacheState = cache
-              box.toleranceVariantOffset = variantOffset
-              box.toleranceFresh = fresh
-              box.toleranceSelections = selections
-              box.toleranceUpdates = updates
-              box.toleranceYieldCount += 1
-              box.publishArm += 1
-              enqueueWave()
-              return
-            }
-            // 280 P0-1 预算: 纠错首轮保底, 后续轮次
-            // 吃扩展额度; 耗尽用已攒 fresh 发布
-            // (exhausted 口径), 不整单丢弃纠错段。
-            if variantOffset > 0,
-               !self.enginePipeline.consumeShadowUnit() {
-              box.toleranceFresh = fresh
-              box.toleranceSelections = selections
-              box.toleranceUpdates = updates
-              box.toleranceExhausted = true
-              box.incompleteSegments = true
-              break
-            }
-            if box.toleranceVariants == nil {
-              box.toleranceVariants =
-                Self.smartCorrectionVariants(
-                  remaining: remainingKeys,
-                  isNineKey: toleranceIsNineKey)
-            }
-            let result = self.computeToleranceCandidates(
-              exact: toleranceExact, fullKeys: fullKeys,
-              remaining: remainingKeys,
-              variantOffset: variantOffset, variantLimit: 2,
-              cache: cache,
-              precomputedVariants: box.toleranceVariants)
-            cache.merge(result.cacheUpdates) { _, new in new }
-            fresh.append(contentsOf: result.candidates)
-            for (key, value) in result.selections {
-              selections[key] = value
-            }
-            for (key, value) in result.cacheUpdates {
-              updates[key] = value
-            }
-            variantOffset += 2
-            if variantOffset >= result.totalVariants {
-              box.toleranceFresh = fresh
-              box.toleranceSelections = selections
-              box.toleranceUpdates = updates
-              box.toleranceExhausted = true
-              break
-            }
-          }
-        }
-        box.waveFinished = true
-      },
-      main: { [weak self] in
-        // tolerance 让行续排的中间 op 主段不发布:
-        // 已捕获段与已攒纠错随续排携带, 终局 op
-        // 才一次发布 (单波发布口径不变)。
-        guard box.waveFinished, arm > box.publishedArm
-        else { return }
-        box.publishedArm = arm
-        guard let self else { return }
-        // 纠错缓存先于发布守卫写 (旧 flush 语义):
-        // 本波因 urgent/冻结/外部态不发布时, 已
-        // 耗尽变体的结果仍进缓存。
-        if box.toleranceExhausted {
-          self.writeToleranceCandidateCache(
-            box.toleranceUpdates)
-        }
-        if partialWanted,
-           self.partialShadowInFlightInput == fullKeys {
-          self.partialShadowInFlightInput = ""
-        }
-        if fullParseWanted,
-           self.fullParseShadowInFlightInput == fullKeys {
-          self.fullParseShadowInFlightInput = ""
-        }
-        guard self.inputState.generation == generation,
-              self.enginePipeline.appliedInputKeys == fullKeys,
-              !self.enginePipeline.hasUrgentSelection,
-              !self.enginePipeline.hasUrgentClear,
-              self.enginePipeline.bufferedKeyCount == 0,
-              self.expandedFrozenRestoredInput != fullKeys,
-              self.externalSuggestionsKind == .none,
-              !self.suggestions.isEmpty
-        else {
-          if attempted,
-             self.expandedAttemptedInput == fullKeys,
-             self.enginePipeline.appliedInputKeys == fullKeys {
-            self.expandedFillIncompleteInput = fullKeys
-          }
-          self.noteExpandedFillSettled()
-          return
-        }
-        var incomplete = box.incompleteSegments
-        if partialWanted, !box.publishedPartial,
-           let shadow = box.partialShadow {
-          box.publishedPartial = true
-          if self.partialWordGeneration == partialGeneration {
-            // 空影子 (预算截断一组未抓到) 只记
-            // incomplete, 不空合并重跑分区造波。
-            if !shadow.candidates.isEmpty {
-              self.mergePartialShadowIntoSuggestions(
-                shadow, fullKeys: fullKeys, preedit: preedit,
-                isLong: isLong)
-            }
-          } else {
-            incomplete = true
-          }
-        }
-        if !box.publishedFullParse,
-           let shadow = box.fullParseShadow {
-          box.publishedFullParse = true
-          // 缓存命中段同 fullKeys 且合并自带去重 no-op:
-          // 预取同输入重调度 bump 代数不该把它丢掉
-          // (旧路径缓存命中在调度时同步合并, 无此丢失)。
-          if fullParseCached != nil
-            || self.fullParseGeneration == fullParseGen {
-            self.mergeFullParseShadow(
-              shadow, fullKeys: fullKeys,
-              remainingKeys: remainingKeys, preedit: preedit)
-          } else {
-            incomplete = true
-          }
-        } else if fullParseWanted {
-          // 整音节捕获落空记 incomplete (旧合并
-          // 守卫口径), 展开重开重试不定格半成品。
-          incomplete = true
-        }
-        if toleranceWanted, box.toleranceExhausted {
-          self.applySmartCorrectionAccumulatedMain(
-            fresh: box.toleranceFresh,
-            selections: box.toleranceSelections,
-            updates: box.toleranceUpdates,
-            generation: toleranceGen, fullKeys: fullKeys,
-            cacheAlreadyWritten: true)
-        }
-        if incomplete,
-           self.expandedAttemptedInput == fullKeys {
-          self.expandedFillIncompleteInput = fullKeys
-        }
-        self.noteExpandedFillSettled()
-      })
-    }
-    // 281 计数: 单波真入队 (wanted 守卫已过)。
-    singleShadowWaveBuiltCount += 1
-    enqueueWave()
-  }
-
-  @MainActor
-  private func scheduleDeferredShadowWaves(
-    fullKeys: String, preedit: String, attemptsLeft: Int,
-    includePartial: Bool, includeFullParse: Bool,
-    scheduleKey: String, delay: TimeInterval
-  ) {
-    let workItem = DispatchWorkItem { [weak self] in
-      // 280 补修同键去重: 调度键已被更新的
-      // scheduleShadowWaves 覆盖 (新待发项) 时
-      // 本项整单放弃, 不重复建波。重试链携带
-      // 同键不自挡。
-      guard let self,
-            self.lastShadowScheduleKey == scheduleKey
-      else { return }
-      guard self.enginePipeline.appliedInputKeys == fullKeys,
-            self.externalSuggestionsKind == .none,
-            includePartial || includeFullParse
-              ? !self.isShowingPrefixCandidates : true
-      else {
-        // 输入已变/外部态/前缀态: 待发作废 (新
-        // 输入 syncContext 已自登记; 前缀态纠错
-        // 段 includePartial/FullParse=false 不进
-        // 此支)。清待发防展开误补旧输入影子。
-        if self.pendingShadowSchedule?.scheduleKey
-          == scheduleKey {
-          self.pendingShadowSchedule = nil
-        }
-        return
-      }
-      if self.enginePipeline.hasUrgentSelection
-        || self.enginePipeline.hasUrgentClear
-        || self.enginePipeline.pendingKeyCount > 0 {
-        if attemptsLeft > 0 {
-          self.scheduleDeferredShadowWaves(
-            fullKeys: fullKeys, preedit: preedit,
-            attemptsLeft: attemptsLeft - 1,
-            includePartial: includePartial,
-            includeFullParse: includeFullParse,
-            scheduleKey: scheduleKey, delay: 0.12)
-        } else {
-          // 281: 积压持续约 1s 仍未排空 (无新意
-          // 图却队列忙): 保留待发参数供展开立即
-          // 补齐, 另排展开预取补整音节/续抓, 不
-          // 让锚点永久缺席; 主条影子等展开或下
-          // 一次停顿 sync 重登记。
-          self.scheduleExpandedCandidatePrefetch(
-            fullKeys: fullKeys, preedit: preedit)
-        }
-        return
-      }
-      // 281 idle 到期建单波: exact 三表认待发
-      // 保存的 280 直发口径, 代数认当刻
-      // inputState (延迟期间无新意图, 否则本项
-      // 已被 beginInputIntent 取消)。展开预取同
-      // idle 口径零延迟排程 (预取自身 guard 认
-      // 积压重试), 不再叠 220ms 防抖。
-      let pending = self.pendingShadowSchedule
-      self.pendingShadowSchedule = nil
-      let remainingKeys =
-        self.sidebarRemainder(fullKeys: fullKeys).remainingKeys
-      guard !self.shouldSkipBackgroundShadowReplay(
-        preedit: preedit, fullKeys: fullKeys,
-        remainingKeys: remainingKeys)
-      else { return }
-      self.idleShadowFiredCount += 1
-      self.scheduleSingleShadowWave(
-        exact: pending?.exact ?? self.suggestions,
-        fullParseExact: pending?.fullParseExact
-          ?? self.suggestions,
-        fullKeys: fullKeys, remainingKeys: remainingKeys,
-        preedit: preedit, includePartial: includePartial,
-        includeFullParse: includeFullParse,
-        toleranceExact: pending?.toleranceExact
-          ?? self.suggestions)
-      self.scheduleExpandedCandidatePrefetch(
-        fullKeys: fullKeys, preedit: preedit, delay: 0)
-    }
-    deferredShadowWorkItem = workItem
-    DispatchQueue.main.asyncAfter(
-      deadline: .now() + delay, execute: workItem)
-  }
   @MainActor
   var expandedListCompleteInput: String = ""
   /// 同一 composition 已真打开展开补满过 (2026-12-26
@@ -1800,44 +829,6 @@ public class RimeContext {
   /// expandedFrozenTable, 不双轨。
   @MainActor
   var expandedFrozenRestoredInput: String = ""
-  /// 展开短词影子已为哪个输入调度过 (预取不跑短词
-  /// 影子, 免得停顿时主条被分组插入顶移; 打开展开
-  /// 时补跑一次, 结果尾部 insertItems 追加)。
-  @MainActor
-  var expandedShortWordsInput: String = ""
-  /// 展开短词影子进行中的输入 (成功才写
-  /// expandedShortWordsInput; 失败清 in-flight,
-  /// 重开可重试, 不标记完成)。
-  @MainActor
-  var expandedShortWordsInFlightInput: String = ""
-  /// 展开短词影子预取缓存 (2026-12-26 展开后约 1 秒
-  /// 才追加额外候选): 停顿预取只在后台捕获影子存
-  /// 这里, 不合并进 suggestions (停顿时主条不被分组
-  /// 插入顶移); 真打开展开时同步合并 (纯数组运算,
-  /// 零引擎调用), 首帧即含短词。按 fullKeys+preedit
-  /// 对键, 输入已变自然不命中。捕获完成时用户已展开
-  /// (attempted) 则直接合并, 不进缓存。
-  @MainActor
-  var expandedShadowCacheInput: String = ""
-  @MainActor
-  var expandedShadowCachePreedit: String = ""
-  @MainActor
-  var expandedShadowCache: PartialWordShadow?
-  /// 270 展开表按 composition 冻结 (269 verdict:
-  /// ka'dun'hai'shi'you 两次打开尾部序/内容不同)。
-  /// attempted 只记"打开过", 不是冻结: 263 为补缺失
-  /// 在 suggestions<48 时重开清 attempted 再续抓,
-  /// 长组字几乎恒 <48, 于是每次重开都从分页游标抓
-  /// 更深一层、整表重布局, 尾部 (单字封顶/准入尾/
-  /// 短词位置) 每开一次变一次。冻结表在展开补满
-  /// 排空 (settle) 时定格整表 (成员+序), 同
-  /// composition (fullKeys+preedit) 重开原样恢复、
-  /// 零续抓零影子; 输入变化/reset/pin/forget 清除,
-  /// 退格改串再打回同串是新 composition 不误命中。
-  /// 滚动 nextPage 是用户显式深抓, 排空后更新冻结
-  /// 表, 重开含已滚到的追加。补满被跳过/中止/影子
-  /// 失败记 incomplete, 不定格半成品, 重开重试
-  /// 确定性补满 (见 loadMoreCandidates)。
   @MainActor
   var expandedFrozenInput: String = ""
   @MainActor
@@ -1860,27 +851,11 @@ public class RimeContext {
     expandedFrozenTable = []
     expandedFrozenRestoredInput = ""
   }
-  /// 275 重打不稳定根因: attempted/complete/
-  /// shortWords/shadowCache 只按 fullKeys 对键,
-  /// reset 与输入变化都不清——同串清掉重打 (或退格
-  /// 改串再打回) 时 loadMore 误认"本 composition
-  /// 已展开补满"整单返回, 展开表=折叠表、预取也
-  /// 被挡, 与首打的补满表必然不同 (gate 同串重打
-  /// 前5不一致/重复展开差异一源)。这些状态只对
-  /// 当前 composition 的当前输入有效: reset 全清,
-  /// syncContext 里输入与对键不符即清该项。
   @MainActor
   func clearExpandedFillState() {
     expandedAttemptedInput = ""
     expandedListCompleteInput = ""
-    expandedShortWordsInput = ""
-    expandedShortWordsInFlightInput = ""
-    expandedShadowCacheInput = ""
-    expandedShadowCachePreedit = ""
-    expandedShadowCache = nil
     expandedFillIncompleteInput = ""
-    fullParseShadowInFlightInput = ""
-    partialShadowInFlightInput = ""
   }
   @MainActor
   func pruneExpandedFillState(forInput input: String) {
@@ -1890,43 +865,20 @@ public class RimeContext {
     if expandedListCompleteInput != input {
       expandedListCompleteInput = ""
     }
-    if expandedShortWordsInput != input {
-      expandedShortWordsInput = ""
-    }
-    if expandedShadowCacheInput != input {
-      expandedShadowCacheInput = ""
-      expandedShadowCachePreedit = ""
-      expandedShadowCache = nil
-    }
     if expandedFillIncompleteInput != input {
       expandedFillIncompleteInput = ""
     }
-    if fullParseShadowInFlightInput != input {
-      fullParseShadowInFlightInput = ""
-    }
-    if partialShadowInFlightInput != input {
-      partialShadowInFlightInput = ""
-    }
   }
-  /// 补满排空时定格冻结表。只在真打开过
-  /// (attempted) 且无在飞补满、无 incomplete 时
-  /// 定格; 预取排空不算 (用户还没打开, 首帧合并
-  /// 短词影子后才定格)。纠错/主条影子等晚到波次
-  /// 在定格后改 suggestions 不更新冻结表, 展开
-  /// 视图只认冻结表内追加 (见
-  /// CandidateWordsCollectionView), 重开恢复冻结
-  /// 表——晚到波次进不了展开表, 换 composition
-  /// 后自然重算。
   @MainActor
   func captureExpandedFrozenTableIfSettled() {
-    guard !expandedFillInFlight,
+    guard !isQiziT9Active,
+          !expandedFillInFlight,
           !expandedAttemptedInput.isEmpty,
           expandedAttemptedInput
             == enginePipeline.appliedInputKeys,
           expandedFillIncompleteInput
             != expandedAttemptedInput,
           externalSuggestionsKind == .none,
-          !isShowingPrefixCandidates,
           !suggestions.isEmpty
     else { return }
     expandedFrozenInput = expandedAttemptedInput
@@ -1935,20 +887,12 @@ public class RimeContext {
     expandedFrozenTable =
       Self.normalizedHighlight(suggestions)
   }
-  /// 270: 冻结表以展开视图实际显示序为准。
-  /// 续抓/影子合并在 suggestions 里整表重布局
-  /// (分组/终局分区/单字封顶) 会搬动尾部, 展开
-  /// 快照是 append-only 显示序; 只定格 suggestions
-  /// 时首开看到的是快照序、重开看到的是重布局序
-  /// (剪成从尾部跳到第二位即此类), 冻结了也对
-  /// 不上。视图在补满排空追加放行后/收起时把
-  /// 显示快照回存为冻结表, 重开原样恢复显示序。
-  /// 在飞/incomplete/输入不符不定格半成品。
   @MainActor
   func noteExpandedDisplayedSnapshot(
     _ snapshot: [CandidateSuggestion], preedit: String
   ) {
-    guard !expandedFillInFlight,
+    guard !isQiziT9Active,
+          !expandedFillInFlight,
           !expandedAttemptedInput.isEmpty,
           expandedAttemptedInput
             == enginePipeline.appliedInputKeys,
@@ -1956,11 +900,8 @@ public class RimeContext {
             != expandedAttemptedInput,
           preedit == (rimeContext?.composition.preedit ?? ""),
           externalSuggestionsKind == .none,
-          !isShowingPrefixCandidates,
           !snapshot.isEmpty
     else { return }
-    // 快照追加还没放行完 (收起抢在异步 reload
-    // 前) 时快照是子集, 不覆盖已定格的完整表。
     if expandedFrozenForCurrentInput {
       let snapshotTexts = Set(snapshot.map { $0.text })
       guard expandedFrozenTable.allSatisfy({
@@ -1969,45 +910,11 @@ public class RimeContext {
     }
     expandedFrozenInput = expandedAttemptedInput
     expandedFrozenPreedit = preedit
-    // 277 分区最后: 视图快照已按 suggestions 分区序
-    // 合并 (见 CandidateWordsCollectionView), 与
-    // suggestions 同序时原样定格——分区函数分区内
-    // 保输入序, 对已分区表再跑一遍会因质量门前 20
-    // 成员变化翻动尾部分区内序, 重开与首开不一致
-    // (gate repeat-expand)。只有快照序与
-    // suggestions 脱节 (旧追加序) 时才整表分区。
-    let snapshotTexts = snapshot.map { $0.text }
-    let suggestionOrder = suggestions
-      .filter { snapshotTexts.contains($0.text) }
-      .map { $0.text }
-    expandedFrozenTable = Self.normalizedHighlight(
-      snapshotTexts == suggestionOrder
-        ? snapshot
-        : Self.enforceFullCoverageBeforePrefix(
-            snapshot, preedit: preedit,
-            pinnedTexts: pinnedCandidateTexts(
-              matchingCodes: [expandedAttemptedInput]),
-            remainingKeys: sidebarRemainder(
-              fullKeys: expandedAttemptedInput).remainingKeys,
-            exemptTexts: learnedExemptWords(
-              matchingCodes: [expandedAttemptedInput]),
-            learnedStrongCounts: learnedStrongCounts(
-              matchingCodes: [expandedAttemptedInput])))
+    expandedFrozenTable = Self.normalizedHighlight(snapshot)
   }
-  /// 展开补满是否还在飞 (续抓或短词影子): 展开视图
-  /// 据此把追加合并成一波 insert, 不逐波在可见区
-  /// 长出新行 (见 CandidateWordsCollectionView)。
   @MainActor
   var expandedFillInFlight: Bool {
     candidateFetchInFlightToken != nil
-      || !expandedShortWordsInFlightInput.isEmpty
-      // 276: 整音节/短词影子在飞时展开不定格,
-      // 否则冻结表缺锚点/短词且重开恢复旧表。
-      || (!expandedAttemptedInput.isEmpty
-        && (fullParseShadowInFlightInput
-              == expandedAttemptedInput
-          || partialShadowInFlightInput
-              == expandedAttemptedInput))
   }
   /// 展开补满收尾通知: 最后一波没有新候选可合并时
   /// suggestions 不会发布, 展开视图扣住的追加就没人
@@ -2059,19 +966,15 @@ public extension RimeContext {
   /// 的内部 reset 走内联。
   @MainActor
   func reset() {
-    // 278 P0: reset 是输入意图, 先 bump 代数作废
-    // 在飞单波/延迟影子/预取, 再走原有序清组字。
+    if isQiziT9Active {
+      expandedPrefetchWorkItem?.cancel()
+      expandedPrefetchWorkItem = nil
+      clearExpandedFrozenTable()
+      clearExpandedFillState()
+      handleQiziT9Reset()
+      return
+    }
     beginInputIntent()
-    // 274 重输无反应 (273 视频长组字连点重输约
-    // 1.5 秒才清): 有积压时旧实现只是把 reset
-    // 排到全部影子/纠错/预取/续抓之后逐个跑完。
-    // 现登记 urgentClear: 前面的 droppable 整单
-    // 跳过、按键排水不抓影子不发布陈旧快照、未
-    // 排水按键缓冲丢弃; 同时乐观清空显示 (候选+
-    // 拼音行立即消失 = 点下即有反应), 引擎侧
-    // resetNow 仍按序在积压后执行, 不并发摸引擎。
-    // 内联路径 (无积压/应用段内, 含提交后清组字)
-    // 行为不变。
     if enginePipeline.isExecutingMainPhase
       || !enginePipeline.hasPendingWork {
       resetNow()
@@ -2081,7 +984,6 @@ public extension RimeContext {
     enginePipeline.discardBufferedKeys()
     expandedPrefetchWorkItem?.cancel()
     expandedPrefetchWorkItem = nil
-    toleranceWorkItem?.cancel()
     self.rimeContext = nil
     self.selectCandidatePinyin = nil
     self.lastSidebarRemainder = nil
@@ -2101,59 +1003,30 @@ public extension RimeContext {
 
   @MainActor
   func resetNow() {
-    // 坏候选标记定稿判定用 (见函数尾): 本次 reset 是否
-    // 发生在末段点选的提交分支里。
     let inFlightSegmentSelection = pendingSegmentSelection != nil
     self.pageIndex = 0
     self.candidateFetchToken += 1
     self.candidateFetchInFlightToken = nil
     self.candidateFetchExhausted = false
     self.fetchedCandidateEndIndex = 0
-    // 270: composition 结束, 展开冻结表失效。
     clearExpandedFrozenTable()
     clearExpandedFillState()
+    self.qiziSnapshot = .empty
+    self.qiziLoadedCandidateCount = 0
     // 必须在发布 userInputKey = "" 前清空 IRimeContext / suggestions / 剩余快照：
     // 内嵌编码模式的 Combine sink 收到空串时若读到旧 IRimeContext.composition.preedit，
     // 会把残留拼音重新 setMarkedText 写回宿主输入框。
     self.rimeContext = nil
     self.selectCandidatePinyin = nil
-    // 组字没了, 边栏快照也随之失效 (下次列表生成时重捕); 不清会留一
-    // 个过期快照, 点选校验只看 get_input 后缀 (提交后仍返回完整原始
-    // 串), 拦不住它 (Bug A 的另一半)。
     self.lastSidebarRemainder = nil
     self.allDisplayCandidatesSuppressed = false
     self.suggestions.removeAll(keepingCapacity: false)
     self.phraseCompletion = nil
     self.phraseCompletionInput = ""
-    // 外部建议 (第 15 轮) 不跨 reset 残留: 切输入法/切中英/切方案、
-    // 提交后清组字都走这里。注意 syncContext 的提交分支在 reset()
-    // 之后才挂新联想 (见 showAssociationSuggestions), 顺序别反。
     setExternalSuggestionsKindIfChanged(.none)
-    self.isShowingPrefixCandidates = false
-    self.prefixCandidateInput = ""
-    self.prefixCandidateTail = ""
-    self.prefixCandidateFullInput = ""
-    self.toleranceSelections = [:]
-    self.partialWordSelections = [:]
-    self.partialWordGeneration += 1
-    enginePipeline.setPartialGeneration(partialWordGeneration)
-    self.fullParseGeneration += 1
-    enginePipeline.setFullParseGeneration(fullParseGeneration)
-    self.toleranceWorkItem?.cancel()
-    self.toleranceGeneration += 1
-    enginePipeline.setToleranceGeneration(toleranceGeneration)
-    // 组字没了, 本次组字的选中名次随之失效 (上屏分支在 reset
-    // 之前已消费它学习, 见 syncContext)。
     self.pendingSelectionRank = nil
-    // 分段记录随组字结束清掉 (段词已即时进日志, 这里只是
-    // 防整段提交重复记的账本; 提交分支在 reset 前已消费)。
     self.recordedSegmentsThisComposition = []
     self.pendingSegmentSelection = nil
-    // 坏候选标记: 组字没了还没选词 = 取消定稿。例外:
-    // 末段点选的提交分支先 reset、随后 recordSegmentSelection
-    // 才记选词事件 (pendingSegmentSelection 在场, 但上面
-    // 刚被清掉, 故用 inFlightSegmentSelection 在清之前判),
-    // 与内部 reset+重敲 (suppressFlagCancelOnReset)。
     if !suppressFlagCancelOnReset, !inFlightSegmentSelection {
       resolvePendingFlaggedCandidate(chosenWord: nil, chosenRank: nil, cancelled: true)
     }
@@ -2253,19 +1126,9 @@ public extension RimeContext {
     let cachedSchemaId = currentSchema?.schemaId
     latestSchema = QiziLayoutSchema.schema(isNineGrid: !isNineGrid)
     currentSchema = target
-    // 276 切回九键纯数字根因类: 旧门只看缓存
-    // currentSchema 变没变。缓存与引擎一旦失同步
-    // (工具栏保险路径先写缓存后排队 setSchema、
-    // 引擎未启动时跳过 setSchema 却更新缓存、
-    // 陈旧 schema 通知回写缓存, 任一即可), 缓存
-    // 已是 t9 而引擎仍是 rime_ice 时 changed=false,
-    // 永不补切, 九键数字喂给 26 键方案只能直出
-    // 数字, 直到再切一轮缓存先变走才恢复。是否
-    // 切引擎只认引擎实际方案 (status.schemaId),
-    // 缓存只作日志对账; 引擎已是目标方案时不
-    // setSchema, 不清组字 (shift 大小写等同布局
-    // 通知频繁走这里)。
-    guard isRunning else { return }
+    // PR-10 严格双引擎二选一: 九键 (t9) 完全由 QiziT9Core 接管，不切动 librime 的 26 键
+    // 方案 (rime_ice) 与 OpenCC 状态，消除双引擎互扰。
+    guard !isNineGrid, isRunning else { return }
     let engineSchemaId = Rime.shared.currentSchema()?.schemaId
     guard engineSchemaId != target.schemaId else { return }
     let handle = Rime.shared.setSchema(target.schemaId)
@@ -2280,20 +1143,11 @@ public extension RimeContext {
 
   /// 布局 -> 引擎状态单操作对账 (276): 切方案与
   /// 退 asciiMode 必须在同一个有序操作里按序做完。
-  /// 旧实现 controller sink 里 exitAsciiMode 与
-  /// applyLayoutSchema 是两个独立排队操作, 中间可
-  /// 插入按键/通知 flush/下一次切换的操作, 且各自
-  /// 读缓存判重, 失同步后无一处以引擎实际状态
-  /// 为准补切。clearAsciiMode=true 用于真实切入
-  /// 中文主键盘 (方案切完再清 ascii, 顺序恒定);
-  /// 键盘弹出对账传 false, 只修方案失同步并把
-  /// ascii 缓存与引擎对齐, 不擅自取消用户上次
-  /// 会话的英文态。已对齐时零 setSchema/零 defaults
-  /// 写 (弹出路径每回都走, 不能给弹出加成本)。
   @MainActor
   func reconcileChineseLayoutEngineState(
     isNineGrid: Bool, clearAsciiMode: Bool = true
   ) {
+    setActiveInputEngine(isNineGrid: isNineGrid)
     if performOrderedMainOperation({ [weak self] in
       self?.reconcileChineseLayoutEngineStateNow(
         isNineGrid: isNineGrid, clearAsciiMode: clearAsciiMode)
@@ -2304,9 +1158,10 @@ public extension RimeContext {
   private func reconcileChineseLayoutEngineStateNow(
     isNineGrid: Bool, clearAsciiMode: Bool
   ) {
+    setActiveInputEngine(isNineGrid: isNineGrid)
     let target = QiziLayoutSchema.schema(isNineGrid: isNineGrid)
-    let engineAligned = isRunning
-      && Rime.shared.currentSchema()?.schemaId == target.schemaId
+    let engineAligned = isNineGrid
+      || (isRunning && Rime.shared.currentSchema()?.schemaId == target.schemaId)
     let cacheAligned = currentSchema?.schemaId == target.schemaId
       && QiziLayoutSchema.bundled.allSatisfy {
         selectSchemas.contains($0)
@@ -2321,29 +1176,12 @@ public extension RimeContext {
     }
   }
 
-  /// RIME 启动
-  /// 注意：仅用于键盘扩展调用
-  /// isNineGrid: 当前中文主布局是不是九宫格 (nil = 自定义/英文
-  /// 等不参与绑定的布局, 按已存 currentSchema 启动)。
-  /// 引擎启动必须进流水线串行 (2026-12-23 闪退修复):
-  /// 旧路径 Task.detached 在 cooperative 线程跑 start ->
-  /// setupRimeInputSchema -> setOption, 与主线程正在翻译的
-  /// 按键并发碰同一 librime session, ClearNonConfirmedComposition
-  /// SIGSEGV (主线程 TranslateSegments)。现在启动是流水线
-  /// 第一个有序操作: 已排队的按键先跑完, 启动期间新按键
-  /// 因 hasPendingWork 自动排队, 引擎永远单线程独占。
-  /// 记录开关边沿对齐引擎 userDataDir (2026-12-27):
-  /// recorderUserDataDirectory 只在 startNow 选目录,
-  /// setupRIME 对已运行引擎直接 return, 收起再弹出
-  /// 不重启——关记录后引擎仍写临时副本 (学习落副本、
-  /// 清理副本即丢), 开记录时引擎仍写真 userdb
-  /// (冻结漏)。键盘每次弹出调用: 开关与引擎目录
-  /// 不一致就排队重启引擎切目录, 一致零成本。
   @MainActor
   func reconcileRecorderUserDataDirectory(
     hasFullAccess: Bool, isNineGrid: Bool?,
     simplifiedModeKey: String
   ) {
+    refreshQiziT9Settings()
     guard isRunning,
           LearningFreeze.isFrozen != engineUsesRecorderCopy
     else { return }
@@ -2362,6 +1200,9 @@ public extension RimeContext {
     lastStartHasFullAccess = hasFullAccess
     lastStartIsNineGrid = isNineGrid
     lastStartSimplifiedModeKey = simplifiedModeKey
+    if let isNineGrid {
+      setActiveInputEngine(isNineGrid: isNineGrid)
+    }
     guard restartForRecorderToggle || !isRunning,
           enginePipeline.claimStartup() else { return }
     final class ResultBox { var asciiMode = false }
@@ -2369,17 +1210,10 @@ public extension RimeContext {
     enqueueEngineOperation(background: { [weak self] in
       guard let self else { return }
       if restartForRecorderToggle, self.isRunning {
-        // 切目录前把待提交学习落进当前目录 (开记录:
-        // 落真库再冻结; 关记录: 落副本保完整, 副本
-        // 随后由设置页清理)。本操作独占引擎, 直发
-        // F24 不走 flushUserDictionary 的排队/冻结门。
         _ = Rime.shared.inputKeyCode(XK_F24)
         self.shutdownNow()
       }
       self.startNow(hasFullAccess: hasFullAccess, isNineGrid: isNineGrid)
-      // startNow 里 applyLayoutSchema/setupRimeInputSchema/
-      // applyAsciiPunctOption 因本操作在队而各自排队; 收尾
-      // 操作排在它们之后, 那时 session 已建好。
       self.enqueueEngineOperation(background: { [weak self] in
         guard let self, self.isRunning else { return }
         self.syncTraditionalSimplifiedChineseMode(
@@ -2388,6 +1222,9 @@ public extension RimeContext {
       }, main: { [weak self] in
         guard let self else { return }
         self.setAsciiMode(box.asciiMode)
+        if let isNineGrid {
+          self.setActiveInputEngine(isNineGrid: isNineGrid)
+        }
         if self.isRunning { self.processPendingForgetCandidates() }
         self.enginePipeline.releaseStartup()
       })
@@ -2516,6 +1353,19 @@ public extension RimeContext {
   func flushUserDictionary(deferred: Bool = false) {
     deferredFlushWorkItem?.cancel()
     deferredFlushWorkItem = nil
+    // PR-10 防 0xdead10cc: 非延迟落盘 (viewWillDisappear / 退后台 / shutdown) 必须立即
+    // 触发 QiziT9Core 原子落盘并关闭全部 UserDB fd，不依赖 librime 是否运行。
+    if !deferred {
+      if Thread.isMainThread {
+        MainActor.assumeIsolated {
+          self.flushQiziT9UserDB()
+        }
+      } else {
+        DispatchQueue.main.async { [weak self] in
+          self?.flushQiziT9UserDB()
+        }
+      }
+    }
     // 276: 空闲落盘计时到点时若已在打新组字/有点选
     // 排队, F24 不进串行队列挡按键点选, 顺延重试;
     // shutdown/忘词直调 (deferred=false) 照常立即落。
@@ -3321,6 +2171,10 @@ public extension RimeContext {
   /// 这次点选——绝不按旧显示下标选到另一个词。
   @MainActor
   func selectCandidate(index: Int) {
+    if isQiziT9Active {
+      handleQiziT9SelectCandidate(index: index)
+      return
+    }
     // 一致性测试记录器钩子 3/9: 记点按当刻候选身份。
     if TestRecorder.shared.isEnabled {
       let tapped = (index >= 0 && index < suggestions.count)
@@ -3351,6 +2205,10 @@ public extension RimeContext {
     _ candidate: CandidateSuggestion, displayedInput: String,
     displayedPublication: CandidatePublicationVersion? = nil
   ) {
+    if isQiziT9Active {
+      handleQiziT9SelectDisplayedCandidate(candidate)
+      return
+    }
     // 输入统计 (263): 展开快照点按当刻抓 shown 前 10
     // (展开表与主条同源, 主条前 10 即展示口径)。
     captureStatsShownCandidates()
@@ -3424,18 +2282,6 @@ public extension RimeContext {
       // 排水, 不等预取补满 (220ms 防抖+300ms 预算)。
       expandedPrefetchWorkItem?.cancel()
       expandedPrefetchWorkItem = nil
-      // 268: 作废在飞影子/纠错的合并代数。它们排在
-      // 点选前面时旧实现先合并重排前排、点选再按 id
-      // 找回 (找回失败走直上屏/丢弃); 作废后前排在
-      // 点选落定前不动, 后台段本身仍串行跑完 (引擎
-      // 独占不可抢占), 省的是合并波与错位风险。分段
-      // 选词续组字时下一 syncContext 会重新调度。
-      partialWordGeneration += 1
-      enginePipeline.setPartialGeneration(partialWordGeneration)
-      fullParseGeneration += 1
-      enginePipeline.setFullParseGeneration(fullParseGeneration)
-      toleranceGeneration += 1
-      enginePipeline.setToleranceGeneration(toleranceGeneration)
       enginePipeline.beginUrgentSelection()
       enqueueEngineOperation(background: {}, main: { [weak self] in
         guard let self else {
@@ -3581,135 +2427,6 @@ public extension RimeContext {
       onApplyAssociationText?(finalText)
       return
     }
-    // 分段短词候选 (index == -4, 不在当前引擎菜单里):
-    // 引擎输入换成已选定段+前两音节前缀, 按前缀菜单
-    // 下标选短词, 尾巴按键按序入队后台重敲 (主线程
-    // 逐键重翻译整句会堵帧), 学习/统计在尾巴排空后
-    // 按段码记。登记丢失 (陈旧显示) 只同步不乱选。
-    if index >= 0, index < suggestions.count,
-       suggestions[index].index == -4 {
-      let suggestion = suggestions[index]
-      guard let replay = partialWordSelections[suggestion.id] else {
-        syncContext()
-        return
-      }
-      let rank = index + 1
-      pendingSelectionRank = max(pendingSelectionRank ?? rank, rank)
-      statsPendingSegmentRank = rank
-      let segment: (text: String, subtitle: String?, remainingBefore: String, previousText: String?) =
-        (text: suggestion.text, subtitle: suggestion.subtitle,
-         remainingBefore: sidebarRemainder().remainingKeys,
-         previousText: freshPreviousCommitText())
-      pendingSegmentSelection = segment
-      isShowingPrefixCandidates = false
-      prefixCandidateInput = ""
-      prefixCandidateTail = ""
-      prefixCandidateFullInput = ""
-      partialWordSelections = [:]
-      partialWordGeneration += 1
-      enginePipeline.setPartialGeneration(partialWordGeneration)
-      let currentFull = Rime.shared.getInputKeys()
-      guard Rime.shared.replaceInputKeys(
-        replay.prefixFullInput, startPos: 0, count: currentFull.count)
-      else {
-        pendingSegmentSelection = nil
-        syncContext()
-        return
-      }
-      syncContext()
-      pendingCommitCode = Rime.shared.getInputKeys()
-      lastCommit = nil
-      selectCandidatePinyin = nil
-      pendingSegmentSelection = segment
-      // 验证门: 前缀菜单里核对显示文字, 找不到绝不按
-      // 回放下标乱选 (旧 fallback 正是选错词的来源),
-      // 改直上屏显示短词 + 尾巴重敲, 上屏文字恒等于
-      // 用户点选的文字。
-      let claimed = suggestions.first {
-        $0.index >= 0 && $0.text == suggestion.text
-      }?.index ?? replay.engineIndex
-      switch Self.resolveSelectGate(
-        displayedText: suggestion.text, claimedIndex: claimed,
-        engineMenuTexts: engineMenuTextsForGate(
-          displayedText: suggestion.text, claimedIndex: claimed),
-        isFullCoverage: true) {
-      case .selectEngineIndex(let engineIndex):
-        let selected = Rime.shared.selectCandidate(index: engineIndex)
-        syncContext()
-        commitFinishedCompositionIfNeeded()
-        flushSelectionPrefixIfCommitDroppedIt()
-        enqueueTailKeysAndRecordSegment(
-          tailKeys: replay.tailKeys,
-          segment: selected ? segment : nil)
-      case .directCommitDisplayed, .abortAndRefresh:
-        directCommitDisplayedCandidate(
-          suggestion, rank: rank, recordLearning: false)
-        enqueueTailKeysAndRecordSegment(
-          tailKeys: replay.tailKeys, segment: segment)
-      }
-      return
-    }
-    // 九键容错候选 (index == -3, 不在当前引擎菜单里): 把引擎
-    // 输入换成变体码, 再按变体菜单下标选词 (前缀候选同款
-    // 回放); 学习/统计记在正确码上。回放登记丢失 (陈旧显示)
-    // 时只同步恢复, 不乱选。
-    if index >= 0, index < suggestions.count,
-       suggestions[index].index == -3 {
-      let suggestion = suggestions[index]
-      guard let replay = toleranceSelections[suggestion.id] else {
-        syncContext()
-        return
-      }
-      TypingDiagnostics.noteToleranceHit()
-      let segment: (text: String, subtitle: String?, remainingBefore: String, previousText: String?) =
-        (text: suggestion.text, subtitle: suggestion.subtitle,
-         remainingBefore: replay.variantRemaining,
-         previousText: freshPreviousCommitText())
-      pendingSegmentSelection = segment
-      isShowingPrefixCandidates = false
-      prefixCandidateInput = ""
-      prefixCandidateTail = ""
-      prefixCandidateFullInput = ""
-      toleranceSelections = [:]
-      let currentFull = Rime.shared.getInputKeys()
-      guard Rime.shared.replaceInputKeys(
-        replay.variantFullInput, startPos: 0, count: currentFull.count)
-      else {
-        pendingSegmentSelection = nil
-        syncContext()
-        return
-      }
-      syncContext()
-      pendingCommitCode = Rime.shared.getInputKeys()
-      lastCommit = nil
-      selectCandidatePinyin = nil
-      pendingSegmentSelection = segment
-      // 验证门: 变体菜单可能与影子查询时不同序/不同
-      // 分段, 按文字核对当前菜单; 找不到绝不按回放
-      // 下标乱选, 直上屏用户点选的显示文字。
-      let claimed = suggestions.first {
-        $0.index >= 0 && $0.text == suggestion.text
-      }?.index ?? replay.engineIndex
-      switch Self.resolveSelectGate(
-        displayedText: suggestion.text, claimedIndex: claimed,
-        engineMenuTexts: engineMenuTextsForGate(
-          displayedText: suggestion.text, claimedIndex: claimed),
-        isFullCoverage: true) {
-      case .selectEngineIndex(let engineIndex):
-        let selected = Rime.shared.selectCandidate(index: engineIndex)
-        syncContext()
-        commitFinishedCompositionIfNeeded()
-        flushSelectionPrefixIfCommitDroppedIt()
-        if selected {
-          recordSegmentSelection(segment)
-        }
-        pendingSegmentSelection = nil
-      case .directCommitDisplayed, .abortAndRefresh:
-        pendingSegmentSelection = nil
-        directCommitDisplayedCandidate(suggestion, rank: index + 1)
-      }
-      return
-    }
     // 记选中名次 (上下文学习闸①): 显示序里引擎候选的序位
     // (常用语补全/emoji 不占名次)。分段选词保留最差名次。
     if index >= 0, index < suggestions.count, suggestions[index].index >= 0 {
@@ -3761,101 +2478,17 @@ public extension RimeContext {
     // applyPinnedCandidates; 未置顶时两者相同)。必须在序幕前算好,
     // 序幕会刷新 suggestions。
     let engineIndex = engineIndexForDisplayIndex(index)
-    // 分段记录账本 (build-109): 选词前记下候选文字/注释/剩余
-    // 输入/上一段, 选成功后逐段进记忆词日志 + 联想对子。
-    // 前缀模式下剩余输入就是前缀码本身。
     let segment: (text: String, subtitle: String?, remainingBefore: String, previousText: String?)? =
       (index >= 0 && index < suggestions.count && suggestions[index].index >= 0)
         ? (text: suggestions[index].text,
            subtitle: suggestions[index].subtitle,
-           remainingBefore: isShowingPrefixCandidates ? prefixCandidateInput : sidebarRemainder().remainingKeys,
+           remainingBefore: sidebarRemainder().remainingKeys,
            previousText: freshPreviousCommitText())
         : nil
     pendingSegmentSelection = segment
-    // 刚提交的归属: 选词前快照输入码并清掉旧的 lastCommit (新操作开始)。
-    // 前缀模式下快照的是前缀码 (序幕换回前缀之后, 见下)。
-    if !isShowingPrefixCandidates {
-      pendingCommitCode = Rime.shared.getInputKeys()
-      lastCommit = nil
-      // (2026-11-24 边栏 jin 重现) 之前边栏点选留下的记录, 其坐标是提交前
-      // 的全量输入里的; 部分提交后引擎输入变了, 旧记录会被退格路径和边栏
-      // 点选的 fallback 误读, 选词时就清掉。整句提交走 reset() 本来就会清。
-      selectCandidatePinyin = nil
-    }
-    // 前缀候选模式: 屏幕上显示的是最长合法前缀的候选, 引擎里却是完整输入
-    // (菜单为空)。先把引擎换回前缀, 选词上屏, 再把尾巴数字重新敲回去当新输入
-    // (微信行为: 选了前缀词, 剩下的数字继续拼)。
-    if isShowingPrefixCandidates {
-      let prefix = prefixCandidateInput
-      let tail = prefixCandidateTail
-      let fullLength = prefixCandidateFullInput.count
-      isShowingPrefixCandidates = false
-      prefixCandidateInput = ""
-      prefixCandidateTail = ""
-      prefixCandidateFullInput = ""
-      guard Rime.shared.replaceInputKeys(prefix, startPos: 0, count: fullLength) else {
-        // 换不回去就照常同步一次: syncContext 会重新算前缀候选并恢复状态,
-        // 显示不变, 只是这次选词没生效。
-        pendingSegmentSelection = nil
-        syncContext()
-        return
-      }
-      syncContext()
-      pendingCommitCode = Rime.shared.getInputKeys()
-      lastCommit = nil
-      // 同上: 清掉提交前的边栏点选记录 (见 selectCandidate 开头)。
-      selectCandidatePinyin = nil
-      // syncContext 刚刷新过 suggestions, 但 pendingSegmentSelection
-      // 还在 (reset 才清); 提交分支靠它防重复记, 这里补回保险。
-      pendingSegmentSelection = segment
-      // 验证门: 换回前缀后菜单可能重新分段, 显示文字
-      // 在菜单里核对不到就直上屏显示词 + 尾巴重敲,
-      // 绝不按旧下标选到另一个词。
-      if let segment {
-        let gate = Self.resolveSelectGate(
-          displayedText: segment.text, claimedIndex: engineIndex,
-          engineMenuTexts: engineMenuTextsForGate(
-            displayedText: segment.text, claimedIndex: engineIndex),
-          isFullCoverage: true)
-        if case .selectEngineIndex = gate {
-          // 落到下面正常选词 (下标已核对/修正)。
-          let verifiedIndex: Int
-          if case .selectEngineIndex(let found) = gate {
-            verifiedIndex = found
-          } else {
-            verifiedIndex = engineIndex
-          }
-          let selected = Rime.shared.selectCandidate(index: verifiedIndex)
-          syncContext()
-          commitFinishedCompositionIfNeeded()
-          flushSelectionPrefixIfCommitDroppedIt()
-          enqueueTailKeysAndRecordSegment(
-            tailKeys: tail, segment: selected ? segment : nil)
-          return
-        }
-        let displayed = CandidateSuggestion(
-          index: engineIndex, label: "", text: segment.text,
-          subtitle: segment.subtitle)
-        directCommitDisplayedCandidate(
-          displayed, rank: index + 1, recordLearning: false)
-        enqueueTailKeysAndRecordSegment(
-          tailKeys: tail, segment: segment)
-        return
-      }
-      let selected = Rime.shared.selectCandidate(index: engineIndex)
-      syncContext()
-      // (Round 20) 不自动提交的方案下前缀选词只关闭段不提交:
-      // 先兜底提交前缀 (与 express_editor 的自动提交等价, 提交
-      // 历史记下前缀, 后面尾巴组字才有上文、整句才学得回来),
-      // 再敲尾巴。自动提交的方案下这是无操作。
-      commitFinishedCompositionIfNeeded()
-      flushSelectionPrefixIfCommitDroppedIt()
-      // 尾巴入队后台重敲 (与短词点选同款), 不在主
-      // 线程逐键重翻译; 段学习在尾巴排空后记。
-      enqueueTailKeysAndRecordSegment(
-        tailKeys: tail, segment: selected ? segment : nil)
-      return
-    }
+    pendingCommitCode = Rime.shared.getInputKeys()
+    lastCommit = nil
+    selectCandidatePinyin = nil
     // 277 长句上屏: 普通引擎候选且全码 >=12 时, 验证
     // 门抓取 + 引擎 select (剩余长句重译) + 快照抓取
     // 移到 urgent op 后台段, 主线程只应用快照
@@ -4306,8 +2939,7 @@ public extension RimeContext {
     // 输入 (已选过段时 getInputKeys 仍是全量原文, 对不齐
     // 候选注释); 前缀模式 code 本身就是前缀码。
     let firstCandidate = engineCandidates[0]
-    let candidateCode = isShowingPrefixCandidates
-      ? code : sidebarRemainder().remainingKeys
+    let candidateCode = isQiziT9Active ? code : sidebarRemainder().remainingKeys
     let category = InputStatisticsStore.category(
       code: candidateCode.isEmpty ? code : candidateCode,
       pinyin: validatedSegmentPinyin(
@@ -4315,7 +2947,7 @@ public extension RimeContext {
     let flagged = FlaggedCandidate(
       code: LearnedWordJournal.normalizedCode(code),
       candidates: engineCandidates.prefix(10).map { $0.text },
-      layout: currentSchema?.schemaId == "t9" ? "9" : "26",
+      layout: (isQiziT9Active || currentSchema?.schemaId == "t9") ? "9" : "26",
       previousWord: !committedPrefix.isEmpty
         ? committedPrefix : freshPreviousCommitText(),
       category: category)
@@ -4663,6 +3295,9 @@ public extension RimeContext {
    */
   @MainActor
   func tryHandleInputText(_ text: String) -> Bool {
+    if isQiziT9Active {
+      return handleQiziT9InputText(text)
+    }
     // 一致性测试记录器钩子 2/9。
     TestRecorder.shared.beginOp(
       ["type": text == " " ? "space"
@@ -4682,17 +3317,6 @@ public extension RimeContext {
       if statsCompositionBackspaces > 0 {
         statsRetypedInComposition = true
       }
-    }
-    // 短词打头时空格选短词 (与点选一致): 无积压才
-    // 拦截, 有积压时显示已陈旧, 空格照常入队提交
-    // 引擎高亮项。常用语补全在首位时短词居次, 同选。
-    if text == " ", externalSuggestionsKind == .none,
-       !hasPendingEngineWork,
-       let partialIndex = suggestions.prefix(2)
-         .firstIndex(where: { $0.index == -4 }),
-       partialIndex == 0 || suggestions.first?.index == -1 {
-      selectCandidate(index: partialIndex)
-      return true
     }
     // 空格验证门 (无积压时主线程可摸引擎): 高亮文字
     // 与显示首位核对后再放行空格入队/同步提交。
@@ -4920,6 +3544,9 @@ public extension RimeContext {
   /// 符号, 不许按同串组字保留旧音节表回首段)。
   @MainActor
   func isRailFullyLocked() -> Bool {
+    if isQiziT9Active {
+      return qiziSnapshot.leftSyllables.isEmpty
+    }
     let remaining = sidebarRemainder().remainingKeys
     guard remaining.allSatisfy({
       $0 >= "a" && $0 <= "z"
@@ -5084,18 +3711,6 @@ public extension RimeContext {
       // 落、下一段无处可锁。
       expandedPrefetchWorkItem?.cancel()
       expandedPrefetchWorkItem = nil
-      // 268: 作废在飞影子/纠错的合并代数。它们排在
-      // 点选前面时旧实现先合并重排前排、点选再按 id
-      // 找回 (找回失败走直上屏/丢弃); 作废后前排在
-      // 点选落定前不动, 后台段本身仍串行跑完 (引擎
-      // 独占不可抢占), 省的是合并波与错位风险。分段
-      // 选词续组字时下一 syncContext 会重新调度。
-      partialWordGeneration += 1
-      enginePipeline.setPartialGeneration(partialWordGeneration)
-      fullParseGeneration += 1
-      enginePipeline.setFullParseGeneration(fullParseGeneration)
-      toleranceGeneration += 1
-      enginePipeline.setToleranceGeneration(toleranceGeneration)
       enginePipeline.beginUrgentSelection()
       enqueueEngineOperation(background: {}, main: { [weak self] in
         guard let self else {
@@ -5324,6 +3939,9 @@ public extension RimeContext {
     _ code: Int32, modifier: Int32 = 0,
     fallbackToSpecificCode: Bool = true
   ) -> Bool {
+    if isQiziT9Active {
+      return handleQiziT9InputCode(code)
+    }
     // 278 P0: 编码键意图 bump (26 键/空格/退格码
     // 入口), 入队/同步前作废上一输入的单波段。
     beginInputIntent()
@@ -5337,14 +3955,6 @@ public extension RimeContext {
       if statsCompositionBackspaces > 0 {
         statsRetypedInComposition = true
       }
-    }
-    if code == 0x20, externalSuggestionsKind == .none,
-       !hasPendingEngineWork,
-       let partialIndex = suggestions.prefix(2)
-         .firstIndex(where: { $0.index == -4 }),
-       partialIndex == 0 || suggestions.first?.index == -1 {
-      selectCandidate(index: partialIndex)
-      return true
     }
     if code == XK_space, !hasPendingEngineWork, spaceGateHandled() {
       return true
@@ -5412,17 +4022,6 @@ public extension RimeContext {
     let snapshot = providedSnapshot ?? captureEngineSnapshot()
     // 严格在 @MainActor 更新分页游标（P0-4），避免后台抓快照与主线程并发读写。
     self.fetchedCandidateEndIndex = snapshot.isComposing ? snapshot.candidates.count : 0
-    if snapshot.firstWaveFillTriggered {
-      firstWaveFillCount += 1
-      firstWaveFillSubqueryCount +=
-        snapshot.firstWaveFillSubqueries
-    }
-    if snapshot.firstWaveFillEligible {
-      firstWaveFillEligibleCount += 1
-    }
-    if snapshot.firstWaveFillSkippedBacklog {
-      firstWaveFillSkippedBacklogCount += 1
-    }
     let diagnosticsInputLength = snapshot.inputKeys.count
     defer {
       TypingDiagnostics.noteSyncContext(
@@ -5568,39 +4167,17 @@ public extension RimeContext {
             previousText: prevCommit)
         }
         pendingSelectionRank = nil
-        invalidateFullParseShadowCache()
         self.reset()
         if !cleanedCommit.isEmpty {
           self.showAssociationSuggestions(afterCommit: cleanedCommit)
         }
         return
       }
-      // 空提交 (只清组字、没有文字上屏): 不断联想链。以前
-      // 这里清 previousCommitText, 提交福建省后按空格/标点
-      // 再打厦门市就永远学不到对子; 链的时效由
-      // freshPreviousCommitText 的 2 分钟窗口收口。
       self.reset()
       return
     }
 
-    // userInputKey 发布推迟到 suggestions 落定后
-    // (2026-12-26 324346462 拼音栏数字段定格根因):
-    // 工具栏 sink 同步读 t9UserInputKey 派生拼音行,
-    // 旧序先发 userInputKey 时 suggestions 还是上
-    // 一键的表、preedit/剩余已是新串, 派生拿旧候
-    // 选转新数字段全落空回退 3'24346'462, 之后
-    // suggestions 更新不再触发拼音行重读, 数字段
-    // 定格 (定格态派生本身正确 da'gei'ni'ma)。
-    // commitText 仍须在 userInputKey 发布前赋值
-    // (VC sink 读它), 故此处先落 commitText, 两条
-    // 组字路径都在 setEngineSuggestions 后发布。
     self.commitText = commitText
-    // 边栏快照保鲜 (Bug A 的另一半): 每次同步都用刚读的 preedit 重算
-    // 剩余输入。只在列表生成时捕获 (#43) 不够: 两次点选之间的一次选词
-    // 提交会让快照过期, 而 get_input 仍返回完整原始串,
-    // sidebarRemainder() 的后缀校验拦不住过期快照, 边栏点选就会把
-    // 已提交的音节当成剩余输入重敲。剩余为空时不覆盖 (保留 #43 的
-    // 失效恢复: preedit 失效时仍可用旧快照重敲)。
     let sidebarFullKeys = snapshot.inputKeys
     let sidebarOffset = remainingInputOffset(fullKeys: sidebarFullKeys)
     if sidebarOffset <= sidebarFullKeys.count {
@@ -5609,102 +4186,11 @@ public extension RimeContext {
         lastSidebarRemainder = (sidebarOffset, sidebarRemaining)
       }
     }
-    // 常用语补全: 当前输入是某条常用语的前缀 (字母/拼音/九宫格数字码)
-    // 时, 把整条短语挂在候选栏首位 (高亮 + “常用语”角标), 与引擎
-    // 候选并列, 不替换它们。分页模式 (useContextPaging) 下候选栏
-    // 不走 suggestions, 这里也不挂。preedit 是刚读的, 不是缓存。
-    // 分页模式与滑动模式同一候选管线 (2026-12-24)。
     let phraseCandidate = self.phraseCompletionCandidate(preedit: userInputText)
-    // 九宫格前缀候选 (第 8 轮): 引擎对完整输入一个候选都不给时,
-    // 试试最长合法前缀 (影子查询在 captureEngineSnapshot)。
-    // 正常有候选时不走这条路; 任何没拿到前缀候选的情况都清掉旧的前缀状态。
-    // useContextPaging 模式下候选栏不走 suggestions, 这里也不跑。
-    if candidates.isEmpty {
-      partialWordSelections = [:]
-      partialWordGeneration += 1
-      enginePipeline.setPartialGeneration(partialWordGeneration)
-      if let shadow = snapshot.prefixShadow {
-        // 前缀影子已在抓快照时查好 (后台/同步同路),
-        // 这里只落显示状态。
-        isShowingPrefixCandidates = true
-        prefixCandidateInput = shadow.prefix
-        prefixCandidateTail = shadow.tail
-        prefixCandidateFullInput = shadow.fullInput
-        if let restored = shadow.restoredContext {
-          self.rimeContext = restored
-        }
-        let prefixCandidates = shadow.candidates
-        // 270 影子加权统一 (前缀路): 此前只有 demote+置顶,
-        // 上下文/近期/journal 全缺。按主表序重跑: 上下文
-        // 重排 -> 近期 -> 置顶/抑制 -> journal 组内加权
-        // (码=前缀码); 只重排显示, 不动引擎高亮。
-        let prefixContext = freshRecentContextText()
-          + committedPrefixText()
-        let boostedPrefix = applySessionRecencyBoost(
-          applyContextRerank(
-            prefixCandidates, prefix: prefixContext))
-        // 前缀候选也走置顶显示重排 (只重排显示; 引擎里是完整输入、菜单为
-        // 空, 高亮无处可移, 不动引擎)。
-        let pinnedPrefix = applyLearnedShadowBoost(
-          applyPinnedCandidates(demoteNonFullPinyinAndEmoji(boostedPrefix, remainingInput: prefixCandidateInput), code: prefixCandidateInput, moveHighlight: false, preedit: userInputText),
-          prefixKeys: prefixCandidateInput)
-        // 精确候选为空正是打错一位的典型现场: 九键容错变体
-        // 候选追加在前缀候选之后 (见 NineKeyTolerance)。
-        // 281: 前缀路纠错同样走统一 idle 延迟
-        // (includePartial/FullParse=false, 只调度纠错;
-        // 预取在前缀态自 guard 跳过)。
-        scheduleShadowWaves(
-          exact: pinnedPrefix, fullKeys: sidebarFullKeys,
-          remainingKeys: sidebarRemainder(
-            fullKeys: sidebarFullKeys).remainingKeys,
-          preedit: userInputText,
-          includePartial: false, includeFullParse: false,
-          toleranceExact: pinnedPrefix)
-        // 前缀候选也过终局分区 (按完整切分判类: 精确
-        // 前缀在异读/准入尾前; 无 class0 时常用语可
-        // 打头, 有 class0 时排其后)。
-        let pinnedTexts = pinnedCandidateTexts(
-          matchingCodes: [prefixCandidateInput])
-        let exemptTexts = learnedExemptWords(
-          matchingCodes: [prefixCandidateInput, sidebarFullKeys])
-        self.setEngineSuggestions(
-          Self.enforceFullCoverageBeforePrefix(
-            self.withPhraseCandidate(
-              phraseCandidate, prependedTo: pinnedPrefix),
-            preedit: userInputText, pinnedTexts: pinnedTexts,
-            remainingKeys: prefixCandidateInput,
-            exemptTexts: exemptTexts,
-            learnedStrongCounts: learnedStrongCounts(
-              matchingCodes: [prefixCandidateInput, sidebarFullKeys])),
-          preedit: userInputText, pinnedTexts: pinnedTexts,
-          remainingKeys: prefixCandidateInput,
-          exemptTexts: exemptTexts)
-        // suggestions 落定后才发布 userInputKey, 拼音
-        // 行同步派生读到同帧候选 (见上方赋值顺序注)。
-        self.userInputKey = userInputText
-        return
-      }
-    }
-    self.isShowingPrefixCandidates = false
-    self.prefixCandidateInput = ""
-    self.prefixCandidateTail = ""
-    self.prefixCandidateFullInput = ""
-    // 候选管线顺序: 上下文重排 (智能候选排序) -> 置顶/降权/
-    // 删除 (置顶优先于上下文) -> Emoji 联想追加 -> 常用语
-    // 补全挂最前。显示与引擎下标靠 CandidateSuggestion.index
-    // 映射, 点选/忘词/置顶都已按 index 走, 重排不串位。
     let prefix = freshRecentContextText() + committedPrefixText()
     let rerankSegments = Self.displaySegments(
       preedit: userInputText, candidates: candidates).segments
-    // 假完整候选跳过 (2026-12-22 用户拍板): 九键末音节只对首字母
-    // 键、尾巴没吃完的候选 (zuo'bu'wan -> 坐不住), 有全覆盖候选
-    // 时从显示名单摘掉。引擎侧同规则补丁已进 LibrimeKit main,
-    // 待下次打 tag 后本层自动冗余无害。rig 813: 失败 30->30,
-    // broke 0, top5 假槽 213->45。
     let remainingKeys = sidebarRemainder(fullKeys: sidebarFullKeys).remainingKeys
-    // 诊断分段: 四层显示重排 (假完整/触点/上下文/全拼
-    // 沉底) 与置顶层分别计时, 候选上限 100 时每层都
-    // 全名单扫一遍, 是 syncContext 的主要自有成本。
     let reranked = TypingDiagnostics.measure(TypingDiagnostics.noteRerankPipeline) {
       demoteNonFullPinyinAndEmoji(
         applyContextRerank(
@@ -5714,24 +4200,8 @@ public extension RimeContext {
           prefix: prefix, segments: rerankSegments),
         remainingInput: remainingKeys, preedit: userInputText)
     }
-    // 输入码复用上面边栏快照刚读的 sidebarFullKeys (中间没动
-    // 引擎, 值相同), 每键少一次 getInputKeys; remainingKeys
-    // 同理传入置顶层, 不在里面再读一次 sidebarRemainder。
-    // 会话近期加权 (遗忘 ⊂ 遗忘掉后半段): 在置顶层
-    // 之前, 用户显式置顶仍优先; 高亮随后对齐首位。
-    // 生僻字/豆腐块降权在近期加权之后 (近期词里的
-    // 生僻字不借加权上位), 置顶层之前 (置顶豁免)。
-    // 统一显示切分: 数字码段转字母段后喂生僻/分级/
-    // 准入门与段数判定, 不再把原始数字段切片喂门
-    // (真机分区/门 no-op 而评测字母段全过的根因)。
-    // 270 卡顿: 与上方 rerankSegments 同参同果,
-    // 复用不重算 displaySegments。
     let segmentList = rerankSegments
-    // 有效段数判长/短组字: 无空格数字串段表只剩
-    // 1 段时用候选推段数, 否则长句走短组字分区、
-    // 微信分组整条不触发 (整句→单字→整句真机表)。
-    let effectiveSegments = Self.effectiveSegmentCount(
-      preedit: userInputText, candidates: candidates)
+    let effectiveSegments = max(1, segmentList.count)
     let recencyBoosted = applyRareCharDemotion(
       applySessionRecencyBoost(
         reranked, remainingSegments: effectiveSegments),
@@ -5742,20 +4212,9 @@ public extension RimeContext {
         recencyBoosted, code: sidebarFullKeys, moveHighlight: true,
         remainingKeys: remainingKeys, preedit: userInputText)
     }
-    // 276: 容错调度推迟到发布后、整音节/短词影子
-    // 之后入队 (见 syncContext 末尾), settled 合并序
-    // 与 275 快照内影子先行一致, 纠错波最后。
     let learnedBoosted = applyLearnedSelectionBoost(
       pinned, code: sidebarFullKeys, remainingKeys: remainingKeys,
       remainingSegments: effectiveSegments)
-    // 精确全拼必须领衔 (wo/de 单音节、y'ge/r'guo 两段
-    // 同理): 近期/学习/置顶层在全拼分区之后跑, 可能把
-    // 简拼词 (我们/说过) 顶到精确候选 (我/如果) 前面,
-    // 末尾再过一遍全拼分区兜底。长组字 (>=5 段) 走
-    // 微信式布局, 不在此重排。
-    // 末尾全拼分区后再过一遍生僻降权: 分区会把生僻
-    // 精确单字 (que'shi 的湸) 提回首位, 之前的降权
-    // 等于白做。常用精确单字 tier0 不受影响, 学过豁免。
     let boostedPinned = (1...4).contains(effectiveSegments)
       ? applyAdmissionGate(
           applyDictTierGate(
@@ -5769,103 +4228,20 @@ public extension RimeContext {
           matchingCodes: [sidebarFullKeys, remainingKeys],
           segments: segmentList)
       : learnedBoosted
-    // 分段短词优先 (见 PartialWordCandidates): 后台
-    // 快照已带影子结果就当场混排; 同步路径 (选词后)
-    // 调度后台影子合并, 主线程不查引擎。
-    partialWordSelections = [:]
-    // 默认整音节影子整句并入 exact (登记 -4 回放):
-    // 终局分区 class0 压简拼对齐 class1, 边栏/顶部
-    // 随 suggestions 里的整音节证据改 jiu 口径。短
-    // 词影子混排/微信布局在此之后, 整句组认它。
-    let exactWithFullParse = snapshot.fullParseShadow.map {
-      applyFullParseShadow(
-        $0, into: boostedPinned, fullKeys: sidebarFullKeys)
-    } ?? boostedPinned
-    // 影子候选学习/近期加权 (2026-12-27 符号栏选 6 次
-    // rank 恒 6): 学习日志写入正常 (count 6 双码),
-    // 但 applyLearnedSelectionBoost/近期加权都在影子
-    // 合并之前跑, 影子独有候选 (组合词/替代读法
-    // exact, index=-4) 后到合并、终局分区类内保序,
-    // 永远吃不到加权; 引擎词靠 userdb 还能升, 组合词
-    // 直上屏不经 userdb, 两条学习路全断。合并后同
-    // 口径再过一遍 (对已加权 exact 幂等: 强学习已
-    // 领衔/一次学习已第 2 位时重跑不变)。
-    let shadowBoosted = snapshot.fullParseShadow == nil
-      ? exactWithFullParse
-      : applyLearnedSelectionBoost(
-          applySessionRecencyBoost(
-            exactWithFullParse,
-            remainingSegments: effectiveSegments),
-          code: sidebarFullKeys, remainingKeys: remainingKeys,
-          remainingSegments: effectiveSegments)
-    let withPartial: [CandidateSuggestion]
-    if let partialShadow = snapshot.partialShadow {
-      partialWordGeneration += 1
-      enginePipeline.setPartialGeneration(partialWordGeneration)
-      withPartial = applyPartialWordShadow(
-        partialShadow, into: shadowBoosted,
-        fullKeys: sidebarFullKeys, preedit: userInputText)
-    } else {
-      // 277: 短词影子调度移至 syncContext 尾部统一入口
-      // (urgent 后合并延迟, 见 scheduleShadowWaves)。
-      // 长组字即使影子还没回来 (积压跳过/同步路径),
-      // 先按微信式布局封顶长句, 短词随后异步混入,
-      // 不闪一排整句再重排。
-      let segments = effectiveSegments
-      withPartial = Self.isLongComposition(
-        remainingSegments: segments)
-        ? Self.weChatCandidateLayout(
-            exact: shadowBoosted, prefixWords: [],
-            remainingSegments: segments,
-            segments: segmentList,
-            exemptWords: learnedExemptWords(
-              matchingCodes: [sidebarFullKeys, remainingKeys]))
-        : shadowBoosted
-    }
-    let withEmoji = appendingEmojiAssociation(to: withPartial)
-    // 终局类分区: 所有重排层 (学习/近期/上下文/触点/
-    // 分级/影子/emoji 联想) 之后最后一道; 常用语补全
-    // 一并进分区安置 (有 class0 不打头), 不再分区后
-    // 前置重排。置顶按码匹配后声明越级。
+    let withEmoji = appendingEmojiAssociation(to: boostedPinned)
     let pinnedTexts = pinnedCandidateTexts(
       matchingCodes: [sidebarFullKeys, remainingKeys])
     let exemptTexts = learnedExemptWords(
       matchingCodes: [sidebarFullKeys, remainingKeys])
-    let enforced = Self.enforceFullCoverageBeforePrefix(
-      self.withPhraseCandidate(
-        phraseCandidate, prependedTo: withEmoji),
-      preedit: userInputText, pinnedTexts: pinnedTexts,
-      remainingKeys: remainingKeys, exemptTexts: exemptTexts,
-      learnedStrongCounts: learnedStrongCounts(
-        matchingCodes: [sidebarFullKeys, remainingKeys]))
     self.setEngineSuggestions(
-      enforced, preedit: userInputText,
+      self.withPhraseCandidate(phraseCandidate, prependedTo: withEmoji),
+      preedit: userInputText,
       pinnedTexts: pinnedTexts, remainingKeys: remainingKeys,
       exemptTexts: exemptTexts)
-    // 重排/置顶后显示首位可能不是引擎 #1: 把引擎高亮对齐到
-    // 显示首位, 空格上屏的才是用户看到的首选 (只改高亮,
-    // 不提交不学习; 已对齐时无操作)。
     TypingDiagnostics.measure(TypingDiagnostics.noteAlignHighlight) {
       alignEngineHighlightToDisplayFirst()
     }
-    // suggestions/高亮落定后才发布 userInputKey:
-    // 工具栏/展开面板 sink 同步读 t9UserInputKey,
-    // 必须与本帧候选同源 (324346462 数字段定格)。
     self.userInputKey = userInputText
-    // 281: 影子/纠错统一 idle 调度入口 (预取随
-    // idle 到期)。首波 exact 已发布, 影子停顿后
-    // 才建单波; 合并守卫认代数/urgent 不变。
-    scheduleShadowWaves(
-      exact: shadowBoosted, fullParseExact: candidates,
-      fullKeys: sidebarFullKeys,
-      remainingKeys: remainingKeys, preedit: userInputText,
-      includePartial: snapshot.partialShadow == nil,
-      // 282: 首波补位只查了前 2 读法时 idle 单波
-      // 仍补全剩余读法 (部分结果未入缓存, 合并
-      // 去重不重复候选); 补位查全/缓存命中才跳过。
-      includeFullParse: snapshot.fullParseShadow == nil
-        || snapshot.firstWaveFillPartial,
-      toleranceExact: pinned)
   }
 
   /// 记高亮候选的显示名次 (空格/回车上屏用)。高亮标志是
@@ -6743,6 +5119,7 @@ public extension RimeContext {
   @MainActor
   func clearTransientCachesForMemoryWarning() {
     clearTransientCachesForMemoryWarning(clearEngineCache: {
+      self.trimQiziT9Memory()
       _ = Rime.shared.clearQueryStateCache()
     })
   }
@@ -6751,11 +5128,6 @@ public extension RimeContext {
   internal func clearTransientCachesForMemoryWarning(
     clearEngineCache: () -> Void
   ) {
-    invalidateFullParseShadowCache()
-    toleranceCandidateCache.removeAll()
-    expandedShadowCache = nil
-    expandedShadowCacheInput = ""
-    expandedShadowCachePreedit = ""
     learnedExemptBoundCache.removeAll()
     learnedExemptCache = nil
     learnedExemptStale = true
@@ -6977,31 +5349,8 @@ public extension RimeContext {
     guard !counts.isEmpty || !prefixCounts.isEmpty else {
       return candidates
     }
-    // 275 学习领衔覆盖门 (code-audit P1-3): 表内有
-    // B 类尾段补全时, C/D 部分覆盖候选不得借学习
-    // 领衔/升位——单段形态 remainingSegments=1,
-    // 单字哟只要学过就合法领衔, 后续分区等档保序
-    // 打不回去。同码学过 (counts 精确码命中) 豁免:
-    // 用户在 967 下反复选哟仍可领衔, 是个人化本意;
-    // 段词前缀学习 (prefixCounts) 不是同码整词学习,
-    // 不豁免。锁定字母输入不判。
-    let digitRemaining = remainingKeys.count >= 2
-      && remainingKeys.allSatisfy { $0 >= "2" && $0 <= "9" }
-      ? remainingKeys : nil
-    let hasTailCompletion = digitRemaining.map { digits in
-      candidates.contains {
-        let tier = Self.digitCoverageTier(
-          $0, totalDigits: digits)
-        return tier == 1 || tier == 2
-      }
-    } ?? false
     func coverageGated(_ candidate: CandidateSuggestion) -> Bool {
-      guard hasTailCompletion, let digits = digitRemaining,
-            let tier = Self.digitCoverageTier(
-              candidate, totalDigits: digits),
-            tier >= 3
-      else { return false }
-      return counts[candidate.text] == nil
+      return false
     }
     // 反复选过 (>=2 次) 必须能升到首位 (2026-12-24
     // 识别成第三次仍 rank2: 旧实现 head 永远钉死,
@@ -7910,49 +6259,33 @@ public extension RimeContext {
   /// 时自动续抓下一批, 滚动分页不中断。
   @MainActor
   func nextPage() {
+    if isQiziT9Active {
+      handleQiziT9FetchNextPage(pageSize: 24)
+      return
+    }
     loadMoreCandidates(targetAdditional: 24, autoRoundsLeft: 2, maxTotal: Int.max / 2)
   }
 
-  /// 组字停顿预取展开列表 (2026-12-24): 281 起
-  /// 只在 idle 影子到期后零延迟排程 (同 idle 口
-  /// 径, 打字中不排), 停顿后后台续抓补满 + 捕获短词影子
-  /// 进缓存 (不合并, 见 expandedShadowCache), 用户点
-  /// 展开时首帧即完整分组表。2026-12-26 修三处预取
-  /// 失效: (a) 触发时按键流水线还没排空旧实现直接
-  /// 丢弃且无人重排, 长句停顿后展开仍要现抓——现在
-  /// 同输入还有按键积压时 150ms 后重试 (至多 3 次);
-  /// (b) 候选已 >=48/续抓已耗尽时旧 guard 整条跳过,
-  /// 短词影子永远没预取, 展开后影子波次约 1 秒才
-  /// 追加——现在只挡已完整/已展开, 影子捕获照跑;
-  /// (c) 输入已变仍直接放弃 (新输入的 syncContext
-  /// 会重排)。
+  /// 组字停顿预取展开列表 (26 键 librime 专用；T9 走 QiziT9Core 同步分页)。
   @MainActor
   func scheduleExpandedCandidatePrefetch(
     fullKeys: String, preedit: String, attemptsLeft: Int = 3,
     delay: TimeInterval = 0.22
   ) {
     expandedPrefetchWorkItem?.cancel()
-    guard !fullKeys.isEmpty,
-          externalSuggestionsKind == .none,
-          !isShowingPrefixCandidates
+    guard !isQiziT9Active,
+          !fullKeys.isEmpty,
+          externalSuggestionsKind == .none
     else { return }
-    let initialRemainingKeys = sidebarRemainder(
-      fullKeys: fullKeys).remainingKeys
-    guard !shouldSkipBackgroundShadowReplay(
-            preedit: preedit, fullKeys: fullKeys,
-            remainingKeys: initialRemainingKeys),
-          expandedAttemptedInput != fullKeys,
+    guard expandedAttemptedInput != fullKeys,
           !(expandedFrozenInput == fullKeys
             && expandedFrozenPreedit == preedit
             && !expandedFrozenTable.isEmpty),
-          Self.effectiveSegmentCount(
-            preedit: preedit, candidates: suggestions) >= 1,
           expandedListCompleteInput != fullKeys
-            || (expandedShortWordsInput != fullKeys
-              && expandedShadowCacheInput != fullKeys)
     else { return }
     let workItem = DispatchWorkItem { [weak self] in
       guard let self,
+            !self.isQiziT9Active,
             self.enginePipeline.appliedInputKeys == fullKeys,
             self.externalSuggestionsKind == .none,
             !self.enginePipeline.hasUrgentClear
@@ -7965,50 +6298,27 @@ public extension RimeContext {
         }
         return
       }
-      // 276 停顿补齐: 打字中被新键让行的整音节/
-      // 短词影子在此重调度 (in-flight/缓存去重),
-      // 锚点不因快打永久缺席; 合并仍认 urgent。
-      // 278 P0: 这是 idle 阶段同代数恢复路径
-      // (220ms 防抖停顿后才跑), 不是每键波;
-      // 单波整音节段被检查点中止时靠它补齐,
-      // 故保留 scheduleFullParseShadow 不并入
-      // 每键单波 (展开捕获/续抓同时机与 CPU
-      // 风险, 不折进单波)。
-      let remainingKeys =
-        self.sidebarRemainder(fullKeys: fullKeys).remainingKeys
-      guard !self.shouldSkipBackgroundShadowReplay(
-        preedit: preedit, fullKeys: fullKeys,
-        remainingKeys: remainingKeys)
-      else { return }
-      self.scheduleFullParseShadow(
-        exact: self.suggestions, fullKeys: fullKeys,
-        remainingKeys: remainingKeys, preedit: preedit)
-      // 短词影子不于此补齐: sync 已调度, 被让行后
-      // 展开影子补; 预取队列先给展开捕获/续抓,
-      // 首帧完整优先于主条短词二次合并。
       self.loadMoreCandidatesForExpandedView(prefetchOnly: true)
     }
     expandedPrefetchWorkItem = workItem
-    // 281: 预取同 idle 口径——idle 影子到期时
-    // delay=0 立即排 (停顿已确认), 其余调用方
-    // (积压耗尽补齐) 保留 220ms 防抖; 积压重试
-    // 150ms。打字中预取不再每键排程。
     DispatchQueue.main.asyncAfter(
       deadline: .now() + delay, execute: workItem)
   }
 
-  /// 展开候选网格时主动补满: 后台续抓到约 48 个可见
-  /// 候选, 并补分段短词 (整句候选弱时短词打头填充)。
-  /// 预取已补满同输入时直接返回, 打开展开零续抓。
+  /// 展开候选网格时主动补满：T9 严格走 QiziT9Core revision_id 分页，26 键走 librime 续抓。
   @MainActor
   func loadMoreCandidatesForExpandedView(
     prefetchOnly: Bool = false
   ) {
-    guard externalSuggestionsKind == .none,
-          !isShowingPrefixCandidates else { return }
+    if isQiziT9Active {
+      if !prefetchOnly {
+        handleQiziT9FetchNextPage(pageSize: 36)
+      }
+      return
+    }
+    guard externalSuggestionsKind == .none else { return }
     let fullKeys = enginePipeline.appliedInputKeys
     guard !fullKeys.isEmpty else { return }
-    // 一致性测试记录器钩子 6/9: 预取不是用户操作不记。
     if !prefetchOnly {
       TestRecorder.shared.beginOp(
         ["type": "expandCandidates"],
@@ -8016,46 +6326,17 @@ public extension RimeContext {
         args: [:], context: self)
     }
     defer { if !prefetchOnly { TestRecorder.shared.endOp() } }
-    // 预取续抓候选 (append-only 合并, 主条可见项不
-    // 动) + 捕获短词影子进缓存 (不合并, 主条不被顶
-    // 移); 真打开展开时缓存影子同步合并进首帧, 没
-    // 缓存才现调度影子 (旧路径, 结果异步追加一波)。
-    // 预取未含短词合并时不标记完整 (审计 6): 打开展
-    // 开仍会补短词, 不会因预取"补满"只剩垃圾整句。
     let preedit = rimeContext?.composition.preedit ?? ""
-    // 270 冻结命中: 同 composition 重开原样恢复
-    // 定格表, 零续抓零影子 (旧 263 在 <48 时清
-    // attempted 重开续抓更深页, 是 269 两次打开
-    // 尾部不同的主因; 补满终点已改确定性, 见
-    // loadMoreCandidates, 首填不再被时间预算截断,
-    // 不需要靠重开续补缺失)。预取命中冻结同样
-    // 直接返回, 不在收起态偷偷续抓改表。
     if expandedFrozenInput == fullKeys,
        expandedFrozenPreedit == preedit,
        !expandedFrozenTable.isEmpty {
       if !prefetchOnly {
-        // gate270 C09: 恢复时作废全部在飞异步波
-        // (影子/续抓波恢复后仍追加 64->65):
-        // partial/tolerance 代数同步管线、续抓
-        // token、短词影子 in-flight、预取 workItem
-        // 一并失效, 并置恢复锁定, 恢复后零追加。
-        partialWordGeneration += 1
-        enginePipeline.setPartialGeneration(
-          partialWordGeneration)
-        toleranceGeneration += 1
-        enginePipeline.setToleranceGeneration(
-          toleranceGeneration)
         candidateFetchToken += 1
         candidateFetchInFlightToken = nil
-        expandedShortWordsInFlightInput = ""
         expandedPrefetchWorkItem?.cancel()
         expandedPrefetchWorkItem = nil
         expandedFrozenRestoredInput = fullKeys
         expandedAttemptedInput = fullKeys
-        // 277: 冻结表定格时已是分区序 (发布路分区 +
-        // 快照按分区序合并), 恢复原样发布不再分区——
-        // 再跑一遍分区会翻动尾部分区内序, 重复展开
-        // 与首开不一致 (gate repeat-expand C04/C16)。
         if !Self.sameCandidateTable(
           expandedFrozenTable, suggestions) {
           suggestions =
@@ -8064,105 +6345,32 @@ public extension RimeContext {
       }
       return
     }
-    // 281 展开立即补影子: 待发 idle 影子当刻
-    // 建单波 (partial/tolerance 段展开自有调度
-    // 不覆盖), 不等停顿; 无待发无操作。预取
-    // 定时器一并取消 (展开自有续抓/短词调度,
-    // 预取 guard 认 attempted 也会自退)。
     if !prefetchOnly {
       expandedPrefetchWorkItem?.cancel()
       expandedPrefetchWorkItem = nil
-      firePendingShadowWavesNow()
-    }
-    // 276 展开补齐: 整音节影子被打字/点选让行后
-    // 打开展开在此重调度 (缓存命中同步合并进首帧,
-    // 在飞登记挡冻结定格), 锚点展开可达不丢。
-    scheduleFullParseShadow(
-      exact: suggestions, fullKeys: fullKeys,
-      remainingKeys: sidebarRemainder(
-        fullKeys: fullKeys).remainingKeys,
-      preedit: preedit)
-    if !prefetchOnly {
-      // 首填还在飞时重开: 不再启动第二轮续抓/
-      // 影子, 展开视图 append-only 等在飞波次
-      // 排空后定格。attempted 已落但未定格且无
-      // 在飞 = 上次补满被跳过/中止/影子失败,
-      // 落到下面重试确定性补满 (不靠 <48 判)。
-      // gate270 的跨 composition 缓存恢复 (J08
-      // 同串重打恒同表) 未合并: stage270 口径
-      // 退格改串再打回是新 composition 重算,
-      // 且缓存只按 fullKeys 不带 preedit/学习态,
-      // 有复活旧表风险; 同 composition 重开一致
-      // 由上方冻结命中 + 恢复作废在飞波保证。
       if expandedAttemptedInput == fullKeys,
          expandedFillInFlight {
         return
       }
-      // 276: incomplete (续抓被在飞 token/影子让行
-      // 挡住) 时重开重试补满, 不被 attempted 永久挡。
       if expandedAttemptedInput == fullKeys,
          expandedFillIncompleteInput != fullKeys { return }
       expandedAttemptedInput = fullKeys
     } else if expandedAttemptedInput == fullKeys {
       return
     }
-    if expandedShortWordsInput != fullKeys,
-       Self.effectiveSegmentCount(
-         preedit: preedit, candidates: suggestions) >= 2 {
-      let remainingKeys =
-        sidebarRemainder(fullKeys: fullKeys).remainingKeys
-      if !prefetchOnly,
-         expandedShadowCacheInput == fullKeys,
-         expandedShadowCachePreedit == preedit,
-         let cachedShadow = expandedShadowCache {
-        expandedShadowCache = nil
-        expandedShadowCacheInput = ""
-        expandedShadowCachePreedit = ""
-        applyExpandedShortWordShadow(
-          cachedShadow, fullKeys: fullKeys, preedit: preedit)
-      } else if prefetchOnly {
-        scheduleExpandedShortWordsCaptureOnly(
-          fullKeys: fullKeys, remainingKeys: remainingKeys,
-          preedit: preedit)
-      } else {
-        scheduleExpandedShortWords(
-          fullKeys: fullKeys, remainingKeys: remainingKeys,
-          preedit: preedit)
-      }
-    }
     guard expandedListCompleteInput != fullKeys else {
       captureExpandedFrozenTableIfSettled()
       return
     }
-    // 展开目标按段数分档 (2026-12-26 长句展开约 1 秒
-    // 追加): 长组字 (>=5 段) 引擎深页几乎全是整句
-    // 变体/垃圾, 为凑 48 自动续抓至多 7 轮 (harness
-    // 长句 29 码: 8->12 个用了 1192ms, 截图串 17->23
-    // 用了 1316ms), 收益全在前一两轮。长组字目标 24
-    // (够填满展开视口, 再深靠滚动 nextPage 到 96);
-    // 短组字保持 48 (候选词 9 码 19->48 仅 134ms)。
-    let segments = Self.effectiveSegmentCount(
-      preedit: preedit, candidates: suggestions)
-    // 263: 长组字目标 24 实测只剩约 19 且不满屏 (分组
-    // 封顶/未核验摘除再砍一截), 用户判缺失严重。目标
-    // 统一 48; 300ms 预算 + 低收益止损仍封单轮耗时,
-    // 深页靠滚动 nextPage 到 96。
-    // 展开分页懒加载 (用户 2026-12-28): 首屏只抓
-    // 一页 (24), 滑动再 nextPage 续抓, 候选总量
-    // 不封顶; 省性能不靠删候选靠分页。
     let expandTarget = 24
     let missing = expandTarget - suggestions.count
     if missing > 0 {
       loadMoreCandidates(
         targetAdditional: missing, autoRoundsLeft: 3,
         maxTotal: expandTarget)
-    } else if expandedShortWordsInput == fullKeys
-      || segments < 3 {
+    } else {
       expandedListCompleteInput = fullKeys
     }
-    // 同步路径已齐 (缓存影子已合并/无需续抓) 时
-    // 在此定格; 异步补满在飞时守卫自动跳过,
-    // 排空落点再定格。
     captureExpandedFrozenTableIfSettled()
   }
 
@@ -8278,8 +6486,8 @@ public extension RimeContext {
     // 截断; 批数有界 (want<=58, 每批 30), 点选
     // 优先靠 droppable + 批间 urgent 让行 (中止
     // 记 incomplete 不定格半成品, 见下)。
-    guard externalSuggestionsKind == .none,
-          !isShowingPrefixCandidates,
+    guard !isQiziT9Active,
+          externalSuggestionsKind == .none,
           !candidateFetchExhausted else { return }
     let fullKeys = enginePipeline.appliedInputKeys
     // 276: 预取续抓在飞时展开续抓被 token 挡住,
@@ -8456,9 +6664,7 @@ public extension RimeContext {
       // 定深页组内序 + 终局强信号晋升 (见下 enforce)。
       let refillPrefix = self.freshRecentContextText()
         + self.committedPrefixText()
-      let refillSegmentsCount = Self.effectiveSegmentCount(
-        preedit: self.rimeContext?.composition.preedit ?? "",
-        candidates: self.suggestions + candidates)
+      let refillSegmentsCount = max(1, refillSegments.count)
       candidates = self.applyLearnedSelectionBoost(
         self.applySessionRecencyBoost(
           self.applyContextRerank(
@@ -8469,7 +6675,6 @@ public extension RimeContext {
         remainingKeys: remainingKeys.isEmpty
           ? fullKeys : remainingKeys,
         remainingSegments: refillSegmentsCount)
-      // 合并前按剩余房间截断, 总量不越 maxTotal。
       let mergeRoom = max(0, maxTotal - self.suggestions.count)
       if candidates.count > mergeRoom {
         candidates = Array(candidates.prefix(mergeRoom))
@@ -8481,226 +6686,16 @@ public extension RimeContext {
           self.enginePipeline.setAllCandidatesSuppressed(false)
         }
         self.pageIndex += 1
-        // 268 单波发布: 合并全程只算本地表, 末尾冻结
-        // 前排后赋值一次。旧实现一轮续抓主段内最多
-        // 赋值 5 次 (布局/冻结/分区/封顶各一波), 每波
-        // @Published 触发候选栏 reload + 诊断哈希,
-        // 是闪动与 mainBlock 的直接来源。
-        var mergedTable = self.suggestions
-        // 同输入冻结 (2026-12-24 候选跳动): 续抓回来
-        // 先算新表, 再与已显示表做 append-only 合并,
-        // 已显示项位置永不动, 新候选只追加尾部。
         let displayedBeforeRefill = self.suggestions
-        let refillPinnedTexts = self.pinnedCandidateTexts(
-          matchingCodes: matchCodes)
-        // 微信式布局续抓: 长组字展开/翻页续抓回来整表
-        // 重新布局 (整句<=3→4/3/2 字全拼组封顶→单字),
-        // 不许尾部无上限追加——旧做法把引擎 3 字垃圾
-        // 行一排排塞进展开列表、2 字组沉底 (build-174
-        // 真机展开与上一版没变化)。影子短词 (index=-4)
-        // 作为 prefixWords 保留点选回放语义。
-        let segmentList = Self.displaySegments(
-          preedit: self.rimeContext?.composition.preedit ?? "",
-          candidates: self.suggestions + candidates).segments
-        let effectiveSegments = Self.effectiveSegmentCount(
-          preedit: self.rimeContext?.composition.preedit ?? "",
-          candidates: self.suggestions + candidates)
-        if Self.isLongComposition(
-          remainingSegments: effectiveSegments) {
-          var base = self.suggestions
-          var phraseHead: [CandidateSuggestion] = []
-          if let first = base.first, first.index == -1 {
-            phraseHead = [first]
-            base = Array(base.dropFirst())
-          }
-          let prefixWords = base.filter { $0.index == -4 }
-          // 智能纠错候选 (index=-3) 参与长组字布局保留,
-          // 终局分区按 class3 安置; 旧过滤只留精确/-4,
-          // 续抓一到纠错候选整批被丢弃。
-          let exact = base.filter { $0.index >= 0 || $0.index == -3 }
-            + candidates
-          // 续抓纯追加 (2026-12-24 展开下滑时列表在变):
-          // 新表先按微信分组布局, 再与已显示表 append-
-          // only 合并——已显示/上方行永不动, 新增按分组
-          // 序 (整句→5/4/3/2→单字→emoji) 追加在下方。
-          // emoji 沉底只作用于新表, 不挪已显示项。
-          let laidOut = Self.sinkEmojiCandidates(
-            Self.weChatCandidateLayout(
-              exact: exact, prefixWords: prefixWords,
-              remainingSegments: effectiveSegments,
-              segments: segmentList, expanded: true,
-              exemptWords: self.learnedExemptWords(
-                matchingCodes: matchCodes)))
-          mergedTable = Self.normalizedHighlight(
-            phraseHead + Self.stabilizedMerge(
-              old: base, new: laidOut,
-              preedit: self.rimeContext?.composition.preedit,
-              pinnedTexts: refillPinnedTexts,
-              exemptTexts: self.learnedExemptWords(
-                matchingCodes: matchCodes)))
-        } else if (1...4).contains(effectiveSegments),
-                  !self.suggestions.contains(where: { $0.index == -4 }) {
-          // 数字段已转字母段 (转不出走码类比较), 短组字
-          // 续抓整表重排不再只认字母段真机失效。
-          // 短组字续抓整表重排: 首屏抓取有截止/上限,
-          // 精确候选 (zhe 的这) 可能在续抓批次才到,
-          // 只尾部追加它永远领不了衔。整表过一遍逐段
-          // 对齐分区, 精确/对齐候选回到首位, 高亮与
-          // 胶囊随之对齐空格目标。分段短词在场时不走
-          // 这里 (短词回放序不动), 仍尾部追加。
-          var base = self.suggestions
-          var phraseHead: [CandidateSuggestion] = []
-          if let first = base.first, first.index == -1 {
-            phraseHead = [first]
-            base = Array(base.dropFirst())
-          }
-          mergedTable = Self.normalizedHighlight(
-            Self.sinkEmojiCandidates(
-              phraseHead + self.applyDictTierGate(
-                self.demoteNonFullPinyinAndEmoji(
-                  base + candidates,
-                  remainingInput: remainingKeys.isEmpty
-                    ? fullKeys : remainingKeys,
-                  preedit: self.rimeContext?.composition.preedit,
-                  matchCodes: matchCodes),
-                remainingInput: remainingKeys.isEmpty
-                  ? fullKeys : remainingKeys,
-                expanded: true, matchingCodes: matchCodes,
-                segments: segmentList)))
-        } else {
-          mergedTable = Self.normalizedHighlight(
-            Self.sinkEmojiCandidates(
-              self.suggestions + candidates))
-        }
-        // 短组字 (1-4 段) 上面刚整表重排把续抓才到的
-        // 精确单字 (少 shao/了 le) 提到前 3, 这里再与
-        // 续抓前显示表做冻结合并会把重排整个撤销——
-        // 统计里少 rank8/了 rank6 正是这一行。冻结只
-        // 保长组字/其它路径的已显示序; 短组字以重排
-        // 结果为准 (精确前 3 保证覆盖续抓路径)。
-        let isShortComposition = (1...4).contains(effectiveSegments)
-          && !displayedBeforeRefill.contains(where: { $0.index == -4 })
-        if !isShortComposition {
-          mergedTable = Self.normalizedHighlight(
-            Self.stabilizedMerge(
-              old: displayedBeforeRefill, new: mergedTable,
-              preedit: self.rimeContext?.composition.preedit,
-              pinnedTexts: refillPinnedTexts,
-              exemptTexts: self.learnedExemptWords(
-                matchingCodes: matchCodes)))
-        }
-        // 续抓终局类分区: 迟到精确插回精确组, 冻结只
-        // 保类内序; 常用语/准入尾/emoji 一并安置。
-        mergedTable = Self.normalizedHighlight(
-          Self.enforceFullCoverageBeforePrefix(
-            mergedTable,
-            preedit: self.rimeContext?.composition.preedit ?? "",
-            pinnedTexts: refillPinnedTexts,
-            remainingKeys: remainingKeys,
-            exemptTexts: self.learnedExemptWords(
-              matchingCodes: matchCodes),
-            learnedStrongCounts: self.learnedStrongCounts(
-              matchingCodes: matchCodes)))
-        // 展开单字封顶 (候选质量第一批 S3): 短组字展开
-        // 单字<=12、非一级<=4, 精确单字前3优先保留。
-        // 合并段统一封, 续抓深页单字不整段填尾。
-        mergedTable = Self.normalizedHighlight(
-          Self.capExpandedSingles(
-            mergedTable, segments: segmentList,
-            exemptWords: self.learnedExemptWords(
-              matchingCodes: matchCodes)
-              .union(refillPinnedTexts)))
-        // 单字封顶后展开前 20 质量门再收口 (269
-        // 审计: 门在续抓分区内过一次, 封顶删单字后
-        // 软垃圾又滑回前 20); gate 原作用于
-        // self.suggestions (其流程已先赋值), stage270
-        // 流程 mergedTable 未发布, 改作用于
-        // mergedTable 并补强学习透传, 再冻结可见
-        // 前排单次发布, 同表不发。
-        mergedTable = Self.normalizedHighlight(
-          Self.enforceFullCoverageBeforePrefix(
-            mergedTable,
-            preedit: self.rimeContext?.composition.preedit ?? "",
-            pinnedTexts: refillPinnedTexts,
-            remainingKeys: remainingKeys,
-            exemptTexts: self.learnedExemptWords(
-              matchingCodes: matchCodes),
-            learnedStrongCounts: self.learnedStrongCounts(
-              matchingCodes: matchCodes)))
-        // 281 前排冻结: 长组字/其它续抓 (含停顿
-        // 预取) 迟到合并冻结已显示前 5 相对序为
-        // 终局, 高质量整句例外插入, 尾部照常补充。
-        // 短组字保留 277 口径 (冻结 8 后再分区):
-        // 续抓才到的精确单字 (少/了) 须能进前 3,
-        // 那是首抓池浅的补位不是影子跳变。
-        let frozenTable = isShortComposition
-          ? Self.normalizedHighlight(
-              Self.enforceFullCoverageBeforePrefix(
-                Self.freezeVisibleFront(
-                  old: displayedBeforeRefill,
-                  new: mergedTable),
-                preedit: self.rimeContext?.composition
-                  .preedit ?? "",
-                pinnedTexts: refillPinnedTexts,
-                remainingKeys: remainingKeys,
-                exemptTexts: self.learnedExemptWords(
-                  matchingCodes: matchCodes),
-                learnedStrongCounts:
-                  self.learnedStrongCounts(
-                    matchingCodes: matchCodes)))
-          : Self.normalizedHighlight(
-              Self.freezeFrontFive(
-                old: displayedBeforeRefill,
-                new: mergedTable,
-                preedit: self.rimeContext?.composition
-                  .preedit ?? "",
-                remainingKeys: remainingKeys,
-                exemptTexts: self.learnedExemptWords(
-                  matchingCodes: matchCodes)))
+        let mergedTable = Self.normalizedHighlight(
+          Self.sinkEmojiCandidates(displayedBeforeRefill + candidates))
+        let frozenTable = Self.normalizedHighlight(
+          Self.freezeVisibleFront(old: displayedBeforeRefill, new: mergedTable))
         if !Self.sameCandidateTable(frozenTable, self.suggestions) {
           self.suggestions = frozenTable
         }
         self.alignEngineHighlightToDisplayFirst()
         self.noteCandidatePageFlip()
-      } else {
-        // 本轮无新候选合并 (引擎耗尽/全被过滤) 时展开
-        // 表同样封顶单字, 不让首屏单字排原样进展开。
-        let segmentList = Self.displaySegments(
-          preedit: self.rimeContext?.composition.preedit ?? "",
-          candidates: self.suggestions).segments
-        let cappedTable = Self.normalizedHighlight(
-          Self.capExpandedSingles(
-            self.suggestions, segments: segmentList,
-            exemptWords: self.learnedExemptWords(
-              matchingCodes: matchCodes)
-              .union(refillPinned)))
-        // 同上: 封顶后质量门再收口作用于
-        // cappedTable (gate 原作用于已赋值的
-        // self.suggestions), 补强学习透传, 同表不发。
-        let gatedTable = Self.normalizedHighlight(
-          Self.enforceFullCoverageBeforePrefix(
-            cappedTable,
-            preedit: self.rimeContext?.composition.preedit ?? "",
-            pinnedTexts: refillPinned,
-            remainingKeys: remainingKeys,
-            exemptTexts: self.learnedExemptWords(
-              matchingCodes: matchCodes),
-            learnedStrongCounts: self.learnedStrongCounts(
-              matchingCodes: matchCodes)))
-        // 281: 无新候选的封顶/门收口同样冻结前 5,
-        // 不许迟到续抓波只靠重分区搬动前排。
-        let frozenGatedTable = Self.normalizedHighlight(
-          Self.freezeFrontFive(
-            old: self.suggestions, new: gatedTable,
-            preedit: self.rimeContext?.composition
-              .preedit ?? "",
-            remainingKeys: remainingKeys,
-            exemptTexts: self.learnedExemptWords(
-              matchingCodes: matchCodes)))
-        if !Self.sameCandidateTable(
-          frozenGatedTable, self.suggestions) {
-          self.suggestions = frozenGatedTable
-        }
       }
       // 过滤后没补够且引擎还有: 自动续抓, 不等用户滚到底
       // 再触发 (展开列表一次补满)。270 止损只剩
@@ -8765,6 +6760,10 @@ public extension RimeContext {
 
   @MainActor
   func deleteBackward() {
+    if isQiziT9Active {
+      _ = handleQiziT9Backspace()
+      return
+    }
     // 278 P0: 退格意图 bump, 入队/同步前作废
     // 上一输入的单波段。
     beginInputIntent()
@@ -8835,7 +6834,7 @@ public extension RimeContext {
   /// 否则用引擎当前输入键 (原始键串, 不是分段后的 preedit)。
   @MainActor
   var effectiveCandidateCode: String {
-    if isShowingPrefixCandidates { return prefixCandidateInput }
+    if isQiziT9Active { return qiziSnapshot.preedit.fullText }
     return getInputKeys()
   }
 
@@ -8940,14 +6939,11 @@ public extension RimeContext {
   /// 注释音节数 >= 剩余段数, 或字数 >= 剩余段数。
   @MainActor
   func isFullCoverageDisplayed(_ suggestion: CandidateSuggestion) -> Bool {
-    // 有效段数: 无空格数字串段表=1 时 2 字前缀词
-    // 会被误判全覆盖直上屏丢尾巴, 用候选推段数。
-    let segments = Self.effectiveSegmentCount(
+    let segments = Self.displaySegments(
       preedit: rimeContext?.composition.preedit ?? "",
-      candidates: suggestions)
-    guard segments > 0 else { return true }
-    return Self.isFullCoverageCandidate(
-      suggestion, remainingSegments: segments)
+      candidates: suggestions).segments
+    guard !segments.isEmpty else { return true }
+    return Self.isFullCoverageCandidate(suggestion, segments: segments)
   }
 
   /// 验证门判定菜单里没有显示词时的直上屏: 上屏的
@@ -9017,8 +7013,8 @@ public extension RimeContext {
   /// 空格照常送引擎提交显示首位。
   @MainActor
   func spaceGateHandled() -> Bool {
-    guard externalSuggestionsKind == .none,
-          !isShowingPrefixCandidates,
+    guard !isQiziT9Active,
+          externalSuggestionsKind == .none,
           !hasPendingEngineWork || enginePipeline.isExecutingMainPhase,
           let first = suggestions.first(where: { $0.index >= 0 }),
           !Rime.shared.getInputKeys().isEmpty,
@@ -9095,24 +7091,10 @@ public extension RimeContext {
     clearExpandedFrozenTable()
     guard index >= 0, index < suggestions.count,
           suggestions[index].index >= 0 else { return false }
+    guard !isQiziT9Active else { return false }
     let text = suggestions[index].text
     let code = effectiveCandidateCode
-    let fullInput = isShowingPrefixCandidates ? prefixCandidateFullInput : Rime.shared.getInputKeys()
-    // 前缀候选模式: 屏幕上的候选属于前缀, 引擎里却是完整输入 (菜单为空)。
-    // 先把引擎换回前缀 (与 selectCandidate 同款序幕), 再在前缀菜单里忘。
-    if isShowingPrefixCandidates {
-      let prefix = prefixCandidateInput
-      let fullLength = prefixCandidateFullInput.count
-      isShowingPrefixCandidates = false
-      prefixCandidateInput = ""
-      prefixCandidateTail = ""
-      prefixCandidateFullInput = ""
-      guard Rime.shared.replaceInputKeys(prefix, startPos: 0, count: fullLength) else {
-        syncContext()
-        return false
-      }
-      syncContext()
-    }
+    let fullInput = Rime.shared.getInputKeys()
     return forgetCandidateInCurrentMenu(
       text: text, code: code, fullInput: fullInput, permanent: permanent)
   }
@@ -9573,18 +7555,13 @@ public extension RimeContext {
     }
     guard !code.isEmpty, !candidates.isEmpty else { return candidates }
     var matchCodes = [code]
-    // exact 豁免的目标输入: 候选对应的是剩余输入 (已选
-    // 前段后) 或前缀候选码, 不是含已选段的完整码。
+    // exact 豁免的目标输入: 候选对应的是剩余输入 (已选前段后), 不是含已选段的完整码。
     var exactTargetCode = code
-    if !isShowingPrefixCandidates {
-      // 调用方已算过剩余输入时直接复用 (不跟手: 旧实现
-      // 每键在这里再读一次 getInputKeys + 后缀校验)。
-      let remaining = remainingKeys ?? sidebarRemainder().remainingKeys
-      if !remaining.isEmpty {
-        exactTargetCode = remaining
-        if remaining != code {
-          matchCodes.append(remaining)
-        }
+    let remaining = remainingKeys ?? sidebarRemainder().remainingKeys
+    if !remaining.isEmpty {
+      exactTargetCode = remaining
+      if remaining != code {
+        matchCodes.append(remaining)
       }
     }
     // 显式置顶严格口径与终局分区 pinnedCandidateTexts
@@ -9804,48 +7781,8 @@ public extension RimeContext {
     remainingKeys: String? = nil,
     exemptTexts: Set<String> = []
   ) {
-    // sinkEmoji (无关 emoji 摘除/单字准入尾沉底) 之后
-    // 再过终局分区, 防 emoji 重插越过中文精确或常用
-    // 语/准入尾被 sink 挪回前排——终局必须是最后一道。
-    // remainingKeys 透传锁定态: 边栏锁简拼段时终局
-    // 不许把 3 位码整音节默认切分又顶回来。
     let sunk = Self.sinkEmojiCandidates(candidates)
-    // 强上下文名单 (262; 270 门 1.4->1.1): 与
-    // applyContextRerank 同口径 (前文 120s 时效 +
-    // 已选前缀, 前 30 名 score>=1.1),
-    // 终局分区据此晋升码全覆盖同码异读候选进 exact 桶,
-    // 不把上下文重排的结果又按桶序打回去。
-    var contextStrongTexts: Set<String> = []
-    if preedit != nil,
-       UserDefaults.hamster.smartCandidateRankingEnabled {
-      let prefix = freshRecentContextText() + committedPrefixText()
-      if !prefix.isEmpty {
-        let head = Array(sunk.prefix(30))
-        let scores = ContextFreqStore.shared.contextScores(
-          candidates: head.map { $0.text }, prefix: prefix)
-        for (candidate, score) in zip(head, scores)
-        where score >= 1.1 && candidate.index >= 0 {
-          contextStrongTexts.insert(candidate.text)
-        }
-      }
-    }
-    // journal 强信号名单 (270): 剩余码全等选 >=3 次,
-    // 与强上下文同通道晋升 exact 桶 (分区侧 exact 内
-    // 把关, 构造侧剔抑制, 置顶先行不越 pin)。
-    let learnedStrong = remainingKeys.map {
-      learnedStrongCounts(matchingCodes: [$0])
-    } ?? [:]
-    let table = Self.normalizedHighlight(
-      preedit.map {
-        Self.enforceFullCoverageBeforePrefix(
-          sunk, preedit: $0, pinnedTexts: pinnedTexts,
-          remainingKeys: remainingKeys,
-          exemptTexts: exemptTexts,
-          contextStrongTexts: contextStrongTexts,
-          learnedStrongCounts: learnedStrong)
-      } ?? sunk)
-    // 276: 同表不重发 (每发一轮候选栏 reload+拼音
-    // 行派生; userInputKey 随后照常发布驱动拼音行)。
+    let table = Self.normalizedHighlight(sunk)
     if !Self.sameCandidateTable(table, self.suggestions)
       || externalSuggestionsKind != .none {
       self.suggestions = table
@@ -10184,183 +8121,10 @@ public extension RimeContext {
     })
   }
 
-  /// 获取拼音候选列表
+  /// 获取九键左栏音节列表：直接消费 QiziT9Core `SessionSnapshot.left_syllables` 单一事实源。
   @MainActor
   func getPinyinCandidates() -> [String] {
-    var pinyinList = [String]()
-    guard let preedit = rimeContext?.composition.preedit, !preedit.isEmpty else { return pinyinList }
-
-    // 剩余输入码 (一次算出, 列表推导与快照共用, 保持一致 #43)。
-    // 注意: 不用 sidebarRemainder() 的旧快照推导列表 —— 快照是上
-    // 一次列表生成时的, 点选改过输入后可能已失效; 这里用当前 preedit
-    // 与输入码现算, 快照块也捕获同一份。
-    // 有积压时用已应用快照的输入码 (与 preedit 同刻),
-    // 不与后台翻译并发读 session; 边栏列表随下一次
-    // 应用刷新到最新。
-    let fullKeys = getInputKeys()
-    let remainderOffset = remainingInputOffset(fullKeys: fullKeys)
-    let remainderKeys = remainderOffset <= fullKeys.count ? String(fullKeys.dropFirst(remainderOffset)) : ""
-
-    // 全段已锁定 (gao'liang/xin 锁完, 剩余全字母):
-    // 没有未锁定段, 边栏回默认符号。旧推导拿首段
-    // gao 生成备选表, 锁完 liang 边栏又回 gao
-    // (build-247 真机)。返回空 + 刷新层 isRail
-    // FullyLocked 不保留旧表, 落默认符号。
-    if Self.isFullyLockedRail(
-      remainingKeys: remainderKeys,
-      segments: Self.displaySegments(
-        preedit: preedit, candidates: suggestions).segments) {
-      return []
-    }
-
-    // 删除音节
-    var prePinypin = preedit.replacingOccurrences(of: " ", with: "")
-    guard !prePinypin.isEmpty else { return pinyinList }
-
-    // 删除开头非数字字符
-    while !prePinypin.isEmpty {
-      if let firstCharacter = prePinypin.first, firstCharacter.isNumber {
-        break
-      }
-      prePinypin.removeFirst()
-    }
-
-    // (2026-11-27 拼音栏变空) preedit 可能已变成全字母 (设备上点选后
-    // preedit 显示读音而非数字码, 如 pg/co/w/.../zh), 这时上面剥出来
-    // 的数字串是空的。用剩余输入码 (原始输入, 未固定音节仍是数字)
-    // 推导数字串, 不要只认 preedit。
-    if prePinypin.isEmpty {
-      var digitKeys = remainderKeys
-      while !digitKeys.isEmpty {
-        if let first = digitKeys.first, first.isNumber {
-          break
-        }
-        digitKeys.removeFirst()
-      }
-      prePinypin = digitKeys
-    }
-
-    // 拼写区非数字情况: 边栏列表由剩余首段推导
-    // (审计 7: 旧实现取末段 wo、列表却按首段生成,
-    // 首尾不一致; 现统一首段推导, 排序见
-    // sidebarPinyinList 长度降序+字母序)。
-    if prePinypin.isEmpty {
-      if var firstPinyin = Self.displaySegments(
-        preedit: preedit, candidates: suggestions)
-        .segments.first {
-        while !firstPinyin.isEmpty {
-          if let first = firstPinyin.first, first.isLowercase {
-            break
-          }
-          _ = firstPinyin.removeFirst()
-        }
-
-        if var firstT9Pinyin = pinyinToT9Mapping[firstPinyin] {
-          /// 遍历包含的全部拼音子串
-          while !firstT9Pinyin.isEmpty {
-            if let list = t9ToPinyinMapping[firstT9Pinyin] {
-              pinyinList.append(contentsOf: list)
-            }
-            _ = firstT9Pinyin.popLast()
-          }
-        } else if !firstPinyin.isEmpty {
-          // 缩写 (如 c/zh) 不是整音节: 边栏只列以缩写
-          // 开头的整音节供选定首段 (c -> chi/cha/ce...),
-          // 旧实现走 T9 公共前缀 trie, 列出 2/a/b/ce
-          // 这种与首段无关的项 (c'd 真机边栏 2/ce/a/b)。
-          let abbrev = firstPinyin
-          pinyinList.append(contentsOf: pinyinToT9Mapping.keys
-            .filter { $0.hasPrefix(abbrev) && $0 != abbrev }
-            .sorted {
-              // 与边栏排序同规则: 长度降序+字母序
-              // (用户确认版 2026-12-26, 不再短补全先)。
-              $0.count != $1.count
-                ? $0.count > $1.count : $0 < $1
-            })
-        }
-      }
-    } else {
-      // 使用 trie 结构判断 pre 的字符: 逐位加长前缀, 只要还是某个音节编码的
-      // 前缀就继续, 是完整音节编码就把它的拼音列出来。
-      // 注意 (第 13 轮): 这里必须用 hasPrefix 判断“还能不能继续”, 不能用
-      // contains——contains 要求整串是一个完整 key, 而 "782"/"982" 这类中间
-      // 前缀本身不是 key (只是 "7826"/"9826" 的前缀), contains 会在第 3 位
-      // 就 break, 导致 7826→quan/ruan/suan、9826→xuan/yuan/zuan 永远列不
-      // 出来 (用户实测: 9826 边栏只有 xu, 手动点 xu 再点 'an 才能拼出 xuan)。
-      for count in 1 ... prePinypin.count {
-        let sub = String(prePinypin.prefix(count))
-        if !t9PinyinTrie.hasPrefix(sub) {
-          break
-        }
-        if let subList = t9ToPinyinMapping[sub] {
-          pinyinList.append(contentsOf: subList)
-        }
-      }
-    }
-
-    // 捕获边栏点选用快照 (#43): 列表是从当前 preedit 推导出来的, 这一刻
-    // preedit 是已知好的; 点选时用这个快照, 不要在点选时刻重读可能已
-    // 失效的 preedit。只在列表非空时更新: 空列表时不更新, 边栏组字中
-    // 途会保留上一次的列表 (不会悄悄回落到标点), 点选走快照校验,
-    // 失效会拒绝, 不会用过期快照乱换。
-    // (2026-11-27) 捕获上面推导列表用的同一份剩余输入, 列表与快照保
-    // 持一致: 列表必须能从这份剩余输入码推导出来。
-    if !pinyinList.isEmpty, remainderOffset <= fullKeys.count {
-      lastSidebarRemainder = (remainderOffset, remainderKeys)
-    }
-
-    // currentReading = 第一个未锁定段的转换后读音
-    // (与顶部拼音/分区同源), 只供 sidebarPinyinList
-    // 判缩写段过滤, 不再置顶排序 (用户确认版
-    // 2026-12-26: 长度降序+字母序)。整理/过滤/排序
-    // 在 sidebarPinyinList 纯函数 (含 w/x/y/z 单字母
-    // 过滤、a/e/o 保留)。剩余码前导字母覆盖的段已
-    // 锁定: 锁 yin 后边栏是 bi 段备选 ai/bi/ci/a。
-    let railSegments = Self.displaySegments(
-      preedit: preedit, candidates: suggestions).segments
-    let lockedLetters = remainderKeys.prefix {
-      $0 >= "a" && $0 <= "z"
-    }.count
-    let lockedCount = lockedLetters < remainderKeys.count
-      ? lockedLetters : 0
-    var coveredCount = 0
-    var currentReading = railSegments.first
-    for segment in railSegments {
-      if coveredCount >= lockedCount {
-        currentReading = segment
-        break
-      }
-      coveredCount += segment.count
-    }
-    if let reading = currentReading,
-       reading.allSatisfy({ $0.isNumber }) {
-      currentReading = nil
-    }
-    // 默认整音节切分 (946 xin / 943 zhe /
-    // 5483393684 jiu): 证据候选注释首音节即当前段,
-    // 首 3 位完整音节确保在表内 (集合完整, 排序仍
-    // 长度降序+字母序, 当前段不置顶)。剩余含字母 =
-    // 已锁定, 两函数都返回 nil 不覆盖。无高亮/灰底/
-    // 加粗 (用户纠正)。
-    if let syllables = Self.defaultFullParseSyllables(
-      remainingKeys: remainderKeys, candidates: suggestions),
-       let first = syllables.first {
-      currentReading = first
-      for complete in Self.completeSyllables(
-        forDigitCode: String(remainderKeys.prefix(3)))
-      where !pinyinList.contains(complete) {
-        pinyinList.append(complete)
-      }
-    } else if let syllable = Self.defaultFullSyllable(
-      remainingKeys: remainderKeys, candidates: suggestions) {
-      currentReading = syllable
-      for complete in Self.completeSyllables(
-        forDigitCode: remainderKeys)
-      where !pinyinList.contains(complete) {
-        pinyinList.append(complete)
-      }
-    }
-    return Self.sidebarPinyinList(
-      pinyinList, currentReading: currentReading)
+    guard isQiziT9Active else { return [] }
+    return qiziSnapshot.leftSyllables.map { $0.text }
   }
 }

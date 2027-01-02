@@ -1,0 +1,5 @@
+module QiziT9Core {
+  requires cplusplus
+  header "qizi_t9_core.h"
+  export *
+}
