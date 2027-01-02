@@ -2624,7 +2624,6 @@ public extension RimeContext {
   func recordSegmentSelection(
     _ segment: (text: String, subtitle: String?, remainingBefore: String, previousText: String?)
   ) {
-    invalidateFullParseShadowCache()
     let composing = Rime.shared.status().isComposing
     let remainingAfter = composing ? sidebarRemainder().remainingKeys : ""
     let pinyin = validatedSegmentPinyin(subtitle: segment.subtitle, text: segment.text)

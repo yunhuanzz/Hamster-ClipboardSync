@@ -73,6 +73,20 @@ extension RimeContext {
     return parsed
   }
 
+  /// Convenience overload matching RareCharFilter / RimeContext.boostedWithinClass call sites.
+  static func displaySegments(
+    segments: [String],
+    candidates: [CandidateSuggestion]
+  ) -> [String] {
+    guard segments.contains(where: isDigitSegment) else {
+      return segments
+    }
+    return displaySegments(
+      preedit: segments.joined(separator: " "),
+      candidates: candidates
+    ).segments
+  }
+
   /// Normalizes pinyin annotation subtitles from librime (strip tones/brackets, ü -> v).
   static func normalizedAnnotationSyllables(_ subtitle: String?) -> [String] {
     guard let subtitle else { return [] }
